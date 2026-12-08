@@ -22,7 +22,11 @@ import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 import { useThemeColor } from "../../lib/useThemeColor";
-import { buildMobileSearchableRows, collectCollapsedFoldTurnIds } from "./threadLocalSearch";
+import {
+  buildMobileSearchableRows,
+  collectCollapsedFoldTurnIds,
+  collectCollapsedWorkGroupIds,
+} from "./threadLocalSearch";
 
 export function ThreadLocalSearchBar(props: {
   readonly presentedFeed: ReadonlyArray<ThreadFeedEntry>;
@@ -32,7 +36,10 @@ export function ThreadLocalSearchBar(props: {
   readonly olderHistoryLoading?: boolean;
   readonly onLoadOlderHistory?: () => void;
   readonly onEnsureRowExpanded?: (rowId: string) => void;
-  readonly onExpandTurnIds?: (turnIds: readonly TurnId[]) => void;
+  readonly onExpandFoldedForSearch?: (
+    turnIds: readonly TurnId[],
+    workGroupIds: readonly string[],
+  ) => void;
   readonly onActiveRowIdChange?: (rowId: string | null) => void;
   readonly onClose: () => void;
 }) {
@@ -44,7 +51,7 @@ export function ThreadLocalSearchBar(props: {
     olderHistoryLoading = false,
     onLoadOlderHistory,
     onEnsureRowExpanded,
-    onExpandTurnIds,
+    onExpandFoldedForSearch,
     onActiveRowIdChange,
     onClose,
   } = props;
@@ -68,6 +75,11 @@ export function ThreadLocalSearchBar(props: {
     () => collectCollapsedFoldTurnIds(presentedFeed),
     [presentedFeed],
   );
+  const collapsedWorkGroupIds = useMemo(
+    () => collectCollapsedWorkGroupIds(presentedFeed),
+    [presentedFeed],
+  );
+  const hasCollapsedFolds = collapsedFoldTurnIds.length > 0 || collapsedWorkGroupIds.length > 0;
   const result = useMemo(
     () =>
       searchChatRows(searchableRows, deferredQuery, {
@@ -107,18 +119,29 @@ export function ThreadLocalSearchBar(props: {
 
   // Only scroll on explicit navigation (query/option/mode change, Next/Prev, or
   // explicit "Expand folded" / "Load earlier" uncovering matches). Strictly one-shot
-  // so a 0-match load/expand disarms immediately and streaming never hijacks scroll.
+  // so a 0-match or failed load/expand disarms immediately and streaming never hijacks scroll.
   const pendingScrollAfterLoadRef = useRef<{
     readonly kind: "expand" | "history";
     readonly baselineFeedLength: number;
     readonly baselineMatchCount: number;
-    readonly baselineFirstMatchId: string | null;
+    readonly baselineMatchIds: ReadonlySet<string>;
     sawLoading: boolean;
   } | null>(null);
+  const pendingScrollDisarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPendingScroll = useCallback(() => {
+    if (pendingScrollDisarmTimerRef.current !== null) {
+      clearTimeout(pendingScrollDisarmTimerRef.current);
+      pendingScrollDisarmTimerRef.current = null;
+    }
+    pendingScrollAfterLoadRef.current = null;
+  }, []);
+
+  useEffect(() => clearPendingScroll, [clearPendingScroll]);
 
   useEffect(() => {
-    pendingScrollAfterLoadRef.current = null;
-  }, [queryKey]);
+    clearPendingScroll();
+  }, [clearPendingScroll, queryKey]);
 
   useEffect(() => {
     const pending = pendingScrollAfterLoadRef.current;
@@ -126,27 +149,45 @@ export function ThreadLocalSearchBar(props: {
     if (pending.kind === "history") {
       if (olderHistoryLoading) {
         pending.sawLoading = true;
+        if (pendingScrollDisarmTimerRef.current !== null) {
+          clearTimeout(pendingScrollDisarmTimerRef.current);
+          pendingScrollDisarmTimerRef.current = null;
+        }
         return;
       }
       if (!pending.sawLoading && presentedFeed.length === pending.baselineFeedLength) {
+        if (!hasOlderHistory) clearPendingScroll();
         return;
       }
     } else if (presentedFeed.length === pending.baselineFeedLength) {
       return;
     }
 
-    pendingScrollAfterLoadRef.current = null;
+    clearPendingScroll();
     const currentMatches = matchesRef.current;
     if (currentMatches.length === 0) return;
-    const uncoveredNewMatch =
-      currentMatches.length > pending.baselineMatchCount ||
-      currentMatches[0]?.id !== pending.baselineFirstMatchId;
-    if (!uncoveredNewMatch) return;
+    const firstNewIndex = currentMatches.findIndex(
+      (match) => !pending.baselineMatchIds.has(match.id),
+    );
+    if (firstNewIndex === -1 && currentMatches.length <= pending.baselineMatchCount) {
+      return;
+    }
     const nextIndex =
-      pending.baselineMatchCount === 0 ? pickInitialChatSearchMatchIndex(currentMatches) : 0;
+      pending.baselineMatchCount === 0
+        ? pickInitialChatSearchMatchIndex(currentMatches)
+        : firstNewIndex !== -1
+          ? firstNewIndex
+          : 0;
     setSelection({ key: queryKey, index: nextIndex });
     setNavNonce((n) => n + 1);
-  }, [matchCount, olderHistoryLoading, presentedFeed.length, queryKey]);
+  }, [
+    clearPendingScroll,
+    hasOlderHistory,
+    matchCount,
+    olderHistoryLoading,
+    presentedFeed.length,
+    queryKey,
+  ]);
 
   const scrollTriggerKey = `${queryKey}\u0000${navNonce}`;
   useEffect(() => {
@@ -388,19 +429,20 @@ export function ThreadLocalSearchBar(props: {
           </Pressable>
         ) : null}
 
-        {hasQuery && collapsedFoldTurnIds.length > 0 && onExpandTurnIds ? (
+        {hasQuery && hasCollapsedFolds && onExpandFoldedForSearch ? (
           <Pressable
-            accessibilityLabel="Expand folded turns to include in search"
+            accessibilityLabel="Expand folded turns and tool calls to include in search"
             accessibilityRole="button"
             onPress={() => {
+              clearPendingScroll();
               pendingScrollAfterLoadRef.current = {
                 kind: "expand",
                 baselineFeedLength: presentedFeed.length,
                 baselineMatchCount: matchesRef.current.length,
-                baselineFirstMatchId: matchesRef.current[0]?.id ?? null,
+                baselineMatchIds: new Set(matchesRef.current.map((match) => match.id)),
                 sawLoading: false,
               };
-              onExpandTurnIds(collapsedFoldTurnIds);
+              onExpandFoldedForSearch(collapsedFoldTurnIds, collapsedWorkGroupIds);
             }}
             className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"
           >
@@ -414,13 +456,25 @@ export function ThreadLocalSearchBar(props: {
             accessibilityRole="button"
             disabled={olderHistoryLoading}
             onPress={() => {
+              clearPendingScroll();
               pendingScrollAfterLoadRef.current = {
                 kind: "history",
                 baselineFeedLength: presentedFeed.length,
                 baselineMatchCount: matchesRef.current.length,
-                baselineFirstMatchId: matchesRef.current[0]?.id ?? null,
+                baselineMatchIds: new Set(matchesRef.current.map((match) => match.id)),
                 sawLoading: Boolean(olderHistoryLoading),
               };
+              if (!olderHistoryLoading) {
+                pendingScrollDisarmTimerRef.current = setTimeout(() => {
+                  pendingScrollDisarmTimerRef.current = null;
+                  if (
+                    pendingScrollAfterLoadRef.current &&
+                    !pendingScrollAfterLoadRef.current.sawLoading
+                  ) {
+                    pendingScrollAfterLoadRef.current = null;
+                  }
+                }, 1_500);
+              }
               onLoadOlderHistory();
             }}
             className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"

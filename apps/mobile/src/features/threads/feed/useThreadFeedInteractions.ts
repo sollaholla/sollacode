@@ -291,20 +291,41 @@ export function useThreadFeedInteractions(input: {
     [suspendEndScrollMaintenanceForDisclosure],
   );
 
-  const onExpandTurnIds = useCallback(
-    (turnIds: readonly TurnId[]) => {
-      if (turnIds.length === 0) return;
+  const onExpandFoldedForSearch = useCallback(
+    (turnIds: readonly TurnId[], workGroupIds: readonly string[]) => {
+      if (turnIds.length === 0 && workGroupIds.length === 0) return;
       suspendEndScrollMaintenanceForDisclosure(null);
       setInteractionState((current) => {
-        const next = new Set(current.expandedTurnIds);
-        let changed = false;
+        const nextTurns = new Set(current.expandedTurnIds);
+        let turnsChanged = false;
         for (const turnId of turnIds) {
-          if (!next.has(turnId)) {
-            next.add(turnId);
-            changed = true;
+          if (!nextTurns.has(turnId)) {
+            nextTurns.add(turnId);
+            turnsChanged = true;
           }
         }
-        return changed ? { ...current, expandedTurnIds: next } : current;
+        const nextWorkGroups = { ...current.expandedWorkGroups };
+        let groupsChanged = false;
+        for (const groupId of workGroupIds) {
+          if (!nextWorkGroups[groupId]) {
+            nextWorkGroups[groupId] = true;
+            groupsChanged = true;
+          }
+        }
+        if (turnIds.length > 0) {
+          for (const entry of feedRef.current) {
+            if (entry.type === "activity-group" && !nextWorkGroups[entry.id]) {
+              nextWorkGroups[entry.id] = true;
+              groupsChanged = true;
+            }
+          }
+        }
+        if (!turnsChanged && !groupsChanged) return current;
+        return {
+          ...current,
+          ...(turnsChanged ? { expandedTurnIds: nextTurns } : {}),
+          ...(groupsChanged ? { expandedWorkGroups: nextWorkGroups } : {}),
+        };
       });
     },
     [suspendEndScrollMaintenanceForDisclosure],
@@ -394,7 +415,7 @@ export function useThreadFeedInteractions(input: {
     onToggleWorkGroup,
     onToggleWorkRow,
     onEnsureWorkRowExpanded,
-    onExpandTurnIds,
+    onExpandFoldedForSearch,
     onToggleTurnFold,
     imageGallery,
     onScrollToMessage,

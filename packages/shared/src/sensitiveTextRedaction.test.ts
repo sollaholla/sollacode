@@ -5,6 +5,7 @@ import {
   extractInlineSensitiveSegments,
   formatRedactedSensitivePlaceholder,
   isSensitiveRemoteUrl,
+  redactSensitiveEndpoints,
   redactSensitiveTextInline,
   resolveRemoteProjectDisplayPresentation,
 } from "./sensitiveTextRedaction.ts";
@@ -236,5 +237,32 @@ describe("sensitiveTextRedaction", () => {
     expect(redacted).not.toContain("2001:db8");
     expect(redacted).not.toContain("studio.ts.net");
     expect(redacted.endsWith(").")).toBe(true);
+  });
+
+  it("redacts IPv6/bracketed credentialed URLs, query tokens, SCP asset tokens, and colon-prefixed SCP hosts", () => {
+    for (const [input, forbidden] of [
+      [
+        "postgres://admin:supersecret@[2001:db8::1]:5432/prod ok",
+        ["admin", "supersecret", "2001:db8"],
+      ],
+      [
+        "https://admin:supersecret@[2001:db8::1]/panel?ticket=xyz ok",
+        ["admin", "supersecret", "2001:db8", "ticket=xyz"],
+      ],
+      ["https://[::1]:8443/api?token=secret123 ok", ["::1", "secret123"]],
+      ["redis://:my[pass]@cache-node:6379/0 ok", ["my[pass]", "cache-node"]],
+      ["postgres://admin:supersecret@ ok", ["admin", "supersecret"]],
+      ["git@prod-box:/api/assets/secret-token-xyz ok", ["prod-box", "secret-token-xyz"]],
+      ["ssh:git@prod-box:org/repo.git ok", ["git@prod-box", "prod-box"]],
+      ["origin:git@prod-box:org/repo.git ok", ["git@prod-box", "prod-box"]],
+    ] as const) {
+      const out = redactSensitiveEndpoints(input);
+      for (const secret of forbidden) {
+        expect(out, `${input} leaked ${secret}`).not.toContain(secret);
+      }
+    }
+
+    const sentenceAsset = redactSensitiveEndpoints("See /api/assets/secret-token-123. Next");
+    expect(sentenceAsset).toBe("See /api/assets/•••••. Next");
   });
 });

@@ -470,5 +470,28 @@ describe("thread notifications", () => {
     const scpOut = notificationDisplayText("SCP git@prod-box:org/repo.git ok");
     expect(scpOut).not.toContain("prod-box");
     expect(scpOut).not.toContain("git@");
+
+    const ipv6PgOut = notificationDisplayText(
+      "postgres://admin:supersecret@[2001:db8::1]:5432/prod ok",
+    );
+    expect(ipv6PgOut).not.toContain("admin");
+    expect(ipv6PgOut).not.toContain("supersecret");
+    expect(ipv6PgOut).not.toContain("2001:db8");
+
+    const ipv6QueryOut = notificationDisplayText("https://[::1]:8443/api?token=secret123 ok");
+    expect(ipv6QueryOut).not.toContain("::1");
+    expect(ipv6QueryOut).not.toContain("secret123");
+
+    const bracketRedisOut = notificationDisplayText("redis://:my[pass]@cache-node:6379/0 ok");
+    expect(bracketRedisOut).not.toContain("my[pass]");
+    expect(bracketRedisOut).not.toContain("cache-node");
+
+    const scpAssetOut = notificationDisplayText("git@prod-box:/api/assets/secret-token-xyz ok");
+    expect(scpAssetOut).not.toContain("prod-box");
+    expect(scpAssetOut).not.toContain("secret-token-xyz");
+
+    const prefixedScpOut = notificationDisplayText("ssh:git@prod-box:org/repo.git ok");
+    expect(prefixedScpOut).not.toContain("prod-box");
+    expect(prefixedScpOut).not.toContain("git@");
   });
 });

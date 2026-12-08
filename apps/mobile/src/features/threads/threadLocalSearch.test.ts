@@ -3,7 +3,11 @@ import { MessageId, TurnId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
-import { buildMobileSearchableRows, collectCollapsedFoldTurnIds } from "./threadLocalSearch";
+import {
+  buildMobileSearchableRows,
+  collectCollapsedFoldTurnIds,
+  collectCollapsedWorkGroupIds,
+} from "./threadLocalSearch";
 
 describe("mobile threadLocalSearch helpers", () => {
   it("maps rowIndex strictly onto presentedFeed indices when turns and work groups are folded", () => {
@@ -65,5 +69,6 @@ describe("mobile threadLocalSearch helpers", () => {
     expect(result.matches[0]?.rowIndex).toBeLessThan(presentedFeed.length);
 
     expect(collectCollapsedFoldTurnIds(presentedFeed)).toEqual([turn1, turn2]);
+    expect(collectCollapsedWorkGroupIds(presentedFeed)).toEqual(["g1"]);
   });
 });

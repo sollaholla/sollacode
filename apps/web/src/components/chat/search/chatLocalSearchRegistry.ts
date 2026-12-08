@@ -163,6 +163,7 @@ function findTargetOwningElement(
 export function resolveChatLocalSearchTarget(options?: {
   readonly allowFallback?: boolean;
   readonly requireOpen?: boolean;
+  readonly ignorePointerBlocking?: boolean;
 }): {
   readonly target: ChatLocalSearchTarget;
   readonly reason: "hover" | "focus" | "fallback";
@@ -178,10 +179,10 @@ export function resolveChatLocalSearchTarget(options?: {
     const stack = document.elementsFromPoint(lastPointer.x, lastPointer.y);
     for (const el of stack) {
       if (isOccludingNonChatSurface(el)) {
-        // When explicitly hovering an occluding non-chat surface (modal, FilePreviewPanel,
-        // terminal), yield instead of falling back to the main chat behind it. For Cmd+G
-        // (`requireOpen`), still allow stepping if keyboard focus is inside an open find bar.
-        if (options?.requireOpen && activeElement?.closest("[data-chat-local-search-bar]")) {
+        if (
+          options?.ignorePointerBlocking ||
+          (options?.requireOpen && activeElement?.closest("[data-chat-local-search-bar]"))
+        ) {
           break;
         }
         return null;
@@ -196,7 +197,10 @@ export function resolveChatLocalSearchTarget(options?: {
         el.closest(RIGHT_PANEL_CONTAINER_SELECTOR) !== null ||
         el.closest('[data-embedded-side-chat="true"]') !== null
       ) {
-        if (options?.requireOpen && activeElement?.closest("[data-chat-local-search-bar]")) {
+        if (
+          options?.ignorePointerBlocking ||
+          (options?.requireOpen && activeElement?.closest("[data-chat-local-search-bar]"))
+        ) {
           break;
         }
         return null;
@@ -212,17 +216,20 @@ export function resolveChatLocalSearchTarget(options?: {
     }
   }
 
-  // 3. Fallback when focus is outside overlays/terminals/file previews/right panels.
+  // 3. Fallback when focus is outside overlays/terminals/file previews/right panels
+  //    (or when explicitly invoked from Command Palette / menu).
   if (options?.allowFallback !== false) {
-    if (
-      activeElement &&
-      (isOccludingNonChatSurface(activeElement) ||
-        isInsideNonChatRightPanel(activeElement, targets))
-    ) {
-      return null;
-    }
-    if (isTerminalFocused() || isPreviewFocused()) {
-      return null;
+    if (!options?.ignorePointerBlocking) {
+      if (
+        activeElement &&
+        (isOccludingNonChatSurface(activeElement) ||
+          isInsideNonChatRightPanel(activeElement, targets))
+      ) {
+        return null;
+      }
+      if (isTerminalFocused() || isPreviewFocused()) {
+        return null;
+      }
     }
     const primary = targets.find((target) => !target.embeddedSideChat) ?? targets[0] ?? null;
     if (primary !== null) {
@@ -249,7 +256,10 @@ export function readSelectedQueryInPane(pane: HTMLElement | null): string | unde
 
 /** Opens local chat search on the hovered, focused, or primary chat pane. */
 export function openActiveChatLocalSearch(): boolean {
-  const resolved = resolveChatLocalSearchTarget({ allowFallback: true });
+  const resolved = resolveChatLocalSearchTarget({
+    allowFallback: true,
+    ignorePointerBlocking: true,
+  });
   if (!resolved) return false;
   const selected = readSelectedQueryInPane(resolved.target.getPaneElement());
   resolved.target.openFind(selected);

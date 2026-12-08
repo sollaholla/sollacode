@@ -26,10 +26,11 @@ const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
   "giu",
 );
 const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"':]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu;
-const SCHEME_URL_INLINE_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>()"'`[\]]+/giu;
+const SCHEME_URL_INLINE_RE = /\b[a-z][a-z0-9+.-]*:\/\/(?:[^\s<>()"'`[\]]|\[[^\s<>()"'`[\]]*\])+/giu;
 const SCP_AUTHORITY_INLINE_RE =
-  /(?<![^\s<>()"'`[\]])[^\s@:/<>()"'`[\]]+@[a-z0-9._-]+:[^\s<>()"'`[\]]+/giu;
+  /(?<![^\s<>()"'`[\]:=])[^\s@:/<>()"'`[\]:=]+@[a-z0-9._-]+:[^\s<>()"'`[\]]+/giu;
 const SIGNED_ASSET_PATH_RE = /\/api\/assets\//iu;
+const SIGNED_ASSET_SEGMENT_INLINE_RE = /(\/api\/assets\/)[^/?#]+/giu;
 const HOST_RELATIVE_SIGNED_ASSET_RE =
   /(?:\/api\/relay\/[^/\s<>()"'`[\]]+)?\/api\/assets\/[^\s<>()"'`[\]?#]+(?:[?#][^\s<>()"'`[\]]*)?/giu;
 
@@ -42,7 +43,10 @@ export interface SensitiveEndpointSpan {
 function redactScpAuthority(raw: string): string {
   const colonIdx = raw.indexOf(":");
   if (colonIdx === -1) return REDACTED_HOST;
-  const pathPart = raw.slice(colonIdx + 1).split(/[?#]/u, 1)[0] ?? "";
+  const pathPart = (raw.slice(colonIdx + 1).split(/[?#]/u, 1)[0] ?? "").replace(
+    SIGNED_ASSET_SEGMENT_INLINE_RE,
+    `$1${REDACTED_HOST}`,
+  );
   return `${REDACTED_HOST}:${pathPart}`;
 }
 
@@ -106,13 +110,15 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
       match !== null;
       match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(text)
     ) {
+      const trimmed = match[0].replace(/[.,;!?]+$/u, "");
+      if (trimmed.length === 0) continue;
       const start = match.index;
-      const end = start + match[0].length;
+      const end = start + trimmed.length;
       if (overlapsExisting(start, end)) continue;
       spans.push({
         start,
         end,
-        replacement: redactEndpointHost(match[0]),
+        replacement: redactEndpointHost(trimmed),
       });
     }
   }

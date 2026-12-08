@@ -39,7 +39,20 @@ export function redactEndpointHost(value: string): string {
         return `${url.protocol}//${REDACTED_HOST}${port}${pathname}`;
       }
     } catch {
-      // Fall through to bare/unparseable string redaction below.
+      // Unparseable scheme:// URL (e.g. brackets in userinfo or truncated authority):
+      // strip query/fragment, mask the entire authority up to the first `/`, and mask asset tokens.
+      const schemeMatch = /^([a-z][a-z0-9+.-]*:\/\/)/iu.exec(trimmed);
+      if (schemeMatch) {
+        const scheme = schemeMatch[1]!.toLowerCase();
+        const rest = trimmed.slice(scheme.length).split(/[?#]/u, 1)[0] ?? "";
+        const slashIdx = rest.indexOf("/");
+        const authority = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+        const rawPath = slashIdx === -1 ? "" : rest.slice(slashIdx);
+        const portMatch = /:(\d+)$/u.exec(authority);
+        const port = portMatch ? `:${portMatch[1]}` : "";
+        const pathname = rawPath.replace(SIGNED_ASSET_SEGMENT_PATTERN, `$1${REDACTED_HOST}`);
+        return `${scheme}${REDACTED_HOST}${port}${pathname}`;
+      }
     }
   }
   // A bare `host:port`, `host.tld/path`, or a string truncated upstream.

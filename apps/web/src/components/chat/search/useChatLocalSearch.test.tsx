@@ -132,5 +132,49 @@ describe("useChatLocalSearch post-load scroll lifecycle", () => {
     expect(scrollToIndex).toHaveBeenCalledWith(
       expect.objectContaining({ index: 0, animated: false }),
     );
+
+    // Expanding a mid-thread fold jumps directly to the newly uncovered match (NOT hardcoded index 0).
+    scrollToIndex.mockClear();
+    act(() => {
+      controllerBox.current?.requestScrollOnNextMatch("expand");
+    });
+    const expandedMidFoldRows = [
+      loadedWithOlderMatch[0]!,
+      loadedWithOlderMatch[1]!,
+      makeMessageRow("m-mid-fold", "folded needle uncovered"),
+      ...loadedWithOlderMatch.slice(2),
+    ];
+    act(() => {
+      root.render(<Harness rows={expandedMidFoldRows} olderHistoryLoading={false} />);
+    });
+    expect(controllerBox.current?.matchCount).toBe(3);
+    expect(controllerBox.current?.activeIndex).toBe(1);
+    expect(scrollToIndex).toHaveBeenCalledTimes(1);
+    expect(scrollToIndex).toHaveBeenCalledWith(
+      expect.objectContaining({ index: 2, animated: false }),
+    );
+
+    // A failed/no-op history load that never flips `olderHistoryLoading` disarms after the settle timer.
+    scrollToIndex.mockClear();
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        controllerBox.current?.requestScrollOnNextMatch("history");
+      });
+      act(() => {
+        vi.advanceTimersByTime(1_600);
+      });
+      const lateStreamRows = [
+        ...expandedMidFoldRows,
+        makeMessageRow("m-late", "late streamed needle", true),
+      ];
+      act(() => {
+        root.render(<Harness rows={lateStreamRows} olderHistoryLoading={false} />);
+      });
+      expect(controllerBox.current?.matchCount).toBe(4);
+      expect(scrollToIndex).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

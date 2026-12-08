@@ -153,7 +153,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onToggleWorkGroup,
     onToggleWorkRow,
     onEnsureWorkRowExpanded,
-    onExpandTurnIds,
+    onExpandFoldedForSearch,
     onToggleTurnFold,
     imageGallery,
     onScrollToMessage,
@@ -400,7 +400,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             olderHistoryLoading={props.olderHistoryLoading === true}
             {...(props.onLoadOlderHistory ? { onLoadOlderHistory: props.onLoadOlderHistory } : {})}
             onEnsureRowExpanded={onEnsureWorkRowExpanded}
-            onExpandTurnIds={onExpandTurnIds}
+            onExpandFoldedForSearch={onExpandFoldedForSearch}
             onActiveRowIdChange={setActiveSearchRowId}
             onClose={props.onCloseLocalSearch}
           />

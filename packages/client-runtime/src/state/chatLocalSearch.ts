@@ -2,6 +2,7 @@ import {
   extractInlineSensitiveSegments,
   findSensitiveEndpointSpans,
   formatRedactedSensitivePlaceholder,
+  redactSensitiveTextInline,
 } from "@t3tools/shared/sensitiveTextRedaction";
 
 import { compileLinearRegex, type CompiledLinearRegex } from "./linearRegex.ts";
@@ -451,10 +452,15 @@ function redactLinePreservingOffsets(
   }> = [];
 
   // 1. Sensitive URLs (any scheme with credentials/private host/IP/localhost),
-  //    SCP authorities, and host-relative `/api/assets/<token>` paths.
+  //    SCP authorities, and host-relative `/api/assets/<token>` paths — also masking
+  //    any inline emails/IPs/private hosts embedded inside the preserved path.
   const endpointSpans = findSensitiveEndpointSpans(rawLine);
   for (const span of endpointSpans) {
-    replacements.push(span);
+    replacements.push({
+      start: span.start,
+      end: span.end,
+      replacement: redactSensitiveTextInline(span.replacement),
+    });
   }
 
   // 2. Inline emails, IPv4, IPv6, and private hostnames outside already-redacted endpoints.

@@ -7,6 +7,7 @@ import {
   handleChatLocalSearchCaptureKeyDown,
   handleChatLocalSearchKeyDown,
   hasAvailableChatLocalSearchTarget,
+  openActiveChatLocalSearch,
   registerChatLocalSearchTarget,
   resolveChatLocalSearchTarget,
   setChatLocalSearchPointerForTest,
@@ -309,6 +310,19 @@ describe("chatLocalSearchRegistry", () => {
     });
     expect(handleChatLocalSearchKeyDown(cmdG, DEFAULT_RESOLVED_KEYBINDINGS)).toBe(false);
     expect(stepMain).not.toHaveBeenCalled();
+
+    // 5. Explicit Command Palette / menu invocation (`openActiveChatLocalSearch`) still opens the
+    //    primary chat even while the mouse pointer rests over Diff and focus is in a palette modal.
+    const palette = document.createElement("div");
+    palette.setAttribute("data-command-palette", "true");
+    const paletteInput = document.createElement("input");
+    palette.append(paletteInput);
+    document.body.append(palette);
+    paletteInput.focus();
+    setChatLocalSearchPointerForTest({ x: 1000, y: 400 });
+    mockElementsFromPoint([diffButton, diffPanel, rightHost, main.root, document.body]);
+    expect(openActiveChatLocalSearch()).toBe(true);
+    expect(openMain).toHaveBeenCalledTimes(1);
 
     mainOpen = false;
   });

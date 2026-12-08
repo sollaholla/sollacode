@@ -289,6 +289,9 @@ class RegexParser {
     if (ch === "*" || ch === "+" || ch === "?") {
       throw new CompileError(`Nothing to repeat before '${ch}'`);
     }
+    if (ch === "{" && /^\{(\d+)(?:,(\d*))?\}/.test(this.pattern.slice(this.pos))) {
+      throw new CompileError("Nothing to repeat before quantifier");
+    }
     if (ch === "^") {
       this.pos += 1;
       return { kind: "assert", assertion: "start" };
@@ -445,20 +448,41 @@ class RegexParser {
     }
     const ranges: CharClassRange[] = [];
     const predicates: CharMatcher[] = [];
-    let first = true;
+    const nonBmpLiterals: string[] = [];
 
     while (this.pos < this.pattern.length) {
       const ch = this.peek()!;
-      if (ch === "]" && !first) {
+      if (ch === "]") {
         this.pos += 1;
+        if (nonBmpLiterals.length > 0) {
+          if (negated) {
+            throw new CompileError(
+              "Negated character classes with supplementary Unicode characters are not supported",
+            );
+          }
+          const branches: AstNode[] = [];
+          if (ranges.length > 0 || predicates.length > 0) {
+            branches.push({
+              kind: "char",
+              match: makeCharClassMatcher(ranges, predicates, false, this.caseSensitive),
+            });
+          }
+          for (const literal of nonBmpLiterals) {
+            branches.push(this.nodeFromDecodedString(literal));
+          }
+          return branches.length === 1 ? branches[0]! : { kind: "alt", branches };
+        }
         return {
           kind: "char",
           match: makeCharClassMatcher(ranges, predicates, negated, this.caseSensitive),
         };
       }
-      first = false;
 
       const item = this.parseCharClassAtom();
+      if (item.kind === "non-bmp") {
+        nonBmpLiterals.push(item.value);
+        continue;
+      }
       if (
         item.kind === "code" &&
         this.peek() === "-" &&
@@ -474,7 +498,7 @@ class RegexParser {
           }
           ranges.push({ from: item.code, to: endItem.code });
         } else {
-          // Treat '-' literally before a shorthand class like `[a-\d]`.
+          // Treat '-' literally before a shorthand class or non-BMP atom like `[a-\d]`.
           this.pos = dashPos;
           ranges.push({ from: item.code, to: item.code });
         }
@@ -490,7 +514,8 @@ class RegexParser {
 
   private parseCharClassAtom():
     | { readonly kind: "code"; readonly code: number }
-    | { readonly kind: "pred"; readonly matcher: CharMatcher } {
+    | { readonly kind: "pred"; readonly matcher: CharMatcher }
+    | { readonly kind: "non-bmp"; readonly value: string } {
     const ch = this.peek()!;
     if (ch === "\\") {
       this.pos += 1;
@@ -508,10 +533,22 @@ class RegexParser {
         return { kind: "code", code: 8 };
       }
       const decoded = this.parseEscapeChar();
+      if (decoded.length > 1) {
+        return { kind: "non-bmp", value: decoded };
+      }
       return { kind: "code", code: decoded.charCodeAt(0) };
     }
+    const code = ch.charCodeAt(0);
+    if (code >= 0xd800 && code <= 0xdbff && this.pos + 1 < this.pattern.length) {
+      const low = this.pattern.charCodeAt(this.pos + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const pair = this.pattern.slice(this.pos, this.pos + 2);
+        this.pos += 2;
+        return { kind: "non-bmp", value: pair };
+      }
+    }
     this.pos += 1;
-    return { kind: "code", code: ch.charCodeAt(0) };
+    return { kind: "code", code };
   }
 }
 
@@ -841,12 +878,13 @@ export function compileLinearRegex(
     const findMatches: CompiledLinearRegex["findMatches"] = (text, maxHits, deadlineMs) => {
       const hits: LinearRegexMatch[] = [];
       let searchFrom = 0;
-      let guard = 0;
-      const maxIterations = maxHits + 256;
+      let steps = 0;
 
       while (searchFrom <= text.length && hits.length < maxHits) {
-        guard += 1;
-        if (guard > maxIterations) break;
+        steps += 1;
+        if (deadlineMs > 0 && (steps & 127) === 0 && performance.now() > deadlineMs) {
+          return { hits, timedOut: true };
+        }
         const { match, timedOut } = findNext(text, searchFrom, deadlineMs);
         if (timedOut) {
           return { hits, timedOut: true };

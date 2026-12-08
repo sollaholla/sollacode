@@ -344,7 +344,14 @@ export function ChatLocalSearchBar({
               </span>
               <span className="flex min-w-0 flex-1 items-baseline overflow-hidden whitespace-pre text-muted-foreground">
                 {activeMatch.snippet.before.length > 0 ? (
-                  <span className="inline-flex min-w-0 max-w-[38%] shrink justify-end overflow-hidden whitespace-pre">
+                  <span
+                    className={cn(
+                      "inline-flex min-w-0 max-w-[42%] shrink justify-end overflow-hidden whitespace-pre",
+                      (activeMatch.snippet.before.startsWith("…") ||
+                        activeMatch.snippet.before.length > 14) &&
+                        "[mask-image:linear-gradient(to_right,transparent_0%,black_12px)]",
+                    )}
+                  >
                     <span className="shrink-0 whitespace-pre">{activeMatch.snippet.before}</span>
                   </span>
                 ) : null}
@@ -362,7 +369,7 @@ export function ChatLocalSearchBar({
             <button
               type="button"
               onClick={onToggleMarkdownSource}
-              className="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded px-1 text-left font-medium text-amber-800 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-[var(--gold-500)]"
+              className="inline-flex min-h-8 sm:min-h-6 cursor-pointer items-center gap-1 rounded px-1 text-left font-medium text-amber-800 underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-[var(--gold-500)]"
             >
               Found {rawMarkdownFallbackCount} in Markdown source — Switch to MD
             </button>
@@ -378,7 +385,7 @@ export function ChatLocalSearchBar({
                 <button
                   type="button"
                   onClick={onExpandFoldedTurns}
-                  className="inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex min-h-8 sm:min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   Expand folded
                 </button>
@@ -388,7 +395,7 @@ export function ChatLocalSearchBar({
                   type="button"
                   disabled={olderHistoryLoading}
                   onClick={onLoadOlderHistory}
-                  className="inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                  className="inline-flex min-h-8 sm:min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
                 >
                   {olderHistoryLoading ? (
                     <LoaderCircleIcon className="size-3 animate-spin" aria-hidden />

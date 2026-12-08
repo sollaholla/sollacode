@@ -329,6 +329,51 @@ describe("chatLocalSearch", () => {
       expect(result.matches.length, safePattern).toBeGreaterThan(0);
       expect(result.matches[0]?.matchedText, safePattern).toBe(expectedMatch);
     }
+
+    // Nullable regexes scan past 2.5 KB without silent truncation.
+    const nullableRow: ChatSearchableRow = {
+      rowIndex: 0,
+      rowId: "nullable",
+      kind: "message",
+      rawText: `${"b".repeat(2_500)}aaaa`,
+      renderedText: `${"b".repeat(2_500)}aaaa`,
+    };
+    const nullableRes = searchChatRows([nullableRow], "a*", {
+      mode: "regex",
+      caseSensitive: false,
+      markdownSource: false,
+    });
+    expect(nullableRes.invalidRegexMessage).toBeNull();
+    expect(nullableRes.truncated).toBe(false);
+    expect(nullableRes.matches).toHaveLength(1);
+    expect(nullableRes.matches[0]?.matchedText).toBe("aaaa");
+
+    // Empty / negated-empty char classes, bare `{2}`, and non-BMP `[\\u{1F600}]`.
+    const emptyClassRes = searchChatRows(
+      [{ rowIndex: 0, rowId: "cls", kind: "message", rawText: "a\nb" }],
+      "[^]",
+      { mode: "regex", caseSensitive: false, markdownSource: false },
+    );
+    expect(emptyClassRes.invalidRegexMessage).toBeNull();
+    expect(emptyClassRes.matches).toHaveLength(3);
+
+    const bareQuantRes = searchChatRows([normalRow], "{2}", {
+      mode: "regex",
+      caseSensitive: false,
+      markdownSource: false,
+    });
+    expect(bareQuantRes.invalidRegexMessage).not.toBeNull();
+
+    const emojiClassRes = searchChatRows(
+      [{ rowIndex: 0, rowId: "em", kind: "message", rawText: "😀😁😂" }],
+      "[\\u{1F600}]",
+      { mode: "regex", caseSensitive: false, markdownSource: false },
+    );
+    expect(emojiClassRes.invalidRegexMessage).toBeNull();
+    expect(emojiClassRes.matches).toHaveLength(1);
+    expect(emojiClassRes.matches[0]?.matchedText).toBe("😀");
+    expect(emojiClassRes.matches[0]?.start).toBe(0);
+    expect(emojiClassRes.matches[0]?.end).toBe(2);
   });
 
   it("strips GFM table delimiters, stays strictly O(n), preserves Unicode İ offsets, and supports extra-letter prefix typos", () => {
@@ -414,6 +459,20 @@ describe("chatLocalSearch", () => {
         ["admin", "supersecret", "10.0.0.5"],
       ],
       ["SCP git@prod-box:org/repo.git TARGET", ["git@prod-box", "prod-box"]],
+      [
+        "postgres://admin:supersecret@[2001:db8::1]:5432/prod TARGET",
+        ["admin", "supersecret", "2001:db8"],
+      ],
+      ["https://[::1]:8443/api?token=secret123 TARGET", ["::1", "secret123"]],
+      ["redis://:my[pass]@cache-node:6379/0 TARGET", ["my[pass]", "cache-node"]],
+      [
+        "https://10.0.0.5/users/alice@example.com/profile TARGET",
+        ["10.0.0.5", "alice@example.com", "example.com"],
+      ],
+      ["https://10.0.0.5/hosts/192.168.1.99/status TARGET", ["10.0.0.5", "192.168.1.99"]],
+      ["git@prod-box:alice@example.com/repo.git TARGET", ["prod-box", "alice@example.com"]],
+      ["git@prod-box:/api/assets/secret-token-xyz TARGET", ["prod-box", "secret-token-xyz"]],
+      ["ssh:git@prod-box:org/repo.git TARGET", ["git@prod-box", "prod-box"]],
     ] as const) {
       const idx = line.indexOf("TARGET");
       const snippet = buildChatSearchSnippet(line, idx, idx + 6);

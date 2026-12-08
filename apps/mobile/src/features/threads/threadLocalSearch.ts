@@ -79,3 +79,16 @@ export function collectCollapsedFoldTurnIds(
   }
   return turnIds;
 }
+
+/** Collects work group IDs currently collapsed inside `work-toggle` rows in `presentedFeed`. */
+export function collectCollapsedWorkGroupIds(
+  presentedFeed: ReadonlyArray<ThreadFeedEntry>,
+): ReadonlyArray<string> {
+  const groupIds: string[] = [];
+  for (const entry of presentedFeed) {
+    if (entry.type === "work-toggle" && !entry.expanded) {
+      groupIds.push(entry.groupId);
+    }
+  }
+  return groupIds;
+}

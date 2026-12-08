@@ -396,30 +396,64 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     viewportElement: timelineViewportElement,
     paneElement: chatPaneElement ?? timelineViewportElement,
     rootRef: chatRootRef,
+    hasOlderHistory,
     olderHistoryLoading,
     claimManualNavigation,
     onEnsureThoughtExpanded,
   });
 
-  const collapsedFoldTurnIds = useMemo(() => {
-    const ids: TurnId[] = [];
+  const { collapsedFoldTurnIds, collapsedWorkGroupIds } = useMemo(() => {
+    const turnIds: TurnId[] = [];
+    const workGroupIds: string[] = [];
     for (const row of rows) {
       if (row.kind === "turn-fold" && !row.expanded) {
-        ids.push(...row.turnIds);
+        turnIds.push(...row.turnIds);
+      } else if (row.kind === "work-toggle" && !row.expanded) {
+        workGroupIds.push(row.groupId);
       }
     }
-    return ids;
+    return { collapsedFoldTurnIds: turnIds, collapsedWorkGroupIds: workGroupIds };
   }, [rows]);
+  const collapsedFoldCount = collapsedFoldTurnIds.length + collapsedWorkGroupIds.length;
 
   const handleExpandFoldedTurnsForSearch = useCallback(() => {
-    if (collapsedFoldTurnIds.length === 0) return;
+    if (collapsedFoldCount === 0) return;
     localSearch.requestScrollOnNextMatch("expand");
-    setExpandedTurnIds((existing) => {
+    if (collapsedFoldTurnIds.length > 0) {
+      setExpandedTurnIds((existing) => {
+        const next = new Set(existing);
+        for (const turnId of collapsedFoldTurnIds) next.add(turnId);
+        return next;
+      });
+    }
+    // Expand currently visible collapsed work groups AND any work groups hidden inside
+    // newly unfolded turns so one click reveals all tool calls cleanly.
+    setExpandedWorkGroupIds((existing) => {
       const next = new Set(existing);
-      for (const turnId of collapsedFoldTurnIds) next.add(turnId);
-      return next;
+      let changed = false;
+      for (const groupId of collapsedWorkGroupIds) {
+        if (!next.has(groupId)) {
+          next.add(groupId);
+          changed = true;
+        }
+      }
+      if (collapsedFoldTurnIds.length > 0) {
+        for (const entry of timelineEntries) {
+          if (entry.kind === "work" && !next.has(entry.id)) {
+            next.add(entry.id);
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : existing;
     });
-  }, [collapsedFoldTurnIds, localSearch]);
+  }, [
+    collapsedFoldCount,
+    collapsedFoldTurnIds,
+    collapsedWorkGroupIds,
+    localSearch,
+    timelineEntries,
+  ]);
 
   const listHeader = useMemo(
     () => (
@@ -746,7 +780,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 focusRequestId={localSearch.focusRequestId}
                 hasOlderHistory={hasOlderHistory}
                 olderHistoryLoading={olderHistoryLoading}
-                collapsedFoldCount={collapsedFoldTurnIds.length}
+                collapsedFoldCount={collapsedFoldCount}
                 onQueryChange={localSearch.setQuery}
                 onToggleFuzzy={localSearch.toggleFuzzy}
                 onToggleMarkdownSource={localSearch.toggleMarkdownSource}
@@ -755,7 +789,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 onNext={localSearch.nextMatch}
                 onPrevious={localSearch.previousMatch}
                 onClose={localSearch.closeFind}
-                {...(collapsedFoldTurnIds.length > 0
+                {...(collapsedFoldCount > 0
                   ? { onExpandFoldedTurns: handleExpandFoldedTurnsForSearch }
                   : {})}
                 {...(onLoadOlderHistory
