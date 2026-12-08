@@ -66,17 +66,32 @@ it("asks the chosen chat's agent to set up the action from the AI tab", async ()
     ],
     onAsk,
   });
-  expect(byText('[role="tab"]', "Manual").getAttribute("aria-selected")).toBe("true");
-  expect(byText('[role="tab"]', "Manual").getAttribute("tabindex")).toBe("0");
-  expect(byText('[role="tab"]', "AI").getAttribute("tabindex")).toBe("-1");
+  const manualTab = byText('[role="tab"]', "Manual");
+  const aiTab = byText('[role="tab"]', "AI");
+  expect(manualTab.getAttribute("aria-selected")).toBe("true");
+  expect(manualTab.getAttribute("tabindex")).toBe("0");
+  expect(aiTab.getAttribute("tabindex")).toBe("-1");
+
+  manualTab.focus();
+  await act(async () => {
+    manualTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  });
+  expect(aiTab.getAttribute("aria-selected")).toBe("true");
+  expect(aiTab.getAttribute("tabindex")).toBe("0");
+  expect(document.activeElement).toBe(aiTab);
+
+  // Reverse arrow navigation must return to Manual with focus retained on the tablist.
+  await act(async () => {
+    aiTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+  });
+  expect(manualTab.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(manualTab);
 
   await act(async () => {
-    byText('[role="tab"]', "Manual").dispatchEvent(
-      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
-    );
+    manualTab.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
   });
-  expect(byText('[role="tab"]', "AI").getAttribute("aria-selected")).toBe("true");
-  expect(byText('[role="tab"]', "AI").getAttribute("tabindex")).toBe("0");
+  expect(aiTab.getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(aiTab);
 
   const prompt = document.querySelector<HTMLTextAreaElement>("#action-agent-prompt");
   expect(prompt).not.toBeNull();

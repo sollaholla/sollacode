@@ -345,7 +345,10 @@ async function readBoundedBytes(response: Response, maxBytes: number): Promise<U
   const contentLengthHeader = response.headers.get("content-length");
   if (contentLengthHeader) {
     const declared = Number(contentLengthHeader);
-    if (Number.isFinite(declared) && declared > maxBytes) return null;
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      return null;
+    }
   }
   const reader = response.body?.getReader();
   if (!reader) {
@@ -447,14 +450,20 @@ async function withLinkFetchPermit<T>(task: () => Promise<T>): Promise<T> {
       waitSignal.addEventListener("abort", onAbort, { once: true });
       pendingLinkFetchWaiters.push(wake);
     });
+  } else {
+    activeLinkFetches += 1;
   }
-  activeLinkFetches += 1;
   try {
     return await task();
   } finally {
-    activeLinkFetches -= 1;
     const next = pendingLinkFetchWaiters.shift();
-    if (next) next();
+    if (next) {
+      // Transfer this permit atomically to the next queued waiter so concurrent
+      // callers arriving before its microtask runs cannot overshoot the cap.
+      next();
+    } else {
+      activeLinkFetches -= 1;
+    }
   }
 }
 

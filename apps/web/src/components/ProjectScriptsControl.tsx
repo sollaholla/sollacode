@@ -62,6 +62,7 @@ import {
   DialogTitle,
 } from "./ui/dialog";
 import { Group } from "./ui/group";
+import { handleRovingTabListKeyDown } from "./ui/rovingTablist";
 import {
   TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
   ToolbarControl,
@@ -623,28 +624,17 @@ export default function ProjectScriptsControl({
                         ? "bg-background text-foreground shadow-xs dark:bg-white/[0.08]"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
-                    onKeyDown={(event) => {
-                      const nextMode =
-                        event.key === "ArrowRight" || event.key === "ArrowLeft"
-                          ? addMode === "manual"
-                            ? "ai"
-                            : "manual"
-                          : event.key === "Home"
-                            ? "manual"
-                            : event.key === "End"
-                              ? "ai"
-                              : null;
-                      if (!nextMode) return;
-                      event.preventDefault();
-                      setAddMode(nextMode);
-                      setValidationError(null);
-                      const targetIndex = nextMode === "manual" ? 0 : 1;
-                      const tabs =
-                        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
-                          '[role="tab"]',
-                        );
-                      tabs?.[targetIndex]?.focus();
-                    }}
+                    onKeyDown={(event) =>
+                      handleRovingTabListKeyDown({
+                        event,
+                        tabs: ["manual", "ai"] as const,
+                        currentTab: addMode,
+                        onSelect: (nextMode) => {
+                          setAddMode(nextMode);
+                          setValidationError(null);
+                        },
+                      })
+                    }
                     onClick={() => {
                       setAddMode(tab.id);
                       setValidationError(null);
@@ -662,7 +652,6 @@ export default function ProjectScriptsControl({
                   <Label htmlFor="action-agent-prompt">What should the action do?</Label>
                   <Textarea
                     id="action-agent-prompt"
-                    autoFocus
                     placeholder="Make it so I can launch the docs site"
                     value={agentPrompt}
                     onChange={(event) => setAgentPrompt(event.target.value)}
@@ -751,7 +740,6 @@ export default function ProjectScriptsControl({
                     </Popover>
                     <Input
                       id="script-name"
-                      autoFocus
                       placeholder="Test"
                       value={name}
                       onChange={(event) => setName(event.target.value)}

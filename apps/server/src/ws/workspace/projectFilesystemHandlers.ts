@@ -1,6 +1,7 @@
 import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import { isUncPath } from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   AuthOrchestrationReadScope,
@@ -128,11 +129,20 @@ export const makeProjectFilesystemWorkspaceHandlers = (
           });
         }
         const canonicalTarget = yield* canonicalizePathBestEffort(validated.filePath);
+        if (isUncPath(canonicalTarget)) {
+          return yield* new ExternalLauncherEditorSpawnError({
+            editor,
+            target: rawTarget,
+            command: editor,
+            args: [],
+            cause: new Error(`Network UNC editor targets are not allowed: ${rawTarget}`),
+          });
+        }
         if (
           canonicalTarget === canonicalKeybindingsPath ||
           isPathWithinCanonicalRoot(canonicalTarget, canonicalLogsDir)
         ) {
-          return;
+          return canonicalTarget;
         }
         if (isSensitiveHostPath(canonicalTarget)) {
           return yield* new ExternalLauncherEditorSpawnError({
@@ -153,6 +163,7 @@ export const makeProjectFilesystemWorkspaceHandlers = (
             cause: new Error(`Editor target is outside registered workspaces: ${rawTarget}`),
           });
         }
+        return canonicalTarget;
       });
 
     const handlers: ProjectFilesystemWorkspaceHandlers = {
@@ -446,7 +457,11 @@ export const makeProjectFilesystemWorkspaceHandlers = (
         observeRpcEffect(
           WS_METHODS.shellOpenInEditor,
           authorizeEditorTarget(input.cwd, input.editor).pipe(
-            Effect.andThen(externalLauncher.launchEditor(input)),
+            Effect.flatMap((canonicalTarget) =>
+              externalLauncher.launchEditor(
+                input.editor === "file-manager" ? { ...input, cwd: canonicalTarget } : input,
+              ),
+            ),
           ),
           {
             "rpc.aggregate": "workspace",

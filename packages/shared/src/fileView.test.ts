@@ -8,6 +8,7 @@ import {
   hasShellExecutableExtension,
   isForbiddenWorkspaceRootPath,
   isHardDeniedSensitiveHostPath,
+  isUncPath,
 } from "./fileView.ts";
 
 describe("fileViewPath", () => {
@@ -205,5 +206,18 @@ describe("shell executable and sensitive path guards", () => {
       }),
     ).toBe(true);
     expect(isForbiddenWorkspaceRootPath("/Users/me/Documents/acme-app", opts)).toBe(false);
+
+    for (const unc of [
+      "\\\\server\\share\\file.txt",
+      "//server/share/file.txt",
+      "\\/server\\share\\file.txt",
+      "/\\server/share/file.txt",
+      "\\\\?\\UNC\\server\\share\\file.txt",
+    ]) {
+      expect(isUncPath(unc), unc).toBe(true);
+    }
+    for (const local of ["/Users/me/file.txt", "C:\\Users\\me\\file.txt", "relative/file.txt"]) {
+      expect(isUncPath(local), local).toBe(false);
+    }
   });
 });

@@ -384,6 +384,128 @@ describe("linkPreview", () => {
     }
   });
 
+  it("cancels oversized Content-Length responses immediately, errors on premature TCP reset, and never exceeds max concurrency under handoff bursts", async () => {
+    // 1. Oversized Content-Length on a held socket must tear down the TCP socket immediately.
+    let markOversizedClosed!: () => void;
+    const oversizedClosed = new Promise<void>((resolve) => {
+      markOversizedClosed = resolve;
+    });
+    const oversizedServer = NodeNet.createServer((socket) => {
+      socket.once("data", () => {
+        socket.write(
+          "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 99999999\r\n\r\n",
+        );
+        socket.once("close", () => markOversizedClosed());
+      });
+    });
+
+    // 2. Premature TCP reset after partial body must reject stream reads instead of hanging.
+    const resetServer = NodeNet.createServer((socket) => {
+      socket.once("data", () => {
+        socket.write(
+          "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 1000\r\n\r\n<html>partial",
+        );
+        socket.destroy();
+      });
+    });
+
+    await Promise.all([
+      new Promise<void>((resolve) => oversizedServer.listen(0, "127.0.0.1", resolve)),
+      new Promise<void>((resolve) => resetServer.listen(0, "127.0.0.1", resolve)),
+    ]);
+    try {
+      const oversizedAddr = oversizedServer.address();
+      const resetAddr = resetServer.address();
+      if (
+        !oversizedAddr ||
+        typeof oversizedAddr === "string" ||
+        !resetAddr ||
+        typeof resetAddr === "string"
+      ) {
+        throw new Error("Expected TCP server addresses");
+      }
+
+      const hero = await fetchLinkPreviewHeroImage("https://example.com/oversized.png", {
+        lookup: async () => [{ address: "93.184.216.34" }],
+        fetchImpl: (async () =>
+          fetchWithPinnedIp(
+            {
+              url: new URL(`http://127.0.0.1:${oversizedAddr.port}/oversized.png`),
+              address: "127.0.0.1",
+              family: 4,
+            },
+            { Accept: "image/*" },
+            8_000,
+          )) as unknown as typeof fetch,
+      });
+      expect(hero).toBeNull();
+      await oversizedClosed;
+
+      const resetRes = await fetchWithPinnedIp(
+        {
+          url: new URL(`http://127.0.0.1:${resetAddr.port}/reset`),
+          address: "127.0.0.1",
+          family: 4,
+        },
+        { Accept: "text/html" },
+        2_000,
+      );
+      await expect(resetRes.text()).rejects.toThrow();
+
+      // 3. Burst of 16 fetches with staggered arrivals during permit handoffs must stay <= 8.
+      let active = 0;
+      let peakActive = 0;
+      let autoRelease = false;
+      const releases: Array<() => void> = [];
+      let markEightEntered!: () => void;
+      const eightEntered = new Promise<void>((resolve) => {
+        markEightEntered = resolve;
+      });
+      const lookup = async () => [{ address: "93.184.216.34" }];
+      const fetchImpl = (async () => {
+        active += 1;
+        peakActive = Math.max(peakActive, active);
+        if (active === 8 && releases.length === 7) {
+          markEightEntered();
+        }
+        if (!autoRelease) {
+          await new Promise<void>((resolve) => {
+            releases.push(resolve);
+          });
+        }
+        active -= 1;
+        return new Response("<html><title>Burst</title></html>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }) as unknown as typeof fetch;
+
+      const firstBatch = Array.from({ length: 12 }, (_, idx) =>
+        fetchLinkPreviewMetadata(`https://example.com/burst-${idx}`, { lookup, fetchImpl }),
+      );
+      await eightEntered;
+      // Release 4 permits while simultaneously firing 4 brand-new requests to exercise
+      // atomic handoff across microtasks, then drain remaining waiters deterministically.
+      for (let i = 0; i < 4; i += 1) {
+        releases.shift()?.();
+      }
+      const arrivingBatch = Array.from({ length: 4 }, (_, idx) =>
+        fetchLinkPreviewMetadata(`https://example.com/burst-late-${idx}`, { lookup, fetchImpl }),
+      );
+      autoRelease = true;
+      while (releases.length > 0) {
+        releases.shift()?.();
+      }
+      await Promise.all([...firstBatch, ...arrivingBatch]);
+      expect(peakActive).toBeLessThanOrEqual(8);
+    } finally {
+      await Promise.all([
+        new Promise<void>((resolve) => oversizedServer.close(() => resolve())),
+        new Promise<void>((resolve) => resetServer.close(() => resolve())),
+      ]);
+    }
+  });
+
   it("returns clean fallback without throwing or caching failure when fetch permits are saturated", async () => {
     const lookup = async () => [{ address: "93.184.216.34" }];
     let releaseHold!: () => void;

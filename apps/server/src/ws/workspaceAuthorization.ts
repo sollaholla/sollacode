@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
+import { isUncPath } from "@t3tools/shared/fileView";
 import * as ServerConfig from "../config.ts";
 import {
   isForbiddenWorkspaceRootPath,
@@ -153,8 +154,11 @@ export const makeWorkspaceAuthorizer = Effect.gen(function* () {
 
   const verifyAuthorizedWorkspaceCwd = (cwd: string) =>
     Effect.gen(function* () {
+      if (isUncPath(cwd)) {
+        return { authorized: false as const, canonicalCwd: cwd };
+      }
       const canonicalCwd = yield* canonicalizeBestEffort(cwd);
-      if (isSensitiveHostPath(canonicalCwd)) {
+      if (isUncPath(canonicalCwd) || isSensitiveHostPath(canonicalCwd)) {
         return { authorized: false as const, canonicalCwd };
       }
       const canonicalRoots = yield* loadAuthorizedWorkspaceRoots();

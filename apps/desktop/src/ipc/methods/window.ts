@@ -16,6 +16,7 @@ import {
   hasShellExecutableExtension,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
+  isUncPath,
 } from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
@@ -370,10 +371,6 @@ const isSensitiveDesktopPath = Effect.fn("desktop.ipc.window.isSensitiveDesktopP
     stateDir: canonicalStateDir,
   });
 });
-
-function isUncPath(requestedPath: string): boolean {
-  return /^[/\\]{2}/u.test(requestedPath);
-}
 
 export const revealFile = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.REVEAL_FILE_CHANNEL,

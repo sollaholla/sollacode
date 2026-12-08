@@ -1,4 +1,8 @@
-import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "@t3tools/shared/fileView";
+import {
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "@t3tools/shared/fileView";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
@@ -24,6 +28,13 @@ export const validateDesktopAutomationUploadPath = Effect.fn(
   >;
 }) {
   const { filePath, tabId, fileSystem, path, environment } = input;
+  if (isUncPath(filePath)) {
+    return yield* new PreviewOperationError({
+      operation: "automationUpload.validatePath",
+      tabId,
+      cause: new Error(`Network UNC upload paths are not allowed: ${filePath}`),
+    });
+  }
   if (!path.isAbsolute(filePath)) {
     return yield* new PreviewOperationError({
       operation: "automationUpload.validatePath",
@@ -41,6 +52,13 @@ export const validateDesktopAutomationUploadPath = Effect.fn(
         }),
     ),
   );
+  if (isUncPath(canonicalPath)) {
+    return yield* new PreviewOperationError({
+      operation: "automationUpload.validatePath",
+      tabId,
+      cause: new Error(`Network UNC upload paths are not allowed: ${filePath}`),
+    });
+  }
   const stat = yield* fileSystem.stat(canonicalPath).pipe(
     Effect.mapError(
       (cause) =>

@@ -19,6 +19,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import FileBrowserPanel from "~/components/files/FileBrowserPanel";
 import { Button } from "~/components/ui/button";
+import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { useProjectContentSearch } from "~/state/queries";
@@ -437,6 +438,7 @@ export function CodeIdeSidebar({
       <div
         className="flex w-9 shrink-0 flex-col items-center gap-1 border-r border-border bg-card/40 py-1.5"
         role="tablist"
+        aria-orientation="vertical"
         aria-label="Code IDE views"
       >
         {ACTIVITY_ITEMS.map((item) => {
@@ -455,11 +457,21 @@ export function CodeIdeSidebar({
                   <button
                     type="button"
                     role="tab"
+                    tabIndex={sidebarView === item.id ? 0 : -1}
                     aria-selected={active}
                     aria-label={item.label}
+                    onKeyDown={(event) =>
+                      handleRovingTabListKeyDown({
+                        event,
+                        tabs: ACTIVITY_ITEMS.map((entry) => entry.id),
+                        currentTab: sidebarView,
+                        orientation: "vertical",
+                        onSelect: onToggleSidebarView,
+                      })
+                    }
                     onClick={() => onToggleSidebarView(item.id)}
                     className={cn(
-                      "relative flex size-7 items-center justify-center rounded-md transition-colors",
+                      "relative flex size-7 items-center justify-center rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       active
                         ? "bg-[var(--gold-tint)] text-foreground"
                         : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",

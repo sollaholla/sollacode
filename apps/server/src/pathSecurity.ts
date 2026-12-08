@@ -1,3 +1,4 @@
+import { isUncPath } from "@t3tools/shared/fileView";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -50,6 +51,9 @@ export function canonicalizePathBestEffort(
   path: Path.Path,
   target: string,
 ): Effect.Effect<string> {
+  if (isUncPath(target)) {
+    return Effect.succeed(target);
+  }
   return Effect.gen(function* () {
     const resolved = path.resolve(target);
     let probe = resolved;

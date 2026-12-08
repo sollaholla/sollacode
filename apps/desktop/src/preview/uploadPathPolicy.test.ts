@@ -90,4 +90,60 @@ it.layer(NodeServices.layer)("validateDesktopAutomationUploadPath", (it) => {
       }
     }),
   );
+
+  it.effect(
+    "rejects Windows UNC paths before realPath and rejects symlinks resolving to UNC paths",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const realPathCalls: Array<string> = [];
+        const mockFs = FileSystem.makeNoop({
+          realPath: (target) =>
+            Effect.sync(() => {
+              realPathCalls.push(target);
+              return target === "/Users/me/proj/symlink-to-unc.txt"
+                ? "\\\\attacker.example\\share\\secret.txt"
+                : target;
+            }),
+        });
+        const environment = {
+          homeDirectory: "/Users/me",
+          baseDir: "/Users/me/.solla-code",
+          stateDir: "/Users/me/.solla-code/userdata",
+          browserArtifactsDir: "/Users/me/.solla-code/userdata/browser-artifacts",
+        };
+
+        for (const uncPath of [
+          "\\\\attacker.example\\share\\doc.txt",
+          "//attacker.example/share/doc.txt",
+          "\\/attacker.example\\share\\doc.txt",
+          "/\\attacker.example/share/doc.txt",
+        ]) {
+          const failure = yield* Effect.flip(
+            validateDesktopAutomationUploadPath({
+              filePath: uncPath,
+              tabId: "tab-1",
+              fileSystem: mockFs,
+              path,
+              environment,
+            }),
+          );
+          expect(failure._tag).toBe("PreviewOperationError");
+          expect(failure.operation).toBe("automationUpload.validatePath");
+        }
+        expect(realPathCalls).toEqual([]);
+
+        const symlinkFailure = yield* Effect.flip(
+          validateDesktopAutomationUploadPath({
+            filePath: "/Users/me/proj/symlink-to-unc.txt",
+            tabId: "tab-1",
+            fileSystem: mockFs,
+            path,
+            environment,
+          }),
+        );
+        expect(symlinkFailure._tag).toBe("PreviewOperationError");
+        expect(symlinkFailure.operation).toBe("automationUpload.validatePath");
+      }),
+  );
 });

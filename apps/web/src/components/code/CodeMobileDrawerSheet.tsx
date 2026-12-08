@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import FileBrowserPanel from "~/components/files/FileBrowserPanel";
 import { Button } from "~/components/ui/button";
+import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { cn } from "~/lib/utils";
 
 import { OutlinePane, WorkspaceSearchPane } from "./CodeIdeSidebar";
@@ -126,10 +127,19 @@ export function CodeMobileDrawerSheet({
                 key={tab.id}
                 type="button"
                 role="tab"
+                tabIndex={active ? 0 : -1}
                 aria-selected={active}
+                onKeyDown={(event) =>
+                  handleRovingTabListKeyDown({
+                    event,
+                    tabs: MOBILE_DRAWER_TABS.map((entry) => entry.id),
+                    currentTab: openTab,
+                    onSelect: onSelectDrawerTab,
+                  })
+                }
                 onClick={() => onSelectDrawerTab(tab.id)}
                 className={cn(
-                  "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-colors",
+                  "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   active
                     ? "bg-[var(--gold-tint)] text-foreground"
                     : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",

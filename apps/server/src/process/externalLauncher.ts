@@ -17,6 +17,7 @@ import {
   type EditorId,
   type LaunchEditorInput,
 } from "@t3tools/contracts";
+import { isUncPath } from "@t3tools/shared/fileView";
 import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import { isCommandAvailable, resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -67,9 +68,14 @@ interface TargetPathAndPosition {
 
 const TARGET_WITH_POSITION_PATTERN = /^(.*?):(\d+)(?::(\d+))?$/;
 const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]+:/u;
-const WINDOWS_ABSOLUTE_PATH_PATTERN = /^(?:[A-Za-z]:[/\\]|\\\\)/u;
+const WINDOWS_ABSOLUTE_PATH_PATTERN = /^[A-Za-z]:[/\\]/u;
 const MACOS_EXECUTABLE_BUNDLE_PATTERN = /\.(?:app|bundle|pkg|prefpane|action|workflow)$/iu;
 const CONTROL_CHAR_PATTERN = /\p{Cc}/u;
+
+function hasMacosExecutableBundleTarget(filePath: string): boolean {
+  const trimmed = filePath.replaceAll("\\", "/").replace(/\/+$/u, "");
+  return MACOS_EXECUTABLE_BUNDLE_PATTERN.test(trimmed);
+}
 
 /**
  * Validates that a browser launch target is a well-formed `http:` or `https:`
@@ -112,7 +118,7 @@ export function validateEditorLaunchTarget(
   }
   const parsed = parseTargetPathAndPosition(target);
   const filePath = Option.isSome(parsed) ? parsed.value.path : target;
-  if (filePath.length === 0 || filePath.startsWith("-")) {
+  if (filePath.length === 0 || filePath.startsWith("-") || isUncPath(filePath)) {
     return null;
   }
   if (URL_SCHEME_PATTERN.test(filePath)) {
@@ -469,12 +475,27 @@ const resolveEditorLaunch = Effect.fn("resolveEditorLaunch")(function* (
   }
 
   const command = fileManagerCommandForPlatform(platform);
-  const targetStat = yield* fileSystem
-    .stat(validated.filePath)
+  const canonicalPath = yield* fileSystem
+    .realPath(validated.filePath)
     .pipe(Effect.orElseSucceed(() => null));
-  const isPlainDirectory =
-    targetStat?.type === "Directory" &&
-    !(platform === "darwin" && MACOS_EXECUTABLE_BUNDLE_PATTERN.test(validated.filePath));
+  if (canonicalPath !== null && isUncPath(canonicalPath)) {
+    return yield* new ExternalLauncherEditorSpawnError({
+      editor: editorDef.id,
+      target: input.cwd,
+      command,
+      args: [],
+      cause: new Error(`Network UNC paths are not allowed: ${input.cwd}`),
+    });
+  }
+  const targetStat = yield* fileSystem
+    .stat(canonicalPath ?? validated.filePath)
+    .pipe(Effect.orElseSucceed(() => null));
+  const isMacosBundle =
+    platform === "darwin" &&
+    (canonicalPath === null ||
+      hasMacosExecutableBundleTarget(validated.filePath) ||
+      hasMacosExecutableBundleTarget(canonicalPath));
+  const isPlainDirectory = targetStat?.type === "Directory" && !isMacosBundle;
   // Never pass files or executable app bundles directly to `open` / `xdg-open`
   // / `explorer`, which would execute scripts or apps. Reveal them safely in
   // the file manager instead while still opening plain directories directly.

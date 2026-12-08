@@ -264,6 +264,9 @@ it.effect("reveals files and macOS .app bundles in file-manager instead of execu
     yield* fileSystem.writeFileString(scriptFile, "#!/bin/sh\necho hi\n");
     const appBundle = path.join(dir, "Helper.app");
     yield* fileSystem.makeDirectory(appBundle);
+    const appBundleWithSlash = `${appBundle}/`;
+    const symlinkToAppBundle = path.join(dir, "benign-link");
+    yield* fileSystem.symlink(appBundle, symlinkToAppBundle);
 
     const spawned: Array<ChildProcess.StandardCommand> = [];
     yield* Effect.gen(function* () {
@@ -271,6 +274,8 @@ it.effect("reveals files and macOS .app bundles in file-manager instead of execu
       yield* launcher.launchEditor({ editor: "file-manager", cwd: dir });
       yield* launcher.launchEditor({ editor: "file-manager", cwd: scriptFile });
       yield* launcher.launchEditor({ editor: "file-manager", cwd: appBundle });
+      yield* launcher.launchEditor({ editor: "file-manager", cwd: appBundleWithSlash });
+      yield* launcher.launchEditor({ editor: "file-manager", cwd: symlinkToAppBundle });
     }).pipe(
       Effect.provide(
         testLayer({
@@ -281,10 +286,22 @@ it.effect("reveals files and macOS .app bundles in file-manager instead of execu
       ),
     );
 
-    assert.equal(spawned.length, 3);
+    assert.equal(spawned.length, 5);
     assert.deepEqual(spawned[0]?.args, ["--", dir]);
     assert.deepEqual(spawned[1]?.args, ["-R", "--", scriptFile]);
     assert.deepEqual(spawned[2]?.args, ["-R", "--", appBundle]);
+    assert.deepEqual(spawned[3]?.args, ["-R", "--", appBundleWithSlash]);
+    assert.deepEqual(spawned[4]?.args, ["-R", "--", symlinkToAppBundle]);
+
+    for (const uncPath of [
+      "\\\\attacker.example\\share\\project",
+      "//attacker.example/share/project",
+      "\\/attacker.example\\share\\project",
+      "/\\attacker.example/share/project",
+    ]) {
+      assert.equal(ExternalLauncher.validateEditorLaunchTarget(uncPath, "win32"), null);
+      assert.equal(ExternalLauncher.validateEditorLaunchTarget(uncPath, "darwin"), null);
+    }
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

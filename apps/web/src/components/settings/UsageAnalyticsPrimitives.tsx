@@ -12,6 +12,7 @@ import { providerDisplayLabel } from "@t3tools/shared/model";
 import { useState } from "react";
 
 import { cn } from "../../lib/utils";
+import { handleRovingTabListKeyDown } from "../ui/rovingTablist";
 
 /**
  * Calibrated instrument palette for the macOS-storage-style bars:
@@ -351,7 +352,16 @@ export function WindowToggle({
             key={key}
             type="button"
             role="tab"
+            tabIndex={active ? 0 : -1}
             aria-selected={active}
+            onKeyDown={(event) =>
+              handleRovingTabListKeyDown({
+                event,
+                tabs: ["last30Days", "allTime"] as const,
+                currentTab: value,
+                onSelect: onChange,
+              })
+            }
             onClick={() => onChange(key)}
             className={cn(
               "inline-flex min-h-11 items-center rounded-[6px] px-3 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-0 sm:px-2.5 pointer-coarse:min-h-11",
