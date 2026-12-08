@@ -367,18 +367,32 @@ export function renderFeedMessageEntry(
             <View className="gap-2.5">
               {questionResponse.sections.map((section) => (
                 <View key={section.offset} className="gap-0.5">
-                  {section.question ? <AnsweredQuestionQuote question={section.question} /> : null}
+                  {section.question ? (
+                    <AnsweredQuestionQuote
+                      question={section.question}
+                      onUserBubble={!message.senderThreadId}
+                    />
+                  ) : null}
                   <UserMessageContent
                     text={section.answer}
                     markdownStyles={styles}
                     reviewCommentColors={props.reviewCommentColors}
+                    onUserBubble={!message.senderThreadId}
                     skills={props.skills}
                     onLinkPress={props.onMarkdownLinkPress}
                   />
                 </View>
               ))}
               {questionResponse.preferFewerQuestions ? (
-                <Text className="text-xs text-foreground-muted">Ask fewer questions</Text>
+                <Text
+                  className={
+                    message.senderThreadId
+                      ? "text-xs text-foreground-muted"
+                      : "text-xs text-user-bubble-foreground-muted"
+                  }
+                >
+                  Ask fewer questions
+                </Text>
               ) : null}
             </View>
           ) : showUserText ? (
@@ -386,6 +400,7 @@ export function renderFeedMessageEntry(
               text={userText}
               markdownStyles={styles}
               reviewCommentColors={props.reviewCommentColors}
+              onUserBubble={!message.senderThreadId}
               skills={props.skills}
               onLinkPress={props.onMarkdownLinkPress}
             />

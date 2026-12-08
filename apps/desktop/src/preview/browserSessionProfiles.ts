@@ -352,6 +352,9 @@ export const makeBrowserSessionProfiles = (options: {
       profileCounts,
       onAccountEvent: (listener: (event: PreviewAccountEvent) => void) => {
         accountEventListeners.add(listener);
+        return () => {
+          accountEventListeners.delete(listener);
+        };
       },
     };
   });

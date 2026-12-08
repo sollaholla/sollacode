@@ -63,6 +63,87 @@ type ProjectFilesystemWorkspaceHandlers = Pick<
   | typeof WS_METHODS.filesystemPathsExist
 >;
 
+export const authorizeEditorLaunchTarget = (input: {
+  readonly rawTarget: string;
+  readonly editor: ExternalLauncher.LaunchEditorInput["editor"];
+  readonly platform: NodeJS.Platform;
+  readonly workspaceAuth: Pick<
+    WorkspaceAuthorizer,
+    | "canonicalizePathBestEffort"
+    | "isSensitiveHostPath"
+    | "loadAuthorizedWorkspaceRoots"
+    | "canonicalKeybindingsPath"
+    | "canonicalLogsDir"
+  >;
+}) =>
+  Effect.gen(function* () {
+    const { rawTarget, editor, platform, workspaceAuth } = input;
+    const validated = ExternalLauncher.validateEditorLaunchTarget(rawTarget, platform);
+    if (validated === null) {
+      return yield* new ExternalLauncherEditorSpawnError({
+        editor,
+        target: rawTarget,
+        command: editor,
+        args: [],
+        cause: new Error(`Invalid editor target path: ${rawTarget}`),
+      });
+    }
+    if (hasGitMetadataSegment(validated.filePath)) {
+      return yield* new ExternalLauncherEditorSpawnError({
+        editor,
+        target: rawTarget,
+        command: editor,
+        args: [],
+        cause: new Error(`Refused to open repository metadata (.git) in editor: ${rawTarget}`),
+      });
+    }
+    const canonicalTarget = yield* workspaceAuth.canonicalizePathBestEffort(validated.filePath);
+    if (isUncPath(canonicalTarget)) {
+      return yield* new ExternalLauncherEditorSpawnError({
+        editor,
+        target: rawTarget,
+        command: editor,
+        args: [],
+        cause: new Error(`Network UNC editor targets are not allowed: ${rawTarget}`),
+      });
+    }
+    if (hasGitMetadataSegment(canonicalTarget)) {
+      return yield* new ExternalLauncherEditorSpawnError({
+        editor,
+        target: rawTarget,
+        command: editor,
+        args: [],
+        cause: new Error(`Refused to open repository metadata (.git) in editor: ${rawTarget}`),
+      });
+    }
+    if (
+      canonicalTarget === workspaceAuth.canonicalKeybindingsPath ||
+      isPathWithinCanonicalRoot(canonicalTarget, workspaceAuth.canonicalLogsDir)
+    ) {
+      return canonicalTarget;
+    }
+    if (workspaceAuth.isSensitiveHostPath(canonicalTarget)) {
+      return yield* new ExternalLauncherEditorSpawnError({
+        editor,
+        target: rawTarget,
+        command: editor,
+        args: [],
+        cause: new Error(`Refused to open sensitive host path in editor: ${rawTarget}`),
+      });
+    }
+    const canonicalRoots = yield* workspaceAuth.loadAuthorizedWorkspaceRoots();
+    if (!canonicalRoots.some((root) => isPathWithinCanonicalRoot(canonicalTarget, root))) {
+      return yield* new ExternalLauncherEditorSpawnError({
+        editor,
+        target: rawTarget,
+        command: editor,
+        args: [],
+        cause: new Error(`Editor target is outside registered workspaces: ${rawTarget}`),
+      });
+    }
+    return canonicalTarget;
+  });
+
 export const makeProjectFilesystemWorkspaceHandlers = (
   ctx: WsRpcSessionContext,
   workspaceAuth: WorkspaceAuthorizer,
@@ -74,14 +155,7 @@ export const makeProjectFilesystemWorkspaceHandlers = (
 ) =>
   Effect.gen(function* () {
     const { observeRpcEffect, serverCommandId } = ctx;
-    const {
-      canonicalizePathBestEffort,
-      isSensitiveHostPath,
-      loadAuthorizedWorkspaceRoots,
-      verifyAuthorizedWorkspaceCwd,
-      canonicalKeybindingsPath,
-      canonicalLogsDir,
-    } = workspaceAuth;
+    const { loadAuthorizedWorkspaceRoots, verifyAuthorizedWorkspaceCwd } = workspaceAuth;
     const { dispatchNormalizedCommand } = deps;
     const platform = yield* HostProcessPlatform;
     const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
@@ -116,64 +190,7 @@ export const makeProjectFilesystemWorkspaceHandlers = (
     const authorizeEditorTarget = (
       rawTarget: string,
       editor: ExternalLauncher.LaunchEditorInput["editor"],
-    ) =>
-      Effect.gen(function* () {
-        const validated = ExternalLauncher.validateEditorLaunchTarget(rawTarget, platform);
-        if (validated === null) {
-          return yield* new ExternalLauncherEditorSpawnError({
-            editor,
-            target: rawTarget,
-            command: editor,
-            args: [],
-            cause: new Error(`Invalid editor target path: ${rawTarget}`),
-          });
-        }
-        if (hasGitMetadataSegment(validated.filePath)) {
-          return yield* new ExternalLauncherEditorSpawnError({
-            editor,
-            target: rawTarget,
-            command: editor,
-            args: [],
-            cause: new Error(`Refused to open repository metadata (.git) in editor: ${rawTarget}`),
-          });
-        }
-        const canonicalTarget = yield* canonicalizePathBestEffort(validated.filePath);
-        if (isUncPath(canonicalTarget)) {
-          return yield* new ExternalLauncherEditorSpawnError({
-            editor,
-            target: rawTarget,
-            command: editor,
-            args: [],
-            cause: new Error(`Network UNC editor targets are not allowed: ${rawTarget}`),
-          });
-        }
-        if (
-          canonicalTarget === canonicalKeybindingsPath ||
-          isPathWithinCanonicalRoot(canonicalTarget, canonicalLogsDir)
-        ) {
-          return canonicalTarget;
-        }
-        if (isSensitiveHostPath(canonicalTarget)) {
-          return yield* new ExternalLauncherEditorSpawnError({
-            editor,
-            target: rawTarget,
-            command: editor,
-            args: [],
-            cause: new Error(`Refused to open sensitive host path in editor: ${rawTarget}`),
-          });
-        }
-        const canonicalRoots = yield* loadAuthorizedWorkspaceRoots();
-        if (!canonicalRoots.some((root) => isPathWithinCanonicalRoot(canonicalTarget, root))) {
-          return yield* new ExternalLauncherEditorSpawnError({
-            editor,
-            target: rawTarget,
-            command: editor,
-            args: [],
-            cause: new Error(`Editor target is outside registered workspaces: ${rawTarget}`),
-          });
-        }
-        return canonicalTarget;
-      });
+    ) => authorizeEditorLaunchTarget({ rawTarget, editor, platform, workspaceAuth });
 
     const handlers: ProjectFilesystemWorkspaceHandlers = {
       [WS_METHODS.projectsSearchEntries]: (input) =>

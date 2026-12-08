@@ -33,7 +33,7 @@ export const MARKDOWN_COLORS = {
   light: {
     body: "#111111",
     strong: "#000000",
-    link: "#2563eb",
+    link: "#1d4ed8",
     blockquoteBorder: "rgba(0, 0, 0, 0.08)",
     blockquoteBackground: "rgba(0, 0, 0, 0.02)",
     codeBackground: "rgba(0, 0, 0, 0.04)",
@@ -554,7 +554,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
         nativeTextStyle: {
           color: markdownUserBodyColor,
           strongColor: markdownUserBodyColor,
-          mutedColor: markdownUserBodyColor,
+          mutedColor: userBubbleForegroundMuted,
           linkColor: markdownUserBodyColor,
           inlineCodeColor: markdownUserInlineCodeText,
           codeColor: markdownUserCodeText,
@@ -562,8 +562,8 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
           codeBlockBackgroundColor: markdownUserFenceBg,
           fileTextColor: "#ffffff",
           skillTextColor: markdownUserBodyColor,
-          quoteMarkerColor: markdownUserBodyColor,
-          dividerColor: markdownUserBodyColor,
+          quoteMarkerColor: "rgba(255, 255, 255, 0.36)",
+          dividerColor: "rgba(255, 255, 255, 0.24)",
           fontSize: nativeMarkdownTypography.fontSize,
           lineHeight: nativeMarkdownTypography.lineHeight,
           headingFontSizes: nativeMarkdownTypography.headingFontSizes,

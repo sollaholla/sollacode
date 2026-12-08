@@ -190,11 +190,24 @@ export const WorkingTimelineRow = memo(function WorkingTimelineRow(props: {
   );
 });
 
-export function AnsweredQuestionQuote({ question }: { readonly question: string }) {
+export function AnsweredQuestionQuote({
+  question,
+  onUserBubble = false,
+}: {
+  readonly question: string;
+  readonly onUserBubble?: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const excerpt = userInputQuestionExcerpt(question);
+  const textClassName = onUserBubble
+    ? "text-xs text-user-bubble-foreground-muted"
+    : "text-xs text-foreground-muted";
   return (
-    <View className="border-l-2 border-foreground/20 pl-2">
+    <View
+      className={
+        onUserBubble ? "border-l-2 border-white/35 pl-2" : "border-l-2 border-foreground/20 pl-2"
+      }
+    >
       {excerpt !== null ? (
         <Pressable
           accessibilityRole="button"
@@ -202,10 +215,10 @@ export function AnsweredQuestionQuote({ question }: { readonly question: string 
           accessibilityHint={expanded ? "Collapse original question" : "Expand original question"}
           onPress={() => setExpanded((open) => !open)}
         >
-          <Text className="text-xs text-foreground-muted">{expanded ? question : excerpt}</Text>
+          <Text className={textClassName}>{expanded ? question : excerpt}</Text>
         </Pressable>
       ) : (
-        <Text className="text-xs text-foreground-muted">{question}</Text>
+        <Text className={textClassName}>{question}</Text>
       )}
     </View>
   );
@@ -215,16 +228,24 @@ export function UserMessageContent(props: {
   readonly text: string;
   readonly markdownStyles: MarkdownStyleSet;
   readonly reviewCommentColors: ReviewCommentColors;
+  readonly onUserBubble?: boolean;
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onLinkPress: (href: string) => void;
 }) {
+  const onUserBubble = props.onUserBubble ?? false;
   const interrupted = extractTrailingInterruptedTasksNotice(props.text);
   const visibleText = interrupted.promptText;
   const segments = parseReviewCommentMessageSegments(visibleText);
   const hasReviewComment = segments.some((segment) => segment.kind === "review-comment");
   const interruptedBadge =
     interrupted.titles.length > 0 ? (
-      <Text className="mt-1 text-[11px] font-t3-medium text-amber-800 dark:text-amber-400">
+      <Text
+        className={
+          onUserBubble
+            ? "mt-1 text-[11px] font-t3-medium text-user-bubble-foreground-muted"
+            : "mt-1 text-[11px] font-t3-medium text-amber-800 dark:text-amber-400"
+        }
+      >
         {describeInterruptedTasks(interrupted.titles)}
       </Text>
     ) : null;
@@ -242,6 +263,7 @@ export function UserMessageContent(props: {
               markdown={visibleText}
               skills={props.skills}
               textStyle={props.markdownStyles.nativeTextStyle}
+              disableCodeHighlighting={onUserBubble}
               preserveSoftBreaks
               onLinkPress={props.onLinkPress}
             />
@@ -286,6 +308,7 @@ export function UserMessageContent(props: {
                 markdown={text}
                 skills={props.skills}
                 textStyle={props.markdownStyles.nativeTextStyle}
+                disableCodeHighlighting={onUserBubble}
                 preserveSoftBreaks
                 onLinkPress={props.onLinkPress}
               />

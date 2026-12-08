@@ -81,7 +81,7 @@ export class BrowserSession extends Context.Service<
     readonly directoryForScope: (
       scope: string,
     ) => Effect.Effect<string, BrowserSessionPartitionDerivationError>;
-    readonly onAccountEvent: (listener: (event: PreviewAccountEvent) => void) => void;
+    readonly onAccountEvent: (listener: (event: PreviewAccountEvent) => void) => () => void;
     /** Which thread a guest belongs to, so its downloads follow that thread's worktree. */
     readonly noteGuestThread: (webContentsId: number, threadId: string | null) => void;
     readonly getSession: (scope: string) => Effect.Effect<Session, BrowserSessionGetSessionError>;
@@ -122,7 +122,7 @@ export class BrowserSession extends Context.Service<
      * browser partition, enabling live in-app network diagnostics without attaching
      * a CDP debugger session.
      */
-    readonly onNetworkEvent?: (listener: (event: BrowserSessionNetworkEvent) => void) => void;
+    readonly onNetworkEvent?: (listener: (event: BrowserSessionNetworkEvent) => void) => () => void;
     /** Answer a held download. Unknown ids are ignored: the hold is gone. */
     readonly answerDownloadApproval: (
       id: string,

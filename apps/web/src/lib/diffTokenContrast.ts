@@ -115,28 +115,48 @@ const WORD_HIGHLIGHT_CONTENT = `${WORD_HIGHLIGHT}, ${WORD_HIGHLIGHT} *`;
 const TOKEN_SELECTOR = "[data-line][data-line-type] span[style]";
 const CONTRAST_STYLE = "style[data-diff-token-contrast]";
 
-function isTransparentCssColor(color: string | undefined): boolean {
-  if (!color) return true;
+function parseCssColorAlpha(color: string | undefined): number | null {
+  if (!color) return 0;
   const trimmed = color.trim().toLowerCase();
-  if (trimmed === "" || trimmed === "transparent") return true;
-  const rgba = /^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/u.exec(trimmed);
-  return rgba !== null && Number(rgba[1]) === 0;
+  if (trimmed === "" || trimmed === "transparent") return 0;
+  // CSS Color 4 slash-alpha: `oklab(0.992 0 0 / 0.7)`, `color(srgb 1 1 1 / 0)`, `rgb(0 0 0 / 50%)`.
+  const slashAlpha = /\/\s*([\d.]+)(%?)\s*\)$/u.exec(trimmed);
+  if (slashAlpha) {
+    const raw = Number(slashAlpha[1]);
+    if (!Number.isFinite(raw)) return null;
+    return slashAlpha[2] === "%" ? raw / 100 : raw;
+  }
+  if (trimmed.startsWith("rgba(") || trimmed.startsWith("hsla(")) {
+    const legacyAlpha = /,\s*([\d.]+)(%?)\s*\)$/u.exec(trimmed);
+    if (legacyAlpha) {
+      const raw = Number(legacyAlpha[1]);
+      if (!Number.isFinite(raw)) return null;
+      return legacyAlpha[2] === "%" ? raw / 100 : raw;
+    }
+  }
+  if (trimmed.startsWith("#")) {
+    const hex = trimmed.slice(1);
+    if (hex.length === 4) return Number.parseInt(hex[3]! + hex[3]!, 16) / 255;
+    if (hex.length === 8) return Number.parseInt(hex.slice(6, 8), 16) / 255;
+  }
+  return 1;
 }
 
-function isOpaqueCssColor(color: string): boolean {
-  const trimmed = color.trim().toLowerCase();
-  if (trimmed.startsWith("rgba(")) {
-    const alpha = /,\s*([\d.]+)\s*\)$/u.exec(trimmed);
-    return alpha !== null && Number(alpha[1]) >= 1;
-  }
-  return !isTransparentCssColor(trimmed);
+export function isTransparentCssColor(color: string | undefined): boolean {
+  const alpha = parseCssColorAlpha(color);
+  return alpha !== null && alpha <= 0;
+}
+
+export function isOpaqueCssColor(color: string): boolean {
+  const alpha = parseCssColorAlpha(color);
+  return alpha !== null && alpha >= 1;
 }
 
 /**
  * Walks up from `host` to the nearest opaque ancestor background so transparent
  * diff/file hosts in Light Mode never composite against transparent black.
  */
-function collectHostBackgroundLayers(host: HTMLElement, view: Window): string[] {
+export function collectHostBackgroundLayers(host: HTMLElement, view: Window): string[] {
   const layers: string[] = [];
   let cursor: HTMLElement | null = host;
   while (cursor) {

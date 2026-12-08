@@ -30,7 +30,7 @@ export interface PreviewControlDiagnosticsDeps {
   readonly browserSession: {
     readonly onNetworkEvent?: (
       listener: (event: BrowserSession.BrowserSessionNetworkEvent) => void,
-    ) => void;
+    ) => () => void;
   };
   readonly tabsRef: SynchronizedRef.SynchronizedRef<ReadonlyMap<string, PreviewTabState>>;
   readonly diagnosticsRef: Ref.Ref<ReadonlyMap<number, BrowserDiagnostics>>;

@@ -26,6 +26,8 @@ export const MOBILE_CODE_SURFACE_BACKGROUNDS = {
   light: {
     markdownCode: compositeCssColors("#f2f2f7", ["rgba(0, 0, 0, 0.04)"]),
     userMarkdownCode: compositeCssColors("#0066d6", ["rgba(0, 0, 0, 0.16)"]),
+    sheet: "#f2f2f7",
+    sheetHighlight: compositeCssColors("#f2f2f7", ["rgba(127, 90, 16, 0.10)"]),
     card: "#ffffff",
     diffAddLine: compositeCssColors("#ffffff", ["rgba(0, 188, 125, 0.10)"]),
     diffDeleteLine: compositeCssColors("#ffffff", ["rgba(255, 32, 86, 0.10)"]),
@@ -41,6 +43,8 @@ export const MOBILE_CODE_SURFACE_BACKGROUNDS = {
   dark: {
     markdownCode: compositeCssColors("#0a0a0a", ["rgba(255, 255, 255, 0.06)"]),
     userMarkdownCode: compositeCssColors("#0066d6", ["rgba(0, 0, 0, 0.28)"]),
+    sheet: "#0e0e0e",
+    sheetHighlight: compositeCssColors("#0e0e0e", ["rgba(217, 169, 58, 0.10)"]),
     card: "#171717",
     diffAddLine: compositeCssColors("#171717", ["rgba(0, 188, 125, 0.10)"]),
     diffDeleteLine: compositeCssColors("#171717", ["rgba(255, 32, 86, 0.10)"]),
@@ -798,7 +802,10 @@ export async function highlightSourceFile(input: {
     language,
     SHIKI_THEME_NAME_BY_SCHEME[input.theme],
   );
-  return enforceHighlightedLineContrast(lines, input.theme, "card");
+  // Enforce against the highlighted source-line surface (`bg-primary/10` on
+  // `--color-sheet`) so every token passes WCAG 2.2 AA on both plain and
+  // target-highlighted rows in native and fallback source views.
+  return enforceHighlightedLineContrast(lines, input.theme, "sheetHighlight");
 }
 
 async function highlightPatchLinesInChunks(input: {

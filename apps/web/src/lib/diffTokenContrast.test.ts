@@ -6,6 +6,9 @@ import { contrastRatio, relativeLuminance } from "../theme/colorThemes";
 import {
   adjustDiffTokenContrast,
   adjustShikiHtmlContrast,
+  collectHostBackgroundLayers,
+  isOpaqueCssColor,
+  isTransparentCssColor,
   syncDiffTokenContrast,
 } from "./diffTokenContrast";
 
@@ -323,5 +326,39 @@ it("alpha-composites 8-digit hex colors before checking contrast and walks trans
     computedStyle.mockRestore();
     canvas.mockRestore();
     parent.remove();
+  }
+});
+
+it("treats CSS Color 4 slash-alpha backgrounds as translucent/transparent when walking ancestors", () => {
+  expect(isTransparentCssColor("color(srgb 1 1 1 / 0)")).toBe(true);
+  expect(isTransparentCssColor("oklab(0.992 0 0 / 0%)")).toBe(true);
+  expect(isTransparentCssColor("oklab(0.992 0 0 / 0.7)")).toBe(false);
+  expect(isOpaqueCssColor("oklab(0.992 0 0 / 0.7)")).toBe(false);
+  expect(isOpaqueCssColor("oklab(0.992 0 0 / 50%)")).toBe(false);
+  expect(isOpaqueCssColor("oklab(0.992 0 0)")).toBe(true);
+  expect(isOpaqueCssColor("rgb(255, 255, 255)")).toBe(true);
+
+  const page = document.createElement("div");
+  const wrapper = document.createElement("div");
+  const host = document.createElement("div");
+  wrapper.append(host);
+  page.append(wrapper);
+  document.body.append(page);
+
+  const computedStyle = vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
+    if (el === page) return { backgroundColor: "rgb(255, 255, 255)" } as CSSStyleDeclaration;
+    if (el === wrapper) return { backgroundColor: "oklab(0.992 0 0 / 0.7)" } as CSSStyleDeclaration;
+    return { backgroundColor: "color(srgb 1 1 1 / 0)" } as CSSStyleDeclaration;
+  });
+
+  try {
+    // Must skip `color(srgb 1 1 1 / 0)`, keep `oklab(0.992 0 0 / 0.7)`, and walk up to opaque `page`.
+    expect(collectHostBackgroundLayers(host, window)).toEqual([
+      "rgb(255, 255, 255)",
+      "oklab(0.992 0 0 / 0.7)",
+    ]);
+  } finally {
+    computedStyle.mockRestore();
+    page.remove();
   }
 });

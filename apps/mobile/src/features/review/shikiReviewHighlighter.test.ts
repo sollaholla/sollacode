@@ -5,6 +5,7 @@ import type { ReviewRenderableFile } from "./reviewModel";
 import {
   highlightCodeSnippet,
   highlightReviewFile,
+  highlightSourceFile,
   MOBILE_CODE_SURFACE_BACKGROUNDS,
 } from "./shikiReviewHighlighter";
 
@@ -160,6 +161,32 @@ describe("highlightCodeSnippet", () => {
         contrastRatioRgb(fg, bg),
         `light token "${token.content}" (${token.color}) on ${MOBILE_CODE_SURFACE_BACKGROUNDS.light.markdownCode}`,
       ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("enforces WCAG 2.2 AA (>= 4.5:1) source-file token contrast on sheet and highlighted target rows in both themes", async () => {
+    const contents = "// comment\nexport function greet(name: string) { return `hi ${name}`; }";
+    for (const theme of ["light", "dark"] as const) {
+      const highlighted = await highlightSourceFile({
+        path: "src/example.ts",
+        contents,
+        theme,
+      });
+      const surfaces = [
+        MOBILE_CODE_SURFACE_BACKGROUNDS[theme].sheet,
+        MOBILE_CODE_SURFACE_BACKGROUNDS[theme].sheetHighlight,
+      ];
+      const coloredTokens = highlighted.flat().filter((token) => token.color !== null);
+      expect(coloredTokens.length).toBeGreaterThan(0);
+      for (const token of coloredTokens) {
+        const fg = parseCssColor(token.color!)!;
+        for (const bgHex of surfaces) {
+          expect(
+            contrastRatioRgb(fg, parseCssColor(bgHex)!),
+            `${theme} source token "${token.content}" (${token.color}) on ${bgHex}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
     }
   });
 });

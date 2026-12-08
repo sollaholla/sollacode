@@ -494,7 +494,7 @@ export class PreviewManager extends Context.Service<
       readonly encrypted: number;
     }>;
     readonly browserProfileDirectory: (scope: string) => Effect.Effect<string, PreviewManagerError>;
-    readonly subscribeAccountEvents: (listener: (event: PreviewAccountEvent) => void) => void;
+    readonly subscribeAccountEvents: (listener: (event: PreviewAccountEvent) => void) => () => void;
     /** Applies a change of passkey sites or passkeys to the guests open now. */
     readonly refreshPasskeyGuests: () => Effect.Effect<void>;
     readonly automationFillCredential: (

@@ -159,6 +159,9 @@ export function makeBrowserSessionInstrumentation(options: {
     attach,
     onNetworkEvent: (listener: (event: BrowserSessionNetworkEvent) => void) => {
       networkEventListeners.add(listener);
+      return () => {
+        networkEventListeners.delete(listener);
+      };
     },
   };
 }

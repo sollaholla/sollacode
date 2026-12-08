@@ -322,6 +322,9 @@ const browserSessionLayer = Layer.succeed(
     },
     onNetworkEvent: (listener) => {
       networkEventListener = listener;
+      return () => {
+        if (networkEventListener === listener) networkEventListener = null;
+      };
     },
     answerDownloadApproval: (id, decision) =>
       Effect.sync(() => {
@@ -346,7 +349,7 @@ const browserSessionLayer = Layer.succeed(
     maintainProfiles: () => Effect.void,
     profileCounts: () => Effect.succeed({ profiles: 0, retired: 0, encrypted: 0 }),
     directoryForScope: () => Effect.succeed("t3code-preview-test"),
-    onAccountEvent: () => undefined,
+    onAccountEvent: () => () => undefined,
     noteGuestThread: () => undefined,
     getSession: () => Effect.die("unexpected getSession"),
     clearCookies: () => Effect.void,

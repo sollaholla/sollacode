@@ -592,9 +592,12 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
       });
 
       // Guard against text-emerald-700 / text-rose-700 over translucent fills (< 4.5:1 on light #f2f2f7).
-      if (/\bbg-emerald-500\/\d+/u.test(source) && /(?<!dark:)\btext-emerald-700\b/u.test(source)) {
+      if (
+        (/\bbg-emerald-500\/\d+/u.test(source) || /\bbg-subtle-strong\b/u.test(source)) &&
+        /(?<!dark:)\btext-emerald-700\b/u.test(source)
+      ) {
         issues.push(
-          `${rel} combines bg-emerald-500/* with text-emerald-700 (< 4.5:1 on light #f2f2f7; use text-emerald-800)`,
+          `${rel} combines bg-emerald-500/* or bg-subtle-strong with text-emerald-700 (< 4.5:1 on light #f2f2f7; use text-emerald-800)`,
         );
       }
       if (/\bbg-rose-500\/\d+/u.test(source) && /(?<!dark:)\btext-rose-700\b/u.test(source)) {
@@ -681,5 +684,55 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
     }
 
     expect(issues).toEqual([]);
+  });
+
+  it("ensures native diff chrome, Shiki palettes, and markdown blockquote links meet WCAG 2.2 AA (>= 4.5:1)", async () => {
+    const { compositeCssColors, contrastRatioRgb, parseCssColor } =
+      await import("@t3tools/shared/colorContrast");
+    const { createNativeReviewDiffTheme } =
+      await import("../features/review/nativeReviewDiffAdapter");
+    const { PIERRE_DARK_SHIKI_THEME, PIERRE_LIGHT_SHIKI_THEME } =
+      await import("../features/diffs/nativeReviewDiffHighlighter");
+
+    const checkContrast = (label: string, fgHex: string, bgHex: string) => {
+      const ratio = contrastRatioRgb(parseCssColor(fgHex)!, parseCssColor(bgHex)!);
+      expect(ratio, `${label} (${fgHex} on ${bgHex})`).toBeGreaterThanOrEqual(4.5);
+    };
+
+    for (const scheme of ["light", "dark"] as const) {
+      const theme = createNativeReviewDiffTheme(scheme);
+      checkContrast(`${scheme} native diff text on bg`, theme.text, theme.background);
+      checkContrast(`${scheme} native diff mutedText on bg`, theme.mutedText, theme.background);
+      checkContrast(
+        `${scheme} native diff hunkText on hunkBg`,
+        theme.hunkText,
+        theme.hunkBackground,
+      );
+      checkContrast(`${scheme} native diff addText on addBg`, theme.addText, theme.addBackground);
+      checkContrast(`${scheme} native diff addText on bg`, theme.addText, theme.background);
+      checkContrast(
+        `${scheme} native diff deleteText on deleteBg`,
+        theme.deleteText,
+        theme.deleteBackground,
+      );
+      checkContrast(`${scheme} native diff deleteText on bg`, theme.deleteText, theme.background);
+
+      const shikiTheme = scheme === "light" ? PIERRE_LIGHT_SHIKI_THEME : PIERRE_DARK_SHIKI_THEME;
+      for (const entry of shikiTheme.settings) {
+        const fg = entry.settings.foreground;
+        if (!fg) continue;
+        checkContrast(`${scheme} shiki ${entry.scope ?? "base"} on bg`, fg, theme.background);
+        checkContrast(`${scheme} shiki ${entry.scope ?? "base"} on addBg`, fg, theme.addBackground);
+        checkContrast(
+          `${scheme} shiki ${entry.scope ?? "base"} on deleteBg`,
+          fg,
+          theme.deleteBackground,
+        );
+      }
+    }
+
+    // Light markdown link over blockquote tint (`rgba(0,0,0,0.02)` over `#f2f2f7`).
+    const lightBlockquoteBg = compositeCssColors("#f2f2f7", ["rgba(0, 0, 0, 0.02)"]);
+    checkContrast("light --color-md-link on blockquote", "#1d4ed8", lightBlockquoteBg);
   });
 });

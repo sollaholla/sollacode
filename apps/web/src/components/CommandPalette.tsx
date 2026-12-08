@@ -168,26 +168,11 @@ function CommandPaletteDialog(props: {
       // If executing a command already focused a new dialog or control, keep it.
       if (isActiveFocusInDocumentContent()) return true;
 
-      // Wait for `#root` to finish releasing `inert` / `aria-hidden` before
-      // attempting focus restoration so a momentarily inert trigger never falls
-      // through to Lexical's async `focusAtEnd()` and steals focus into the composer.
-      const appRoot = document.getElementById("root");
-      if (appRoot && (appRoot.inert || appRoot.getAttribute("aria-hidden") === "true")) {
-        return false;
-      }
-
       const previousFocus = lastFocusedBeforeOpenRef.current;
-      // Restore the exact invoking control (WAI-ARIA APG Dialog pattern) when
-      // closing the palette. Only route through Lexical's `focusAtEnd` first if
-      // the palette was opened from inside the composer itself.
-      if (previousFocus?.isContentEditable) {
-        if (
-          shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })
-        ) {
-          composerHandleRef?.current?.focusAtEnd();
-          if (isActiveFocusInDocumentContent()) return true;
-        }
-      } else if (previousFocus) {
+      // Restore the exact invoking control (WAI-ARIA APG Dialog pattern) as soon
+      // as it is interactive — including controls inside an underlying portaled
+      // Sheet (such as the mobile sidebar) while `#root` intentionally stays inert.
+      if (previousFocus && !previousFocus.isContentEditable) {
         if (
           previousFocus.isConnected &&
           previousFocus.closest('[inert], [aria-hidden="true"]') !== null
@@ -196,6 +181,46 @@ function CommandPaletteDialog(props: {
         }
         if (focusElementIfAvailable(previousFocus)) {
           return true;
+        }
+      }
+
+      // Wait for `#root` to finish releasing `inert` / `aria-hidden` before
+      // falling back to Lexical's async `focusAtEnd()` so a momentarily inert
+      // trigger never falls through and steals focus into the composer.
+      const appRoot = document.getElementById("root");
+      if (appRoot && (appRoot.inert || appRoot.getAttribute("aria-hidden") === "true")) {
+        // An underlying portaled modal (e.g. mobile navigation Sheet) is still
+        // active above `#root`. If `previousFocus` was unmounted, focus a live
+        // control inside that active modal instead of stranding on `document.body`.
+        const activeModal = Array.from(
+          document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
+        ).find(
+          (dialog) =>
+            !dialog.inert &&
+            dialog.getAttribute("aria-hidden") !== "true" &&
+            dialog.getAttribute("data-command-palette") !== "true" &&
+            !dialog.hasAttribute("data-closed") &&
+            !dialog.hasAttribute("data-ending-style"),
+        );
+        if (activeModal) {
+          const modalCandidates = activeModal.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          );
+          for (const candidate of modalCandidates) {
+            if (focusElementIfAvailable(candidate)) return true;
+          }
+        }
+        return false;
+      }
+
+      // Only route through Lexical's `focusAtEnd` first if the palette was opened
+      // from inside the composer itself.
+      if (previousFocus?.isContentEditable) {
+        if (
+          shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })
+        ) {
+          composerHandleRef?.current?.focusAtEnd();
+          if (isActiveFocusInDocumentContent()) return true;
         }
       }
 

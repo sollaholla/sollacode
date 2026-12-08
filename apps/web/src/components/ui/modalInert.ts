@@ -780,17 +780,30 @@ export function restoreFocusWhenBackgroundInteractive(restore: () => boolean): (
 
   restore();
 
-  const appRoot = document.getElementById("root");
-  if (appRoot && typeof MutationObserver !== "undefined") {
-    observer = new MutationObserver(() => {
-      if (!appRoot.inert && appRoot.getAttribute("aria-hidden") !== "true") {
-        attempt();
+  if (typeof MutationObserver !== "undefined" && document.body) {
+    observer = new MutationObserver((records) => {
+      for (const record of records) {
+        const target = record.target;
+        if (
+          target instanceof HTMLElement &&
+          !target.inert &&
+          target.getAttribute("aria-hidden") !== "true"
+        ) {
+          attempt();
+          break;
+        }
       }
     });
-    observer.observe(appRoot, {
-      attributes: true,
-      attributeFilter: ["inert", "aria-hidden"],
-    });
+    // Observe `#root` and direct portal wrappers under `document.body` (such as
+    // an underlying mobile navigation Sheet) without subtree observation cost.
+    for (const child of Array.from(document.body.children)) {
+      if (child instanceof HTMLElement) {
+        observer.observe(child, {
+          attributes: true,
+          attributeFilter: ["inert", "aria-hidden"],
+        });
+      }
+    }
   }
 
   document.addEventListener("focusout", onFocusOut, true);

@@ -5,7 +5,10 @@ import {
 
 import { highlightCodeSnippet } from "../features/review/shikiReviewHighlighter";
 
-type MobileSelectableMarkdownTextProps = Omit<SelectableMarkdownTextProps, "highlightCode">;
+type MobileSelectableMarkdownTextProps = Omit<SelectableMarkdownTextProps, "highlightCode"> & {
+  /** Skip syntax coloring (e.g. inside colored user bubbles where white text is required). */
+  readonly disableCodeHighlighting?: boolean;
+};
 
 export type {
   NativeMarkdownTextStyle,
@@ -16,6 +19,14 @@ export function hasNativeSelectableMarkdownText(): boolean {
   return true;
 }
 
-export function SelectableMarkdownText(props: MobileSelectableMarkdownTextProps) {
-  return <T3SelectableMarkdownText {...props} highlightCode={highlightCodeSnippet} />;
+export function SelectableMarkdownText({
+  disableCodeHighlighting = false,
+  ...props
+}: MobileSelectableMarkdownTextProps) {
+  return (
+    <T3SelectableMarkdownText
+      {...props}
+      highlightCode={disableCodeHighlighting ? undefined : highlightCodeSnippet}
+    />
+  );
 }

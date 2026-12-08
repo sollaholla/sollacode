@@ -408,7 +408,7 @@ const noBrowserAccounts = {
   browserAccounts: {} as BrowserAccountTracker,
   browserProfileKind: () => null,
   browserProfileCounts: () => Effect.succeed({ profiles: 0, retired: 0, encrypted: 0 }),
-  subscribeAccountEvents: () => undefined,
+  subscribeAccountEvents: () => () => undefined,
 };
 
 describe("DesktopWindow", () => {

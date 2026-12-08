@@ -1066,4 +1066,62 @@ describe("syncAriaHiddenInert", () => {
     expect(sheetPortal.inert).toBe(false);
     expect(sheetPortal.getAttribute("aria-hidden")).toBeNull();
   });
+
+  it("restores focus to an underlying portaled Sheet trigger when a stacked dialog closes while #root remains inert", async () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    appRoot.append(document.createElement("button"));
+
+    const sheetPortal = document.createElement("div");
+    const sheetDialog = document.createElement("div");
+    sheetDialog.setAttribute("role", "dialog");
+    sheetDialog.setAttribute("aria-modal", "true");
+    sheetDialog.setAttribute("data-open", "");
+    const sheetSearchBtn = document.createElement("button");
+    sheetSearchBtn.textContent = "Search";
+    sheetDialog.append(sheetSearchBtn);
+    sheetPortal.append(sheetDialog);
+    makeVisible(sheetDialog);
+
+    const palettePortal = document.createElement("div");
+    const paletteDialog = document.createElement("div");
+    paletteDialog.setAttribute("role", "dialog");
+    paletteDialog.setAttribute("aria-modal", "true");
+    paletteDialog.setAttribute("data-command-palette", "true");
+    paletteDialog.setAttribute("data-controlled-open", "true");
+    const paletteInput = document.createElement("input");
+    paletteDialog.append(paletteInput);
+    palettePortal.append(paletteDialog);
+    makeVisible(paletteDialog);
+
+    document.body.append(appRoot, sheetPortal, palettePortal);
+    syncAriaHiddenInert();
+    expect(appRoot.inert).toBe(true);
+    expect(sheetPortal.inert).toBe(true);
+
+    // Start post-close recovery while the sheet portal is still momentarily inert
+    // (simulating a render before Base UI finishes clearing the stacked backdrop).
+    const stopGuard = restoreFocusWhenBackgroundInteractive(() => {
+      syncAriaHiddenInert();
+      if (isActiveFocusInDocumentContent()) return true;
+      if (sheetSearchBtn.closest('[inert], [aria-hidden="true"]') !== null) {
+        return false;
+      }
+      return focusElementIfAvailable(sheetSearchBtn);
+    });
+
+    try {
+      // Closing the stacked palette releases the underlying sheet portal while
+      // keeping `#root` inert — the portal observer must restore `sheetSearchBtn`.
+      paletteDialog.setAttribute("data-controlled-open", "false");
+      syncAriaHiddenInert();
+      await Promise.resolve();
+
+      expect(appRoot.inert).toBe(true);
+      expect(sheetPortal.inert).toBe(false);
+      expect(document.activeElement).toBe(sheetSearchBtn);
+    } finally {
+      stopGuard();
+    }
+  });
 });
