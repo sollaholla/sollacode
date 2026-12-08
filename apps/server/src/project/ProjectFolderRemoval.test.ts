@@ -98,6 +98,21 @@ describe("folderRemovalRefusal", () => {
       }),
     ).toBeNull();
   });
+
+  it("never takes network UNC share folders on any platform", () => {
+    for (const uncFolder of [
+      "\\\\attacker.example\\share\\repo",
+      "//attacker.example/share/repo",
+      "\\/attacker.example\\share\\repo",
+      "/\\attacker.example/share/repo",
+    ]) {
+      expect(folderRemovalRefusal({ ...windows, folder: uncFolder })).toMatch(/Network share/);
+      expect(folderRemovalRefusal({ ...mac, folder: uncFolder })).toMatch(/Network share/);
+      expect(
+        trashCommand({ platform: "win32", folder: uncFolder, hasMacTrashTool: false }),
+      ).toBeNull();
+    }
+  });
 });
 
 describe("trashCommand", () => {

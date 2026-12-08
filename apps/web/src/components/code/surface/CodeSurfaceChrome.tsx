@@ -315,7 +315,7 @@ export function CodeSurfaceTabBar({
                 <button
                   type="button"
                   onClick={() => onSelectTab(tabPath)}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  className="flex h-full min-h-6 min-w-0 flex-1 items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <PierreEntryIcon
                     pathValue={tabPath}
@@ -329,7 +329,7 @@ export function CodeSurfaceTabBar({
                   type="button"
                   aria-label={`Close ${label}`}
                   onClick={() => onCloseTab(tabPath)}
-                  className="relative flex size-6 shrink-0 items-center justify-center rounded pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="relative flex size-6 shrink-0 items-center justify-center rounded pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {isDirty ? (
                     <>
@@ -429,7 +429,7 @@ export function CodeSurfaceTabBar({
                 <button
                   type="button"
                   onClick={onOpenSymbols}
-                  className="truncate rounded px-1 font-mono text-[10.5px] text-foreground/80 hover:bg-accent"
+                  className="inline-flex min-h-6 items-center truncate rounded px-1 font-mono text-[10.5px] text-foreground/80 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   title="Go to symbol (⇧⌘O)"
                 >
                   {enclosingSymbol.name}
@@ -468,6 +468,7 @@ export function CodeSurfaceTabBar({
                     size="icon-xs"
                     variant={blameEnabled ? "secondary" : "ghost"}
                     aria-label="Toggle inline git blame"
+                    aria-pressed={blameEnabled}
                     onClick={onToggleBlame}
                   />
                 }
@@ -486,6 +487,7 @@ export function CodeSurfaceTabBar({
                     size="icon-xs"
                     variant={effectiveWordWrap ? "secondary" : "ghost"}
                     aria-label="Toggle word wrap"
+                    aria-pressed={effectiveWordWrap}
                     onClick={onToggleWordWrap}
                   />
                 }
@@ -737,7 +739,7 @@ export function CodeSurfaceBottomPanel({
                   <button
                     type="button"
                     onClick={() => onOpenDiagnostic(diag)}
-                    className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                    className="flex min-h-6 min-w-0 flex-1 items-start gap-2 rounded py-0.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <AlertCircle
                       className={cn(
@@ -828,7 +830,7 @@ export function CodeSurfaceDesktopStatusBar({
 }: CodeSurfaceDesktopStatusBarProps) {
   return (
     <div
-      className="flex h-6 shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-[11px] text-muted-foreground select-none"
+      className="flex h-[25px] shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-[11px] text-muted-foreground select-none"
       data-code-status-bar
     >
       <div className="flex h-full min-w-0 items-center gap-2.5">

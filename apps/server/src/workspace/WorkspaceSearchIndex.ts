@@ -352,6 +352,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   cwd: string,
   variant: WorkspaceSearchIndexVariant = "paths",
 ) {
+  if (isUncPath(cwd)) {
+    return yield* new WorkspaceSearchIndexCreateFailed({
+      cwd,
+      reason: "Network share paths cannot be indexed.",
+    });
+  }
   const finder = yield* Effect.acquireRelease(createFinder(cwd, variant), (finder) =>
     Effect.try({
       try: () => finder.destroy(),

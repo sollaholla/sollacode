@@ -158,14 +158,13 @@ function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extensi
       ".cm-inline-blame-widget": {
         marginLeft: compactMobile ? "14px" : "28px",
         color: "var(--muted-foreground)",
-        opacity: "0.62",
         fontSize: "11px",
         fontFamily: "var(--font-sans)",
         userSelect: "none",
         cursor: "pointer",
       },
       ".cm-inline-blame-widget:hover": {
-        opacity: "0.95",
+        color: "var(--foreground)",
         textDecoration: "underline",
       },
       ".cm-blame-gutter": {
@@ -173,13 +172,13 @@ function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extensi
         borderRight: "1px solid var(--border)",
         fontSize: "10.5px",
         fontFamily: "var(--font-sans)",
+        color: "var(--muted-foreground)",
       },
       ".cm-blame-gutter .cm-gutterElement": {
         padding: "0 8px",
         overflow: "hidden",
         textOverflow: "ellipsis",
         whiteSpace: "nowrap",
-        opacity: "0.75",
       },
       ".cm-tooltip": {
         backgroundColor: "var(--popover)",

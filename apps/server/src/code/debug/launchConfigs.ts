@@ -68,10 +68,19 @@ export function escapeRegExp(value: string): string {
 
 export async function safeRealpathAsync(p: string): Promise<string> {
   if (isUncPath(p)) return p;
-  try {
-    return await NodeFSP.realpath(p);
-  } catch {
-    return NodePath.resolve(p);
+  const resolved = NodePath.resolve(p);
+  let probe = resolved;
+  const tail: string[] = [];
+  while (true) {
+    try {
+      const real = await NodeFSP.realpath(probe);
+      return tail.length === 0 ? real : NodePath.join(real, ...tail.toReversed());
+    } catch {
+      const parent = NodePath.dirname(probe);
+      if (parent === probe) return resolved;
+      tail.push(NodePath.basename(probe));
+      probe = parent;
+    }
   }
 }
 

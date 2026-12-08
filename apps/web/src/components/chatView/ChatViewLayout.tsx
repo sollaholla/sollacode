@@ -191,9 +191,11 @@ export function ChatViewLayout({
         />
       ) : null}
       <div
+        inert={rightPanelMaximized}
+        aria-hidden={rightPanelMaximized || undefined}
         className={cn(
           "relative flex min-h-0 min-w-0 flex-col overflow-x-hidden",
-          rightPanelMaximized ? "w-0 flex-none" : "flex-1",
+          rightPanelMaximized ? "invisible pointer-events-none w-0 flex-none" : "flex-1",
         )}
         data-chat-column-maximized-away={rightPanelMaximized ? "true" : "false"}
       >

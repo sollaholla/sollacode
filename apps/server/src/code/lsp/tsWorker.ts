@@ -198,14 +198,81 @@ function isAllowedTsPath(targetPath) {
   return isWithinCanonical(canonical, canonicalRoot) || isWithinCanonical(canonical, canonicalTsLibDir);
 }
 
+const boundedRealpath = (targetPath) => (isAllowedTsPath(targetPath) ? safeRealpath(targetPath) : targetPath);
 const boundedFileExists = (filePath) => isAllowedTsPath(filePath) && ts.sys.fileExists(filePath);
 const boundedReadFile = (filePath) => (isAllowedTsPath(filePath) ? readBoundedFileText(filePath) : undefined);
 const boundedDirectoryExists = (dirPath) => isAllowedTsPath(dirPath) && ts.sys.directoryExists(dirPath);
-const boundedGetDirectories = (dirPath) => (isAllowedTsPath(dirPath) ? ts.sys.getDirectories(dirPath) : []);
-const boundedReadDirectory = (...args) => {
-  const dirPath = typeof args[0] === "string" ? args[0] : "";
+const boundedGetModifiedTime = (filePath) =>
+  isAllowedTsPath(filePath) && typeof ts.sys.getModifiedTime === "function"
+    ? ts.sys.getModifiedTime(filePath)
+    : undefined;
+const boundedGetFileSize = (filePath) =>
+  isAllowedTsPath(filePath) && typeof ts.sys.getFileSize === "function"
+    ? ts.sys.getFileSize(filePath)
+    : 0;
+const boundedGetAccessibleFileSystemEntries = (dirPath) => {
+  if (!dirPath || !isAllowedTsPath(dirPath)) return { files: [], directories: [] };
+  const canonicalDir = safeRealpath(dirPath);
+  if (!isAllowedTsPath(canonicalDir)) return { files: [], directories: [] };
+  let dirents;
+  try {
+    dirents = fs.readdirSync(canonicalDir, { withFileTypes: true });
+  } catch {
+    return { files: [], directories: [] };
+  }
+  const files = [];
+  const directories = [];
+  for (const entry of dirents) {
+    const fullPath = path.join(dirPath, entry.name);
+    if (!isAllowedTsPath(fullPath)) continue;
+    if (entry.isSymbolicLink()) {
+      let stat;
+      try {
+        stat = fs.statSync(fullPath);
+      } catch {
+        continue;
+      }
+      if (stat.isDirectory()) directories.push(entry.name);
+      else if (stat.isFile()) files.push(entry.name);
+    } else if (entry.isDirectory()) {
+      directories.push(entry.name);
+    } else if (entry.isFile()) {
+      files.push(entry.name);
+    }
+  }
+  return { files, directories };
+};
+const boundedGetDirectories = (dirPath) => boundedGetAccessibleFileSystemEntries(dirPath).directories;
+const boundedReadDirectory = (dirPath, extensions, excludes, includes, depth) => {
   if (!dirPath || !isAllowedTsPath(dirPath)) return [];
-  return ts.sys.readDirectory(...args).filter((entry) => isAllowedTsPath(entry));
+  const safeIncludes = Array.isArray(includes)
+    ? includes.filter((pattern) => {
+        if (typeof pattern !== "string") return false;
+        const trimmed = pattern.trim();
+        if (!trimmed || isUncPath(trimmed) || trimmed.startsWith("..")) return false;
+        if (path.isAbsolute(trimmed) && !isAllowedTsPath(trimmed)) return false;
+        return true;
+      })
+    : includes;
+  if (Array.isArray(includes) && includes.length > 0 && (!safeIncludes || safeIncludes.length === 0)) {
+    return [];
+  }
+  if (typeof ts.matchFiles === "function") {
+    return ts
+      .matchFiles(
+        dirPath,
+        extensions,
+        excludes,
+        safeIncludes,
+        ts.sys.useCaseSensitiveFileNames,
+        canonicalRoot,
+        depth,
+        boundedGetAccessibleFileSystemEntries,
+        boundedRealpath,
+      )
+      .filter((entry) => isAllowedTsPath(entry));
+  }
+  return [];
 };
 const boundedSys = {
   ...ts.sys,
@@ -214,6 +281,10 @@ const boundedSys = {
   readDirectory: boundedReadDirectory,
   directoryExists: boundedDirectoryExists,
   getDirectories: boundedGetDirectories,
+  getAccessibleFileSystemEntries: boundedGetAccessibleFileSystemEntries,
+  realpath: boundedRealpath,
+  getModifiedTime: boundedGetModifiedTime,
+  getFileSize: boundedGetFileSize,
 };
 
 const configPath = ts.findConfigFile(root, boundedFileExists, "tsconfig.json");

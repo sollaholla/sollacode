@@ -263,6 +263,7 @@ export async function resolveUploadSource(
 export async function realRoots(paths: ReadonlyArray<string>): Promise<ReadonlyArray<string>> {
   const roots = new Set<string>();
   for (const path of paths) {
+    if (isUncPath(path)) continue;
     try {
       roots.add(await NodeFSP.realpath(path));
     } catch {

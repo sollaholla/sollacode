@@ -536,15 +536,26 @@ export function CodeDebugSidebar({
                 breakpoints.map((bp) => (
                   <div
                     key={bp.id}
-                    className="group flex items-center gap-1.5 px-2.5 py-1 text-xs hover:bg-accent/50"
+                    className="group flex items-center gap-1 px-1.5 py-0.5 text-xs hover:bg-accent/50"
                   >
-                    <input
-                      type="checkbox"
-                      checked={bp.enabled}
-                      onChange={() => onToggleBreakpointEnabled(bp.id)}
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={bp.enabled}
+                      onClick={() => onToggleBreakpointEnabled(bp.id)}
                       aria-label={`Toggle breakpoint at ${bp.relativePath}:${bp.line}`}
-                      className="size-3 accent-red-500"
-                    />
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "size-3.5 rounded-sm border transition-colors",
+                          bp.enabled
+                            ? "border-red-500 bg-red-500"
+                            : "border-muted-foreground/60 bg-transparent",
+                        )}
+                      />
+                    </button>
                     <button
                       type="button"
                       onClick={() => onJumpToLocation(bp.relativePath, bp.line)}
@@ -561,9 +572,9 @@ export function CodeDebugSidebar({
                     </button>
                     <button
                       type="button"
-                      aria-label={`Remove breakpoint ${bp.id}`}
+                      aria-label={`Remove breakpoint at ${basename(bp.relativePath)}:${bp.line}`}
                       onClick={() => onRemoveBreakpoint(bp.id)}
-                      className="text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100 pointer-coarse:opacity-100"
+                      className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:opacity-100"
                     >
                       <Trash2 className="size-3" />
                     </button>

@@ -15,6 +15,7 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
+import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -819,6 +820,15 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           });
           expect(redirected).toEqual({ parentPath: cwd, entries: [] });
           expect(readdirSpy).not.toHaveBeenCalled();
+
+          // WorkspaceSearchIndex.make must fail closed on UNC paths before invoking FileFinder.create.
+          const createSpy = vi.spyOn(FileFinder, "create");
+          const uncIndexErr = yield* Effect.scoped(
+            WorkspaceSearchIndex.make("\\\\attacker.example\\share\\repo"),
+          ).pipe(Effect.flip);
+          expect(uncIndexErr._tag).toBe("WorkspaceSearchIndexCreateFailed");
+          expect(createSpy).not.toHaveBeenCalled();
+          createSpy.mockRestore();
         }),
     );
   });

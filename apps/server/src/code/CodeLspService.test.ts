@@ -344,4 +344,48 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
       expect(def.locations.every((loc) => loc.relativePath === "main.ts")).toBe(true);
     }),
   );
+
+  itLayer.effect(
+    "does not traverse symlinked directories pointing outside the workspace root",
+    () =>
+      Effect.gen(function* () {
+        const parent = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-lsp-symdir-"));
+        tempDir = parent;
+        const workspaceDir = NodePath.join(parent, "workspace");
+        const outsideDir = NodePath.join(parent, "outside");
+        NodeFS.mkdirSync(workspaceDir, { recursive: true });
+        NodeFS.mkdirSync(outsideDir, { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(outsideDir, "ambient.d.ts"),
+          'declare const OUTSIDE_AMBIENT_SECRET: "leaked-from-symlink-dir";\n',
+        );
+        NodeFS.symlinkSync(outsideDir, NodePath.join(workspaceDir, "linked-outside"));
+        NodeFS.writeFileSync(
+          NodePath.join(workspaceDir, "tsconfig.json"),
+          '{"compilerOptions":{"strict":true,"target":"ES2022","module":"ESNext"}}',
+        );
+        const probeContents = "export const leaked = OUTSIDE_AMBIENT_SECRET;\n";
+        NodeFS.writeFileSync(NodePath.join(workspaceDir, "main.ts"), probeContents);
+
+        const lsp = yield* CodeLspService;
+        const diag = yield* lsp.syncDocument({
+          cwd: workspaceDir,
+          relativePath: "main.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          version: 1,
+        });
+        const hover = yield* lsp.hover({
+          cwd: workspaceDir,
+          relativePath: "main.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          line: 1,
+          column: 25,
+        });
+
+        expect(diag.diagnostics.some((d) => d.line === 1 && d.severity === "error")).toBe(true);
+        expect(hover.contents ?? "").not.toContain("leaked-from-symlink-dir");
+      }),
+  );
 });

@@ -27,8 +27,9 @@ vi.mock("~/state/query", () => ({
   }),
 }));
 
+import { RightPanelResizeHandle } from "~/components/preview/RightPanelResizeHandle";
 import { CodeDebugSidebar } from "./CodeDebugPanel";
-import { CodeGitHistorySidebar } from "./CodeGitHistoryPanel";
+import { CodeGitHistorySidebar, CodeRevisionDiffViewer } from "./CodeGitHistoryPanel";
 import { CodeIdeSidebar, OutlinePane, WorkspaceSearchPane } from "./CodeIdeSidebar";
 import type { CodeSidebarView } from "./codeIdeStore";
 import { getCodeLanguageSpec } from "./languageRegistry";
@@ -241,7 +242,14 @@ describe("CodeIdeSidebar", () => {
             cwd="/Users/me/acme"
             activeTabPath="src/index.ts"
             session={null}
-            breakpoints={[]}
+            breakpoints={[
+              {
+                id: "bp-1",
+                relativePath: "src/index.ts",
+                line: 12,
+                enabled: true,
+              },
+            ]}
             busy={false}
             onStartSession={() => {}}
             onControl={() => {}}
@@ -259,11 +267,19 @@ describe("CodeIdeSidebar", () => {
       const callStackBtn = debugButtons.find((b) => b.textContent?.includes("Call Stack"));
       const variablesBtn = debugButtons.find((b) => b.textContent?.includes("Variables"));
       const breakpointsBtn = debugButtons.find((b) => b.textContent?.includes("Breakpoints"));
+      const bpCheckbox = container.querySelector<HTMLButtonElement>('button[role="checkbox"]');
+      const removeBpBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove breakpoint at index.ts:12"]',
+      );
       expect(launchBtn?.getAttribute("aria-pressed")).toBe("true");
       expect(attachBtn?.getAttribute("aria-pressed")).toBe("false");
       expect(callStackBtn?.getAttribute("aria-expanded")).toBe("true");
       expect(variablesBtn?.getAttribute("aria-expanded")).toBe("true");
       expect(breakpointsBtn?.getAttribute("aria-expanded")).toBe("true");
+      expect(bpCheckbox?.getAttribute("aria-checked")).toBe("true");
+      expect(bpCheckbox?.className).toContain("size-6");
+      expect(removeBpBtn?.className).toContain("size-6");
+      expect(removeBpBtn?.className).toContain("focus-visible:opacity-100");
 
       await act(async () =>
         root.render(
@@ -322,8 +338,44 @@ describe("CodeIdeSidebar", () => {
       const problemsBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Problems: 2 errors, 3 warnings"]',
       );
+      const statusBar = container.querySelector<HTMLElement>("[data-code-status-bar]");
+      expect(statusBar?.className).toContain("h-[25px]");
       expect(problemsBtn).not.toBeNull();
       expect(problemsBtn?.className).toContain("h-full");
+
+      await act(async () =>
+        root.render(
+          <>
+            <CodeRevisionDiffViewer
+              environmentId={ENV_ID}
+              cwd="/Users/me/acme"
+              relativePath="src/index.ts"
+              commitHash="4c27aca012345678"
+              onClose={() => {}}
+              onRestoreRevision={() => {}}
+              onReferenceRevisionInChat={() => {}}
+            />
+            <RightPanelResizeHandle
+              handlers={{
+                onPointerDown: () => {},
+                onPointerMove: () => {},
+                onPointerUp: () => {},
+                onPointerCancel: () => {},
+              }}
+            />
+          </>,
+        ),
+      );
+      const revisionButtons = [...container.querySelectorAll<HTMLButtonElement>("button")];
+      const patchBtn = revisionButtons.find((b) => b.textContent?.trim() === "Commit Patch");
+      const workingBtn = revisionButtons.find((b) => b.textContent?.trim() === "vs Working Tree");
+      const fileBtn = revisionButtons.find((b) => b.textContent?.trim() === "File at Commit");
+      expect(patchBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(workingBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(fileBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(patchBtn?.className).toContain("min-h-6");
+      const resizeHandle = container.querySelector('[role="separator"]');
+      expect(resizeHandle?.getAttribute("aria-label")).toBe("Resize right panel");
     } finally {
       await act(async () => root.unmount());
       container.remove();

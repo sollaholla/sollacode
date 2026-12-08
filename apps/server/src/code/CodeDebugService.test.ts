@@ -395,5 +395,48 @@ it.layer(CodeDebugTestLayer, { excludeTestServices: true })(
           yield* dbg.control({ sessionId: started.sessionId, action: "stop" });
         }),
     );
+
+    itLayer.effect(
+      "rejects workspace symlinks pointing outside the root before stat in debugStart",
+      () =>
+        Effect.gen(function* () {
+          const parent = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-dbg-esc-"));
+          tempDir = parent;
+          const workspace = NodePath.join(parent, "workspace");
+          const outside = NodePath.join(parent, "outside");
+          NodeFS.mkdirSync(workspace, { recursive: true });
+          NodeFS.mkdirSync(outside, { recursive: true });
+          const outsideScript = NodePath.join(outside, "secret.js");
+          NodeFS.writeFileSync(outsideScript, "console.log('secret');\n");
+          NodeFS.symlinkSync(outsideScript, NodePath.join(workspace, "escaped.js"));
+          NodeFS.symlinkSync(outside, NodePath.join(workspace, "escaped-dir"));
+          NodeFS.symlinkSync(
+            NodePath.join(outside, "missing.js"),
+            NodePath.join(workspace, "dangling-escape.js"),
+          );
+
+          const dbg = yield* CodeDebugService;
+          for (const rel of ["escaped.js", "escaped-dir"]) {
+            const err = yield* dbg
+              .start({
+                cwd: workspace,
+                runtime: "node",
+                program: rel,
+                breakpoints: [],
+              })
+              .pipe(Effect.flip);
+            expect(err.detail).toContain("resolves outside workspace root");
+          }
+          const danglingErr = yield* dbg
+            .start({
+              cwd: workspace,
+              runtime: "node",
+              program: "dangling-escape.js",
+              breakpoints: [],
+            })
+            .pipe(Effect.flip);
+          expect(danglingErr.detail).toContain("Program file not found");
+        }),
+    );
   },
 );

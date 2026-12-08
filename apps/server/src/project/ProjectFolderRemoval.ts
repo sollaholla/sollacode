@@ -106,6 +106,9 @@ export interface FolderRemovalContext {
 
 /** Why this folder must not go to the Trash, or null when it may. */
 export function folderRemovalRefusal(context: FolderRemovalContext): string | null {
+  if (isUncPath(context.folder)) {
+    return "Network share folders cannot be moved to Trash.";
+  }
   const { dataDir, homeDir, otherProjects, platform, runningFrom } = context;
   const path = platform === "win32" ? NodePath.win32 : NodePath.posix;
   // Both default to case-insensitive, so a differently cased path can't slip past.
@@ -175,7 +178,12 @@ export function trashCommand(input: {
   readonly env?: NodeJS.ProcessEnv;
 } | null {
   const { folder, platform } = input;
-  if (folder.includes("\0") || folder.includes("\r") || folder.includes("\n")) {
+  if (
+    isUncPath(folder) ||
+    folder.includes("\0") ||
+    folder.includes("\r") ||
+    folder.includes("\n")
+  ) {
     return null;
   }
   if (platform === "darwin") {
@@ -269,9 +277,14 @@ export const make = Effect.gen(function* () {
       const link = yield* fileSystem.readLink(project.workspaceRoot).pipe(Effect.option);
       if (Option.isSome(link)) return answer("This is a link to a folder, not the folder itself.");
 
+      const canonicalFolder = yield* resolved(project.workspaceRoot);
+      if (isUncPath(canonicalFolder)) {
+        return answer("Network share folders cannot be moved to Trash.");
+      }
+
       return answer(
         folderRemovalRefusal({
-          folder: yield* resolved(project.workspaceRoot),
+          folder: canonicalFolder,
           homeDir: yield* resolved(NodeOS.homedir()),
           dataDir: yield* resolved(config.baseDir),
           runningFrom: [yield* resolved(config.cwd), yield* resolved(process.execPath)],
@@ -294,6 +307,9 @@ export const make = Effect.gen(function* () {
       detail,
       trashName,
     });
+    if (isUncPath(folder)) {
+      return kept("Network share folders cannot be moved to Trash.");
+    }
     const hasMacTrashTool = yield* fileSystem
       .exists("/usr/bin/trash")
       .pipe(Effect.orElseSucceed(() => false));

@@ -21,6 +21,12 @@ import {
   CodeIdeError,
 } from "@t3tools/contracts";
 
+import {
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "../fileView.ts";
+import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
   type ActiveDebugSession,
@@ -152,6 +158,17 @@ export const make = Effect.gen(function* () {
     }
 
     const canonicalRoot = yield* Effect.promise(() => safeRealpathAsync(root));
+    const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions();
+    if (
+      isUncPath(root) ||
+      isUncPath(canonicalRoot) ||
+      isHardDeniedSensitiveHostPath(canonicalRoot, sensitiveOptions)
+    ) {
+      return yield* new CodeIdeError({
+        operation: "debugStart",
+        detail: "Workspace root is not an allowed local directory.",
+      });
+    }
     let program = input.program ?? "";
     let absProgram = "";
     if (input.attachPort === undefined) {
@@ -168,8 +185,33 @@ export const make = Effect.gen(function* () {
             (cause) => new CodeIdeError({ operation: "debugStart", detail: cause.message, cause }),
           ),
         );
+      if (isUncPath(resolved.absolutePath)) {
+        return yield* new CodeIdeError({
+          operation: "debugStart",
+          detail: `Program path resolves outside workspace root: ${resolved.relativePath}`,
+        });
+      }
+      const canonicalProgram = yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(resolved.absolutePath),
+        catch: () =>
+          new CodeIdeError({
+            operation: "debugStart",
+            detail: `Program file not found: ${resolved.relativePath}`,
+          }),
+      });
+      if (
+        isUncPath(canonicalProgram) ||
+        isHardDeniedSensitiveHostPath(canonicalProgram, sensitiveOptions) ||
+        !isPathWithinCanonicalRoot(canonicalProgram, canonicalRoot) ||
+        toWorkspaceRelativePath(canonicalRoot, canonicalProgram) === null
+      ) {
+        return yield* new CodeIdeError({
+          operation: "debugStart",
+          detail: `Program path resolves outside workspace root: ${resolved.relativePath}`,
+        });
+      }
       const stat = yield* Effect.tryPromise({
-        try: () => NodeFSP.stat(resolved.absolutePath),
+        try: () => NodeFSP.stat(canonicalProgram),
         catch: () =>
           new CodeIdeError({
             operation: "debugStart",
@@ -180,15 +222,6 @@ export const make = Effect.gen(function* () {
         return yield* new CodeIdeError({
           operation: "debugStart",
           detail: `Program path is not a regular file: ${resolved.relativePath}`,
-        });
-      }
-      const canonicalProgram = yield* Effect.promise(() =>
-        safeRealpathAsync(resolved.absolutePath),
-      );
-      if (toWorkspaceRelativePath(canonicalRoot, canonicalProgram) === null) {
-        return yield* new CodeIdeError({
-          operation: "debugStart",
-          detail: `Program path resolves outside workspace root: ${resolved.relativePath}`,
         });
       }
       program = resolved.relativePath;

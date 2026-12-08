@@ -182,9 +182,10 @@ export function CodeGitHistorySidebar({
               <button
                 key={commit.hash}
                 type="button"
+                aria-pressed={selected}
                 onClick={() => onSelectCommit(commit)}
                 className={cn(
-                  "flex w-full flex-col gap-1 border-b border-border/40 px-2.5 py-2 text-left transition-colors",
+                  "flex w-full flex-col gap-1 border-b border-border/40 px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   selected ? "bg-[var(--gold-tint)]" : "hover:bg-accent/50",
                 )}
               >
@@ -200,19 +201,17 @@ export function CodeGitHistorySidebar({
                   </span>
                   <span>·</span>
                   <span className="shrink-0">{formatRelativeGitTime(commit.authoredAtIso)}</span>
-                  <span className="ml-auto shrink-0 font-mono text-[10px] opacity-75">
-                    {commit.shortHash}
-                  </span>
+                  <span className="ml-auto shrink-0 font-mono text-[10px]">{commit.shortHash}</span>
                 </div>
                 {commit.additions > 0 || commit.deletions > 0 ? (
                   <div className="flex items-center gap-1.5 pl-5 font-mono text-[10px]">
                     {commit.additions > 0 ? (
-                      <span className="text-emerald-600 dark:text-emerald-400">
+                      <span className="text-emerald-700 dark:text-emerald-400">
                         +{commit.additions}
                       </span>
                     ) : null}
                     {commit.deletions > 0 ? (
-                      <span className="text-red-600 dark:text-red-400">-{commit.deletions}</span>
+                      <span className="text-red-700 dark:text-red-400">-{commit.deletions}</span>
                     ) : null}
                   </div>
                 ) : null}
@@ -279,16 +278,23 @@ export function CodeRevisionDiffViewer({
           compactMobile ? "px-2.5 py-2" : "px-3 py-2",
         )}
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div
+          className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden"
+          title={
+            data
+              ? `${data.shortHash} — ${data.subject} (by ${data.authorName} · ${formatRelativeGitTime(data.authoredAtIso)})`
+              : commitHash
+          }
+        >
           <History className="size-3.5 shrink-0 text-gold-500" />
-          <span className="font-mono font-semibold text-foreground">
+          <span className="shrink-0 font-mono font-semibold text-foreground">
             {data?.shortHash ?? commitHash.slice(0, 8)}
           </span>
           {data ? (
             <>
-              <span className="truncate font-medium text-foreground">{data.subject}</span>
+              <span className="min-w-0 truncate font-medium text-foreground">{data.subject}</span>
               {!compactMobile ? (
-                <span className="shrink-0 text-muted-foreground">
+                <span className="hidden shrink-0 truncate text-muted-foreground 2xl:inline">
                   by {data.authorName} · {formatRelativeGitTime(data.authoredAtIso)}
                 </span>
               ) : null}
@@ -304,12 +310,13 @@ export function CodeRevisionDiffViewer({
           <div className="flex items-center gap-0.5 rounded-md border border-border p-0.5 text-[11px]">
             <button
               type="button"
+              aria-pressed={viewMode === "diff" && !compareWorkingTree}
               onClick={() => {
                 setViewMode("diff");
                 setCompareWorkingTree(false);
               }}
               className={cn(
-                "rounded px-2 py-1 sm:px-1.5 sm:py-0.5",
+                "inline-flex min-h-6 items-center justify-center rounded px-2 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-1.5",
                 viewMode === "diff" && !compareWorkingTree
                   ? "bg-[var(--gold-tint)] text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -319,12 +326,13 @@ export function CodeRevisionDiffViewer({
             </button>
             <button
               type="button"
+              aria-pressed={viewMode === "diff" && compareWorkingTree}
               onClick={() => {
                 setViewMode("diff");
                 setCompareWorkingTree(true);
               }}
               className={cn(
-                "rounded px-2 py-1 sm:px-1.5 sm:py-0.5",
+                "inline-flex min-h-6 items-center justify-center rounded px-2 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-1.5",
                 viewMode === "diff" && compareWorkingTree
                   ? "bg-[var(--gold-tint)] text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -334,9 +342,10 @@ export function CodeRevisionDiffViewer({
             </button>
             <button
               type="button"
+              aria-pressed={viewMode === "file"}
               onClick={() => setViewMode("file")}
               className={cn(
-                "rounded px-2 py-1 sm:px-1.5 sm:py-0.5",
+                "inline-flex min-h-6 items-center justify-center rounded px-2 py-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-1.5",
                 viewMode === "file"
                   ? "bg-[var(--gold-tint)] text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -354,6 +363,7 @@ export function CodeRevisionDiffViewer({
                   size="xs"
                   variant="ghost"
                   title="Copy commit SHA"
+                  aria-label="Copy commit SHA"
                   onClick={() => {
                     void writeTextToClipboard(data.commitHash).then(() => {
                       toastManager.add({

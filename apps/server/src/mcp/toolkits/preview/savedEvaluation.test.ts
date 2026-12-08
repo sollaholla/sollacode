@@ -196,5 +196,8 @@ describe("evaluation results saved to a file", () => {
         /network share paths/,
       );
     }
+    expect(
+      await realRoots(["\\\\attacker.example\\share\\dir", "//attacker.example/share"]),
+    ).toEqual([]);
   });
 });
