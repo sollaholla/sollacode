@@ -446,45 +446,30 @@ export default function ProjectScriptsControl({
           commandForProjectScript(script.id),
         );
         return (
-          <MenuItem
-            key={script.id}
-            className={`group ${dropdownItemClassName}`}
-            onClick={() => onRunScript(script)}
-          >
-            <ScriptIcon icon={script.icon} className="size-4" />
-            <span className="truncate">
-              {script.runOnWorktreeCreate
-                ? `${script.name} (setup)`
-                : script.checkBeforeDone
-                  ? `${script.name} (check)`
-                  : script.name}
-            </span>
-            <span className="relative ms-auto flex h-6 min-w-6 items-center justify-end">
-              {shortcutLabel && (
-                <MenuShortcut className="ms-0 transition-opacity group-hover:opacity-0 group-focus-visible:opacity-0">
-                  {shortcutLabel}
-                </MenuShortcut>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                className="absolute right-0 top-1/2 size-6 -translate-y-1/2 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-visible:opacity-100 group-focus-visible:pointer-events-auto pointer-coarse:opacity-100 pointer-coarse:pointer-events-auto"
-                aria-label={`Edit ${script.name}`}
-                onPointerDown={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                }}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  openEditDialog(script);
-                }}
-              >
-                <SettingsIcon className="size-3.5" />
-              </Button>
-            </span>
-          </MenuItem>
+          <div key={script.id} className="group flex min-w-0 items-center gap-0.5">
+            <MenuItem
+              className={`min-w-0 flex-1 ${dropdownItemClassName}`}
+              onClick={() => onRunScript(script)}
+            >
+              <ScriptIcon icon={script.icon} className="size-4" />
+              <span className="truncate">
+                {script.runOnWorktreeCreate
+                  ? `${script.name} (setup)`
+                  : script.checkBeforeDone
+                    ? `${script.name} (check)`
+                    : script.name}
+              </span>
+              {shortcutLabel ? <MenuShortcut>{shortcutLabel}</MenuShortcut> : null}
+            </MenuItem>
+            <MenuItem
+              aria-label={`Edit ${script.name}`}
+              title={`Edit ${script.name}`}
+              className="inline-flex size-7 min-h-7 max-md:min-h-7 pointer-coarse:min-h-7 sm:min-h-7 sm:pointer-coarse:min-h-7 shrink-0 cursor-pointer items-center justify-center rounded-sm p-0 text-muted-foreground hover:bg-accent hover:text-foreground data-highlighted:bg-accent data-highlighted:text-foreground"
+              onClick={() => openEditDialog(script)}
+            >
+              <SettingsIcon className="size-3.5" />
+            </MenuItem>
+          </div>
         );
       })}
       {importMenuItems}

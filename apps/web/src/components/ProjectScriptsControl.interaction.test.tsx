@@ -140,6 +140,15 @@ it("collapses saved scripts into a single 32px Actions menu button on mobile", a
     expect(trigger?.className).toContain("max-sm:w-8");
 
     await act(async () => trigger?.click());
+    const menuItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    expect(menuItems.length).toBeGreaterThanOrEqual(3);
+    for (const item of menuItems) {
+      expect(
+        item.querySelectorAll('button, a, input, [role="button"], [role="menuitem"]').length,
+      ).toBe(0);
+    }
+    const editItem = document.querySelector<HTMLElement>('[aria-label="Edit Dev"]');
+    expect(editItem?.getAttribute("role")).toBe("menuitem");
     await act(async () => byText('[role="menuitem"]', "Dev").click());
     expect(onRunScript).toHaveBeenCalledWith(expect.objectContaining({ id: "script-dev" }));
   } finally {

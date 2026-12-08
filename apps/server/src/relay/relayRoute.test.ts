@@ -776,6 +776,19 @@ describe("relay route", () => {
       await app.dispose();
     }
   });
+
+  it("forwards HTTP 205 Reset Content as an empty null-body response", async () => {
+    const { app, call } = relayFixture(() => new Response(null, { status: 205 }));
+    try {
+      const response = await call(`${windows}/api/assets/tok/reset`, {
+        headers: { authorization: "Bearer caller" },
+      });
+      expect(response.status).toBe(205);
+      expect(await response.text()).toBe("");
+    } finally {
+      await app.dispose();
+    }
+  });
 });
 
 describe("RelayedEnvironments", () => {

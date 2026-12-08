@@ -202,52 +202,50 @@ export function PreviewMoreMenu({
           </MenuSub>
           <MenuSeparator />
           {/*
-          Zoom row: label + inline control cluster. `closeOnClick=false`
-          keeps the menu open while the user clicks the +/− buttons.
+          Zoom row: non-interactive container with sibling MenuItems so keyboard
+          arrow navigation reaches Zoom out, Zoom in, and Reset zoom without
+          nesting buttons inside role="menuitem".
         */}
-          <MenuItem
-            closeOnClick={false}
-            onClick={(event: React.MouseEvent) => event.preventDefault()}
-            className="justify-between"
-            disabled={tabDisabled}
-          >
-            <span>Zoom</span>
+          <div className="flex items-center justify-between gap-2 px-2 py-1 text-sm text-foreground">
+            <span className={tabDisabled ? "text-muted-foreground opacity-64" : undefined}>
+              Zoom
+            </span>
             <span className="flex items-center gap-1">
-              <Button
-                variant="outline"
-                size="icon-xs"
-                type="button"
+              <MenuItem
+                closeOnClick={false}
                 onClick={callTab(bridge.zoomOut)}
                 aria-label="Zoom out"
+                title="Zoom out"
                 disabled={tabDisabled}
+                className="inline-flex size-7 min-h-7 max-md:min-h-7 pointer-coarse:min-h-7 sm:min-h-7 sm:pointer-coarse:min-h-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-input bg-background p-0 text-foreground hover:bg-accent data-highlighted:bg-accent"
               >
-                <Minus />
-              </Button>
+                <Minus className="size-3.5" />
+              </MenuItem>
               <span className="min-w-12 text-center text-xs tabular-nums text-muted-foreground">
                 {zoomLabel}
               </span>
-              <Button
-                variant="outline"
-                size="icon-xs"
-                type="button"
+              <MenuItem
+                closeOnClick={false}
                 onClick={callTab(bridge.zoomIn)}
                 aria-label="Zoom in"
+                title="Zoom in"
                 disabled={tabDisabled}
+                className="inline-flex size-7 min-h-7 max-md:min-h-7 pointer-coarse:min-h-7 sm:min-h-7 sm:pointer-coarse:min-h-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-input bg-background p-0 text-foreground hover:bg-accent data-highlighted:bg-accent"
               >
-                <PlusIcon />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                type="button"
+                <PlusIcon className="size-3.5" />
+              </MenuItem>
+              <MenuItem
+                closeOnClick={false}
                 onClick={callTab(bridge.resetZoom)}
                 aria-label="Reset zoom"
+                title="Reset zoom"
                 disabled={tabDisabled}
+                className="inline-flex size-7 min-h-7 max-md:min-h-7 pointer-coarse:min-h-7 sm:min-h-7 sm:pointer-coarse:min-h-7 shrink-0 cursor-pointer items-center justify-center rounded-md p-0 text-muted-foreground hover:bg-accent hover:text-foreground data-highlighted:bg-accent data-highlighted:text-foreground"
               >
-                <RotateCcw />
-              </Button>
+                <RotateCcw className="size-3.5" />
+              </MenuItem>
             </span>
-          </MenuItem>
+          </div>
           <MenuSeparator />
           <MenuItem onClick={() => setCredentialsOpen(true)} disabled={tabDisabled}>
             <KeyRound />

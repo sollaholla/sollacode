@@ -313,6 +313,20 @@ describe("linkPreview", () => {
           2_000,
         ),
       ).rejects.toThrow(/invalid HTTP status 999/iu);
+
+      // Synchronous transport.request throw (invalid header CRLF) rejects cleanly
+      // and clears the deadline listener without a TDZ ReferenceError.
+      await expect(
+        fetchWithPinnedIp(
+          {
+            url: new URL(`http://127.0.0.1:${addr205.port}/bad-header`),
+            address: "127.0.0.1",
+            family: 4,
+          },
+          { "x-invalid": "bad\r\nheader" },
+          50,
+        ),
+      ).rejects.toThrow(/invalid character/iu);
     } finally {
       server205.closeAllConnections?.();
       await Promise.all([

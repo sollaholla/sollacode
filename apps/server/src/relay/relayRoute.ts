@@ -837,7 +837,13 @@ const relayHttp = Effect.fn("relay.http")(function* (
         response.headers,
         `${publicOrigin}/api/relay/${environmentId}/api/assets/`,
       );
-      if (request.method === "HEAD" || response.status === 204 || response.status === 304) {
+      if (
+        request.method === "HEAD" ||
+        response.status === 204 ||
+        response.status === 205 ||
+        response.status === 304
+      ) {
+        yield* Stream.runDrain(response.stream).pipe(Effect.ignoreCause({ log: false }));
         return HttpServerResponse.empty({ status: response.status, headers });
       }
       const wrapStream = <E>(stream: Stream.Stream<Uint8Array, E>) =>

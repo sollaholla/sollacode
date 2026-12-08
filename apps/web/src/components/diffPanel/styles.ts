@@ -59,6 +59,7 @@ export const SHARED_DIFF_CONTRAST_UNSAFE_CSS = `
   --diffs-fg-number-override: var(--muted-foreground) !important;
   --diffs-addition-base: var(--success-foreground) !important;
   --diffs-deletion-base: var(--destructive-foreground) !important;
+  --diffs-modified-base: var(--info-foreground) !important;
   --diffs-addition-color-override: var(--success-foreground) !important;
   --diffs-deletion-color-override: var(--destructive-foreground) !important;
   --diffs-fg-number-addition-override: var(--success-foreground) !important;

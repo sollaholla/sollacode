@@ -477,6 +477,7 @@ export function fetchWithPinnedIp(
     const transport = isHttps ? NodeHttps : NodeHttp;
     let settled = false;
     let streamClosed = false;
+    let req: NodeHttp.ClientRequest | null = null;
     let activeRes: NodeHttp.IncomingMessage | null = null;
     let activeController: ReadableStreamDefaultController<Uint8Array> | null = null;
 
@@ -506,132 +507,139 @@ export function fetchWithPinnedIp(
       if (activeRes && !activeRes.destroyed) {
         activeRes.destroy(err);
       }
-      if (!req.destroyed) {
+      if (req && !req.destroyed) {
         req.destroy(err);
       }
     };
 
-    const req = transport.request(
-      target.url,
-      {
-        method: "GET",
-        headers,
-        timeout: timeoutMs,
-        lookup: ((
-          _hostname: string,
-          options: unknown,
-          callback: (
-            err: NodeJS.ErrnoException | null,
-            address: string | ReadonlyArray<{ address: string; family: number }>,
-            family?: number,
-          ) => void,
-        ) => {
-          const allRequested =
-            typeof options === "object" &&
-            options !== null &&
-            "all" in options &&
-            Boolean((options as { all?: boolean }).all);
-          if (allRequested) {
-            callback(null, [{ address: target.address, family: target.family }]);
-          } else {
-            callback(null, target.address, target.family);
-          }
-        }) as NodeHttp.RequestOptions["lookup"],
-        // RFC 6066 forbids IP literals (IPv4 or IPv6) in TLS SNI servername.
-        ...(isHttps && NodeNet.isIP(target.url.hostname.replace(/^\[|\]$/g, "")) === 0
-          ? { servername: target.url.hostname }
-          : {}),
-      },
-      (res) => {
-        if (settled) {
-          res.destroy();
-          return;
-        }
-        activeRes = res;
-        try {
-          const status = res.statusCode ?? 502;
-          if (!Number.isInteger(status) || status < 200 || status > 599) {
-            failRequest(new Error(`Link preview received invalid HTTP status ${String(status)}`));
+    try {
+      req = transport.request(
+        target.url,
+        {
+          method: "GET",
+          headers,
+          timeout: timeoutMs,
+          lookup: ((
+            _hostname: string,
+            options: unknown,
+            callback: (
+              err: NodeJS.ErrnoException | null,
+              address: string | ReadonlyArray<{ address: string; family: number }>,
+              family?: number,
+            ) => void,
+          ) => {
+            const allRequested =
+              typeof options === "object" &&
+              options !== null &&
+              "all" in options &&
+              Boolean((options as { all?: boolean }).all);
+            if (allRequested) {
+              callback(null, [{ address: target.address, family: target.family }]);
+            } else {
+              callback(null, target.address, target.family);
+            }
+          }) as NodeHttp.RequestOptions["lookup"],
+          // RFC 6066 forbids IP literals (IPv4 or IPv6) in TLS SNI servername.
+          ...(isHttps && NodeNet.isIP(target.url.hostname.replace(/^\[|\]$/g, "")) === 0
+            ? { servername: target.url.hostname }
+            : {}),
+        },
+        (res) => {
+          if (settled) {
+            res.destroy();
             return;
           }
-          const responseHeaders = new Headers();
-          for (const [key, value] of Object.entries(res.headers)) {
-            if (Array.isArray(value)) {
-              for (const entry of value) responseHeaders.append(key, entry);
-            } else if (typeof value === "string") {
-              responseHeaders.set(key, value);
+          activeRes = res;
+          try {
+            const status = res.statusCode ?? 502;
+            if (!Number.isInteger(status) || status < 200 || status > 599) {
+              failRequest(new Error(`Link preview received invalid HTTP status ${String(status)}`));
+              return;
             }
-          }
-          let body: ReadableStream<Uint8Array> | null = null;
-          if (status === 204 || status === 205 || status === 304) {
-            clearDeadline();
-            res.resume();
-          } else {
-            body = new ReadableStream<Uint8Array>({
-              start(controller) {
-                activeController = controller;
-                res.pause();
-                res.on("data", (chunk: Buffer) => {
-                  if (streamClosed) return;
-                  try {
-                    controller.enqueue(
-                      new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
-                    );
-                  } catch {
-                    streamClosed = true;
+            const responseHeaders = new Headers();
+            for (const [key, value] of Object.entries(res.headers)) {
+              if (Array.isArray(value)) {
+                for (const entry of value) responseHeaders.append(key, entry);
+              } else if (typeof value === "string") {
+                responseHeaders.set(key, value);
+              }
+            }
+            let body: ReadableStream<Uint8Array> | null = null;
+            if (status === 204 || status === 205 || status === 304) {
+              clearDeadline();
+              res.resume();
+            } else {
+              body = new ReadableStream<Uint8Array>({
+                start(controller) {
+                  activeController = controller;
+                  res.pause();
+                  res.on("data", (chunk: Buffer) => {
+                    if (streamClosed) return;
+                    try {
+                      controller.enqueue(
+                        new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+                      );
+                    } catch {
+                      streamClosed = true;
+                      clearDeadline();
+                      res.destroy();
+                      return;
+                    }
+                    if ((controller.desiredSize ?? 0) <= 0) {
+                      res.pause();
+                    }
+                  });
+                  res.on("end", () => {
                     clearDeadline();
-                    res.destroy();
-                    return;
+                    if (streamClosed) return;
+                    streamClosed = true;
+                    try {
+                      controller.close();
+                    } catch {
+                      // Stream already closed or cancelled.
+                    }
+                  });
+                  res.on("error", (err) => {
+                    clearDeadline();
+                    if (streamClosed) return;
+                    streamClosed = true;
+                    try {
+                      controller.error(err);
+                    } catch {
+                      // Stream already closed or cancelled.
+                    }
+                  });
+                  res.on("close", () => {
+                    clearDeadline();
+                  });
+                },
+                pull() {
+                  if (!streamClosed && !res.destroyed) {
+                    res.resume();
                   }
-                  if ((controller.desiredSize ?? 0) <= 0) {
-                    res.pause();
-                  }
-                });
-                res.on("end", () => {
-                  clearDeadline();
-                  if (streamClosed) return;
+                },
+                cancel() {
                   streamClosed = true;
-                  try {
-                    controller.close();
-                  } catch {
-                    // Stream already closed or cancelled.
-                  }
-                });
-                res.on("error", (err) => {
                   clearDeadline();
-                  if (streamClosed) return;
-                  streamClosed = true;
-                  try {
-                    controller.error(err);
-                  } catch {
-                    // Stream already closed or cancelled.
-                  }
-                });
-                res.on("close", () => {
-                  clearDeadline();
-                });
-              },
-              pull() {
-                if (!streamClosed && !res.destroyed) {
-                  res.resume();
-                }
-              },
-              cancel() {
-                streamClosed = true;
-                clearDeadline();
-                if (!res.destroyed) res.destroy();
-                if (!req.destroyed) req.destroy();
-              },
-            });
+                  if (!res.destroyed) res.destroy();
+                  if (req && !req.destroyed) req.destroy();
+                },
+              });
+            }
+            const response = new Response(body, { status, headers: responseHeaders });
+            settled = true;
+            resolve(response);
+          } catch (err) {
+            failRequest(err instanceof Error ? err : new Error(String(err)));
           }
-          const response = new Response(body, { status, headers: responseHeaders });
-          settled = true;
-          resolve(response);
-        } catch (err) {
-          failRequest(err instanceof Error ? err : new Error(String(err)));
-        }
-      },
-    );
+        },
+      );
+    } catch (err) {
+      clearDeadline();
+      settled = true;
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
 
     req.on("timeout", () => {
       failRequest(new Error("Link preview request timed out"));

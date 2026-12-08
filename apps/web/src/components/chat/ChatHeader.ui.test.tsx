@@ -55,7 +55,9 @@ describe("ChatHeader", () => {
   it("offers a new thread, scripts and git in a person's project", () => {
     const markup = header(false);
     expect(markup).toContain("New thread in Storage cleanup");
-    expect(markup).toContain("data-project-scripts");
+    expect(markup).toContain(
+      '<div class="inline-flex"><span data-project-scripts="true"></span></div>',
+    );
     expect(markup).toContain("data-git-actions");
   });
 });

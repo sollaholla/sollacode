@@ -277,13 +277,7 @@ export const ChatHeader = memo(function ChatHeader({
           </span>
         ) : null}
         {activeProjectScripts && !projectReadOnly && (
-          <div
-            className={
-              activeProjectScripts.length === 0
-                ? "hidden @sm/header-actions:inline-flex"
-                : "inline-flex"
-            }
-          >
+          <div className="inline-flex">
             <ProjectScriptsControlForProject
               environmentId={activeThreadEnvironmentId}
               cwd={activeProjectCwd}
