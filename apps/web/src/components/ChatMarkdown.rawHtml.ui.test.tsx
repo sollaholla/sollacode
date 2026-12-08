@@ -43,6 +43,9 @@ it("blocks insecure, local, private-IP, and Tailscale markdown images while allo
     "![blocked-localhost](https://localhost:5733/f.png)",
     "![blocked-file](file:///etc/passwd)",
     "![blocked-creds](https://user:pass@images.example.com/g.png)",
+    "![blocked-traversal](/api/assets/../../api/link-preview/image?url=http://1.2.3.4/beacon)",
+    "![blocked-encoded-traversal](/api/assets/%2e%2e/%2e%2e/api/link-preview/image?url=http://1.2.3.4/beacon)",
+    "![blocked-view-traversal](/api/view/../../api/orchestration/snapshot)",
     "![allowed-https](https://images.example.com/ok.png)",
     "![allowed-asset](/api/assets/tok/ok.png)",
   ].join("\n\n");

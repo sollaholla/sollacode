@@ -24,9 +24,15 @@ function executableFormat(fileName: string, bytes: Uint8Array, mode: number) {
         if ((flags & 0x2002) === 0x0002 && (extension === ".exe" || extension === ".com")) {
           return "windows";
         }
+        return "unsupported";
       }
     }
-    return "unsupported";
+    // Only treat non-PE `MZ` files as DOS/Windows binaries when they contain
+    // binary NUL bytes or carry an executable extension; plain UTF-8 text
+    // files starting with ASCII "MZ" remain ordinary text.
+    if (bytes.includes(0) || hasExecutableFileName(fileName)) {
+      return "unsupported";
+    }
   }
   if (bytes.length >= 8) {
     const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

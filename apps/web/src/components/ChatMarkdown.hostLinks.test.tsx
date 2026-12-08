@@ -53,11 +53,11 @@ beforeEach(() => {
   mocks.openPreview.mockReset().mockResolvedValue(
     AsyncResult.success({
       tabId: "tab-1",
-      url: "https://host.example/asset",
       title: "Sample.cs",
       canGoBack: false,
       canGoForward: false,
-      loading: false,
+      navStatus: { _tag: "Loaded" as const, url: "https://host.example/asset" },
+      updatedAt: "2026-01-01T00:00:00.000Z",
     }),
   );
   mocks.createAssetUrl
@@ -172,6 +172,7 @@ it.each([false, true])(
 );
 
 it("still opens a tool-only HTML page in the browser preview, which renders it", async () => {
+  const errorSpy = vi.spyOn(console, "error");
   Object.defineProperty(window, "desktopBridge", { configurable: true, value: {} });
   const threadRef = { environmentId: "host-1", threadId: "thread-1" } as ScopedThreadRef;
   const sourceActivityId = EventId.make("read-file");
@@ -211,7 +212,9 @@ it("still opens a tool-only HTML page in the browser preview, which renders it",
       },
     });
     expect(mocks.openExternal).not.toHaveBeenCalled();
+    expect(errorSpy).not.toHaveBeenCalled();
   } finally {
+    errorSpy.mockRestore();
     await act(async () => root.unmount());
     container.remove();
   }

@@ -107,6 +107,12 @@ describe("shell executable and sensitive path guards", () => {
       true,
     );
     expect(hasExecutableBinaryHeader(new Uint8Array([0x4d, 0x5a, 0x90, 0x00]))).toBe(true);
+    expect(
+      hasExecutableBinaryHeader(
+        new TextEncoder().encode("MZ-100 release notes\nPlain UTF-8 markdown.\n"),
+        0o644,
+      ),
+    ).toBe(false);
     expect(hasExecutableBinaryHeader(new Uint8Array([0x23, 0x21, 0x2f, 0x62]), 0o755)).toBe(true);
     expect(hasExecutableBinaryHeader(new Uint8Array([0x23, 0x21, 0x2f, 0x62]), 0o644)).toBe(false);
     expect(hasExecutableBinaryHeader(new Uint8Array([0x50, 0x4b, 0x03, 0x04]), 0o644)).toBe(false);

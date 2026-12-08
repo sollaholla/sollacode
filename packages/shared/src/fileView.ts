@@ -32,13 +32,28 @@ export function hasShellExecutableExtension(path: string): boolean {
 
 const MACH_O_MAGICS = new Set([0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe]);
 
+function hasPeBinaryHeader(bytes: Uint8Array): boolean {
+  if (bytes.length < 64) return false;
+  const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const peOffset = header.getUint32(60, true);
+  return (
+    peOffset >= 64 && peOffset <= bytes.length - 24 && header.getUint32(peOffset) === 0x50450000
+  );
+}
+
 /**
  * Detects native executable headers (PE/MZ, ELF, Mach-O, executable fat Mach-O)
  * or executable-bit shebang scripts from the leading bytes of a file.
+ *
+ * Leading ASCII `MZ` (`0x4d 0x5a`) is classified as a DOS/Windows binary only
+ * when accompanied by a `PE\0\0` header or binary NUL bytes so plain UTF-8
+ * text files starting with `"MZ"` are never misclassified as executables.
  */
 export function hasExecutableBinaryHeader(bytes: Uint8Array, mode = 0): boolean {
   if (bytes.length >= 2 && bytes[0] === 0x4d && bytes[1] === 0x5a) {
-    return true;
+    if (hasPeBinaryHeader(bytes) || bytes.includes(0)) {
+      return true;
+    }
   }
   if (bytes.length >= 8) {
     const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

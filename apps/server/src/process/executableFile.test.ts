@@ -6,6 +6,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   createExecutableConfirmations,
   executableLaunchKind,
+  isBinaryExecutableFile,
   isExecutablePreviewFile,
 } from "./executableFile.ts";
 
@@ -25,6 +26,13 @@ describe("executable links", () => {
       "unsupported",
     );
     expect(isExecutablePreviewFile("disguised.txt", windowsExe, 0)).toBe(true);
+    expect(isBinaryExecutableFile("disguised.txt", windowsExe, 0)).toBe(true);
+    const mzPlainText = Buffer.from("MZ-100 release notes\nPlain UTF-8 markdown text.\n");
+    expect(isExecutablePreviewFile("README.md", mzPlainText, 0o644)).toBe(false);
+    expect(isBinaryExecutableFile("README.md", mzPlainText, 0o644)).toBe(false);
+    expect(isBinaryExecutableFile("dos.bin", Buffer.from([0x4d, 0x5a, 0x90, 0x00]), 0o644)).toBe(
+      true,
+    );
   });
 
   it("distinguishes a plain script from a host-executable script and macOS bundle", () => {

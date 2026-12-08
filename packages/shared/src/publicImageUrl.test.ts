@@ -58,12 +58,32 @@ describe("publicImageUrl", () => {
       isSafeMarkdownImageSrc("/api/assets/tok/photo.png", { allowSameOriginAssetPath: true }),
     ).toBe(true);
     expect(
-      isSafeMarkdownImageSrc("/api/view/repo/photo.png", { allowSameOriginAssetPath: true }),
-    ).toBe(true);
-    expect(
-      isSafeMarkdownImageSrc("//evil.example.com/api/assets/tok/photo.png", {
+      isSafeMarkdownImageSrc("/api/assets/tok/photo.png?w=640&v=1", {
         allowSameOriginAssetPath: true,
       }),
-    ).toBe(false);
+    ).toBe(true);
+    expect(
+      isSafeMarkdownImageSrc("/api/view/repo/photo.png", { allowSameOriginAssetPath: true }),
+    ).toBe(true);
+    // Block protocol-relative URLs and raw/encoded dot-segment or separator traversal.
+    for (const traversal of [
+      "//evil.example.com/api/assets/tok/photo.png",
+      "/api/assets/../../api/link-preview/image?url=http://1.2.3.4/beacon",
+      "/api/assets/%2e%2e/%2e%2e/api/link-preview/image?url=http://1.2.3.4/beacon",
+      "/api/assets/%252e%252e/%252e%252e/api/orchestration/snapshot",
+      "/api/view/../../api/orchestration/snapshot",
+      "/api/view/a/../../api/orchestration/snapshot",
+      "/api/assets/tok%2f..%2f../api/orchestration/snapshot",
+      "/api/assets/tok%5c../secret",
+      "/api/assets/./tok/photo.png",
+      "/api/assets//tok/photo.png",
+      "/api/assets/%E0%A4%A/photo.png",
+      "/api/assets/",
+      "/api/view/",
+    ]) {
+      expect(isSafeMarkdownImageSrc(traversal, { allowSameOriginAssetPath: true }), traversal).toBe(
+        false,
+      );
+    }
   });
 });

@@ -188,6 +188,10 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           const batchText = "@echo off\r\necho ok\r\n";
           yield* fileSystem.writeFileString(batchPath, batchText);
 
+          const mzNotesPath = path.join(cwd, "MZ-notes.md");
+          const mzNotesText = "MZ-100 release notes\nPlain UTF-8 markdown text.\n";
+          yield* fileSystem.writeFileString(mzNotesPath, mzNotesText);
+
           const elfPath = path.join(cwd, "tool");
           yield* fileSystem.writeFile(
             elfPath,
@@ -206,6 +210,12 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             relativePath: "build.bat",
           });
           expect(readBatch.contents).toBe(batchText);
+
+          const readMzNotes = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "MZ-notes.md",
+          });
+          expect(readMzNotes.contents).toBe(mzNotesText);
 
           const elfError = yield* workspaceFileSystem
             .readFile({ cwd, relativePath: "tool" })
