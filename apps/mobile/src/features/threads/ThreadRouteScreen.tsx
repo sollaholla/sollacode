@@ -651,8 +651,38 @@ function ThreadRouteContent(
     onPull: gitActions.onPullSelectedThreadBranch,
     onRunAction: gitActions.onRunSelectedThreadGitAction,
   };
+  const [localSearchOpen, setLocalSearchOpen] = useState(false);
+  useEffect(() => {
+    setLocalSearchOpen(false);
+  }, [environmentIdRaw, threadId]);
+  const toggleLocalSearch = useCallback(() => {
+    setLocalSearchOpen((current) => !current);
+  }, []);
+  const closeLocalSearch = useCallback(() => {
+    setLocalSearchOpen(false);
+  }, []);
+
   const threadCenterHeaderItems = useThreadGitCenterHeaderItems(threadGitControlProps);
   const compactRightHeaderItems = useThreadGitRightHeaderItems(threadGitControlProps);
+  const iosSearchHeaderItem = useMemo(
+    () =>
+      withNativeGlassHeaderItem({
+        accessibilityLabel: "Find in chat",
+        icon: { name: "magnifyingglass", type: "sfSymbol" as const },
+        identifier: "thread-local-search",
+        onPress: toggleLocalSearch,
+        type: "button" as const,
+      }),
+    [toggleLocalSearch],
+  );
+  const splitRightHeaderItems = useMemo<NativeHeaderItems>(
+    () => [iosSearchHeaderItem, ...threadCenterHeaderItems],
+    [iosSearchHeaderItem, threadCenterHeaderItems],
+  );
+  const compactRightHeaderItemsWithSearch = useMemo<NativeHeaderItems>(
+    () => [iosSearchHeaderItem, ...compactRightHeaderItems],
+    [iosSearchHeaderItem, compactRightHeaderItems],
+  );
   const splitLeftHeaderItems = useMemo<NativeHeaderItems>(
     () => [
       {
@@ -705,6 +735,11 @@ function ThreadRouteContent(
         onPress: props.onReturnToThread,
       });
     }
+    actions.push({
+      accessibilityLabel: "Find in chat",
+      icon: "magnifyingglass",
+      onPress: toggleLocalSearch,
+    });
     if (selectedThreadCwd !== null) {
       actions.push({
         accessibilityLabel: "Open files",
@@ -762,6 +797,7 @@ function ThreadRouteContent(
     selectedThreadCwd,
     selectedThreadProject?.workspaceRoot,
     threadId,
+    toggleLocalSearch,
   ]);
 
   // Deep links / cold starts land with Thread as the ONLY route, where the
@@ -840,6 +876,8 @@ function ThreadRouteContent(
         <ThreadDetailScreen
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
           notificationTopInset={usesNativeHeaderGlass ? navigationHeaderHeight : 0}
+          localSearchOpen={localSearchOpen}
+          onCloseLocalSearch={closeLocalSearch}
           onReturnToParentChat={sideChatId ? returnToParentChat : undefined}
           contentPresentation={contentPresentation}
           screenTone={connectionTone(routeConnectionState)}
@@ -966,7 +1004,8 @@ function ThreadRouteContent(
           // reserved for future breadcrumbs/status).
           unstable_headerRightItems:
             Platform.OS === "ios"
-              ? () => (layout.usesSplitView ? threadCenterHeaderItems : compactRightHeaderItems)
+              ? () =>
+                  layout.usesSplitView ? splitRightHeaderItems : compactRightHeaderItemsWithSearch
               : undefined,
           unstable_headerSubtitle: usesNativeHeaderGlass ? headerSubtitle : undefined,
         }}

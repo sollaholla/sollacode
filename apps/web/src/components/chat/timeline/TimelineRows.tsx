@@ -58,6 +58,7 @@ import {
   formatWorkingTimerNow,
   TimelineRowActivityCtx,
   TimelineRowCtx,
+  TimelineSearchActiveRowCtx,
   type TimelineRow,
 } from "./timelineContexts";
 import { DeleteMessageButton, ReplyToMessageButton, UserTimelineRow } from "./TimelineUserRow";
@@ -65,6 +66,8 @@ import { CollapsibleUserMessageBody } from "./TimelineUserMessageParts";
 import { SimpleWorkEntryRow } from "./TimelineWorkEntryRow";
 
 export const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+  const activeSearchRowId = use(TimelineSearchActiveRowCtx);
+  const isSearchActiveRow = activeSearchRowId === row.id;
   const cardEdge: WorkCardEdge | undefined = row.cardEdge;
   const inCard = cardEdge !== undefined;
   const drawsTop = cardEdge === "start" || cardEdge === "solo";
@@ -102,12 +105,15 @@ export const TimelineRowContent = memo(function TimelineRowContent({ row }: { ro
         inCard && !drawsBottom ? "pb-[7px]" : null,
         inCard && !drawsTop ? "pt-px" : null,
         row.kind === "message" && row.message.role === "assistant" ? "group/assistant" : null,
+        isSearchActiveRow &&
+          "rounded-xl ring-1 ring-inset ring-[var(--gold-line)] bg-[var(--gold-tint-strong)]/20",
       )}
       data-timeline-row-id={row.id}
       data-timeline-row-kind={row.kind}
       data-work-card-edge={cardEdge}
       data-message-id={row.kind === "message" ? row.message.id : undefined}
       data-message-role={row.kind === "message" ? row.message.role : undefined}
+      data-chat-search-active-row={isSearchActiveRow ? "true" : undefined}
     >
       {row.kind === "work" ? <WorkGroupSection groupedEntries={row.groupedEntries} /> : null}
       {row.kind === "thought" ? <ThoughtTimelineRow row={row} /> : null}

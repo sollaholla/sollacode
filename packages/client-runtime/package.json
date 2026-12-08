@@ -359,6 +359,10 @@
       "types": "./src/state/threadSearch.ts",
       "default": "./src/state/threadSearch.ts"
     },
+    "./state/chat-local-search": {
+      "types": "./src/state/chatLocalSearch.ts",
+      "default": "./src/state/chatLocalSearch.ts"
+    },
     "./state/thread-artifact-presets": {
       "types": "./src/state/threadArtifactPresets.ts",
       "default": "./src/state/threadArtifactPresets.ts"

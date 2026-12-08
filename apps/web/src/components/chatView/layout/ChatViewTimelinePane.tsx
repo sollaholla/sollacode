@@ -46,6 +46,10 @@ export function ChatViewTimelinePane({
 }: ChatViewTimelinePaneProps) {
   const {
     environmentId,
+    embeddedSideChat,
+    chatViewRootRef,
+    chatMainPaneEl,
+    rightPanelMaximized,
     chatTransitionPhase,
     chatTransitionExpired,
     threadSyncPhase,
@@ -406,6 +410,12 @@ export function ChatViewTimelinePane({
           proposedPlanStatuses={proposedPlanStatuses}
           proposedPlanMarkdowns={proposedPlanMarkdowns}
           onImplementProposedPlan={onImplementTimelinePlan}
+          embeddedSideChat={embeddedSideChat}
+          localSearchAvailable={
+            !terminalMainSurfaceActive && !isDraftHeroState && !rightPanelMaximized
+          }
+          chatPaneElement={chatMainPaneEl}
+          chatRootRef={chatViewRootRef}
         />
 
         {showThreadSyncOverlay &&

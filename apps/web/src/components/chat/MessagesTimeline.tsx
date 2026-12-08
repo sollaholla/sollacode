@@ -52,11 +52,14 @@ import {
   TimelineHighlightedMessageCtx,
   TimelineRowActivityCtx,
   TimelineRowCtx,
+  TimelineSearchActiveRowCtx,
   useSameContents,
   useStableRows,
   type TimelineRowActivityState,
   type TimelineRowSharedState,
 } from "./timeline/timelineContexts";
+import { ChatLocalSearchBar } from "./search/ChatLocalSearchBar";
+import { useChatLocalSearch } from "./search/useChatLocalSearch";
 import { TimelineMinimap } from "./timeline/TimelineMinimap";
 import { TimelineRowContent } from "./timeline/TimelineRows";
 import { useTimelineScrollController } from "./timeline/useTimelineScrollController";
@@ -154,6 +157,14 @@ interface MessagesTimelineProps {
   canSettleInitialLoad?: boolean;
   /** Fires once per thread mount after initial layout and scroll reconciliation settle. */
   onInitialSettle?: () => void;
+  /** True when mounted inside a right-panel embedded side chat. */
+  embeddedSideChat?: boolean;
+  /** Whether local Cmd+F chat search is currently eligible on this chat pane. */
+  localSearchAvailable?: boolean;
+  /** Enclosing `[data-chat-main-pane]` element for hover/focus hit-testing. */
+  chatPaneElement?: HTMLDivElement | null;
+  /** Ref to enclosing ChatView root element for header/composer focus attribution. */
+  chatRootRef?: React.RefObject<HTMLDivElement | null> | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -222,6 +233,10 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   onImplementProposedPlan,
   canSettleInitialLoad = true,
   onInitialSettle,
+  embeddedSideChat = false,
+  localSearchAvailable = true,
+  chatPaneElement = null,
+  chatRootRef = null,
 }: MessagesTimelineProps) {
   const drawDistance = resolveTimelineDrawDistance(
     typeof window !== "undefined" && window.desktopBridge !== undefined,
@@ -256,6 +271,14 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       const next = new Set(existing);
       if (next.has(rowId)) next.delete(rowId);
       else next.add(rowId);
+      return next;
+    });
+  }, []);
+  const onEnsureThoughtExpanded = useCallback((rowId: string) => {
+    setExpandedThoughtIds((existing) => {
+      if (existing.has(rowId)) return existing;
+      const next = new Set(existing);
+      next.add(rowId);
       return next;
     });
   }, []);
@@ -322,6 +345,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   const minimapItems = useMemo(() => deriveTimelineMinimapItems(rows), [rows]);
 
   const {
+    timelineViewportElement,
     setTimelineViewportElement,
     attachListRef,
     minimapHasPersistentGutter,
@@ -361,6 +385,20 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     onScrollStateChange,
     canSettleInitialLoad,
     onInitialSettle,
+  });
+
+  const localSearch = useChatLocalSearch({
+    routeThreadKey,
+    embeddedSideChat,
+    available: localSearchAvailable && rows.length > 0,
+    rows,
+    proposedPlanMarkdowns,
+    listRef,
+    viewportElement: timelineViewportElement,
+    paneElement: chatPaneElement ?? timelineViewportElement,
+    rootRef: chatRootRef,
+    claimManualNavigation,
+    onEnsureThoughtExpanded,
   });
 
   const listHeader = useMemo(
@@ -653,89 +691,117 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     <TimelineRowCtx value={sharedState}>
       <TimelineRowActivityCtx value={activityState}>
         <TimelineHighlightedMessageCtx value={highlightedMessageId}>
-          <div
-            ref={setTimelineViewportElement}
-            data-chat-timeline-bottom-inset="0"
-            // Overlays after the timeline (the "Scroll to end" pill) let touches
-            // through to the chat while this is set, so a scroll can't press them.
-            data-timeline-scrolling={userScrolling ? "true" : undefined}
-            className="relative h-full min-h-0"
-            onClickCapture={handleDisclosure}
-            onKeyDownCapture={handleDisclosure}
-            onPointerEnter={handleViewportPointerEnter}
-            onPointerMove={handleViewportPointerMove}
-            onPointerLeave={handleViewportPointerLeave}
-          >
-            <LegendList<MessagesTimelineRow>
-              ref={attachListRef}
-              data={rows}
-              keyExtractor={keyExtractor}
-              getItemType={getItemType}
-              renderItem={renderItem}
-              estimatedItemSize={90}
-              // Measure ahead of the viewport. Desktop can afford a larger buffer;
-              // remote Safari uses a tighter one so a long thread cannot mount and
-              // request dozens of historical images at once. Both remain well above
-              // the old 250px buffer that caused measurement corrections mid-gesture.
-              drawDistance={drawDistance}
-              initialScrollAtEnd={initialScrollAtEnd}
-              {...(initialScrollOffset === null ? {} : { initialScrollOffset })}
-              // The measured viewport owns end-follow. LegendList's scheduled
-              // end correction would otherwise race gestures and disclosures.
-              maintainScrollAtEnd={false}
-              recycleItems={false}
-              maintainVisibleContentPosition={
-                !disclosureAnchored &&
-                shouldMaintainTimelineVisibleContentPosition({
-                  followEnd: timelineShouldFollowEnd,
-                })
-                  ? {
-                      data: true,
-                      // See `userScrolling`: the list corrects for rows that
-                      // change size only while a person scrolls; at rest the
-                      // reading anchor does, so the two never both correct.
-                      size: userScrolling,
-                      deferDuringTouch: true,
-                      preferRestorePosition: (row) => row.kind === "message",
-                    }
-                  : false
-              }
-              onScroll={handleNativeScroll}
-              onLoad={handleTimelineLoad}
-              onItemSizeChanged={handleTimelineItemSizeChanged}
-              onWheel={handleWheelNavigation}
-              onTouchStart={handleTouchStart}
-              onTouchMove={handleTouchMove}
-              onTouchEnd={handleTouchEnd}
-              onTouchCancel={handleTouchEnd}
-              onPointerDown={handlePointerDown}
-              onPointerUp={handlePointerEnd}
-              onPointerCancel={handlePointerEnd}
-              onMouseDown={handleMouseDown}
-              onMouseUp={handlePointerEnd}
-              className={cn(
-                "scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain px-2.5 [overflow-anchor:none] sm:px-5",
-                topFadeEnabled && "chat-timeline-scroll-fade",
-              )}
-              ListHeaderComponent={listHeader}
-              ListFooterComponent={TIMELINE_LIST_FOOTER}
-            />
-            <TimelineMinimap
-              items={minimapItems}
-              bottomInset={0}
-              hasPersistentGutter={minimapHasPersistentGutter}
-              hitStripWidth={minimapHitStripWidth}
-              stripMap={minimapStripMap}
-              onSelect={(item) => {
-                claimManualNavigation(false);
-                void listRef.current?.scrollToIndex({
-                  index: item.rowIndex,
-                  animated: true,
-                  viewOffset: 24,
-                });
-              }}
-            />
-          </div>
+          <TimelineSearchActiveRowCtx value={localSearch.activeRowId}>
+            <div
+              ref={setTimelineViewportElement}
+              data-chat-timeline-bottom-inset="0"
+              // Overlays after the timeline (the "Scroll to end" pill) let touches
+              // through to the chat while this is set, so a scroll can't press them.
+              data-timeline-scrolling={userScrolling ? "true" : undefined}
+              className="relative h-full min-h-0"
+              onClickCapture={handleDisclosure}
+              onKeyDownCapture={handleDisclosure}
+              onPointerEnter={handleViewportPointerEnter}
+              onPointerMove={handleViewportPointerMove}
+              onPointerLeave={handleViewportPointerLeave}
+            >
+              {localSearch.open ? (
+                <ChatLocalSearchBar
+                  query={localSearch.query}
+                  mode={localSearch.mode}
+                  caseSensitive={localSearch.caseSensitive}
+                  markdownSource={localSearch.markdownSource}
+                  activeIndex={localSearch.activeIndex}
+                  matchCount={localSearch.matchCount}
+                  truncated={localSearch.truncated}
+                  invalidRegexMessage={localSearch.invalidRegexMessage}
+                  rawMarkdownFallbackCount={localSearch.rawMarkdownFallbackCount}
+                  activeMatch={localSearch.activeMatch}
+                  focusRequestId={localSearch.focusRequestId}
+                  hasOlderHistory={hasOlderHistory}
+                  olderHistoryLoading={olderHistoryLoading}
+                  onQueryChange={localSearch.setQuery}
+                  onToggleFuzzy={localSearch.toggleFuzzy}
+                  onToggleMarkdownSource={localSearch.toggleMarkdownSource}
+                  onToggleCaseSensitive={localSearch.toggleCaseSensitive}
+                  onToggleRegex={localSearch.toggleRegex}
+                  onNext={localSearch.nextMatch}
+                  onPrevious={localSearch.previousMatch}
+                  onClose={localSearch.closeFind}
+                  {...(onLoadOlderHistory ? { onLoadOlderHistory } : {})}
+                />
+              ) : null}
+              <LegendList<MessagesTimelineRow>
+                ref={attachListRef}
+                data={rows}
+                keyExtractor={keyExtractor}
+                getItemType={getItemType}
+                renderItem={renderItem}
+                estimatedItemSize={90}
+                // Measure ahead of the viewport. Desktop can afford a larger buffer;
+                // remote Safari uses a tighter one so a long thread cannot mount and
+                // request dozens of historical images at once. Both remain well above
+                // the old 250px buffer that caused measurement corrections mid-gesture.
+                drawDistance={drawDistance}
+                initialScrollAtEnd={initialScrollAtEnd}
+                {...(initialScrollOffset === null ? {} : { initialScrollOffset })}
+                // The measured viewport owns end-follow. LegendList's scheduled
+                // end correction would otherwise race gestures and disclosures.
+                maintainScrollAtEnd={false}
+                recycleItems={false}
+                maintainVisibleContentPosition={
+                  !disclosureAnchored &&
+                  shouldMaintainTimelineVisibleContentPosition({
+                    followEnd: timelineShouldFollowEnd,
+                  })
+                    ? {
+                        data: true,
+                        // See `userScrolling`: the list corrects for rows that
+                        // change size only while a person scrolls; at rest the
+                        // reading anchor does, so the two never both correct.
+                        size: userScrolling,
+                        deferDuringTouch: true,
+                        preferRestorePosition: (row) => row.kind === "message",
+                      }
+                    : false
+                }
+                onScroll={handleNativeScroll}
+                onLoad={handleTimelineLoad}
+                onItemSizeChanged={handleTimelineItemSizeChanged}
+                onWheel={handleWheelNavigation}
+                onTouchStart={handleTouchStart}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={handleTouchEnd}
+                onTouchCancel={handleTouchEnd}
+                onPointerDown={handlePointerDown}
+                onPointerUp={handlePointerEnd}
+                onPointerCancel={handlePointerEnd}
+                onMouseDown={handleMouseDown}
+                onMouseUp={handlePointerEnd}
+                className={cn(
+                  "scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain px-2.5 [overflow-anchor:none] sm:px-5",
+                  topFadeEnabled && "chat-timeline-scroll-fade",
+                )}
+                ListHeaderComponent={listHeader}
+                ListFooterComponent={TIMELINE_LIST_FOOTER}
+              />
+              <TimelineMinimap
+                items={minimapItems}
+                bottomInset={0}
+                hasPersistentGutter={minimapHasPersistentGutter}
+                hitStripWidth={minimapHitStripWidth}
+                stripMap={minimapStripMap}
+                onSelect={(item) => {
+                  claimManualNavigation(false);
+                  void listRef.current?.scrollToIndex({
+                    index: item.rowIndex,
+                    animated: true,
+                    viewOffset: 24,
+                  });
+                }}
+              />
+            </div>
+          </TimelineSearchActiveRowCtx>
         </TimelineHighlightedMessageCtx>
       </TimelineRowActivityCtx>
     </TimelineRowCtx>

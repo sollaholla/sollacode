@@ -1437,6 +1437,18 @@ body {
   backdrop-filter: none;
 }
 
+/* Local in-chat Cmd+F match highlights painted via CSS Custom Highlight API
+   (zero DOM mutation; keeps React Markdown & Shiki fibers intact). */
+::highlight(chat-find-match) {
+  background-color: rgb(234 179 8 / 30%);
+  color: inherit;
+}
+
+::highlight(chat-find-active) {
+  background-color: #d9a93a;
+  color: #111111;
+}
+
 body {
   background-image: var(--surface-grain);
   background-repeat: repeat;

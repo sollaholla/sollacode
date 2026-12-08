@@ -78,6 +78,13 @@ it.effect("parses keybinding rules", () =>
     });
     assert.strictEqual(parsedLocal.command, "chat.newLocal");
 
+    const parsedChatFind = yield* decode(KeybindingRule, {
+      key: "mod+f",
+      command: "chat.find",
+      when: "!terminalFocus && !previewFocus",
+    });
+    assert.strictEqual(parsedChatFind.command, "chat.find");
+
     const parsedModelPickerToggle = yield* decode(KeybindingRule, {
       key: "mod+shift+m",
       command: "modelPicker.toggle",

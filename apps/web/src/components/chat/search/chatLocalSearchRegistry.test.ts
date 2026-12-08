@@ -1,0 +1,189 @@
+// @vitest-environment happy-dom
+
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  handleChatLocalSearchCaptureKeyDown,
+  handleChatLocalSearchKeyDown,
+  registerChatLocalSearchTarget,
+  resolveChatLocalSearchTarget,
+  setChatLocalSearchPointerForTest,
+} from "./chatLocalSearchRegistry";
+
+function makePane(attrs: Record<string, string> = {}) {
+  const root = document.createElement("div");
+  const pane = document.createElement("div");
+  pane.setAttribute("data-chat-main-pane", "true");
+  for (const [k, v] of Object.entries(attrs)) {
+    root.setAttribute(k, v);
+  }
+  const input = document.createElement("input");
+  pane.append(input);
+  root.append(pane);
+  document.body.append(root);
+  return { root, pane, input };
+}
+
+function modFEvent(target: EventTarget = window): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", {
+    key: "f",
+    code: "KeyF",
+    metaKey: true,
+    ctrlKey: false,
+    bubbles: true,
+    cancelable: true,
+  });
+  Object.defineProperty(event, "target", { value: target });
+  return event;
+}
+
+const cleanups: Array<() => void> = [];
+let originalElementsFromPoint: PropertyDescriptor | undefined;
+
+function mockElementsFromPoint(elements: Element[]) {
+  if (originalElementsFromPoint === undefined) {
+    originalElementsFromPoint = Object.getOwnPropertyDescriptor(document, "elementsFromPoint");
+  }
+  Object.defineProperty(document, "elementsFromPoint", {
+    configurable: true,
+    writable: true,
+    value: vi.fn(() => elements),
+  });
+}
+
+beforeEach(() => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  setChatLocalSearchPointerForTest(null);
+});
+
+afterEach(() => {
+  while (cleanups.length > 0) {
+    cleanups.pop()?.();
+  }
+  if (originalElementsFromPoint !== undefined) {
+    Object.defineProperty(document, "elementsFromPoint", originalElementsFromPoint);
+    originalElementsFromPoint = undefined;
+  } else {
+    Reflect.deleteProperty(document, "elementsFromPoint");
+  }
+  document.body.innerHTML = "";
+  setChatLocalSearchPointerForTest(null);
+  vi.restoreAllMocks();
+});
+
+describe("chatLocalSearchRegistry", () => {
+  it("targets the hovered chat pane even when focus sits in a sibling chat or file panel", () => {
+    const main = makePane();
+    const rightHost = document.createElement("div");
+    rightHost.setAttribute("data-right-panel-host", "true");
+    const side = makePane({ "data-embedded-side-chat": "true" });
+    rightHost.append(side.root);
+    main.root.append(rightHost);
+
+    const openMain = vi.fn();
+    const openSide = vi.fn();
+    const stepSide = vi.fn();
+    let sideOpen = false;
+
+    cleanups.push(
+      registerChatLocalSearchTarget({
+        id: "main",
+        embeddedSideChat: false,
+        getPaneElement: () => main.pane,
+        getRootElement: () => main.root,
+        isAvailable: () => true,
+        isOpen: () => false,
+        openFind: openMain,
+        stepMatch: vi.fn(),
+      }),
+      registerChatLocalSearchTarget({
+        id: "side",
+        embeddedSideChat: true,
+        getPaneElement: () => side.pane,
+        getRootElement: () => side.root,
+        isAvailable: () => true,
+        isOpen: () => sideOpen,
+        openFind: (q) => {
+          sideOpen = true;
+          openSide(q);
+        },
+        stepMatch: stepSide,
+      }),
+    );
+
+    // Focus main chat, but hover the embedded side chat.
+    main.input.focus();
+    setChatLocalSearchPointerForTest({ x: 800, y: 300 });
+    mockElementsFromPoint([side.pane, side.root, rightHost, main.root]);
+
+    const captureEvent = modFEvent(main.input);
+    expect(handleChatLocalSearchCaptureKeyDown(captureEvent, DEFAULT_RESOLVED_KEYBINDINGS)).toBe(
+      true,
+    );
+    expect(captureEvent.defaultPrevented).toBe(true);
+    expect(openSide).toHaveBeenCalledTimes(1);
+    expect(openMain).not.toHaveBeenCalled();
+
+    // Cmd+G steps forward on the open side chat.
+    const nextEvent = new KeyboardEvent("keydown", {
+      key: "g",
+      code: "KeyG",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(handleChatLocalSearchKeyDown(nextEvent, DEFAULT_RESOLVED_KEYBINDINGS)).toBe(true);
+    expect(stepSide).toHaveBeenCalledWith(1);
+  });
+
+  it("yields to FilePreviewPanel and modal dialogs when pointer or focus is inside them", () => {
+    const main = makePane();
+    const filePanel = document.createElement("div");
+    filePanel.setAttribute("data-file-preview-panel", "true");
+    const fileInput = document.createElement("input");
+    filePanel.append(fileInput);
+    document.body.append(filePanel);
+
+    const openMain = vi.fn();
+    cleanups.push(
+      registerChatLocalSearchTarget({
+        id: "main",
+        embeddedSideChat: false,
+        getPaneElement: () => main.pane,
+        getRootElement: () => main.root,
+        isAvailable: () => true,
+        isOpen: () => false,
+        openFind: openMain,
+        stepMatch: vi.fn(),
+      }),
+    );
+
+    // Mouse + focus over FilePreviewPanel -> chat search does NOT intercept Cmd+F.
+    fileInput.focus();
+    setChatLocalSearchPointerForTest({ x: 900, y: 200 });
+    mockElementsFromPoint([fileInput, filePanel, document.body]);
+    expect(
+      handleChatLocalSearchCaptureKeyDown(modFEvent(fileInput), DEFAULT_RESOLVED_KEYBINDINGS),
+    ).toBe(false);
+    expect(handleChatLocalSearchKeyDown(modFEvent(fileInput), DEFAULT_RESOLVED_KEYBINDINGS)).toBe(
+      false,
+    );
+    expect(openMain).not.toHaveBeenCalled();
+
+    // Modal dialog sitting over the chat blocks hover resolution cleanly.
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    document.body.append(dialog);
+    mockElementsFromPoint([dialog, main.pane, main.root]);
+    expect(resolveChatLocalSearchTarget({ allowFallback: false })).toBeNull();
+
+    // Removing the modal and moving pointer off-window falls back to focused chat.
+    dialog.remove();
+    main.input.focus();
+    setChatLocalSearchPointerForTest(null);
+    const resolved = resolveChatLocalSearchTarget({ allowFallback: true });
+    expect(resolved?.target.id).toBe("main");
+    expect(resolved?.reason).toBe("focus");
+  });
+});

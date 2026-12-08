@@ -65,6 +65,8 @@ export interface ThreadDetailScreenProps {
   readonly layoutVariant?: LayoutVariant;
   readonly usesAutomaticContentInsets?: boolean;
   readonly notificationTopInset?: number;
+  readonly localSearchOpen?: boolean;
+  readonly onCloseLocalSearch?: () => void;
   readonly onReturnToParentChat?: (() => void) | undefined;
   readonly onHeaderMaterialVisibilityChange?: (visible: boolean) => void;
   readonly onOpenConnectionEditor: () => void;

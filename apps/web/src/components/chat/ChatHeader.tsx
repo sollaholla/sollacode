@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isElectron } from "~/env";
-import { EllipsisIcon, MessageSquareIcon, MonitorSmartphoneIcon } from "lucide-react";
+import { EllipsisIcon, MessageSquareIcon, MonitorSmartphoneIcon, SearchIcon } from "lucide-react";
 import { memo, useState } from "react";
 import GitActionsControl from "../GitActionsControl";
 import { type DraftId } from "~/composerDraftStore";
@@ -32,6 +32,7 @@ import {
 } from "../remoteControl/RemoteConnectionControl";
 import { TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, ToolbarControl } from "../ui/toolbar-control";
 import { TERMINAL_WORKING_DOT_CLASS, TerminalSessionIcon } from "./TerminalSessionIcon";
+import { openActiveChatLocalSearch } from "./search/chatLocalSearchRegistry";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -130,7 +131,9 @@ export const ChatHeader = memo(function ChatHeader({
   const [mobileRemoteAction, setMobileRemoteAction] =
     useState<RemoteConnectionHeaderActionHandle | null>(null);
   const hasMobileOverflowActions =
-    (mainSurface !== undefined && onMainSurfaceChange !== undefined) || mobileRemoteAction !== null;
+    mainSurface !== "terminal" ||
+    (mainSurface !== undefined && onMainSurfaceChange !== undefined) ||
+    mobileRemoteAction !== null;
   const showOpenInPicker =
     !projectReadOnly &&
     shouldShowOpenInPicker({
@@ -328,6 +331,18 @@ export const ChatHeader = memo(function ChatHeader({
                 </span>
               </MenuTrigger>
               <MenuPopup align="end" side="bottom">
+                {mainSurface !== "terminal" ? (
+                  <MenuItem
+                    onClick={() => {
+                      requestAnimationFrame(() => {
+                        openActiveChatLocalSearch();
+                      });
+                    }}
+                  >
+                    <SearchIcon className="size-4" aria-hidden />
+                    <span>Find in chat</span>
+                  </MenuItem>
+                ) : null}
                 {mainSurface !== undefined && onMainSurfaceChange ? (
                   <MenuItem
                     onClick={() =>

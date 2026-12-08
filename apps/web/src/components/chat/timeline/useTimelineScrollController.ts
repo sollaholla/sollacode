@@ -728,6 +728,7 @@ export function useTimelineScrollController(options: UseTimelineScrollController
   const timelineShouldFollowEnd = followEnd && !manualFollowSuppressed;
 
   return {
+    timelineViewportElement,
     setTimelineViewportElement,
     attachListRef,
     minimapHasPersistentGutter,

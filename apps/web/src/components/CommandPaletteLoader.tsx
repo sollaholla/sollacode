@@ -21,6 +21,10 @@ import { selectVisibleRightPanelSurfaces, useRightPanelStore } from "../rightPan
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
+import {
+  handleChatLocalSearchCaptureKeyDown,
+  handleChatLocalSearchKeyDown,
+} from "./chat/search/chatLocalSearchRegistry";
 import { reduceCommandPaletteUiState, type SearchOverlayMode } from "./CommandPalette.logic";
 import { useModalEscapeDismiss, useModalFocusTrap, useModalInertBackground } from "./ui/modalInert";
 
@@ -161,8 +165,15 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   }, [state.open]);
 
   useEffect(() => {
+    const onCaptureKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (openRef.current) return;
+      handleChatLocalSearchCaptureKeyDown(event, keybindings);
+    };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented) return;
+      if (!openRef.current && handleChatLocalSearchKeyDown(event, keybindings)) {
+        return;
+      }
       const command = resolveShortcutCommand(event, keybindings, {
         context: {
           terminalFocus: isTerminalFocused(),
@@ -181,8 +192,12 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
       markPaletteLoaded();
       toggleMode(mode);
     };
+    window.addEventListener("keydown", onCaptureKeyDown, true);
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onCaptureKeyDown, true);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [keybindings, previewOpen, state.open, terminalOpen, toggleMode]);
 
   useEffect(

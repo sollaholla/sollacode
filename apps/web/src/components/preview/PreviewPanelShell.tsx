@@ -130,6 +130,7 @@ export function PreviewPanelShell(props: {
     inert: props.open === false,
     "data-preview-panel-mode": props.mode,
     "data-preview-panel-maximized": props.maximized ? "true" : "false",
+    "data-right-panel-host": "true",
   } as const;
 
   const content = (
