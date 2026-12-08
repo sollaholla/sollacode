@@ -375,7 +375,7 @@ export function CodeDebugSidebar({
                     />
                   }
                 >
-                  <MessageSquarePlus className="size-3.5 text-gold-500" />
+                  <MessageSquarePlus className="size-3.5 text-gold-600 dark:text-gold-400" />
                 </TooltipTrigger>
                 <TooltipPopup>Send stack & variables to Chat</TooltipPopup>
               </Tooltip>

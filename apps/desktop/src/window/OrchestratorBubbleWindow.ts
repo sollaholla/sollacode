@@ -164,12 +164,14 @@ export function attachOrchestratorBubbleWebContentsPolicies(
   webContents.on("will-attach-webview", (event) => {
     event.preventDefault();
   });
-  webContents.on("will-navigate", (event, navigationUrl) => {
+  const handleBubbleNavigation = (event: Electron.Event, navigationUrl: string) => {
     if (isSameOriginRendererNavigation({ applicationUrl, navigationUrl })) {
       return;
     }
     event.preventDefault();
-  });
+  };
+  webContents.on("will-navigate", handleBubbleNavigation);
+  webContents.on("will-redirect", handleBubbleNavigation);
 }
 
 export const make = Effect.gen(function* () {

@@ -250,4 +250,90 @@ describe("ExpandedImageDialog", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("preserves img src under StrictMode, avoids duplicate preload keys on 2-image galleries, and focuses the visible close button", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    document.body.append(appRoot);
+    const root = createRoot(appRoot);
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("role") === "dialog") {
+          return {
+            width: 1280,
+            height: 800,
+            top: 0,
+            left: 0,
+            bottom: 800,
+            right: 1280,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          };
+        }
+        return {
+          width: 0,
+          height: 0,
+          top: 0,
+          left: 0,
+          bottom: 0,
+          right: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        };
+      });
+
+    const twoImagePreview = {
+      images: [
+        { src: "https://example.test/one.png", name: "one.png" },
+        { src: "https://example.test/two.png", name: "two.png" },
+      ],
+      index: 0,
+    };
+
+    try {
+      await act(async () => {
+        root.render(
+          <StrictMode>
+            <ExpandedImageDialog preview={twoImagePreview} onClose={() => {}} />
+          </StrictMode>,
+        );
+      });
+
+      // Zero React duplicate-key errors for a 2-image gallery.
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+      // Main zoomable image retains its `src` after StrictMode double-effect cleanup.
+      const mainImg = appRoot.querySelector<HTMLImageElement>("[data-zoomable-image] img")!;
+      expect(mainImg).not.toBeNull();
+      expect(mainImg.getAttribute("src")).toContain("https://example.test/one.png");
+
+      // Exactly 1 hidden neighbour preload image, also retaining its `src`.
+      const preloadImgs = Array.from(appRoot.querySelectorAll<HTMLImageElement>("img.hidden"));
+      expect(preloadImgs).toHaveLength(1);
+      expect(preloadImgs[0]?.getAttribute("src")).toContain("https://example.test/two.png");
+
+      // Exactly 1 "Close image preview" button (backdrop is non-focusable div) and it gets initial focus.
+      const closeButtons = Array.from(
+        appRoot.querySelectorAll<HTMLButtonElement>('button[aria-label="Close image preview"]'),
+      );
+      expect(closeButtons).toHaveLength(1);
+      expect(document.activeElement).toBe(closeButtons[0]);
+
+      // True unmount clears `src` to release GPU surfaces on iOS WebKit.
+      await act(async () => root.unmount());
+      expect(mainImg.getAttribute("src")).toBeNull();
+      expect(preloadImgs[0]?.getAttribute("src")).toBeNull();
+    } finally {
+      consoleErrorSpy.mockRestore();
+      rectSpy.mockRestore();
+      appRoot.remove();
+      vi.unstubAllGlobals();
+    }
+  });
 });

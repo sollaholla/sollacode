@@ -1329,6 +1329,26 @@ describe("DesktopWindow", () => {
 
         assert.isTrue(prevented);
         assert.deepEqual(openedExternalUrls, ["https://accounts.microsoft.com/oauth"]);
+
+        const willRedirect = fakeWindow.webContentsListeners.get("will-redirect");
+        if (!willRedirect) {
+          return yield* Effect.die("will-redirect listener was not registered");
+        }
+        let redirectPrevented = false;
+        willRedirect(
+          {
+            preventDefault: () => {
+              redirectPrevented = true;
+            },
+          },
+          "https://evil.example/redirect",
+        );
+        yield* Effect.promise(() => Promise.resolve());
+        assert.isTrue(redirectPrevented);
+        assert.deepEqual(openedExternalUrls, [
+          "https://accounts.microsoft.com/oauth",
+          "https://evil.example/redirect",
+        ]);
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -1551,6 +1571,14 @@ describe("DesktopWindow", () => {
     fake.webContentsListeners.get("will-navigate")?.(navEvent, "https://evil.example/phish");
     assert.equal(navEvent.preventDefault.mock.calls.length, 1);
     assert.deepEqual(blockedUrls, ["https://evil.example/phish"]);
+
+    const redirectEvent = { preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-redirect")?.(
+      redirectEvent,
+      "https://evil.example/redirect",
+    );
+    assert.equal(redirectEvent.preventDefault.mock.calls.length, 1);
+    assert.deepEqual(blockedUrls, ["https://evil.example/phish", "https://evil.example/redirect"]);
   });
 
   it("rejects protocol-relative paths in same-origin navigation and hardens preview child popup windows", () => {
@@ -1598,6 +1626,7 @@ describe("DesktopWindow", () => {
     assert.equal(isAllowedPopupNavigationUrl("https://accounts.example.com/oauth"), true);
     assert.equal(isAllowedPopupNavigationUrl("http://127.0.0.1:3000/callback"), true);
     assert.equal(isAllowedPopupNavigationUrl("about:blank"), true);
+    assert.equal(isAllowedPopupNavigationUrl("ABOUT:BLANK"), true);
     for (const badUrl of [
       "file:///etc/passwd",
       "javascript:alert(1)",

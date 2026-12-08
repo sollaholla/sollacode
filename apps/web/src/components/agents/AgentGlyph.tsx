@@ -44,7 +44,7 @@ const prefersReducedMotion = () =>
  * immediately reclaims its AVPlayer decoder and IOSurface buffers.
  */
 function releaseVideoDecoder(clip: HTMLVideoElement | null): void {
-  if (!clip) return;
+  if (!clip || clip.isConnected) return;
   try {
     clip.pause();
     clip.removeAttribute("src");
@@ -177,10 +177,14 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
   useEffect(() => {
     if (!playClip) return;
     const clip = clipRef.current;
+    const clipSrc = orbClipUrl(orb);
+    if (clip && clip.getAttribute("src") !== clipSrc) {
+      clip.setAttribute("src", clipSrc);
+    }
     return () => {
       releaseVideoDecoder(clip);
     };
-  }, [playClip]);
+  }, [orb, playClip]);
 
   const image = "pointer-events-none absolute inset-0 size-full select-none object-contain";
   return (

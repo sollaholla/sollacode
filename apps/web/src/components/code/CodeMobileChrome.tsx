@@ -250,7 +250,7 @@ export function CodeMobileHeader({
             className="size-4 shrink-0"
           />
         ) : (
-          <Code2 className="size-4 shrink-0 text-gold-500" />
+          <Code2 className="size-4 shrink-0 text-gold-600 dark:text-gold-400" />
         )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
@@ -327,7 +327,7 @@ export function CodeMobileHeader({
             onClick={onReferenceInChat}
             className="size-9"
           >
-            <MessageSquarePlus className="size-4.5 text-gold-500" />
+            <MessageSquarePlus className="size-4.5 text-gold-600 dark:text-gold-400" />
           </Button>
         ) : (
           <Button

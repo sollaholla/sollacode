@@ -221,11 +221,14 @@ function HiddenPreloadImg(props: { readonly src: string; readonly onError: () =>
   const imgRef = useRef<HTMLImageElement>(null);
   useEffect(() => {
     const image = imgRef.current;
+    if (image && image.getAttribute("src") !== props.src) {
+      image.setAttribute("src", props.src);
+    }
     return () => {
-      if (!image) return;
+      if (!image || image.isConnected) return;
       image.removeAttribute("src");
     };
-  }, []);
+  }, [props.src]);
   return (
     <img
       ref={imgRef}
@@ -439,10 +442,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   ) : null;
   // On full-screen mobile, preload only the next neighbour rather than both
   // directions simultaneously so iOS WebKit doesn't decode three screen-sized
-  // backing bitmaps in parallel on dialog open.
+  // backing bitmaps in parallel on dialog open. For a 2-image gallery, next
+  // and previous are the same item, so include it only once.
   const neighbours =
     count > 1
-      ? fullScreenMobile
+      ? fullScreenMobile || count === 2
         ? [visible[(index + 1) % count]]
         : [visible[(index + 1) % count], visible[(index - 1 + count) % count]]
       : [];
@@ -554,12 +558,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       aria-modal="true"
       aria-label="Expanded image preview"
     >
-      <button
-        type="button"
-        className="absolute inset-0 z-0 cursor-zoom-out"
-        aria-label="Close image preview"
-        onClick={dismiss}
-      />
+      <div aria-hidden="true" className="absolute inset-0 z-0 cursor-zoom-out" onClick={dismiss} />
       <Button
         type="button"
         size="icon"

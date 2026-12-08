@@ -546,7 +546,7 @@ export function CodeSurfaceDesktopEmptyState({
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 p-6 text-center">
       <div className="flex size-11 items-center justify-center rounded-xl border border-border bg-card">
-        <Code2 className="size-5 text-gold-500" />
+        <Code2 className="size-5 text-gold-600 dark:text-gold-400" />
       </div>
       <div className="max-w-sm space-y-1.5">
         <h3 className="text-sm font-medium text-foreground">Code IDE</h3>
@@ -768,7 +768,7 @@ export function CodeSurfaceBottomPanel({
                     className="min-h-6 shrink-0 gap-1 px-1.5 text-[10.5px] text-muted-foreground hover:text-foreground"
                     onClick={() => onAskChatToFixDiagnostic(diag)}
                   >
-                    <Sparkles className="size-3 text-gold-500" />
+                    <Sparkles className="size-3 text-gold-600 dark:text-gold-400" />
                     Fix
                   </Button>
                 </div>

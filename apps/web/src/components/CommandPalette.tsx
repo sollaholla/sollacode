@@ -66,7 +66,6 @@ export function CommandPaletteOverlay(props: {
   readonly mode: SearchOverlayMode;
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly restoreFocusRef?: React.RefObject<HTMLElement | null> | undefined;
-  readonly restoreFocusOnCompleteRef?: React.MutableRefObject<(() => boolean) | null> | undefined;
   readonly setOpen: (open: boolean) => void;
   readonly toggleMode: (mode: SearchOverlayMode) => void;
   readonly clearOpenIntent: () => void;

@@ -285,7 +285,7 @@ export function CodeExternalFolderDialog({
       <DialogContent className="flex max-h-[85vh] max-w-lg flex-col">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <FolderOpen className="size-4 text-gold-500" />
+            <FolderOpen className="size-4 text-gold-600 dark:text-gold-400" />
             Code Folder for This Thread
           </DialogTitle>
           <DialogDescription>
@@ -379,7 +379,7 @@ export function CodeExternalFolderDialog({
                       onClick={() => void confirmFolder(folder)}
                       className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-left text-xs hover:bg-accent disabled:opacity-50"
                     >
-                      <Folder className="size-3 shrink-0 text-gold-500" />
+                      <Folder className="size-3 shrink-0 text-gold-600 dark:text-gold-400" />
                       <span className="truncate font-medium">
                         {inferProjectTitleFromPath(folder)}
                       </span>

@@ -58,7 +58,9 @@ export function CodeMobileEmptyState({
           <FolderOpen
             className={cn(
               "size-4 shrink-0",
-              isExternalRoot ? "text-amber-700 dark:text-amber-400" : "text-gold-500",
+              isExternalRoot
+                ? "text-amber-800 dark:text-amber-400"
+                : "text-gold-600 dark:text-gold-400",
             )}
           />
           <div className="min-w-0 flex-1">
@@ -101,7 +103,7 @@ export function CodeMobileEmptyState({
           onClick={onOpenExplorer}
           className="flex flex-col items-start gap-1.5 rounded-xl border border-border bg-card/60 p-3 text-left active:bg-accent"
         >
-          <FolderTree className="size-5 text-gold-500" />
+          <FolderTree className="size-5 text-gold-600 dark:text-gold-400" />
           <span className="text-sm font-medium text-foreground">Browse Files</span>
           <span className="text-[11px] text-muted-foreground">Workspace tree & tabs</span>
         </button>
@@ -110,7 +112,7 @@ export function CodeMobileEmptyState({
           onClick={onOpenSearch}
           className="flex flex-col items-start gap-1.5 rounded-xl border border-border bg-card/60 p-3 text-left active:bg-accent"
         >
-          <Search className="size-5 text-gold-500" />
+          <Search className="size-5 text-gold-600 dark:text-gold-400" />
           <span className="text-sm font-medium text-foreground">Search Code</span>
           <span className="text-[11px] text-muted-foreground">Text & regex in repo</span>
         </button>

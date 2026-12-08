@@ -482,7 +482,7 @@ export default function GlbViewerSurface({
         data-testid="glb-viewer-loading"
         className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
       >
-        <LoaderCircle className="size-5 animate-spin text-gold-500" />
+        <LoaderCircle className="size-5 animate-spin text-gold-600 dark:text-gold-400" />
         <div className="space-y-1">
           <p className="text-xs font-medium text-foreground">
             {phase.kind === "parsing"
@@ -517,7 +517,7 @@ export default function GlbViewerSurface({
         data-testid="glb-viewer-confirm-large"
         className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
       >
-        <Box className="size-7 text-gold-500" />
+        <Box className="size-7 text-gold-600 dark:text-gold-400" />
         <div className="max-w-sm space-y-1">
           <p className="text-sm font-medium text-foreground">Large 3D model</p>
           <p className="text-xs leading-relaxed text-muted-foreground">

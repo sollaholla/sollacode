@@ -385,7 +385,7 @@ export function attachMainWindowWebContentsPolicies(input: {
     },
   );
 
-  window.webContents.on("will-navigate", (event, url) => {
+  const handleRendererNavigation = (event: Electron.Event, url: string) => {
     if (
       isSameOriginRendererNavigation({
         applicationUrl,
@@ -399,13 +399,15 @@ export function attachMainWindowWebContentsPolicies(input: {
     if (Option.isSome(ElectronShell.parseSafeExternalUrl(url))) {
       void runPromise(electronShell.openExternal(url));
     }
-  });
+  };
+  window.webContents.on("will-navigate", handleRendererNavigation);
+  window.webContents.on("will-redirect", handleRendererNavigation);
 }
 
 /**
  * Hardens self-contained auxiliary Electron windows (splash, recovery modal,
  * preview PiP) so they can never open popups, attach webviews, or navigate
- * away from their static host document.
+ * or redirect away from their static host document.
  */
 export function attachAuxiliaryWebContentsGuards(
   webContents: Electron.WebContents,
@@ -417,8 +419,10 @@ export function attachAuxiliaryWebContentsGuards(
   webContents.on("will-attach-webview", (event) => {
     event.preventDefault();
   });
-  webContents.on("will-navigate", (event, navigationUrl) => {
+  const handleBlockedNavigation = (event: Electron.Event, navigationUrl: string) => {
     event.preventDefault();
     options?.onBlockedNavigation?.(navigationUrl);
-  });
+  };
+  webContents.on("will-navigate", handleBlockedNavigation);
+  webContents.on("will-redirect", handleBlockedNavigation);
 }

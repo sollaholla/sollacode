@@ -42,7 +42,7 @@ type PreviewMediaOperations = ReturnType<typeof makePreviewMediaOperations>;
  */
 export function isAllowedPopupNavigationUrl(url: string): boolean {
   const trimmed = url.trim();
-  if (trimmed === "" || trimmed === "about:blank") return true;
+  if (trimmed === "" || trimmed.toLowerCase() === "about:blank") return true;
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === "https:" || parsed.protocol === "http:";

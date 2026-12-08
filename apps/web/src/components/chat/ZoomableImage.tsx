@@ -200,16 +200,20 @@ export function ZoomableImage(props: {
     screenCopyLongestSideRef.current = screenCopyLongestSide;
   }, [hasOriginal, screenCopyLongestSide]);
 
-  // Release the decoded backing bitmap immediately on unmount so consecutive
-  // lightbox opens on iOS WebKit do not accumulate multi-megabyte GPU surfaces.
+  // Release the decoded backing bitmap immediately on true unmount (never while
+  // connected during `<StrictMode>` simulated cleanups) so consecutive lightbox
+  // opens on iOS WebKit do not accumulate multi-megabyte GPU surfaces.
   useEffect(() => {
     const image = imageRef.current;
+    if (image && image.getAttribute("src") !== shown) {
+      image.setAttribute("src", shown);
+    }
     return () => {
-      if (!image) return;
+      if (!image || image.isConnected) return;
       image.removeAttribute("src");
       image.removeAttribute("srcset");
     };
-  }, []);
+  }, [shown]);
 
   const apply = useCallback((next: ImageZoom, animate = false) => {
     zoomRef.current = next;

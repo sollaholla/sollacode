@@ -79,10 +79,10 @@ function MobileSingleFileDiff(props: {
       <View className="shrink-0 flex-row items-center gap-1">
         {file.additions > 0 || file.deletions > 0 ? (
           <>
-            <Text className="font-mono text-3xs text-emerald-600 dark:text-emerald-400">
+            <Text className="font-mono text-3xs text-emerald-700 dark:text-emerald-400">
               +{file.additions}
             </Text>
-            <Text className="font-mono text-3xs text-rose-600 dark:text-rose-400">
+            <Text className="font-mono text-3xs text-rose-700 dark:text-rose-400">
               -{file.deletions}
             </Text>
           </>
@@ -166,8 +166,8 @@ function MobileSingleFileDiff(props: {
                       <Text
                         className={cn(
                           "w-3.5 font-mono text-3xs",
-                          line.kind === "add" && "text-emerald-600 dark:text-emerald-400",
-                          line.kind === "del" && "text-rose-600 dark:text-rose-400",
+                          line.kind === "add" && "text-emerald-700 dark:text-emerald-400",
+                          line.kind === "del" && "text-rose-700 dark:text-rose-400",
                           line.kind === "context" && "text-foreground-muted opacity-40",
                         )}
                       >

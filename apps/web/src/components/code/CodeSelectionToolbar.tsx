@@ -137,7 +137,7 @@ export function CodeSelectionToolbar({
               onClearSelection();
             }}
           >
-            <MessageSquarePlus className="size-3.5 text-gold-500" />
+            <MessageSquarePlus className="size-3.5 text-gold-600 dark:text-gold-400" />
             Quote
           </Button>
           <Button
@@ -276,7 +276,7 @@ export function CodeSelectionToolbar({
             onClearSelection();
           }}
         >
-          <MessageSquarePlus className="size-3.5 text-gold-500" />
+          <MessageSquarePlus className="size-3.5 text-gold-600 dark:text-gold-400" />
           Reference in Chat
         </Button>
         <Button

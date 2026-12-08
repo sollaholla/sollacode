@@ -215,7 +215,7 @@ function ClaudeAccountRow(props: {
           )}
         </div>
         {props.active ? (
-          <CheckIcon className="size-4 shrink-0 text-gold-500" aria-hidden />
+          <CheckIcon className="size-4 shrink-0 text-gold-600 dark:text-gold-400" aria-hidden />
         ) : props.signingIn ? (
           <LoaderCircleIcon
             className="size-4 shrink-0 animate-spin text-muted-foreground"

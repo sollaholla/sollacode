@@ -418,7 +418,7 @@ export function CodeMobileDrawerSheet({
                         onClose();
                       }}
                     >
-                      <Sparkles className="size-3.5 text-gold-500" />
+                      <Sparkles className="size-3.5 text-gold-600 dark:text-gold-400" />
                       Fix
                     </Button>
                   </div>

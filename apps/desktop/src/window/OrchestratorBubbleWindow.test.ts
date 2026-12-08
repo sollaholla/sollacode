@@ -96,6 +96,13 @@ describe("orchestrator bubble webContents security policies", () => {
         const blockedEvent = { preventDefault: vi.fn() };
         listeners.get("will-navigate")?.(blockedEvent, blockedUrl);
         expect(blockedEvent.preventDefault, `${appUrl} -> ${blockedUrl}`).toHaveBeenCalledTimes(1);
+
+        const blockedRedirectEvent = { preventDefault: vi.fn() };
+        listeners.get("will-redirect")?.(blockedRedirectEvent, blockedUrl);
+        expect(
+          blockedRedirectEvent.preventDefault,
+          `${appUrl} redirect -> ${blockedUrl}`,
+        ).toHaveBeenCalledTimes(1);
       }
     }
   });

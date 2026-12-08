@@ -153,7 +153,7 @@ function SurfaceIcon({
         return (
           <Cast
             aria-label="Floating browser preview"
-            className="size-3.5 shrink-0 text-gold-500 dark:text-gold-400"
+            className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400"
           />
         );
       }
@@ -403,7 +403,7 @@ export function SortableTab(props: {
               </>
             ) : null}
             {floatingPreview ? (
-              <span className="block text-xs text-gold-500 dark:text-gold-400">
+              <span className="block text-xs text-gold-700 dark:text-gold-400">
                 Floating browser preview
               </span>
             ) : null}

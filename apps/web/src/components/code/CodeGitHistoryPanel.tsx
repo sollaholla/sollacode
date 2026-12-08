@@ -286,7 +286,7 @@ export function CodeRevisionDiffViewer({
               : commitHash
           }
         >
-          <History className="size-3.5 shrink-0 text-gold-500" />
+          <History className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
           <span className="shrink-0 font-mono font-semibold text-foreground">
             {data?.shortHash ?? commitHash.slice(0, 8)}
           </span>
@@ -389,7 +389,7 @@ export function CodeRevisionDiffViewer({
                     })
                   }
                 >
-                  <MessageSquarePlus className="mr-1 size-3.5 text-gold-500" />
+                  <MessageSquarePlus className="mr-1 size-3.5 text-gold-600 dark:text-gold-400" />
                   Chat
                 </Button>
                 {data.fileAtRevision !== null && canRestore ? (

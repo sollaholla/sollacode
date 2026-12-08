@@ -187,7 +187,7 @@ export function ThreadWorkLog(props: {
                     <Text
                       className={cn(
                         "font-t3-medium text-foreground",
-                        iconIsDestructive && "text-rose-600 dark:text-rose-400",
+                        iconIsDestructive && "text-rose-700 dark:text-rose-400",
                       )}
                     >
                       {row.sollaTool !== undefined ? (
@@ -232,10 +232,10 @@ export function ThreadWorkLog(props: {
                     {row.fileChangeDiff &&
                     (row.fileChangeDiff.additions > 0 || row.fileChangeDiff.deletions > 0) ? (
                       <View className="flex-row items-center gap-1 pr-0.5">
-                        <Text className="font-mono text-3xs text-emerald-600 dark:text-emerald-400">
+                        <Text className="font-mono text-3xs text-emerald-700 dark:text-emerald-400">
                           +{row.fileChangeDiff.additions}
                         </Text>
-                        <Text className="font-mono text-3xs text-rose-600 dark:text-rose-400">
+                        <Text className="font-mono text-3xs text-rose-700 dark:text-rose-400">
                           -{row.fileChangeDiff.deletions}
                         </Text>
                       </View>
@@ -245,7 +245,7 @@ export function ThreadWorkLog(props: {
                       </Text>
                     ) : null}
                     {props.copiedRowId === row.id ? (
-                      <Text className="pr-1 font-t3-medium text-3xs text-emerald-600 dark:text-emerald-400">
+                      <Text className="pr-1 font-t3-medium text-3xs text-emerald-700 dark:text-emerald-400">
                         Copied
                       </Text>
                     ) : null}

@@ -75,11 +75,11 @@ function CredentialRequestCard(props: PendingUserInputCardProps) {
         tone="body"
       />
       {request.mode === "manual" ? (
-        <Text className="font-sans text-sm text-neutral-500">
+        <Text className="font-sans text-sm text-neutral-600 dark:text-neutral-400">
           Open the service directly, sign in there, then confirm here.
         </Text>
       ) : request.mode === "person" ? (
-        <Text className="font-sans text-sm text-neutral-500">
+        <Text className="font-sans text-sm text-neutral-600 dark:text-neutral-400">
           Sign in on its browser tab on your computer. The agent has stopped and won't touch the
           page.
         </Text>
@@ -417,7 +417,7 @@ function QuestionCard(props: PendingUserInputCardProps) {
           const isActionApproval = isActionApprovalQuestion(question);
           return (
             <View key={question.id} className="gap-2 pt-1">
-              <Text className="font-t3-bold text-xs uppercase tracking-[1px] text-neutral-500 dark:text-neutral-500">
+              <Text className="font-t3-bold text-xs uppercase tracking-[1px] text-neutral-600 dark:text-neutral-400">
                 {isActionApproval ? "Action approval" : question.header}
               </Text>
               {isActionApproval ? (
@@ -504,7 +504,12 @@ function QuestionCard(props: PendingUserInputCardProps) {
         disabled={props.answers === null || isResponding}
         onPress={() => void props.onSubmit()}
       >
-        <Text className="font-t3-extrabold text-sm text-white">
+        <Text
+          className={cn(
+            "font-t3-extrabold text-sm",
+            props.answers ? "text-white" : "text-neutral-600 dark:text-neutral-300",
+          )}
+        >
           {isResponding ? "Resolving…" : hasActionApproval ? "Request changes" : "Submit answers"}
         </Text>
       </Pressable>

@@ -379,7 +379,7 @@ export default function SimulatorSurface({
       {/* Simulator-native toolbar (no web URL bar, DevTools, or Pick Element) */}
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/40 px-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <DeviceGlyph className="size-3.5 shrink-0 text-gold-500" />
+          <DeviceGlyph className="size-3.5 shrink-0 text-gold-600 dark:text-gold-400" />
           <span className="truncate text-xs font-medium text-foreground">
             {activeSimulator?.deviceName ?? "Simulator"}
           </span>
@@ -608,7 +608,7 @@ function SimulatorDevicePicker({
     >
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/40 px-2.5">
         <div className="flex items-center gap-2">
-          <SmartphoneIcon className="size-3.5 text-gold-500" />
+          <SmartphoneIcon className="size-3.5 text-gold-600 dark:text-gold-400" />
           <span className="text-xs font-medium text-foreground">Simulator</span>
         </div>
         <div className="flex items-center gap-1">

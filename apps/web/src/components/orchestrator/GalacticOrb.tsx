@@ -79,9 +79,14 @@ export function GalacticOrb({
   }, [animated]);
 
   useEffect(() => {
+    if (!mountClip) return;
     const clip = clipRef.current;
+    const clipSrc = orbClipUrl(ORCHESTRATOR_ORB);
+    if (clip && clip.getAttribute("src") !== clipSrc) {
+      clip.setAttribute("src", clipSrc);
+    }
     return () => {
-      if (!clip) return;
+      if (!clip || clip.isConnected) return;
       try {
         clip.pause();
         clip.removeAttribute("src");
@@ -90,7 +95,7 @@ export function GalacticOrb({
         // Minimal test DOM implementations may omit media reload hooks.
       }
     };
-  }, []);
+  }, [mountClip]);
 
   return (
     <div

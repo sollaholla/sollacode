@@ -65,7 +65,7 @@ function ProjectScene() {
     <Stage className="flex items-center justify-center gap-5 px-5">
       <div className="wt-pop relative flex shrink-0 flex-col items-center gap-2.5" style={at(80)}>
         <span className="flex size-24 items-center justify-center rounded-3xl border border-[var(--gold-line)] bg-gold-500/10">
-          <FolderIcon className="size-12 text-gold-500" />
+          <FolderIcon className="size-12 text-gold-600 dark:text-gold-400" />
         </span>
         <span className="text-sm font-medium text-foreground">my-website</span>
         <span
@@ -229,7 +229,7 @@ function ThreadRow({
 
 function ThreadsScene() {
   const working = (
-    <span className="flex shrink-0 items-center gap-1 pe-1 text-xs text-gold-500">
+    <span className="flex shrink-0 items-center gap-1 pe-1 text-xs text-gold-700 dark:text-gold-400">
       <LoaderCircleIcon className="size-3.5" />
       Working
     </span>
