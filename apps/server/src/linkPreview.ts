@@ -10,6 +10,7 @@ import * as NodeHttp from "node:http";
 import * as NodeHttps from "node:https";
 import * as NodeNet from "node:net";
 
+import { hasPrivateHostnameSuffix } from "@t3tools/shared/publicImageUrl";
 import { normalizeWebUrl } from "@t3tools/shared/referencedLinks";
 import * as Effect from "effect/Effect";
 
@@ -50,7 +51,6 @@ const IMAGE_CACHE_MAX_ENTRIES = 48;
 const IMAGE_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 const USER_AGENT = "SollaCodeLinkPreview/1.0 (+https://github.com/solla-code)";
 
-const DISALLOWED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".home.arpa", ".lan"];
 const DISALLOWED_HOSTS = new Set([
   "localhost",
   "localhost.localdomain",
@@ -176,10 +176,10 @@ export function isPrivateOrDisallowedIp(address: string): boolean {
 }
 
 export function isPublicPreviewHostname(hostname: string): boolean {
-  const lower = hostname.trim().toLowerCase().replace(/\.$/u, "");
+  const lower = hostname.trim().toLowerCase().replace(/\.+$/u, "");
   if (lower.length === 0) return false;
   if (DISALLOWED_HOSTS.has(lower)) return false;
-  if (DISALLOWED_HOST_SUFFIXES.some((suffix) => lower.endsWith(suffix))) return false;
+  if (hasPrivateHostnameSuffix(lower)) return false;
   const unwrapped = lower.startsWith("[") && lower.endsWith("]") ? lower.slice(1, -1) : lower;
   if (NodeNet.isIP(unwrapped) !== 0) {
     return !isPrivateOrDisallowedIp(unwrapped);

@@ -170,7 +170,10 @@ export function fileViewContentType(input: {
 
 /** `Content-Disposition: inline` with the name usable by every browser. */
 export function fileViewContentDisposition(fileName: string): string {
-  const ascii = fileName.replaceAll(/[^\x20-\x7e]/g, "_").replaceAll('"', "'");
+  const ascii = fileName
+    .replaceAll(/[^\x20-\x7e]/g, "_")
+    .replaceAll('"', "'")
+    .replaceAll("\\", "_");
   return `inline; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
 }
 

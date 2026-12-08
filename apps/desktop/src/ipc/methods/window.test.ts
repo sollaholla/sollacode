@@ -1,3 +1,4 @@
+import { EXECUTABLE_HEADER_SNIFF_BYTES } from "@t3tools/shared/fileView";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -274,6 +275,7 @@ describe("revealFile", () => {
 describe("openPath", () => {
   const provideOpenPath = (input: {
     readonly openedPaths: Array<string>;
+    readonly requestedReadSizes?: Array<number>;
     readonly realPathMap?: Readonly<Record<string, string>>;
     readonly fileBytes?: Readonly<Record<string, Uint8Array>>;
     readonly fileModes?: Readonly<Record<string, number>>;
@@ -289,8 +291,12 @@ describe("openPath", () => {
           } as FileSystem.File.Info),
         open: (target) =>
           Effect.succeed({
-            readAlloc: () =>
-              Effect.succeed(Option.some(input.fileBytes?.[target] ?? new Uint8Array())),
+            readAlloc: (size: FileSystem.SizeInput) => {
+              const limit = Number(size);
+              input.requestedReadSizes?.push(limit);
+              const bytes = input.fileBytes?.[target] ?? new Uint8Array();
+              return Effect.succeed(Option.some(bytes.subarray(0, limit)));
+            },
           } as unknown as FileSystem.File),
       }),
       Path.layer,
@@ -326,6 +332,12 @@ describe("openPath", () => {
     "blocks shell-executable extensions, native binary headers, and sensitive host paths",
     () => {
       const openedPaths: Array<string> = [];
+      const requestedReadSizes: Array<number> = [];
+      const peBytes = new Uint8Array(256).fill(0x20);
+      peBytes[0] = 0x4d;
+      peBytes[1] = 0x5a;
+      new DataView(peBytes.buffer).setUint32(60, 0x80, true);
+      peBytes.set([0x50, 0x45, 0x00, 0x00], 0x80);
       return Effect.gen(function* () {
         for (const blocked of [
           "/Users/me/proj/run.command",
@@ -340,6 +352,12 @@ describe("openPath", () => {
         const elfMessage = yield* openPath.handler("/Users/me/proj/disguised.dat");
         assert.include(elfMessage, "reviewed execution prompt");
 
+        const peMessage = yield* openPath.handler("/Users/me/proj/disguised-pe.dat");
+        assert.include(peMessage, "reviewed execution prompt");
+
+        const plainMzResult = yield* openPath.handler("/Users/me/proj/mz-notes.txt");
+        assert.equal(plainMzResult, "");
+
         const sensitiveMessage = yield* openPath.handler("/Users/me/.ssh/id_ed25519");
         assert.include(sensitiveMessage, "sensitive");
 
@@ -352,16 +370,25 @@ describe("openPath", () => {
         const uncSlashMessage = yield* openPath.handler("//attacker.example/share/doc.pdf");
         assert.include(uncSlashMessage, "UNC");
 
-        assert.deepEqual(openedPaths, []);
+        assert.deepEqual(openedPaths, ["/Users/me/proj/mz-notes.txt"]);
+        assert.isAbove(requestedReadSizes.length, 0);
+        for (const size of requestedReadSizes) {
+          assert.equal(size, EXECUTABLE_HEADER_SNIFF_BYTES);
+        }
       }).pipe(
         Effect.provide(
           provideOpenPath({
             openedPaths,
+            requestedReadSizes,
             realPathMap: {
               "/Users/me/proj/innocent.txt": "/Users/me/.solla-code/userdata/secrets/auth",
             },
             fileBytes: {
               "/Users/me/proj/disguised.dat": new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 0, 0, 0]),
+              "/Users/me/proj/disguised-pe.dat": peBytes,
+              "/Users/me/proj/mz-notes.txt": new TextEncoder().encode(
+                "MZ-100 release notes\nPlain UTF-8 text.\n",
+              ),
             },
           }),
         ),

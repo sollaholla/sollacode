@@ -52,6 +52,9 @@ describe("fileViewContentDisposition", () => {
     expect(fileViewContentDisposition('naïve "x".md')).toBe(
       `inline; filename="na_ve 'x'.md"; filename*=UTF-8''na%C3%AFve%20%22x%22.md`,
     );
+    expect(fileViewContentDisposition("dir\\report\\.txt")).toBe(
+      `inline; filename="dir_report_.txt"; filename*=UTF-8''dir%5Creport%5C.txt`,
+    );
   });
 });
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  EXECUTABLE_HEADER_SNIFF_BYTES,
   decodeFileViewPath,
   fileViewPath,
   hasExecutableBinaryHeader,
@@ -107,6 +108,13 @@ describe("shell executable and sensitive path guards", () => {
       true,
     );
     expect(hasExecutableBinaryHeader(new Uint8Array([0x4d, 0x5a, 0x90, 0x00]))).toBe(true);
+    const peHeader = new Uint8Array(256).fill(0x20);
+    peHeader[0] = 0x4d;
+    peHeader[1] = 0x5a;
+    new DataView(peHeader.buffer).setUint32(60, 0x80, true);
+    peHeader.set([0x50, 0x45, 0x00, 0x00], 0x80);
+    expect(hasExecutableBinaryHeader(peHeader)).toBe(true);
+    expect(EXECUTABLE_HEADER_SNIFF_BYTES).toBe(4096);
     expect(
       hasExecutableBinaryHeader(
         new TextEncoder().encode("MZ-100 release notes\nPlain UTF-8 markdown.\n"),

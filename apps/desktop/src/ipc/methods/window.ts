@@ -11,6 +11,7 @@ import {
   type DesktopEnvironmentBootstrap,
 } from "@t3tools/contracts";
 import {
+  EXECUTABLE_HEADER_SNIFF_BYTES,
   hasExecutableBinaryHeader,
   hasShellExecutableExtension,
   isHardDeniedSensitiveHostPath,
@@ -404,8 +405,6 @@ export const revealFile = DesktopIpc.makeIpcMethod({
  * registered for .foo" and "the file is gone" need different words in front of
  * the user, and Electron already distinguishes them.
  */
-const OPEN_PATH_SNIFF_BYTES = 64;
-
 export const openPath = DesktopIpc.makeIpcMethod({
   channel: IpcChannels.OPEN_PATH_CHANNEL,
   payload: Schema.String,
@@ -441,7 +440,7 @@ export const openPath = DesktopIpc.makeIpcMethod({
     if (stat.type === "File") {
       const head = yield* Effect.scoped(
         fileSystem.open(canonicalPath, { flag: "r" }).pipe(
-          Effect.flatMap((file) => file.readAlloc(FileSystem.Size(OPEN_PATH_SNIFF_BYTES))),
+          Effect.flatMap((file) => file.readAlloc(FileSystem.Size(EXECUTABLE_HEADER_SNIFF_BYTES))),
           Effect.map((chunk) => Option.getOrElse(chunk, () => new Uint8Array())),
           Effect.orElseSucceed(() => null),
         ),

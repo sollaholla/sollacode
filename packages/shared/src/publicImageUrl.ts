@@ -1,4 +1,4 @@
-const PRIVATE_HOSTNAME_SUFFIXES = [
+export const PRIVATE_HOSTNAME_SUFFIXES = [
   ".localhost",
   ".local",
   ".localdomain",
@@ -13,6 +13,11 @@ const PRIVATE_HOSTNAME_SUFFIXES = [
   ".invalid",
   ".ts.net",
 ] as const;
+
+export function hasPrivateHostnameSuffix(normalizedHostname: string): boolean {
+  const trimmed = normalizedHostname.trim().toLowerCase().replace(/\.+$/u, "");
+  return PRIVATE_HOSTNAME_SUFFIXES.some((suffix) => trimmed.endsWith(suffix));
+}
 
 const IPV4_LITERAL_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/u;
 const NUMERIC_IPV4_RE = /^(?:0x[0-9a-f]+|0[0-7]*|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|\d+))*$/iu;
@@ -117,10 +122,8 @@ export function normalizePublicExternalHostname(
   if (trimmed === "localhost" || IPV4_LITERAL_RE.test(trimmed) || NUMERIC_IPV4_RE.test(trimmed)) {
     return null;
   }
-  for (const suffix of PRIVATE_HOSTNAME_SUFFIXES) {
-    if (trimmed.endsWith(suffix)) {
-      return null;
-    }
+  if (hasPrivateHostnameSuffix(trimmed)) {
+    return null;
   }
   const labels = trimmed.split(".");
   if (labels.length < 2) return null;

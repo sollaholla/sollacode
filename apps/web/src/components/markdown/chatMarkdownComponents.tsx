@@ -401,7 +401,13 @@ const ChatMarkdownPre: NonNullable<Components["pre"]> = function ChatMarkdownPre
   );
 };
 
-const ChatMarkdownImage: NonNullable<Components["img"]> = ({ src, alt, title, ...props }) => {
+const ChatMarkdownImage: NonNullable<Components["img"]> = ({
+  node: _node,
+  src,
+  alt,
+  title,
+  ...props
+}) => {
   if (!isSafeMarkdownImageSrc(src, { allowSameOriginAssetPath: true })) {
     const label = alt?.trim() || title?.trim();
     return label ? <span className="text-muted-foreground">{label}</span> : null;

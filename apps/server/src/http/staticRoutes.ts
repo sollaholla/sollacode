@@ -43,11 +43,12 @@ export const STATIC_SPA_HTML_SECURITY_HEADERS = {
 export const STATIC_BUNDLE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 export const STATIC_FILE_CACHE_CONTROL = "no-cache";
 
-function staticCacheControlForPath(relativePath: string): string {
-  if (relativePath === "index.html" || relativePath.endsWith("/index.html")) {
+export function staticCacheControlForPath(relativePath: string): string {
+  const posixPath = relativePath.replaceAll("\\", "/");
+  if (posixPath === "index.html" || posixPath.endsWith("/index.html")) {
     return STATIC_HTML_CACHE_CONTROL;
   }
-  if (relativePath === "assets" || relativePath.startsWith("assets/")) {
+  if (posixPath === "assets" || posixPath.startsWith("assets/")) {
     return STATIC_BUNDLE_CACHE_CONTROL;
   }
   return STATIC_FILE_CACHE_CONTROL;
@@ -203,7 +204,7 @@ export const staticAndDevRouteLayer = HttpRouter.add(
     // Skip pre-compressed variants when servicing an HTTP Range probe.
     if (
       range === null &&
-      staticRelativePath.startsWith(`assets${path.sep}`) &&
+      staticRelativePath.replaceAll("\\", "/").startsWith("assets/") &&
       acceptsEncoding(request.headers["accept-encoding"], "br")
     ) {
       const brotli = yield* fileSystem

@@ -5,11 +5,11 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { ExecutableInspection } from "@t3tools/contracts";
-import { hasExecutableFileName } from "@t3tools/shared/fileView";
+import { EXECUTABLE_HEADER_SNIFF_BYTES, hasExecutableFileName } from "@t3tools/shared/fileView";
 
 import { scrubServerProcessEnv } from "./scrubServerEnv.ts";
 
-export const EXECUTABLE_HEADER_BYTES = 4096;
+export const EXECUTABLE_HEADER_BYTES = EXECUTABLE_HEADER_SNIFF_BYTES;
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 const MACH_O_MAGICS = new Set([0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe]);
 

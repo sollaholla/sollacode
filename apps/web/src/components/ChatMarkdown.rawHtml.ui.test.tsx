@@ -61,6 +61,7 @@ it("blocks insecure, local, private-IP, and Tailscale markdown images while allo
     for (const img of renderedImages) {
       expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
       expect(img.getAttribute("loading")).toBe("lazy");
+      expect(img.hasAttribute("node")).toBe(false);
     }
     expect(container.textContent).toContain("blocked-tailnet");
     expect(container.textContent).toContain("blocked-loopback");

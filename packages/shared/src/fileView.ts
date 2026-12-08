@@ -15,6 +15,7 @@
  */
 export const FILE_VIEW_ROUTE_PREFIX = "/api/view";
 export const FILE_VIEW_TEXT_MAX_BYTES = 1024 * 1024;
+export const EXECUTABLE_HEADER_SNIFF_BYTES = 4096;
 
 export function hasExecutableFileName(path: string): boolean {
   return /\.(?:exe|com|app|bat|cmd)[\\/]*$/iu.test(path);

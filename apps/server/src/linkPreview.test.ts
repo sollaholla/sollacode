@@ -152,6 +152,37 @@ describe("linkPreview", () => {
     expect(blocked.imageUrl).toBeNull();
   });
 
+  it("rejects Tailscale and private hostname suffixes before issuing DNS lookups", async () => {
+    for (const privateHost of [
+      "studio.tailnet.ts.net",
+      "studio.tailnet.ts.net.",
+      "intranet.corp",
+      "router.home",
+      "service.private",
+      "host.localdomain",
+      "1.0.0.127.in-addr.arpa",
+    ]) {
+      expect(isPublicPreviewHostname(privateHost), privateHost).toBe(false);
+    }
+
+    let lookupCalled = 0;
+    let fetchCalled = 0;
+    const blocked = await fetchLinkPreviewMetadata("https://studio.tailnet.ts.net/dashboard", {
+      lookup: async () => {
+        lookupCalled += 1;
+        return [{ address: "100.64.0.1" }];
+      },
+      fetchImpl: (async () => {
+        fetchCalled += 1;
+        return new Response("<html><title>Private</title></html>", { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+    expect(blocked.title).toBeNull();
+    expect(blocked.imageUrl).toBeNull();
+    expect(lookupCalled).toBe(0);
+    expect(fetchCalled).toBe(0);
+  });
+
   it("handles image URLs with literal percent signs without throwing URIError", async () => {
     const lookup = async () => [{ address: "93.184.216.34" }];
     const fetchImpl = (async () =>
