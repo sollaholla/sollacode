@@ -33,6 +33,7 @@ const ROOT_TOKENS = [
   "--workspace-controls-right",
   "--workspace-native-controls-inset",
   "--workspace-titlebar-control-size",
+  "--workspace-right-panel-control-size",
   "--workspace-titlebar-control-gap",
 ];
 
@@ -78,5 +79,12 @@ describe("workspace chrome tokens", () => {
       [...CSS.matchAll(/(--workspace-[a-z-]+)\s*:/gu)].map((match) => match[1] ?? ""),
     );
     expect([...referenced].filter((token) => !declared.has(token))).toEqual([]);
+  });
+
+  it("derives right-panel header clearance from the 32px right-panel control size on phones", () => {
+    expect(CSS).toContain("var(--workspace-right-panel-control-size)");
+    const phoneMediaMatch = CSS.match(/@media\s*\(max-width:\s*39\.999rem\)\s*\{[\s\S]*?\n\}/u);
+    expect(phoneMediaMatch?.[0]).toBeTruthy();
+    expect(phoneMediaMatch?.[0]).not.toContain("--workspace-right-panel-control-size");
   });
 });

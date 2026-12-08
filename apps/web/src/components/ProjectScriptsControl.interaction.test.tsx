@@ -67,8 +67,17 @@ it("asks the chosen chat's agent to set up the action from the AI tab", async ()
     onAsk,
   });
   expect(byText('[role="tab"]', "Manual").getAttribute("aria-selected")).toBe("true");
+  expect(byText('[role="tab"]', "Manual").getAttribute("tabindex")).toBe("0");
+  expect(byText('[role="tab"]', "AI").getAttribute("tabindex")).toBe("-1");
 
-  await act(async () => byText('[role="tab"]', "AI").click());
+  await act(async () => {
+    byText('[role="tab"]', "Manual").dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+  });
+  expect(byText('[role="tab"]', "AI").getAttribute("aria-selected")).toBe("true");
+  expect(byText('[role="tab"]', "AI").getAttribute("tabindex")).toBe("0");
+
   const prompt = document.querySelector<HTMLTextAreaElement>("#action-agent-prompt");
   expect(prompt).not.toBeNull();
   expect(document.querySelector('[aria-label="Chat to ask"]')).not.toBeNull();

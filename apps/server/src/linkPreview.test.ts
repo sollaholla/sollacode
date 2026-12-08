@@ -336,6 +336,54 @@ describe("linkPreview", () => {
     }
   });
 
+  it("closes slow-dripping chunked HTTP 205 responses immediately instead of draining in the background", async () => {
+    let markSocketClosed!: () => void;
+    const socketClosed = new Promise<void>((resolve) => {
+      markSocketClosed = resolve;
+    });
+    const timers: Array<ReturnType<typeof setInterval>> = [];
+    const drip205Server = NodeNet.createServer((socket) => {
+      socket.once("data", () => {
+        socket.write("HTTP/1.1 205 Reset Content\r\nTransfer-Encoding: chunked\r\n\r\n");
+        const interval = setInterval(() => {
+          if (!socket.destroyed) {
+            socket.write("4\r\nAAAA\r\n");
+          }
+        }, 15);
+        timers.push(interval);
+        socket.once("close", () => {
+          clearInterval(interval);
+          markSocketClosed();
+        });
+      });
+    });
+
+    await new Promise<void>((resolve) => drip205Server.listen(0, "127.0.0.1", resolve));
+    try {
+      const addr = drip205Server.address();
+      if (!addr || typeof addr === "string") {
+        throw new Error("Expected TCP server address");
+      }
+      const response = await fetchWithPinnedIp(
+        {
+          url: new URL(`http://127.0.0.1:${addr.port}/drip-205`),
+          address: "127.0.0.1",
+          family: 4,
+        },
+        { Accept: "text/html" },
+        2_000,
+      );
+      expect(response.status).toBe(205);
+      expect(await response.text()).toBe("");
+      // Resolving the socket close event proves the TCP connection was torn down
+      // immediately rather than left draining chunks after deadline cancellation.
+      await socketClosed;
+    } finally {
+      for (const timer of timers) clearInterval(timer);
+      await new Promise<void>((resolve) => drip205Server.close(() => resolve()));
+    }
+  });
+
   it("returns clean fallback without throwing or caching failure when fetch permits are saturated", async () => {
     const lookup = async () => [{ address: "93.184.216.34" }];
     let releaseHold!: () => void;

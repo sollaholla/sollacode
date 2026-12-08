@@ -616,12 +616,35 @@ export default function ProjectScriptsControl({
                     key={tab.id}
                     type="button"
                     role="tab"
+                    tabIndex={addMode === tab.id ? 0 : -1}
                     aria-selected={addMode === tab.id}
-                    className={`flex h-8 items-center justify-center gap-1.5 rounded-md text-sm transition-colors ${
+                    className={`flex h-8 items-center justify-center gap-1.5 rounded-md text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       addMode === tab.id
                         ? "bg-background text-foreground shadow-xs dark:bg-white/[0.08]"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
+                    onKeyDown={(event) => {
+                      const nextMode =
+                        event.key === "ArrowRight" || event.key === "ArrowLeft"
+                          ? addMode === "manual"
+                            ? "ai"
+                            : "manual"
+                          : event.key === "Home"
+                            ? "manual"
+                            : event.key === "End"
+                              ? "ai"
+                              : null;
+                      if (!nextMode) return;
+                      event.preventDefault();
+                      setAddMode(nextMode);
+                      setValidationError(null);
+                      const targetIndex = nextMode === "manual" ? 0 : 1;
+                      const tabs =
+                        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                          '[role="tab"]',
+                        );
+                      tabs?.[targetIndex]?.focus();
+                    }}
                     onClick={() => {
                       setAddMode(tab.id);
                       setValidationError(null);

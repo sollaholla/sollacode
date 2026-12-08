@@ -16,7 +16,7 @@ import {
   LogInIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
@@ -158,30 +158,32 @@ function ProviderChoiceRow({
   readonly onCheckedChange: (checked: boolean) => void;
 }) {
   const detectedAccount = providerSetupDetectedAccount(option);
+  const checkboxId = useId();
   return (
     <li>
-      <label className="flex cursor-pointer items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/30 sm:px-5">
-        <ProviderIcon option={option} />
-        <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-2">
-            <span className="text-sm font-medium text-foreground">{option.definition.label}</span>
+      <div className="flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/30 sm:px-5">
+        <label htmlFor={checkboxId} className="shrink-0 cursor-pointer">
+          <ProviderIcon option={option} />
+        </label>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              htmlFor={checkboxId}
+              className="cursor-pointer text-sm font-medium text-foreground"
+            >
+              {option.definition.label}
+            </label>
             {option.definition.badgeLabel ? (
               <Badge variant="warning" size="sm">
                 {option.definition.badgeLabel}
               </Badge>
             ) : null}
-          </span>
-          <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
+          </div>
+          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-xs text-muted-foreground">
             {detectedAccount ? (
               <>
                 <span>Signed in as</span>
-                <span
-                  className="inline-flex min-w-0"
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                  }}
-                >
+                <span className="inline-flex min-w-0">
                   <RedactedSensitiveText
                     value={detectedAccount}
                     ariaLabel={`Toggle ${option.definition.label} account visibility`}
@@ -192,16 +194,19 @@ function ProviderChoiceRow({
                 </span>
               </>
             ) : (
-              <span className="truncate">{describeProviderSetupDetection(option)}</span>
+              <label htmlFor={checkboxId} className="cursor-pointer truncate">
+                {describeProviderSetupDetection(option)}
+              </label>
             )}
-          </span>
-        </span>
+          </div>
+        </div>
         <Checkbox
+          id={checkboxId}
           checked={checked}
           onCheckedChange={(next) => onCheckedChange(next === true)}
           aria-label={`Use ${option.definition.label}`}
         />
-      </label>
+      </div>
     </li>
   );
 }

@@ -238,6 +238,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --workspace-controls-right: calc(env(safe-area-inset-right) + 0.75rem);
   --workspace-native-controls-inset: 0px;
   --workspace-titlebar-control-size: 1.75rem;
+  --workspace-right-panel-control-size: 1.75rem;
   --workspace-titlebar-control-gap: 0.75rem;
 
   /* Obsidian & Gold palette. Scheme-independent so a light window still gets
@@ -305,18 +306,17 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --workspace-collapsed-titlebar-content-left: var(--workspace-titlebar-content-left);
 
   /* The right-panel toggle parked absolutely at the top right whenever the
-     panel is closed: its inset plus its width (a 1.75rem ToolbarControl at
-     every size). Header rows reserve this and add their own action gap, so
-     the toggle sits one ordinary gap after the last action; a fixed gap here
-     left it stranded on phones, where the row's gap is narrower. */
+     panel is closed: its inset plus its own rendered width (1.75rem desktop,
+     2rem tablet & phone, independent of the wider mobile SidebarTrigger). */
   --workspace-titlebar-content-right: calc(
-    var(--workspace-controls-right) + var(--workspace-titlebar-control-size)
+    var(--workspace-controls-right) + var(--workspace-right-panel-control-size)
   );
 }
 
 @media (max-width: 47.999rem) {
   :root {
     --workspace-titlebar-control-size: 2rem;
+    --workspace-right-panel-control-size: 2rem;
   }
 }
 

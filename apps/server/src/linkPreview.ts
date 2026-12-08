@@ -567,7 +567,9 @@ export function fetchWithPinnedIp(
             let body: ReadableStream<Uint8Array> | null = null;
             if (status === 204 || status === 205 || status === 304) {
               clearDeadline();
-              res.resume();
+              streamClosed = true;
+              res.destroy();
+              if (req && !req.destroyed) req.destroy();
             } else {
               body = new ReadableStream<Uint8Array>({
                 start(controller) {
@@ -611,6 +613,18 @@ export function fetchWithPinnedIp(
                   });
                   res.on("close", () => {
                     clearDeadline();
+                    if (!streamClosed) {
+                      streamClosed = true;
+                      try {
+                        if (res.complete) {
+                          controller.close();
+                        } else {
+                          controller.error(new Error("Link preview response closed prematurely"));
+                        }
+                      } catch {
+                        // Stream already closed or cancelled.
+                      }
+                    }
                   });
                 },
                 pull() {
@@ -634,20 +648,16 @@ export function fetchWithPinnedIp(
           }
         },
       );
+      req.on("timeout", () => {
+        failRequest(new Error("Link preview request timed out"));
+      });
+      req.on("error", (err) => {
+        failRequest(err instanceof Error ? err : new Error(String(err)));
+      });
+      req.end();
     } catch (err) {
-      clearDeadline();
-      settled = true;
-      reject(err instanceof Error ? err : new Error(String(err)));
-      return;
-    }
-
-    req.on("timeout", () => {
-      failRequest(new Error("Link preview request timed out"));
-    });
-    req.on("error", (err) => {
       failRequest(err instanceof Error ? err : new Error(String(err)));
-    });
-    req.end();
+    }
   });
 }
 
