@@ -650,4 +650,200 @@ describe("sensitiveTextRedaction", () => {
     redactSensitiveTextInline(zoneBacktrack);
     expect(performance.now() - startedAt).toBeLessThan(200);
   });
+
+  it("redacts percent-encoded nested OAuth redirects, typographic-quoted URLs, and Markdown table/emphasis wrappers without over-redacting version identifiers", () => {
+    // F-01: Percent-encoded nested OAuth/SSO redirects (single-, double-, mixed-case, and standalone)
+    const encodedRedirects: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
+      [
+        "https://auth.example.com/login?redirect_uri=http%3A%2F%2F10.0.0.1%3A5733%2Fcallback",
+        "https://auth.example.com/login?redirect_uri=http://•••••:5733/callback",
+        ["10.0.0.1"],
+      ],
+      [
+        "https://auth.example.com/login?next=http%3a%2f%2f192.168.1.50%2fadmin",
+        "https://auth.example.com/login?next=http://•••••/admin",
+        ["192.168.1.50"],
+      ],
+      [
+        "https://auth.example.com/login?next=http%3A%2F%2Fadmin%3Apw%40prod-box%2Fpanel%3Ftoken%3DSUPERSECRET",
+        "https://auth.example.com/login?next=http://•••••/panel",
+        ["admin", "prod-box", "SUPERSECRET"],
+      ],
+      [
+        "https://auth.example.com/login?next=http%3A%2F%2Fmybox.ts.net%2Fsecret%3Ftoken%3DSUPERSECRET&state=public",
+        "https://auth.example.com/login?next=http://•••••/secret&state=public",
+        ["mybox.ts.net", "SUPERSECRET"],
+      ],
+      [
+        "https://auth.example.com/login?next=http%253A%252F%252F10.0.0.1%252Fpanel%253Ftok%253DSECRET",
+        "https://auth.example.com/login?next=http://•••••/panel",
+        ["10.0.0.1", "SECRET"],
+      ],
+      [
+        "https://auth.example.com/login?next=https%3A%2F%2Fdocs.example.com%2Fopen%3Fcb%3Dhttps%253A%252F%252F10.0.0.1",
+        "https://auth.example.com/login?next=https%3A%2F%2Fdocs.example.com%2Fopen%3Fcb%3Dhttps://•••••/",
+        ["10.0.0.1"],
+      ],
+      [
+        "https://auth.example.com/login?next=http%3A%2F%2F10.0.0.1%2Flogin%3Fcb%3Dhttp%253A%252F%252F192.168.1.50%26k%3DSECRET&state=ok",
+        "https://auth.example.com/login?next=http://•••••/login&state=ok",
+        ["10.0.0.1", "192.168.1.50", "SECRET"],
+      ],
+      [
+        "https://auth.example.com/login?next=http%3A%2F%2F%5Bfe80%3A%3A1%5D%3A8080%2Fpanel",
+        "https://auth.example.com/login?next=http://•••••:8080/panel",
+        ["fe80"],
+      ],
+      [
+        "https://10.0.0.1/proxy/http%3A%2F%2F192.168.1.50%2Fadmin/status",
+        "https://•••••/proxy/http://•••••/admin/status",
+        ["10.0.0.1", "192.168.1.50"],
+      ],
+      [
+        "redirect_uri=http%3A%2F%2F10.0.0.1%3A5733%2Fcallback&state=abc",
+        "redirect_uri=http://•••••:5733/callback&state=abc",
+        ["10.0.0.1"],
+      ],
+      [
+        "Visit _https://auth.example.com/login?redirect_uri=http%3A%2F%2F10.0.0.1_ now",
+        "Visit _https://auth.example.com/login?redirect_uri=http://•••••/_ now",
+        ["10.0.0.1"],
+      ],
+      [
+        "https://auth.example.com/login?a=http%3A%2F%2F10.0.0.1&b=http://192.168.1.1",
+        "https://auth.example.com/login?a=http://•••••/&b=http://•••••/",
+        ["10.0.0.1", "192.168.1.1"],
+      ],
+      [
+        "https://auth.example.com/login?q=visit%20http%3A%2F%2F10.0.0.1%20now",
+        "https://auth.example.com/login?q=visit%20http://•••••/%20now",
+        ["10.0.0.1"],
+      ],
+    ];
+    for (const [input, expectedEndpoints, secrets] of encodedRedirects) {
+      expect(redactSensitiveEndpoints(input), input).toBe(expectedEndpoints);
+      const inlineRedacted = redactSensitiveTextInline(input);
+      for (const secret of secrets) {
+        expect(inlineRedacted, `${input} (${secret})`).not.toContain(secret);
+      }
+    }
+    expect(
+      containsInlineSensitiveText(
+        "https://auth.example.com/login?redirect_uri=http%3A%2F%2F10.0.0.1%3A5733%2Fcallback",
+      ),
+    ).toBe(true);
+    expect(
+      containsInlineSensitiveText(
+        "https://auth.example.com/login?next=http%3A%2F%2Fmybox.ts.net%2Fsecret",
+      ),
+    ).toBe(true);
+    expect(
+      redactSensitiveTextInline("https://auth.example.com/login?email=alice%40example.com&ok=1"),
+    ).not.toContain("alice");
+
+    // Public percent-encoded redirects remain untouched.
+    for (const safeEncoded of [
+      "https://auth.example.com/login?redirect_uri=https%3A%2F%2Fdocs.example.com%2Fcallback&state=ok",
+      "https://auth.example.com/login?q=visit%20https%3A%2F%2Fdocs.example.com%20now",
+    ]) {
+      expect(redactSensitiveEndpoints(safeEncoded), safeEncoded).toBe(safeEncoded);
+      expect(redactSensitiveTextInline(safeEncoded), safeEncoded).toBe(safeEncoded);
+    }
+
+    // F-02: Version identifiers & OIDs must NOT be falsely redacted as IPv4, while emphasized IPs still are.
+    for (const safeVersion of [
+      "v_1.2.3.4",
+      "release_1.0.0.0",
+      "schema_1.2.3.4_rc1",
+      "1.2.3.4_beta",
+      "oid 1.2.3.4.5",
+      "foo%20v_1.2.3.4",
+      "test%2Ffoo_bar.local",
+    ]) {
+      expect(redactSensitiveTextInline(safeVersion), safeVersion).toBe(safeVersion);
+      expect(containsInlineSensitiveText(safeVersion), safeVersion).toBe(false);
+    }
+    for (const emphasizedIp of [
+      "_10.0.0.1_",
+      "__192.168.1.50__",
+      "___10.0.0.1___",
+      "IP:_10.0.0.1_",
+    ]) {
+      expect(containsInlineSensitiveText(emphasizedIp), emphasizedIp).toBe(true);
+      expect(redactSensitiveTextInline(emphasizedIp), emphasizedIp).not.toMatch(
+        /10\.0\.0\.1|192\.168\.1\.50/,
+      );
+    }
+
+    // F-03: Compact Markdown tables (`|...|`) and trailing `^` preserve public URLs and table pipes.
+    expect(redactSensitiveEndpoints("| Docs |https://docs.example.com|")).toBe(
+      "| Docs |https://docs.example.com|",
+    );
+    expect(redactSensitiveEndpoints("| Docs |https://docs.example.com/guide|")).toBe(
+      "| Docs |https://docs.example.com/guide|",
+    );
+    expect(redactSensitiveEndpoints("| Priv |http://10.0.0.1|")).toBe("| Priv |http://•••••/|");
+    expect(redactSensitiveEndpoints("| Priv |http://10.0.0.1/panel|")).toBe(
+      "| Priv |http://•••••/panel|",
+    );
+    expect(redactSensitiveEndpoints("Visit https://docs.example.com^ now")).toBe(
+      "Visit https://docs.example.com^ now",
+    );
+    expect(redactSensitiveEndpoints("https://docs.example.com/path?a=1|b=2")).toBe(
+      "https://docs.example.com/path?a=1|b=2",
+    );
+
+    // F-04: Unicode curly quotes, em-dash, and CJK punctuation must not punycode-bypass redaction.
+    expect(redactSensitiveEndpoints("Visit “http://10.0.0.1” now")).toBe(
+      "Visit “http://•••••/” now",
+    );
+    expect(redactSensitiveEndpoints("Visit “http://mybox.ts.net” now")).toBe(
+      "Visit “http://•••••/” now",
+    );
+    expect(redactSensitiveEndpoints("Visit http://mybox.ts.net—offline")).toBe(
+      "Visit http://•••••/—offline",
+    );
+    expect(redactSensitiveEndpoints("Visit 「http://mybox.internal」 now")).toBe(
+      "Visit 「http://•••••/」 now",
+    );
+    expect(redactSensitiveEndpoints("Visit https://docs.example.com—great")).toBe(
+      "Visit https://docs.example.com—great",
+    );
+    expect(isSensitiveRemoteUrl("http://mybox.ts.net”")).toBe(true);
+    expect(isSensitiveRemoteUrl("http://10.0.0.1”")).toBe(true);
+    expect(isSensitiveRemoteUrl("http://mybox.ts.net—offline")).toBe(true);
+    expect(isSensitiveRemoteUrl("http://mybox.ts.net”/foo")).toBe(true);
+    expect(isSensitiveRemoteUrl("https://docs.example.com”")).toBe(false);
+    expect(isSensitiveRemoteUrl("https://docs.example.com|")).toBe(false);
+    expect(isSensitiveRemoteUrl("https://docs.example.com^")).toBe(false);
+    expect(isSensitiveRemoteUrl("https://docs.example.com|evil")).toBe(true);
+
+    // F-05: Markdown wrappers around SCP authorities and signed asset paths stay intact.
+    expect(redactSensitiveEndpoints("Clone _git@prod-box:org/repo_ now")).toBe(
+      "Clone _•••••:org/repo_ now",
+    );
+    expect(redactSensitiveEndpoints("Clone **git@prod-box:org/repo** now")).toBe(
+      "Clone **•••••:org/repo** now",
+    );
+    expect(redactSensitiveEndpoints("Clone “git@prod-box:org/repo” now")).toBe(
+      "Clone “•••••:org/repo” now",
+    );
+    expect(redactSensitiveEndpoints("Image **/api/assets/SECRET_TOKEN** now")).toBe(
+      "Image **/api/assets/•••••** now",
+    );
+    expect(redactSensitiveEndpoints("Image _/api/assets/SECRET_TOKEN_ now")).toBe(
+      "Image _/api/assets/•••••_ now",
+    );
+    expect(redactSensitiveEndpoints("Image /api/assets/token_v1_ now")).toBe(
+      "Image /api/assets/••••• now",
+    );
+
+    // Linear-time stress guard for 100 KB+ percent-encoded nested redirects & mixed URLs.
+    const t0 = performance.now();
+    const manyEncoded = "https://a.example/?u=http%3A%2F%2F10.0.0.1 ".repeat(2_500);
+    const denseEncodedQuery = `https://auth.example.com/?${"a=https%3A%2F%2Fdocs.example.com%2F&".repeat(2_600)}`;
+    expect(redactSensitiveTextInline(manyEncoded)).not.toContain("10.0.0.1");
+    expect(redactSensitiveTextInline(denseEncodedQuery)).toBe(denseEncodedQuery);
+    expect(performance.now() - t0).toBeLessThan(250);
+  });
 });

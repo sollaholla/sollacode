@@ -223,7 +223,8 @@ export function notificationDisplayText(text: string): string {
   return segments
     .map((segment) => {
       if (!segment.sensitive) return segment.text;
-      return segment.text.includes("@") && !segment.text.startsWith("[")
+      return (segment.text.includes("@") || /%40/iu.test(segment.text)) &&
+        !segment.text.startsWith("[")
         ? "[email hidden]"
         : "[address hidden]";
     })

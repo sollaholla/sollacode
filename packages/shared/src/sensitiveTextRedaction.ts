@@ -6,9 +6,9 @@ const PRIVATE_HOST_SUFFIX_RE =
   /\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)$/i;
 // Left-anchored and dot-disjoint domain labels keep scanning strictly O(n) on
 // arbitrarily long non-matching inputs (no quadratic backtracking).
-const EMAIL_LOCAL_EXCLUDED = String.raw`\s@<>()[\],;:"':/?=&#`;
-const INLINE_EMAIL_PATTERN = String.raw`(?<![^${EMAIL_LOCAL_EXCLUDED}])[^${EMAIL_LOCAL_EXCLUDED}]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+`;
-const INLINE_IPV4_PATTERN = String.raw`(?<![a-z0-9])(?:\d{1,3}\.){3}\d{1,3}(?![a-z0-9])`;
+const EMAIL_LOCAL_EXCLUDED = String.raw`\s@<>()[\],;:"':/?=&#*~{}|\x60“”‘’«»—–`;
+const INLINE_EMAIL_PATTERN = String.raw`(?<![^${EMAIL_LOCAL_EXCLUDED}])[^${EMAIL_LOCAL_EXCLUDED}]+(?:@|%40)[a-z0-9-]+(?:\.[a-z0-9-]+)+`;
+const INLINE_IPV4_PATTERN = String.raw`(?:(?<![a-z0-9.])(?<![a-z0-9]_{1,2})(?<!%)(?<!%[0-9a-f])|(?<=%[0-9a-f]{2}))(?:\d{1,3}\.){3}\d{1,3}(?![a-z0-9]|_{1,2}[a-z0-9]|\.\d)`;
 const INLINE_IPV6_ZONE_PATTERN = String.raw`(?:%[0-9a-z](?:[0-9a-z_-]*[0-9a-z-])?(?:\.[0-9a-z](?:[0-9a-z_-]*[0-9a-z-])?)*)?`;
 const SCP_BRACKETED_IPV6_PATTERN = String.raw`\[[0-9a-f:.]+${INLINE_IPV6_ZONE_PATTERN}\]`;
 const SCP_LIKE_AUTHORITY_RE = new RegExp(
@@ -25,26 +25,53 @@ const INLINE_IPV6_LABEL_LOOKBEHIND = String.raw`(?<=(?:[^0-9a-f:\s][0-9a-f]{0,31
 const INLINE_IPV6_WORD_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-z][0-9a-z_-]{0,31}:)`;
 const INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-z_-]{1,32}:)`;
 const INLINE_IPV6_TRAILING_BOUNDARY = String.raw`(?![0-9a-z:]|_{1,2}[0-9a-z]|\.\d)`;
-const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?:(?<![0-9a-z:])(?<![0-9a-z]_{1,2})|${INLINE_IPV6_LABEL_LOOKBEHIND})(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADING_DOUBLE_COLON_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_WORD_LABEL_LOOKBEHIND}(?:${IPV6_FULL_EIGHT_GROUP_PATTERN}|${IPV6_FULL_IPV4_MAPPED_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND}${IPV6_LEADING_DOUBLE_COLON_PATTERN}${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY})`;
-const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9.-])(?<![a-z0-9]_{1,2})[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9-]|_{1,2}[a-z0-9]|\.[a-z0-9])`;
+const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?:(?<![0-9a-z:])(?<![0-9a-z]_{1,2})(?<!%)(?<!%[0-9a-f])|(?<=%[0-9a-f]{2})|${INLINE_IPV6_LABEL_LOOKBEHIND})(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADING_DOUBLE_COLON_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_WORD_LABEL_LOOKBEHIND}(?:${IPV6_FULL_EIGHT_GROUP_PATTERN}|${IPV6_FULL_IPV4_MAPPED_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND}${IPV6_LEADING_DOUBLE_COLON_PATTERN}${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY})`;
+const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?:(?<![a-z0-9.-])(?<![a-z0-9]_{1,2})(?<!%)(?<!%[0-9a-f])|(?<=%[0-9a-f]{2}))[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9-]|_{1,2}[a-z0-9]|\.[a-z0-9])`;
 const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
   `(?:${INLINE_EMAIL_PATTERN}|${INLINE_IPV6_PATTERN}|${INLINE_IPV4_PATTERN}|${INLINE_PRIVATE_HOST_PATTERN})`,
   "giu",
 );
-const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"':/?=&#]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu;
+const STRICT_EMAIL_RE = new RegExp(
+  String.raw`^[^${EMAIL_LOCAL_EXCLUDED}]+(?:@|%40)[a-z0-9-]+(?:\.[a-z0-9-]+)+$`,
+  "iu",
+);
+const SCP_USER_DELIM = String.raw`\s<>()"'\x60[\]:=,;/?&#*~{}|“”‘’«»—–`;
 const SCP_AUTHORITY_INLINE_RE = new RegExp(
-  String.raw`(?<![^\s<>()"'\x60[\]:=,;/?&#])[^\s@:/<>()"'\x60[\]:=,;/?&#]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[a-z0-9._-]+):(?:[^\s<>()"'\x60[\],;&?#:]|:(?!\/\/))+(?:[?#][^\s<>()"'\x60[\],;]+)?`,
+  String.raw`(?<![^${SCP_USER_DELIM}])[^${SCP_USER_DELIM}@:/]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[a-z0-9._-]+):(?:[^\s<>()"'\x60[\],;&?#:“”‘’«»—–]|:(?!\/\/))+(?:[?#][^\s<>()"'\x60[\],;“”‘’«»—–]+)?`,
   "giu",
 );
 const SIGNED_ASSET_PATH_RE = /\/api\/assets\//iu;
 const SIGNED_ASSET_SEGMENT_INLINE_RE = /(\/api\/assets\/)[^/?#]+/giu;
 const HOST_RELATIVE_SIGNED_ASSET_RE =
-  /(?:\/api\/relay\/[^/\s<>()"'`[\]]+)?\/api\/assets\/[^\s<>()"'`[\]?#]+(?:[?#][^\s<>()"'`[\]]*)?/giu;
+  /(?:\/api\/relay\/[^/\s<>()"'`[\]“”‘’«»—–]+)?\/api\/assets\/[^\s<>()"'`[\]?#“”‘’«»—–]+(?:[?#][^\s<>()"'`[\]“”‘’«»—–]*)?/giu;
 
 export interface SensitiveEndpointSpan {
   readonly start: number;
   readonly end: number;
   readonly replacement: string;
+}
+
+function isUnicodeProseStop(code: number): boolean {
+  return (
+    code === 0x00ab || // «
+    code === 0x00bb || // »
+    code === 0x2013 || // –
+    code === 0x2014 || // —
+    code === 0x2018 || // ‘
+    code === 0x2019 || // ’
+    code === 0x201c || // “
+    code === 0x201d || // ”
+    code === 0x3001 || // 、
+    code === 0x3002 || // 。
+    (code >= 0x3008 && code <= 0x3011) || // 〈〉《》「」『』【】
+    code === 0xff01 || // ！
+    code === 0xff08 || // （
+    code === 0xff09 || // ）
+    code === 0xff0c || // ，
+    code === 0xff1a || // ：
+    code === 0xff1b || // ；
+    code === 0xff1f // ？
+  );
 }
 
 function isUrlHardStop(code: number): boolean {
@@ -59,7 +86,8 @@ function isUrlHardStop(code: number): boolean {
     code === 0x2028 ||
     code === 0x2029 ||
     code === 0x3000 ||
-    code === 0xfeff
+    code === 0xfeff ||
+    isUnicodeProseStop(code)
   );
 }
 
@@ -129,6 +157,48 @@ function isSchemeContChar(code: number): boolean {
   return isAsciiAlnum(code) || code === 43 || code === 45 || code === 46; // + - .
 }
 
+function isHexDigit(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+/**
+ * Finds the leftmost valid RFC 3986 scheme start within `[walkStart, colonIdx)`.
+ * Treats a preceding `%XX` or double-encoded `%25XX` escape (such as `%3D` `=`,
+ * `%2F` `/`, `%253D`) as a delimiter boundary so nested encoded URLs like
+ * `%3Dhttps%253A%252F%252F10.0.0.1` or `%2Fhttp://10.0.0.1` still resolve cleanly.
+ */
+function findSchemeStartInRange(text: string, walkStart: number, colonIdx: number): number {
+  let effectiveStart = walkStart;
+  if (effectiveStart > 0 && text.charCodeAt(effectiveStart - 1) === 37) {
+    if (
+      effectiveStart + 4 < colonIdx &&
+      text.charCodeAt(effectiveStart) === 50 &&
+      text.charCodeAt(effectiveStart + 1) === 53 &&
+      isHexDigit(text.charCodeAt(effectiveStart + 2)) &&
+      isHexDigit(text.charCodeAt(effectiveStart + 3)) &&
+      isAsciiAlpha(text.charCodeAt(effectiveStart + 4))
+    ) {
+      return effectiveStart + 4;
+    }
+    if (
+      effectiveStart + 2 < colonIdx &&
+      isHexDigit(text.charCodeAt(effectiveStart)) &&
+      isHexDigit(text.charCodeAt(effectiveStart + 1)) &&
+      isAsciiAlpha(text.charCodeAt(effectiveStart + 2))
+    ) {
+      return effectiveStart + 2;
+    }
+  }
+  for (let s = effectiveStart; s < colonIdx; s += 1) {
+    if (!isAsciiAlpha(text.charCodeAt(s))) continue;
+    const prevCode = s > 0 ? text.charCodeAt(s - 1) : -1;
+    if (s === 0 || !isAsciiAlnum(prevCode)) {
+      return s;
+    }
+  }
+  return -1;
+}
+
 /**
  * Strictly O(n) scheme prefix finder anchored on native `indexOf("://")` with
  * backward scan bounded by `searchFrom` (every character visited at most twice),
@@ -149,19 +219,137 @@ function findNextSchemePrefix(
       walkStart -= 1;
     }
     // Scan forward within `[walkStart, colonIdx)` for the leftmost valid RFC 3986
-    // scheme start (ASCII letter on a non-alphanumeric boundary) so `1.https://`,
-    // `123-https://`, `?q=123+https://`, and Markdown `_https://..._` all match
-    // `https://` while `123https://` does not.
-    for (let s = walkStart; s < colonIdx; s += 1) {
-      if (!isAsciiAlpha(text.charCodeAt(s))) continue;
-      const prevCode = s > 0 ? text.charCodeAt(s - 1) : -1;
-      if (s === 0 || !isAsciiAlnum(prevCode)) {
-        return { start: s, afterScheme: colonIdx + 3 };
-      }
+    // scheme start (ASCII letter on a non-alphanumeric or `%XX` boundary) so `1.https://`,
+    // `123-https://`, `?q=123+https://`, `%3Dhttps://`, and Markdown `_https://..._`
+    // all match `https://` while `123https://` does not.
+    const schemeStart = findSchemeStartInRange(text, walkStart, colonIdx);
+    if (schemeStart !== -1) {
+      return { start: schemeStart, afterScheme: colonIdx + 3 };
     }
     searchFrom = colonIdx + 3;
   }
   return null;
+}
+
+/**
+ * Strictly O(n) finder for percent-encoded scheme separators (`%3A%2F%2F`,
+ * `:%2F%2F`, `%3A//`, and double-encoded `%253A%252F%252F`, case-insensitive)
+ * anchored on native `indexOf("%")` so nested OAuth/SSO `redirect_uri` values
+ * cannot bypass endpoint redaction.
+ */
+function matchPercentEncodedSchemeSep(
+  text: string,
+  pctIdx: number,
+  searchFrom: number,
+  limit: number,
+): { readonly colonIdx: number; readonly afterScheme: number } | null {
+  const eqCi = (pos: number, lowerAscii: number): boolean => {
+    const c = text.charCodeAt(pos);
+    return c === lowerAscii || (lowerAscii >= 97 && lowerAscii <= 122 && c === lowerAscii - 32);
+  };
+  // %3A%2F%2F (9 chars) or %3A// (5 chars)
+  if (pctIdx + 3 <= limit && eqCi(pctIdx + 1, 51) && eqCi(pctIdx + 2, 97)) {
+    if (
+      pctIdx + 9 <= limit &&
+      text.charCodeAt(pctIdx + 3) === 37 &&
+      eqCi(pctIdx + 4, 50) &&
+      eqCi(pctIdx + 5, 102) &&
+      text.charCodeAt(pctIdx + 6) === 37 &&
+      eqCi(pctIdx + 7, 50) &&
+      eqCi(pctIdx + 8, 102)
+    ) {
+      return { colonIdx: pctIdx, afterScheme: pctIdx + 9 };
+    }
+    if (
+      pctIdx + 5 <= limit &&
+      text.charCodeAt(pctIdx + 3) === 47 &&
+      text.charCodeAt(pctIdx + 4) === 47
+    ) {
+      return { colonIdx: pctIdx, afterScheme: pctIdx + 5 };
+    }
+  }
+  // :%2F%2F (preceded by `:`, 6 chars from `%`)
+  if (
+    pctIdx > searchFrom &&
+    text.charCodeAt(pctIdx - 1) === 58 &&
+    pctIdx + 6 <= limit &&
+    eqCi(pctIdx + 1, 50) &&
+    eqCi(pctIdx + 2, 102) &&
+    text.charCodeAt(pctIdx + 3) === 37 &&
+    eqCi(pctIdx + 4, 50) &&
+    eqCi(pctIdx + 5, 102)
+  ) {
+    return { colonIdx: pctIdx - 1, afterScheme: pctIdx + 6 };
+  }
+  // %253A%252F%252F (double-encoded, 15 chars)
+  if (
+    pctIdx + 15 <= limit &&
+    text.charCodeAt(pctIdx + 1) === 50 &&
+    text.charCodeAt(pctIdx + 2) === 53 &&
+    eqCi(pctIdx + 3, 51) &&
+    eqCi(pctIdx + 4, 97) &&
+    text.charCodeAt(pctIdx + 5) === 37 &&
+    text.charCodeAt(pctIdx + 6) === 50 &&
+    text.charCodeAt(pctIdx + 7) === 53 &&
+    eqCi(pctIdx + 8, 50) &&
+    eqCi(pctIdx + 9, 102) &&
+    text.charCodeAt(pctIdx + 10) === 37 &&
+    text.charCodeAt(pctIdx + 11) === 50 &&
+    text.charCodeAt(pctIdx + 12) === 53 &&
+    eqCi(pctIdx + 13, 50) &&
+    eqCi(pctIdx + 14, 102)
+  ) {
+    return { colonIdx: pctIdx, afterScheme: pctIdx + 15 };
+  }
+  return null;
+}
+
+function findNextPercentEncodedSchemePrefix(
+  text: string,
+  from: number,
+  limit: number,
+): { readonly start: number; readonly afterScheme: number } | null {
+  let searchFrom = from;
+  while (searchFrom < limit) {
+    const pctIdx = text.indexOf("%", searchFrom);
+    if (pctIdx === -1 || pctIdx >= limit) return null;
+    const sep = matchPercentEncodedSchemeSep(text, pctIdx, searchFrom, limit);
+    if (sep === null) {
+      searchFrom = pctIdx + 1;
+      continue;
+    }
+    const { colonIdx, afterScheme } = sep;
+    let walkStart = colonIdx;
+    while (walkStart > searchFrom && isSchemeContChar(text.charCodeAt(walkStart - 1))) {
+      walkStart -= 1;
+    }
+    const schemeStart = findSchemeStartInRange(text, walkStart, colonIdx);
+    if (schemeStart !== -1) {
+      return { start: schemeStart, afterScheme };
+    }
+    searchFrom = afterScheme;
+  }
+  return null;
+}
+
+function safeDecodeURIComponentBounded(raw: string, maxPasses: number = 2): string {
+  let cur = raw;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    if (!cur.includes("%")) break;
+    try {
+      const next = decodeURIComponent(cur);
+      if (next === cur) break;
+      cur = next;
+    } catch {
+      const next = cur.replace(/%[0-9a-f]{2}/giu, (seq) => {
+        const code = Number.parseInt(seq.slice(1), 16);
+        return code < 0x80 ? String.fromCharCode(code) : seq;
+      });
+      if (next === cur) break;
+      cur = next;
+    }
+  }
+  return cur;
 }
 
 /**
@@ -234,11 +422,33 @@ function appendScpAuthoritySpans(text: string, spans: SensitiveEndpointSpan[]): 
       SCP_AUTHORITY_INLINE_RE.lastIndex = matchEnd;
     }
 
-    const trimmed = text.slice(start, matchEnd).replace(/[.,;!?]+$/u, "");
+    let matchStart = start;
+    if (text[matchStart] === "_") {
+      const atIdx = text.indexOf("@", matchStart);
+      let leadUnderscore = 0;
+      while (matchStart + leadUnderscore < matchEnd && text[matchStart + leadUnderscore] === "_") {
+        leadUnderscore += 1;
+      }
+      let trailUnderscore = 0;
+      while (
+        matchEnd - trailUnderscore > matchStart + leadUnderscore &&
+        text[matchEnd - 1 - trailUnderscore] === "_"
+      ) {
+        trailUnderscore += 1;
+      }
+      const pairedUnderscore = Math.min(leadUnderscore, trailUnderscore);
+      if (pairedUnderscore > 0 && atIdx !== -1 && matchStart + pairedUnderscore < atIdx) {
+        matchStart += pairedUnderscore;
+        matchEnd -= pairedUnderscore;
+      }
+    }
+
+    const trimmedEnd = trimPairedTrailingDelimiters(text, matchStart, matchEnd, matchStart);
+    const trimmed = text.slice(matchStart, trimmedEnd);
     if (trimmed.length === 0 || !SCP_LIKE_AUTHORITY_RE.test(trimmed)) continue;
     spans.push({
-      start,
-      end: start + trimmed.length,
+      start: matchStart,
+      end: trimmedEnd,
       replacement: redactScpAuthority(trimmed),
     });
   }
@@ -262,35 +472,36 @@ function applyEndpointSpans(text: string, spans: ReadonlyArray<SensitiveEndpoint
 }
 
 /**
- * Trims trailing sentence punctuation (`.,;!?` and prose `:`) and paired
- * Markdown/brace delimiters (`_`, `*`, `~`, `}`) off a scanned URL, plus any
- * stray trailing non-DNS prose delimiters (`_`, `*`, `~`, `}`) directly attached
- * to a bare-origin host — while keeping legitimate path underscores like
- * `https://docs.example.com/foo_bar_`.
+ * Trims trailing sentence punctuation (`.,;!?`, and optionally prose `:`) and
+ * paired Markdown/table/brace delimiters (`_`, `*`, `~`, `}`, `|`) matched by
+ * consecutive openers immediately preceding `openerPos`.
  */
-function trimUrlTrailingDelimiters(
+function trimPairedTrailingDelimiters(
   text: string,
-  urlStart: number,
-  afterScheme: number,
+  openerPos: number,
   rawEnd: number,
+  minEnd: number,
+  trimSingleColon: boolean = false,
 ): number {
   let end = rawEnd;
   let openUnderscore = 0;
   let openStar = 0;
   let openTilde = 0;
   let openBrace = 0;
-  let i = urlStart - 1;
+  let openPipe = 0;
+  let i = openerPos - 1;
   while (i >= 0) {
     const ch = text[i];
     if (ch === "_") openUnderscore += 1;
     else if (ch === "*") openStar += 1;
     else if (ch === "~") openTilde += 1;
     else if (ch === "{") openBrace += 1;
+    else if (ch === "|") openPipe += 1;
     else break;
     i -= 1;
   }
 
-  while (end > afterScheme) {
+  while (end > minEnd) {
     const ch = text[end - 1];
     if (
       ch === "." ||
@@ -298,7 +509,7 @@ function trimUrlTrailingDelimiters(
       ch === ";" ||
       ch === "!" ||
       ch === "?" ||
-      (ch === ":" && end - 1 > afterScheme && text[end - 2] !== ":")
+      (trimSingleColon && ch === ":" && end - 1 > minEnd && text[end - 2] !== ":")
     ) {
       end -= 1;
       continue;
@@ -323,43 +534,277 @@ function trimUrlTrailingDelimiters(
       end -= 1;
       continue;
     }
+    if (ch === "|" && openPipe > 0) {
+      openPipe -= 1;
+      end -= 1;
+      continue;
+    }
     break;
   }
 
+  return end;
+}
+
+/**
+ * Trims trailing sentence punctuation (`.,;!?` and prose `:`) and paired
+ * Markdown/table/brace delimiters (`_`, `*`, `~`, `}`, `|`) off a scanned URL,
+ * plus any stray trailing non-DNS prose delimiters (`_`, `*`, `~`, `}`, `|`, `^`)
+ * directly attached to a bare-origin host — while keeping legitimate path
+ * underscores like `https://docs.example.com/foo_bar_` and query pipes like
+ * `https://docs.example.com/path?a=1|b=2`.
+ */
+function hasUrlPathQueryOrHash(text: string, start: number, end: number): boolean {
+  for (let j = start; j < end; j += 1) {
+    const ch = text[j];
+    if (ch === "/" || ch === "?" || ch === "#") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function trimUrlTrailingDelimiters(
+  text: string,
+  urlStart: number,
+  afterScheme: number,
+  rawEnd: number,
+): number {
+  let end = trimPairedTrailingDelimiters(text, urlStart, rawEnd, afterScheme, true);
+
   // Bare-origin URL (no `/`, `?`, `#` after `://`): strip stray non-DNS trailing delimiters on the host.
-  if (afterScheme < end) {
-    let hasPathQueryOrHash = false;
-    for (let j = afterScheme; j < end; j += 1) {
-      const ch = text[j];
-      if (ch === "/" || ch === "?" || ch === "#") {
-        hasPathQueryOrHash = true;
+  if (afterScheme < end && !hasUrlPathQueryOrHash(text, afterScheme, end)) {
+    while (end > afterScheme) {
+      const ch = text[end - 1];
+      if (
+        ch === "_" ||
+        ch === "*" ||
+        ch === "~" ||
+        ch === "}" ||
+        ch === "|" ||
+        ch === "^" ||
+        ch === "." ||
+        ch === "," ||
+        ch === ";" ||
+        ch === "!" ||
+        ch === "?" ||
+        (ch === ":" && end - 1 > afterScheme && text[end - 2] !== ":")
+      ) {
+        end -= 1;
+        continue;
+      }
+      break;
+    }
+  }
+
+  return end;
+}
+
+function isEncodedSpaceOrHardStop(text: string, pctIdx: number, limit: number): boolean {
+  if (pctIdx + 3 > limit || text.charCodeAt(pctIdx) !== 37) return false;
+  const h1 = text.charCodeAt(pctIdx + 1);
+  const h2 = text.charCodeAt(pctIdx + 2);
+  // %20 (space), %22 ("), %3C (<), %3E (>), %09 (\t), %0A (\n), %0D (\r)
+  if (h1 === 50 && (h2 === 48 || h2 === 50)) return true; // %20, %22
+  if (h1 === 51 && (h2 === 67 || h2 === 99 || h2 === 69 || h2 === 101)) return true; // %3C, %3E
+  if (h1 === 48 && (h2 === 57 || h2 === 65 || h2 === 97 || h2 === 68 || h2 === 100)) return true; // %09, %0A, %0D
+  return false;
+}
+
+function isEncodedPathQueryOrHash(text: string, pctIdx: number, limit: number): boolean {
+  if (pctIdx + 3 > limit || text.charCodeAt(pctIdx) !== 37) return false;
+  const h1 = text.charCodeAt(pctIdx + 1);
+  const h2 = text.charCodeAt(pctIdx + 2);
+  // %2F (/), %3F (?), %23 (#), or double-encoded %252F / %253F / %2523
+  if (h1 === 50 && (h2 === 70 || h2 === 102 || h2 === 51)) return true;
+  if (h1 === 51 && (h2 === 70 || h2 === 102)) return true;
+  if (h1 === 50 && h2 === 53 && pctIdx + 5 <= limit) {
+    const d1 = text.charCodeAt(pctIdx + 3);
+    const d2 = text.charCodeAt(pctIdx + 4);
+    if (d1 === 50 && (d2 === 70 || d2 === 102 || d2 === 51)) return true;
+    if (d1 === 51 && (d2 === 70 || d2 === 102)) return true;
+  }
+  return false;
+}
+
+function scanPercentEncodedUrlEnd(
+  text: string,
+  afterScheme: number,
+  limit: number,
+  stopAtRawSlash: boolean,
+): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let seenPathQueryOrHash = false;
+  let i = afterScheme;
+  while (i < limit) {
+    const code = text.charCodeAt(i);
+    if (
+      isUrlHardStop(code) ||
+      code === 38 || // &
+      code === 35 || // #
+      code === 63 || // ?
+      (stopAtRawSlash && code === 47) // /
+    ) {
+      break;
+    }
+    if (code === 47) {
+      seenPathQueryOrHash = true;
+    } else if (code === 37) {
+      if (!seenPathQueryOrHash && isEncodedSpaceOrHardStop(text, i, limit)) {
         break;
       }
+      if (!seenPathQueryOrHash && isEncodedPathQueryOrHash(text, i, limit)) {
+        seenPathQueryOrHash = true;
+      }
     }
-    if (!hasPathQueryOrHash) {
-      while (end > afterScheme) {
+    if (code === 40) {
+      parenDepth += 1;
+    } else if (code === 41) {
+      if (parenDepth > 0) parenDepth -= 1;
+      else break;
+    } else if (code === 91) {
+      bracketDepth += 1;
+    } else if (code === 93) {
+      if (bracketDepth > 0) bracketDepth -= 1;
+      else break;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+/**
+ * Strictly O(n) scanner for percent-encoded `scheme%3A%2F%2F...` URLs (such as
+ * `encodeURIComponent` OAuth/SSO `redirect_uri` parameters) inside `text[from..limit]`,
+ * skipping spans already covered by prior passes in `[priorStart..spans.length)`
+ * via a sorted two-pointer cursor so thousands of separate URLs stay strictly O(n).
+ */
+function appendPercentEncodedSchemeSpans(
+  text: string,
+  from: number,
+  limit: number,
+  spans: SensitiveEndpointSpan[],
+  priorStart: number = 0,
+): void {
+  const slice = from === 0 && limit === text.length ? text : text.slice(from, limit);
+  if (!slice.includes("%")) return;
+  const matches: Array<{ readonly start: number; readonly afterScheme: number }> = [];
+  let cursor = 0;
+  while (cursor < slice.length) {
+    const found = findNextPercentEncodedSchemePrefix(slice, cursor, slice.length);
+    if (found === null) break;
+    matches.push({
+      start: from + found.start,
+      afterScheme: from + found.afterScheme,
+    });
+    cursor = found.afterScheme;
+  }
+  if (matches.length === 0) return;
+
+  const priorCount = spans.length;
+  let priorIdx = priorStart;
+  let needsSort = false;
+
+  for (let idx = 0; idx < matches.length; idx += 1) {
+    const current = matches[idx]!;
+    while (priorIdx < priorCount && spans[priorIdx]!.end <= current.start) {
+      priorIdx += 1;
+    }
+    if (priorIdx < priorCount && spans[priorIdx]!.start <= current.start) {
+      continue;
+    }
+
+    let segLimit = idx + 1 < matches.length ? matches[idx + 1]!.start : limit;
+    if (priorIdx < priorCount && spans[priorIdx]!.start < segLimit) {
+      segLimit = spans[priorIdx]!.start;
+    }
+    const stopAtRawSlash = current.start > from && text[current.start - 1] === "/";
+    const rawEnd = scanPercentEncodedUrlEnd(text, current.afterScheme, segLimit, stopAtRawSlash);
+    if (rawEnd <= current.afterScheme) continue;
+
+    let end = trimPairedTrailingDelimiters(text, current.start, rawEnd, current.afterScheme, true);
+    let candidateEncoded = text.slice(current.start, end);
+    let decoded = safeDecodeURIComponentBounded(candidateEncoded);
+    // Strip stray trailing non-DNS prose delimiters on bare-origin encoded URLs.
+    const decodedSchemeIdx = decoded.indexOf("://");
+    if (
+      decodedSchemeIdx !== -1 &&
+      !hasUrlPathQueryOrHash(decoded, decodedSchemeIdx + 3, decoded.length)
+    ) {
+      while (end > current.afterScheme) {
         const ch = text[end - 1];
         if (
           ch === "_" ||
           ch === "*" ||
           ch === "~" ||
           ch === "}" ||
+          ch === "|" ||
+          ch === "^" ||
           ch === "." ||
           ch === "," ||
           ch === ";" ||
           ch === "!" ||
           ch === "?" ||
-          (ch === ":" && end - 1 > afterScheme && text[end - 2] !== ":")
+          ch === ":"
         ) {
           end -= 1;
           continue;
         }
         break;
       }
+      candidateEncoded = text.slice(current.start, end);
+      decoded = safeDecodeURIComponentBounded(candidateEncoded);
+    }
+
+    if (decoded.length === 0) continue;
+    if (isSensitiveRemoteUrl(decoded) || SIGNED_ASSET_PATH_RE.test(decoded)) {
+      let finalEnd = end;
+      let finalDecoded = decoded;
+      // If a sensitive encoded URL already carries its own encoded query/fragment (`?`/`#`)
+      // or reached a nested encoded URL inside the same parameter value, extend to the outer
+      // `&`/`#`/`?` boundary so trailing encoded secrets never leak.
+      const reachedNext = idx + 1 < matches.length && rawEnd === segLimit;
+      if (reachedNext && (decoded.includes("?") || decoded.includes("#"))) {
+        const outerLimit =
+          priorIdx < priorCount && spans[priorIdx]!.start < limit ? spans[priorIdx]!.start : limit;
+        const fullRawEnd = scanPercentEncodedUrlEnd(
+          text,
+          current.afterScheme,
+          outerLimit,
+          stopAtRawSlash,
+        );
+        const fullEnd = trimPairedTrailingDelimiters(
+          text,
+          current.start,
+          fullRawEnd,
+          current.afterScheme,
+          true,
+        );
+        if (fullEnd > finalEnd) {
+          finalEnd = fullEnd;
+          finalDecoded = safeDecodeURIComponentBounded(text.slice(current.start, finalEnd));
+          while (idx + 1 < matches.length && matches[idx + 1]!.start < finalEnd) {
+            idx += 1;
+          }
+        }
+      }
+      if (spans.length > priorStart && current.start < spans[spans.length - 1]!.start) {
+        needsSort = true;
+      }
+      spans.push({
+        start: current.start,
+        end: finalEnd,
+        replacement: redactSensitiveUrlWithNestedPaths(finalDecoded),
+      });
     }
   }
 
-  return end;
+  if (needsSort) {
+    // Only sort the local `[priorStart..spans.length)` slice emitted within this outer URL.
+    const local = spans.splice(priorStart);
+    local.sort((a, b) => a.start - b.start);
+    spans.push(...local);
+  }
 }
 
 /**
@@ -375,8 +820,9 @@ function redactSensitiveUrlWithNestedPaths(rawUrl: string): string {
   if (pathStart === -1) return base;
   let pathname = base.slice(pathStart);
   const hasNestedScheme = pathname.includes("://");
+  const hasNestedEncodedScheme = pathname.includes("%");
   const hasNestedScp = pathname.includes("@") && pathname.includes(":");
-  if (!hasNestedScheme && !hasNestedScp) return base;
+  if (!hasNestedScheme && !hasNestedEncodedScheme && !hasNestedScp) return base;
 
   if (hasNestedScheme) {
     const schemeSpans: SensitiveEndpointSpan[] = [];
@@ -410,6 +856,14 @@ function redactSensitiveUrlWithNestedPaths(rawUrl: string): string {
     }
     if (schemeSpans.length > 0) {
       pathname = applyEndpointSpans(pathname, schemeSpans);
+    }
+  }
+
+  if (hasNestedEncodedScheme && pathname.includes("%")) {
+    const encodedSpans: SensitiveEndpointSpan[] = [];
+    appendPercentEncodedSchemeSpans(pathname, 0, pathname.length, encodedSpans);
+    if (encodedSpans.length > 0) {
+      pathname = applyEndpointSpans(pathname, encodedSpans);
     }
   }
 
@@ -571,15 +1025,21 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
   if (text.length === 0) return [];
   const spans: SensitiveEndpointSpan[] = [];
 
+  const hasPercent = text.includes("%");
   if (text.includes("://")) {
     let cursor = 0;
+    let encodedGapStart = 0;
     const len = text.length;
     while (cursor < len) {
       const found = findNextSchemePrefix(text, cursor, len);
       if (found === null) break;
       const { start, afterScheme } = found;
+      if (hasPercent && start > encodedGapStart) {
+        appendPercentEncodedSchemeSpans(text, encodedGapStart, start, spans, spans.length);
+      }
       const rawEnd = scanSchemeUrlEnd(text, afterScheme);
       cursor = Math.max(afterScheme, rawEnd);
+      encodedGapStart = cursor;
       if (rawEnd <= afterScheme) continue;
       const trimmedEnd = trimUrlTrailingDelimiters(text, start, afterScheme, rawEnd);
       const trimmed = text.slice(start, trimmedEnd);
@@ -591,9 +1051,18 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
           replacement: redactSensitiveUrlWithNestedPaths(trimmed),
         });
       } else {
+        const nestedStartIdx = spans.length;
         collectNestedSensitiveSchemeSpans(text, afterScheme, trimmedEnd, spans);
+        if (hasPercent) {
+          appendPercentEncodedSchemeSpans(text, afterScheme, trimmedEnd, spans, nestedStartIdx);
+        }
       }
     }
+    if (hasPercent && encodedGapStart < len) {
+      appendPercentEncodedSchemeSpans(text, encodedGapStart, len, spans, spans.length);
+    }
+  } else if (hasPercent) {
+    appendPercentEncodedSchemeSpans(text, 0, text.length, spans, 0);
   }
 
   appendScpAuthoritySpans(text, spans);
@@ -607,10 +1076,11 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
       match !== null;
       match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(text)
     ) {
-      const trimmed = match[0].replace(/[.,;!?]+$/u, "");
-      if (trimmed.length === 0) continue;
       const start = match.index;
-      const end = start + trimmed.length;
+      const rawEnd = start + match[0].length;
+      const end = trimPairedTrailingDelimiters(text, start, rawEnd, start);
+      const trimmed = text.slice(start, end);
+      if (trimmed.length === 0) continue;
       while (priorIdx < priorCount && spans[priorIdx]!.end <= start) {
         priorIdx += 1;
       }
@@ -681,10 +1151,31 @@ export function extractInlineSensitiveSegments(
   const segments: Array<InlineSensitiveSegment> = [];
   let cursor = 0;
   for (const match of value.matchAll(INLINE_SENSITIVE_TOKEN_RE)) {
-    const start = match.index;
+    let start = match.index;
     let token = match[0];
-    if (token.includes("@") && !token.startsWith("[")) {
-      const trimmed = token.replace(/[.,;!?]+$/u, "");
+    if ((token.includes("@") || /%40/iu.test(token)) && !token.startsWith("[")) {
+      let trimmed = token.replace(/[.,;!?]+$/u, "");
+      // Preserve Markdown `_..._` emphasis wrapping an email (e.g. `_alice@example.com_`)
+      // while still redacting unpaired leading-underscore emails like `_svc@example.com`.
+      if (trimmed.startsWith("_")) {
+        let leadU = 0;
+        while (leadU < trimmed.length && trimmed[leadU] === "_") {
+          leadU += 1;
+        }
+        let trailU = 0;
+        const afterEmail = start + trimmed.length;
+        while (
+          trailU < leadU &&
+          afterEmail + trailU < value.length &&
+          value[afterEmail + trailU] === "_"
+        ) {
+          trailU += 1;
+        }
+        if (trailU > 0) {
+          start += trailU;
+          trimmed = trimmed.slice(trailU);
+        }
+      }
       if (!STRICT_EMAIL_RE.test(trimmed)) {
         continue;
       }
@@ -728,8 +1219,31 @@ export function isSensitiveRemoteUrl(value: string | null | undefined): boolean 
   if (SCP_LIKE_AUTHORITY_RE.test(trimmed)) {
     return true;
   }
+  let parseTarget = trimmed;
+  const schemeIdx = parseTarget.indexOf("://");
+  if (schemeIdx !== -1) {
+    const afterScheme = schemeIdx + 3;
+    let hasPathQueryOrHash = false;
+    let firstUnicodeStop = -1;
+    for (let i = afterScheme; i < parseTarget.length; i += 1) {
+      const ch = parseTarget[i];
+      if (ch === "/" || ch === "?" || ch === "#") {
+        hasPathQueryOrHash = true;
+        break;
+      }
+      if (firstUnicodeStop === -1 && isUnicodeProseStop(parseTarget.charCodeAt(i))) {
+        firstUnicodeStop = i;
+      }
+    }
+    if (firstUnicodeStop !== -1) {
+      parseTarget = parseTarget.slice(0, firstUnicodeStop);
+    }
+    if (!hasPathQueryOrHash) {
+      parseTarget = parseTarget.replace(/[._*~}|^]+$/u, "");
+    }
+  }
   try {
-    const parsed = new URL(trimmed);
+    const parsed = new URL(parseTarget);
     if (parsed.username.length > 0 || parsed.password.length > 0) {
       return true;
     }
@@ -738,7 +1252,7 @@ export function isSensitiveRemoteUrl(value: string | null | undefined): boolean 
     }
     const host = parsed.hostname
       .replace(/^\[|\]$/g, "")
-      .replace(/[._*~}]+$/u, "")
+      .replace(/[._*~}|^]+$/u, "")
       .toLowerCase();
     if (
       host === "localhost" ||

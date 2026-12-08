@@ -228,6 +228,18 @@ describe("thread notifications", () => {
     ).toBe(
       "Visit _http://•••••/_ or **http://•••••/** or _[address hidden]_ or _[address hidden]_",
     );
+    expect(
+      notificationDisplayText(
+        "https://auth.example.com/login?redirect_uri=http%3A%2F%2F10.0.0.1%3A5733%2Fcallback&email=alice%40example.com",
+      ),
+    ).toBe(
+      "https://auth.example.com/login?redirect_uri=http://•••••:5733/callback&email=[email hidden]",
+    );
+    expect(
+      notificationDisplayText(
+        "Email **alice@example.com** and _alice@example.com_ for release_1.0.0.0",
+      ),
+    ).toBe("Email **[email hidden]** and _[email hidden]_ for release_1.0.0.0");
 
     // Linear-time guard against ReDoS on large pathological non-matching previews.
     const startedAt = performance.now();

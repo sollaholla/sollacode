@@ -233,6 +233,15 @@ describe("chatLocalSearch", () => {
     expect(renderedEmphasized).not.toContain("mybox.ts.net");
     expect(renderedEmphasized).not.toContain("fe80::1");
     expect(renderedEmphasized).not.toContain("mybox.local");
+
+    const encodedOAuthLine =
+      "Open https://auth.example.com/login?redirect_uri=http%3A%2F%2Fadmin%3Apw%40prod-box%2Fpanel%3Ftoken%3DSUPERSECRET&next=http%3A%2F%2F10.0.0.1%3A5733";
+    const encodedSnippet = buildChatSearchSnippet(encodedOAuthLine, 0, 4);
+    const renderedEncoded = `${encodedSnippet.before}${encodedSnippet.match}${encodedSnippet.after}`;
+    expect(renderedEncoded).not.toContain("admin");
+    expect(renderedEncoded).not.toContain("prod-box");
+    expect(renderedEncoded).not.toContain("SUPERSECRET");
+    expect(renderedEncoded).not.toContain("10.0.0.1");
   });
 
   it("executes catastrophic ReDoS patterns in linear time without hanging and rejects unsupported backreferences/lookarounds", () => {
