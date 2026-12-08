@@ -75,7 +75,7 @@ export function ThreadFeedOlderHistoryHeader(props: {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Load earlier conversation history"
-          className="min-h-11 flex-row items-center gap-2 rounded-full border border-border bg-surface px-4 py-2"
+          className="min-h-11 flex-row items-center gap-2 rounded-full border border-border bg-card px-4 py-2"
           disabled={props.olderHistoryLoading}
           onPress={props.onLoadOlderHistory}
         >

@@ -155,6 +155,45 @@ export function isSameOriginRendererNavigation(input: {
   }
 }
 
+/**
+ * Allows safe main-window subframe (`<iframe>`) navigations for sandboxed
+ * workspace HTML dashboards (`about:srcdoc`) and artifact previews (same
+ * scheme+host as the app or opaque/app `blob:` URLs), while blocking
+ * cross-origin frames, `file:`, `javascript:`, `data:`, and external protocols.
+ */
+export function isAllowedMainWindowSubframeNavigation(input: {
+  readonly applicationUrl: string;
+  readonly navigationUrl: string;
+}): boolean {
+  const trimmed = input.navigationUrl.trim();
+  const lower = trimmed.toLowerCase();
+  if (trimmed === "" || lower === "about:blank" || lower === "about:srcdoc") {
+    return true;
+  }
+  try {
+    const application = new URL(input.applicationUrl);
+    if (lower.startsWith("blob:")) {
+      const inner = trimmed.slice("blob:".length).trim().toLowerCase();
+      const appPrefix = `${application.protocol}//${application.host}/`.toLowerCase();
+      return inner.startsWith("null/") || inner.startsWith(appPrefix);
+    }
+    const navigation = new URL(trimmed);
+    if (navigation.pathname.startsWith("//") || navigation.pathname.includes("\\")) {
+      return false;
+    }
+    if (application.origin !== "null" && navigation.origin !== "null") {
+      return application.origin === navigation.origin;
+    }
+    return (
+      application.protocol === navigation.protocol &&
+      application.host.length > 0 &&
+      application.host === navigation.host
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function withStartupAutoResumeRequest(
   applicationUrl: string,
   argv: readonly string[] = process.argv,
@@ -410,7 +449,7 @@ export function attachMainWindowWebContentsPolicies(input: {
       // Subframe redirects (e.g. inside sandboxed artifact iframes) must never
       // invoke `shell.openExternal` or bypass iframe sandbox restrictions.
       if (
-        !isSameOriginRendererNavigation({
+        !isAllowedMainWindowSubframeNavigation({
           applicationUrl,
           navigationUrl: url,
         })
@@ -421,12 +460,26 @@ export function attachMainWindowWebContentsPolicies(input: {
     }
     handleRendererNavigation(event, url);
   });
+  window.webContents.on("will-frame-navigate", (details) => {
+    if (details.isMainFrame) {
+      handleRendererNavigation(details, details.url);
+      return;
+    }
+    if (
+      !isAllowedMainWindowSubframeNavigation({
+        applicationUrl,
+        navigationUrl: details.url,
+      })
+    ) {
+      details.preventDefault();
+    }
+  });
 }
 
 /**
  * Hardens self-contained auxiliary Electron windows (splash, recovery modal,
  * preview PiP) so they can never open popups, attach webviews, or navigate
- * or redirect away from their static host document.
+ * or redirect (top-level or subframe) away from their static host document.
  */
 export function attachAuxiliaryWebContentsGuards(
   webContents: Electron.WebContents,
@@ -444,4 +497,8 @@ export function attachAuxiliaryWebContentsGuards(
   };
   webContents.on("will-navigate", handleBlockedNavigation);
   webContents.on("will-redirect", handleBlockedNavigation);
+  webContents.on("will-frame-navigate", (details) => {
+    details.preventDefault();
+    options?.onBlockedNavigation?.(details.url);
+  });
 }

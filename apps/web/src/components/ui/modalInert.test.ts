@@ -737,7 +737,7 @@ describe("syncAriaHiddenInert", () => {
 
     // Close transition marks `popup.inert = true` and un-inerts `#root`;
     // on immediate 0ms reopen while stale `data-closed`/`data-ending-style`
-    // remain, `data-palette-open="true"` must immediately clear `popup.inert`
+    // remain, `data-controlled-open="true"` must immediately clear `popup.inert`
     // and re-isolate `#root`.
     popup.removeAttribute("data-open");
     popup.setAttribute("data-closed", "");
@@ -970,6 +970,38 @@ describe("syncAriaHiddenInert", () => {
         expect(appRoot.inert).toBe(true);
         expect(document.activeElement).toBe(rapidInput);
       }
+      // Verify post-close recovery guard catches a deferred Chromium/Base UI
+      // blur back to `document.body` immediately (without waiting for
+      // `onOpenChangeComplete`), while respecting explicit user focus changes
+      // and pointer interactions.
+      await act(async () => {
+        closeBtn.click();
+      });
+      expect(document.activeElement).toBe(openBtn);
+      // Simulate Chromium/Base UI dropping focus back to `document.body` right
+      // after the initial synchronous restore succeeded.
+      await act(async () => {
+        openBtn.blur();
+        openBtn.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(openBtn);
+
+      // Moving focus to another valid interactive element must NOT be overridden.
+      await act(async () => {
+        closeBtn.focus();
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(closeBtn);
+
+      // Pointerdown disarms the guard so clicking blank space is never fought.
+      await act(async () => {
+        document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        closeBtn.blur();
+        closeBtn.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+        await Promise.resolve();
+      });
+      expect(document.activeElement).toBe(document.body);
       expect(composerFocusAtEndSpy).not.toHaveBeenCalled();
     } finally {
       rectSpy.mockRestore();

@@ -10,7 +10,6 @@ import { LinkIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { isMacPlatform, isWindowsPlatform } from "../../lib/utils";
-import type { SearchOverlayMode } from "../CommandPalette.logic";
 import { AzureDevOpsIcon, BitbucketIcon, GitHubIcon, GitLabIcon } from "../Icons";
 
 export const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
@@ -227,19 +226,6 @@ export function errorMessage(error: unknown): string {
   return "An error occurred.";
 }
 
-const OVERLAY_MODE_BY_COMMAND = {
-  "commandPalette.toggle": "command",
-  "filePicker.toggle": "files",
-  "projectSearch.toggle": "content",
-} as const satisfies Partial<Record<string, SearchOverlayMode>>;
-
-export function overlayModeForCommand(command: string | null): SearchOverlayMode | null {
-  if (command === null) return null;
-  return command in OVERLAY_MODE_BY_COMMAND
-    ? OVERLAY_MODE_BY_COMMAND[command as keyof typeof OVERLAY_MODE_BY_COMMAND]
-    : null;
-}
-
 export function isActiveFocusInDocumentContent(): boolean {
   const active = document.activeElement;
   return (
@@ -270,31 +256,73 @@ export function focusElementIfAvailable(element: HTMLElement | null): boolean {
 }
 
 /**
- * Runs `restore` immediately and, if `#root` is still waiting on a controlled
- * modal (such as Base UI `Dialog.Root`) to flush its closing `inert` /
- * `aria-hidden` teardown, observes `#root` and restores focus the instant
- * `#root` becomes interactive again.
+ * Runs `restore` immediately and keeps a short, self-cleaning post-close
+ * recovery guard active while a controlled modal (such as Base UI `Dialog.Root`)
+ * finishes releasing `inert` / `aria-hidden` and tearing down its portal.
+ *
+ * This covers both:
+ * 1. `#root` still being `inert` during the initial close render, and
+ * 2. deferred Chromium inert-blur or Base UI `FloatingFocusManager` teardown
+ *    dropping focus back onto `document.body` after the first synchronous restore.
  */
 export function restoreFocusWhenBackgroundInteractive(restore: () => boolean): () => void {
-  if (restore()) {
-    return () => {};
-  }
-  const appRoot = document.getElementById("root");
+  let disposed = false;
   let observer: MutationObserver | null = null;
-  let rafId: number | null = null;
+  let rafId1: number | null = null;
+  let rafId2: number | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
   const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
     observer?.disconnect();
     observer = null;
-    if (rafId !== null && typeof cancelAnimationFrame === "function") {
-      cancelAnimationFrame(rafId);
-      rafId = null;
+    if (rafId1 !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId1);
+      rafId1 = null;
     }
+    if (rafId2 !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId2);
+      rafId2 = null;
+    }
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    document.removeEventListener("focusout", onFocusOut, true);
+    document.removeEventListener("pointerdown", onUserPointerDown, true);
   };
+
   const attempt = () => {
-    if (restore()) {
-      cleanup();
-    }
+    if (disposed || isActiveFocusInDocumentContent()) return;
+    restore();
   };
+
+  const onUserPointerDown = () => {
+    // Disarm as soon as the user initiates a pointer interaction so clicking
+    // non-focusable background space is never overridden.
+    cleanup();
+  };
+
+  const onFocusOut = (event: FocusEvent) => {
+    if (disposed) return;
+    const nextTarget = event.relatedTarget;
+    if (
+      nextTarget instanceof HTMLElement &&
+      nextTarget !== document.body &&
+      nextTarget !== document.documentElement &&
+      nextTarget.closest(
+        '[inert], [aria-hidden="true"], [data-command-palette="true"], [data-closed], [data-ending-style]',
+      ) === null
+    ) {
+      return;
+    }
+    queueMicrotask(attempt);
+  };
+
+  restore();
+
+  const appRoot = document.getElementById("root");
   if (appRoot && typeof MutationObserver !== "undefined") {
     observer = new MutationObserver(() => {
       if (!appRoot.inert && appRoot.getAttribute("aria-hidden") !== "true") {
@@ -306,11 +334,27 @@ export function restoreFocusWhenBackgroundInteractive(restore: () => boolean): (
       attributeFilter: ["inert", "aria-hidden"],
     });
   }
+
+  document.addEventListener("focusout", onFocusOut, true);
+  document.addEventListener("pointerdown", onUserPointerDown, true);
+
+  queueMicrotask(attempt);
   if (typeof requestAnimationFrame === "function") {
-    rafId = requestAnimationFrame(() => {
-      rafId = null;
+    rafId1 = requestAnimationFrame(() => {
+      rafId1 = null;
       attempt();
+      if (!disposed) {
+        rafId2 = requestAnimationFrame(() => {
+          rafId2 = null;
+          attempt();
+        });
+      }
     });
   }
+
+  // Bound the guard to the dialog exit transition window so listeners always
+  // self-clean even if the caller stays mounted indefinitely.
+  timeoutId = setTimeout(cleanup, 400);
+
   return cleanup;
 }

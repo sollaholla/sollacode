@@ -27,6 +27,7 @@ import {
 } from "./previewHelpers.ts";
 import {
   attachPopupSecurityGuards,
+  isAllowedGuestFrameNavigationUrl,
   isAllowedPopupNavigationUrl,
   type PreviewInputAndPopupOperations,
 } from "./previewInputAndPopups.ts";
@@ -677,6 +678,16 @@ export function makePreviewGuestListenerOperations(
         event.preventDefault();
       }
     };
+    const onGuestWillFrameNavigate = (
+      details: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>,
+    ): void => {
+      const allowed = details.isMainFrame
+        ? isAllowedPopupNavigationUrl(details.url)
+        : isAllowedGuestFrameNavigationUrl(details.url);
+      if (!allowed) {
+        details.preventDefault();
+      }
+    };
     const didCreateWindow = (
       window: BrowserWindow,
       details?: { readonly options?: Electron.BrowserWindowConstructorOptions },
@@ -738,6 +749,7 @@ export function makePreviewGuestListenerOperations(
         wc.off("did-start-navigation", navigationStarted);
         wc.off("will-navigate", onGuestWillNavigate);
         wc.off("will-redirect", onGuestWillRedirect);
+        wc.off("will-frame-navigate", onGuestWillFrameNavigate);
         wc.off("page-title-updated", sync);
         wc.off("audio-state-changed", audioStateChanged);
         wc.off("did-start-loading", sync);
@@ -762,6 +774,7 @@ export function makePreviewGuestListenerOperations(
         wc.on("before-mouse-event", beforeMouse);
         wc.on("will-navigate", onGuestWillNavigate);
         wc.on("will-redirect", onGuestWillRedirect);
+        wc.on("will-frame-navigate", onGuestWillFrameNavigate);
         wc.on("did-navigate", navigationCommitted);
         wc.on("did-navigate-in-page", inPageNavigationCommitted);
         wc.on("did-start-navigation", navigationStarted);

@@ -62,7 +62,7 @@ export function RunExecutableModal({
         behavior={Platform.OS === "ios" ? "padding" : "height"}
         className="flex-1 justify-end bg-black/45"
       >
-        <View className="gap-3 rounded-t-3xl bg-surface px-4 pb-8 pt-4">
+        <View className="gap-3 rounded-t-3xl bg-sheet px-4 pb-8 pt-4">
           <Text accessibilityRole="header" className="font-t3-semibold text-base text-foreground">
             {runnable ? "Run on host machine?" : "Executable unavailable"}
           </Text>

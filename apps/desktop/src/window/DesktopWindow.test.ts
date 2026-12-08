@@ -46,10 +46,12 @@ import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
 import * as DesktopWindow from "./DesktopWindow.ts";
 import {
   attachAuxiliaryWebContentsGuards,
+  isAllowedMainWindowSubframeNavigation,
   isSameOriginRendererNavigation,
 } from "./DesktopWindowSecurity.ts";
 import {
   attachPopupSecurityGuards,
+  isAllowedGuestFrameNavigationUrl,
   isAllowedPopupNavigationUrl,
 } from "../preview/manager/previewInputAndPopups.ts";
 import type { BrowserAccountTracker } from "../preview/browserAccounts.ts";
@@ -1374,6 +1376,49 @@ describe("DesktopWindow", () => {
           "https://accounts.microsoft.com/oauth",
           "https://evil.example/redirect",
         ]);
+
+        // Subframe `will-frame-navigate` must allow sandboxed artifact/srcdoc
+        // iframes while blocking cross-origin & disallowed schemes WITHOUT
+        // calling `shell.openExternal`.
+        const willFrameNavigate = fakeWindow.webContentsListeners.get("will-frame-navigate");
+        if (!willFrameNavigate) {
+          return yield* Effect.die("will-frame-navigate listener was not registered");
+        }
+        for (const allowedSubframeUrl of [
+          "about:srcdoc",
+          "about:blank",
+          "t3code-dev://app/api/assets/tok/index.html",
+          "blob:null/1234-5678",
+        ]) {
+          const event = {
+            url: allowedSubframeUrl,
+            isMainFrame: false,
+            preventDefault: vi.fn(),
+          };
+          willFrameNavigate(event);
+          assert.equal(event.preventDefault.mock.calls.length, 0, allowedSubframeUrl);
+        }
+        for (const blockedSubframeUrl of [
+          "https://subframe-evil.example/iframe",
+          "file:///etc/passwd",
+          "javascript:alert(1)",
+          "data:text/html,<script>alert(1)</script>",
+          "blob:file:///etc/passwd",
+          "sollacode://evil/",
+        ]) {
+          const event = {
+            url: blockedSubframeUrl,
+            isMainFrame: false,
+            preventDefault: vi.fn(),
+          };
+          willFrameNavigate(event);
+          assert.equal(event.preventDefault.mock.calls.length, 1, blockedSubframeUrl);
+        }
+        yield* Effect.promise(() => Promise.resolve());
+        assert.deepEqual(openedExternalUrls, [
+          "https://accounts.microsoft.com/oauth",
+          "https://evil.example/redirect",
+        ]);
       }).pipe(Effect.provide(layer));
     }),
   );
@@ -1603,7 +1648,19 @@ describe("DesktopWindow", () => {
       "https://evil.example/redirect",
     );
     assert.equal(redirectEvent.preventDefault.mock.calls.length, 1);
-    assert.deepEqual(blockedUrls, ["https://evil.example/phish", "https://evil.example/redirect"]);
+
+    const frameEvent = {
+      url: "file:///etc/passwd",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-frame-navigate")?.(frameEvent);
+    assert.equal(frameEvent.preventDefault.mock.calls.length, 1);
+    assert.deepEqual(blockedUrls, [
+      "https://evil.example/phish",
+      "https://evil.example/redirect",
+      "file:///etc/passwd",
+    ]);
   });
 
   it("rejects protocol-relative paths in same-origin navigation and hardens preview child popup windows", () => {
@@ -1662,6 +1719,37 @@ describe("DesktopWindow", () => {
       assert.equal(isAllowedPopupNavigationUrl(badUrl), false);
     }
 
+    assert.equal(isAllowedGuestFrameNavigationUrl("https://embed.example/frame"), true);
+    assert.equal(isAllowedGuestFrameNavigationUrl("about:srcdoc"), true);
+    assert.equal(isAllowedGuestFrameNavigationUrl("blob:https://embed.example/123"), true);
+    assert.equal(isAllowedGuestFrameNavigationUrl("blob:null/123"), true);
+    assert.equal(isAllowedGuestFrameNavigationUrl("data:text/html,ok"), true);
+    for (const badSubframeUrl of [
+      "file:///etc/passwd",
+      "javascript:alert(1)",
+      "sollacode://app/settings",
+      "t3code-dev://app/",
+      "blob:file:///etc/passwd",
+      "blob:sollacode://app/123",
+    ]) {
+      assert.equal(isAllowedGuestFrameNavigationUrl(badSubframeUrl), false, badSubframeUrl);
+    }
+
+    assert.equal(
+      isAllowedMainWindowSubframeNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app/__solla/remote-artifact/abc/index.html",
+      }),
+      true,
+    );
+    assert.equal(
+      isAllowedMainWindowSubframeNavigation({
+        applicationUrl: "sollacode://app/",
+        navigationUrl: "sollacode://app//evil.example/pwn",
+      }),
+      false,
+    );
+
     const fake = makeFakeBrowserWindow();
     const offMock = vi.fn();
     const popupWc = {
@@ -1718,8 +1806,32 @@ describe("DesktopWindow", () => {
     );
     assert.equal(allowedRedirectEvent.preventDefault.mock.calls.length, 0);
 
+    const blockedSubframeEvent = {
+      url: "file:///etc/passwd",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-frame-navigate")?.(blockedSubframeEvent);
+    assert.equal(blockedSubframeEvent.preventDefault.mock.calls.length, 1);
+
+    const blockedMainFrameDataEvent = {
+      url: "data:text/html,<script>alert(1)</script>",
+      isMainFrame: true,
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-frame-navigate")?.(blockedMainFrameDataEvent);
+    assert.equal(blockedMainFrameDataEvent.preventDefault.mock.calls.length, 1);
+
+    const allowedSubframeEvent = {
+      url: "about:srcdoc",
+      isMainFrame: false,
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-frame-navigate")?.(allowedSubframeEvent);
+    assert.equal(allowedSubframeEvent.preventDefault.mock.calls.length, 0);
+
     detach();
-    assert.equal(offMock.mock.calls.length, 3);
+    assert.equal(offMock.mock.calls.length, 4);
 
     // Calling detach when the popup WebContents is already destroyed must be a safe no-op.
     const destroyedOffMock = vi.fn();

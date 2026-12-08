@@ -113,7 +113,7 @@ const MobileLinkPreviewCard = memo(function MobileLinkPreviewCard(props: {
       onPress={() => props.onOpenUrl(props.link.url)}
       accessibilityRole="link"
       accessibilityLabel={`${title}, ${props.link.host}`}
-      className="max-w-[264px] overflow-hidden rounded-[16px] border border-border bg-surface-subtle"
+      className="max-w-[264px] overflow-hidden rounded-[16px] border border-border bg-card"
     >
       {heroUrl ? (
         <View>
@@ -142,7 +142,7 @@ const MobileLinkPreviewCard = memo(function MobileLinkPreviewCard(props: {
               {subtitle}
             </Text>
           </View>
-          <View className="h-9 w-9 items-center justify-center rounded-[10px] bg-surface-muted">
+          <View className="h-9 w-9 items-center justify-center rounded-[10px] bg-subtle">
             <SymbolView name="safari" size={16} tintColor={mutedIcon} type="monochrome" />
           </View>
         </View>

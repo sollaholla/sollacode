@@ -579,11 +579,15 @@ describe("PreviewManager", () => {
           const willRedirectCall = webContents.on.mock.calls.find(
             (call: ReadonlyArray<unknown>) => call[0] === "will-redirect",
           );
+          const willFrameNavigateCall = webContents.on.mock.calls.find(
+            (call: ReadonlyArray<unknown>) => call[0] === "will-frame-navigate",
+          );
           const didCreateWindowCall = webContents.on.mock.calls.find(
             (call: ReadonlyArray<unknown>) => call[0] === "did-create-window",
           );
           expect(willNavigateCall).toBeDefined();
           expect(willRedirectCall).toBeDefined();
+          expect(willFrameNavigateCall).toBeDefined();
           expect(didCreateWindowCall).toBeDefined();
           const onWillNavigate = willNavigateCall![1] as (
             event: { preventDefault: ReturnType<typeof vi.fn>; url?: string },
@@ -593,6 +597,11 @@ describe("PreviewManager", () => {
             event: { preventDefault: ReturnType<typeof vi.fn>; url?: string },
             url?: string,
           ) => void;
+          const onWillFrameNavigate = willFrameNavigateCall![1] as (details: {
+            preventDefault: ReturnType<typeof vi.fn>;
+            url: string;
+            isMainFrame: boolean;
+          }) => void;
           const onDidCreateWindow = didCreateWindowCall![1] as (
             win: unknown,
             details?: { options?: { show?: boolean } },
@@ -606,12 +615,27 @@ describe("PreviewManager", () => {
             const redirEvent = { preventDefault: vi.fn(), url: badUrl };
             onWillRedirect(redirEvent, badUrl);
             expect(redirEvent.preventDefault).toHaveBeenCalledOnce();
+
+            const subframeEvent = {
+              preventDefault: vi.fn(),
+              url: badUrl,
+              isMainFrame: false,
+            };
+            onWillFrameNavigate(subframeEvent);
+            expect(subframeEvent.preventDefault).toHaveBeenCalledOnce();
           }
 
           const allowedEvent = { preventDefault: vi.fn(), url: "https://example.com/ok" };
           onWillNavigate(allowedEvent, "https://example.com/ok");
           onWillRedirect(allowedEvent, "https://example.com/ok");
           expect(allowedEvent.preventDefault).not.toHaveBeenCalled();
+          const allowedSubframeEvent = {
+            preventDefault: vi.fn(),
+            url: "about:srcdoc",
+            isMainFrame: false,
+          };
+          onWillFrameNavigate(allowedSubframeEvent);
+          expect(allowedSubframeEvent.preventDefault).not.toHaveBeenCalled();
 
           // Synchronous popup security guards must attach inside `did-create-window`
           // BEFORE yielding to any async Effect fibers.
@@ -652,8 +676,37 @@ describe("PreviewManager", () => {
               (call: ReadonlyArray<unknown>) => call[0] === "will-attach-webview",
             ),
           ).toBe(true);
+          expect(
+            syncPopup.webContents.on.mock.calls.some(
+              (call: ReadonlyArray<unknown>) => call[0] === "will-frame-navigate",
+            ),
+          ).toBe(true);
 
-          // Closing the tab must detach both guest navigation guards via `wc.off`.
+          // If `attachPopupWindowListeners` throws mid-attachment, the failed
+          // popup window must close AND keep its pre-attached security guards
+          // intact rather than leaving an unguarded window alive.
+          const failingPopup = makePopupMock(903);
+          failingPopup.webContents.ipc.on.mockImplementation(() => {
+            throw new Error("simulated ipc attach failure");
+          });
+          fromId.mockImplementation((id) =>
+            id === 42
+              ? (webContents as never)
+              : id === 903
+                ? (failingPopup.webContents as never)
+                : null,
+          );
+          onDidCreateWindow(failingPopup, { options: { show: false } });
+          yield* TestClock.adjust(1);
+          expect(failingPopup.webContents.ipc.on).toHaveBeenCalledOnce();
+          expect(failingPopup.close).toHaveBeenCalledOnce();
+          expect(
+            failingPopup.webContents.off.mock.calls.some(
+              (call: ReadonlyArray<unknown>) => call[0] === "will-attach-webview",
+            ),
+          ).toBe(false);
+
+          // Closing the tab must detach all guest navigation guards via `wc.off`.
           yield* manager.closeTab("tab_guest_scheme_guard");
           expect(
             webContents.off.mock.calls.some(
@@ -665,6 +718,12 @@ describe("PreviewManager", () => {
             webContents.off.mock.calls.some(
               (call: ReadonlyArray<unknown>) =>
                 call[0] === "will-redirect" && call[1] === onWillRedirect,
+            ),
+          ).toBe(true);
+          expect(
+            webContents.off.mock.calls.some(
+              (call: ReadonlyArray<unknown>) =>
+                call[0] === "will-frame-navigate" && call[1] === onWillFrameNavigate,
             ),
           ).toBe(true);
 

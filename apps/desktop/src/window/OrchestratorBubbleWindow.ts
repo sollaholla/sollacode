@@ -172,6 +172,12 @@ export function attachOrchestratorBubbleWebContentsPolicies(
   };
   webContents.on("will-navigate", handleBubbleNavigation);
   webContents.on("will-redirect", handleBubbleNavigation);
+  webContents.on("will-frame-navigate", (details) => {
+    if (isSameOriginRendererNavigation({ applicationUrl, navigationUrl: details.url })) {
+      return;
+    }
+    details.preventDefault();
+  });
 }
 
 export const make = Effect.gen(function* () {

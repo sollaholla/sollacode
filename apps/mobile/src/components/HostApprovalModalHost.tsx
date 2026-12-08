@@ -252,7 +252,7 @@ function ActiveMobileHostApprovalModal(props: {
               </Text>
 
               {prompt.appName || prompt.publisher ? (
-                <View className="rounded-xl border border-border bg-surface px-3 py-2">
+                <View className="rounded-xl border border-border bg-card-alt px-3 py-2">
                   {prompt.appName ? (
                     <Text className="text-sm font-t3-medium text-foreground">{prompt.appName}</Text>
                   ) : null}
@@ -263,7 +263,7 @@ function ActiveMobileHostApprovalModal(props: {
               ) : null}
 
               {prompt.commandLine ? (
-                <View className="rounded-xl border border-border bg-surface px-3 py-2">
+                <View className="rounded-xl border border-border bg-card-alt px-3 py-2">
                   <Text className="font-mono text-xs text-foreground">{prompt.commandLine}</Text>
                 </View>
               ) : null}
@@ -279,7 +279,7 @@ function ActiveMobileHostApprovalModal(props: {
               ) : null}
 
               {isKeychain ? (
-                <View className="gap-2 rounded-xl border border-border bg-surface p-3">
+                <View className="gap-2 rounded-xl border border-border bg-card-alt p-3">
                   <Text className="text-xs font-t3-medium text-foreground-muted">Duration</Text>
                   <View className="flex-row flex-wrap gap-2">
                     {HOST_KEYCHAIN_DURATION_MINUTES.map((minutes) => (
@@ -342,7 +342,7 @@ function ActiveMobileHostApprovalModal(props: {
                     }
                     value={secret}
                     onChangeText={setSecret}
-                    className="min-h-11 rounded-xl border border-border bg-surface px-3 text-base text-foreground"
+                    className="min-h-11 rounded-xl border border-border bg-input px-3 text-base text-foreground"
                   />
                   {isKeychain ? (
                     <>

@@ -54,7 +54,7 @@ export function ModelPolicyModal(props: {
     >
       <View className="flex-1 bg-sheet px-5 pt-8">
         <View className="mb-4 flex-row items-center justify-between">
-          <Text className="text-xl font-semibold">Model restrictions</Text>
+          <Text className="text-xl font-t3-semibold">Model restrictions</Text>
           <Pressable accessibilityRole="button" onPress={props.onClose} className="p-3">
             <Text>Done</Text>
           </Pressable>
@@ -141,7 +141,7 @@ export function ModelPolicyModal(props: {
           <Pressable
             accessibilityRole="button"
             disabled={saving}
-            className="rounded-lg bg-accent p-4"
+            className="rounded-lg bg-primary p-4"
             onPress={async () => {
               setSaving(true);
               setNotice(null);
@@ -161,7 +161,9 @@ export function ModelPolicyModal(props: {
               }
             }}
           >
-            <Text>{saving ? "Saving…" : "Save restrictions"}</Text>
+            <Text className="text-center font-t3-bold text-primary-foreground">
+              {saving ? "Saving…" : "Save restrictions"}
+            </Text>
           </Pressable>
           {notice && <Text accessibilityRole="alert">{notice}</Text>}
         </ScrollView>

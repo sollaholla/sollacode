@@ -253,7 +253,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
           accessibilityLabel={`Call ${agent.name}`}
           accessibilityRole="button"
           accessibilityState={{ busy: agentCall.placing !== null }}
-          className="min-h-11 flex-row items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 disabled:opacity-50"
+          className="min-h-11 flex-row items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 disabled:opacity-50"
           disabled={callBlockedReason(agent) !== null || agentCall.placing !== null}
           onPress={() => void agentCall.place(environmentId, vmAgentId)}
         >

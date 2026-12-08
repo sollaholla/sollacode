@@ -52,9 +52,33 @@ export function isAllowedPopupNavigationUrl(url: string): boolean {
 }
 
 /**
+ * Navigation schemes allowed inside a preview guest or popup subframe
+ * (`<iframe>`). Preserves standard web embeds (`https:`, `http:`, `about:blank`,
+ * `about:srcdoc`, web/opaque `blob:`, and `data:`) while blocking `file:`,
+ * `javascript:`, app-privileged `sollacode:`/`t3code-dev:`, and external custom
+ * protocols.
+ */
+export function isAllowedGuestFrameNavigationUrl(url: string): boolean {
+  const trimmed = url.trim();
+  const lower = trimmed.toLowerCase();
+  if (trimmed === "" || lower === "about:blank" || lower === "about:srcdoc") return true;
+  if (lower.startsWith("data:")) return true;
+  if (lower.startsWith("blob:")) {
+    const inner = trimmed.slice("blob:".length).trim().toLowerCase();
+    return inner.startsWith("https://") || inner.startsWith("http://") || inner.startsWith("null/");
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Attaches security guards to a guest preview child popup `WebContents` so it
  * can never spawn untracked nested `BrowserWindow`s, attach nested `<webview>`s,
- * or navigate/redirect to non-HTTP(S) schemes.
+ * or navigate/redirect (top-level or subframe) to disallowed schemes.
  */
 export function attachPopupSecurityGuards(
   popupWebContents: Pick<Electron.WebContents, "setWindowOpenHandler" | "on" | "off"> & {
@@ -96,14 +120,26 @@ export function attachPopupSecurityGuards(
       event.preventDefault();
     }
   };
+  const onWillFrameNavigate = (
+    details: Electron.Event<Electron.WebContentsWillFrameNavigateEventParams>,
+  ) => {
+    const allowed = details.isMainFrame
+      ? isAllowedPopupNavigationUrl(details.url)
+      : isAllowedGuestFrameNavigationUrl(details.url);
+    if (!allowed) {
+      details.preventDefault();
+    }
+  };
   popupWebContents.on("will-attach-webview", onWillAttachWebview);
   popupWebContents.on("will-navigate", onWillNavigate);
   popupWebContents.on("will-redirect", onWillRedirect);
+  popupWebContents.on("will-frame-navigate", onWillFrameNavigate);
   return () => {
     if (popupWebContents.isDestroyed?.()) return;
     popupWebContents.off("will-attach-webview", onWillAttachWebview);
     popupWebContents.off("will-navigate", onWillNavigate);
     popupWebContents.off("will-redirect", onWillRedirect);
+    popupWebContents.off("will-frame-navigate", onWillFrameNavigate);
   };
 }
 
@@ -492,18 +528,15 @@ export function makePreviewInputAndPopupOperations(
       (currentPopupForTab(tabId)?.webContents.id !== sourceWebContentsId &&
         tab.webContentsId !== sourceWebContentsId)
     ) {
-      yield* attempt(
-        { operation: "closeOrphanedPopupWindow", tabId, webContentsId: popupWebContents.id },
-        () => {
-          if (window.isDestroyed()) return;
-          recordWindowsDesktopShutdown(environment, {
-            event: "preview-popup-close-requested",
-            windowId: window.id,
-            source: "orphan-cleanup",
-          });
-          window.close();
-        },
-      ).pipe(Effect.ignore);
+      yield* attempt({ operation: "closeOrphanedPopupWindow", tabId }, () => {
+        if (window.isDestroyed()) return;
+        recordWindowsDesktopShutdown(environment, {
+          event: "preview-popup-close-requested",
+          windowId: window.id,
+          source: "orphan-cleanup",
+        });
+        window.close();
+      }).pipe(Effect.ignore);
       return;
     }
     if (popupTabByWebContentsId.has(popupWebContents.id)) return;
@@ -700,6 +733,7 @@ export function makePreviewInputAndPopupOperations(
     };
     let detachSignInListeners = () => {};
     let detachPopupSecurityGuards = preAttachedSecurityGuardsDetach ?? (() => {});
+    let failedDuringAttach = false;
     const onPopupDidNavigate = (_event: Electron.Event, url: string) => {
       if (!popupWebContents.isDestroyed()) {
         runFork(syncPasskeysForGuest(tabId, popupWebContents, url));
@@ -729,7 +763,12 @@ export function makePreviewInputAndPopupOperations(
           window.off("closed", closed);
           window.off("resize", videoSourceChanged);
           if (!popupWebContents.isDestroyed()) {
-            detachPopupSecurityGuards();
+            // If attachment failed and we are closing the popup window, keep
+            // security guards attached until Chromium destroys the WebContents
+            // so the closing window can never navigate unguarded in flight.
+            if (!failedDuringAttach) {
+              detachPopupSecurityGuards();
+            }
             popupWebContents.off("zoom-changed", videoSourceChanged);
             popupWebContents.off("did-navigate", videoSourceChanged);
             popupWebContents.off("destroyed", closed);
@@ -776,7 +815,20 @@ export function makePreviewInputAndPopupOperations(
           popupWebContents.on("page-title-updated", blankTitleUpdated);
         }
       },
-    ).pipe(Effect.onError(() => Scope.close(scope, Exit.void).pipe(Effect.ignore)));
+    ).pipe(
+      Effect.onError(() => {
+        failedDuringAttach = true;
+        return attempt({ operation: "closeFailedPopupWindow", tabId }, () => {
+          if (window.isDestroyed()) return;
+          recordWindowsDesktopShutdown(environment, {
+            event: "preview-popup-close-requested",
+            windowId: window.id,
+            source: "orphan-cleanup",
+          });
+          window.close();
+        }).pipe(Effect.ignore, Effect.andThen(Scope.close(scope, Exit.void).pipe(Effect.ignore)));
+      }),
+    );
     if (blankHandoff) {
       runFork(
         Effect.sleep(BLANK_POPUP_REVEAL_MS).pipe(Effect.andThen(Effect.sync(revealBlankPopup))),

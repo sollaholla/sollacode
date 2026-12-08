@@ -103,7 +103,29 @@ describe("orchestrator bubble webContents security policies", () => {
           blockedRedirectEvent.preventDefault,
           `${appUrl} redirect -> ${blockedUrl}`,
         ).toHaveBeenCalledTimes(1);
+
+        const blockedFrameEvent = {
+          url: blockedUrl,
+          isMainFrame: false,
+          preventDefault: vi.fn(),
+        };
+        listeners.get("will-frame-navigate")?.(blockedFrameEvent);
+        expect(
+          blockedFrameEvent.preventDefault,
+          `${appUrl} frame -> ${blockedUrl}`,
+        ).toHaveBeenCalledTimes(1);
       }
+
+      const allowedFrameEvent = {
+        url: `${appUrl}#/orchestrator-bubble`,
+        isMainFrame: true,
+        preventDefault: vi.fn(),
+      };
+      listeners.get("will-frame-navigate")?.(allowedFrameEvent);
+      expect(
+        allowedFrameEvent.preventDefault,
+        `${appUrl} same-origin frame`,
+      ).not.toHaveBeenCalled();
     }
   });
 });

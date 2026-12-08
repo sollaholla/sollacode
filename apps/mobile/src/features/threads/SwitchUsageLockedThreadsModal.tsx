@@ -86,7 +86,7 @@ export function SwitchUsageLockedThreadsModal(props: {
                           return next;
                         })
                       }
-                      className="min-h-11 flex-row items-center gap-3 rounded-xl border border-border bg-surface px-3 py-2"
+                      className="min-h-11 flex-row items-center gap-3 rounded-xl border border-border bg-card-alt px-3 py-2"
                     >
                       <View
                         className={

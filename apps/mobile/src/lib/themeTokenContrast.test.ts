@@ -165,4 +165,189 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
       ).toBeGreaterThanOrEqual(4.5);
     }
   });
+
+  it("ensures all mobile className bg/text/border/font-t3 tokens resolve to global.css or Tailwind v4 built-ins", () => {
+    expect(cssPath).toBeDefined();
+    const css = NodeFS.readFileSync(cssPath!, "utf8");
+    const mobileRoot = NodePath.dirname(cssPath!);
+    const srcDir = NodePath.join(mobileRoot, "src");
+
+    const lightColors = new Set(
+      Object.keys(extractVariantTokens(css, "light")).map((name) => name.slice("--color-".length)),
+    );
+    const darkColors = new Set(
+      Object.keys(extractVariantTokens(css, "dark")).map((name) => name.slice("--color-".length)),
+    );
+    // Light and dark token sets must stay symmetric so no surface renders transparent in one theme.
+    expect([...lightColors].toSorted()).toEqual([...darkColors].toSorted());
+
+    const definedTextSizes = new Set(
+      [...css.matchAll(/--text-([a-z0-9-]+)\s*:/gu)]
+        .map((match) => match[1]!)
+        .filter((name) => !name.endsWith("--line-height")),
+    );
+    const definedFontUtilities = new Set(
+      [...css.matchAll(/@utility\s+(font-t3-[a-z0-9-]+)\s*\{/gu)].map((match) => match[1]!),
+    );
+
+    const tailwindPaletteColor =
+      /^(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-(?:50|100|200|300|400|500|600|700|800|900|950)$|^(?:white|black|transparent|current|inherit)$/u;
+    const tailwindTextNonColor =
+      /^(?:left|center|right|justify|start|end|wrap|nowrap|balance|pretty|ellipsis|clip|xs|sm|base|lg|xl|[2-9]xl|\[.+\])$/u;
+    const tailwindBgNonColor =
+      /^(?:none|clip-[a-z]+|origin-[a-z]+|auto|cover|contain|center|top|bottom|left|right|repeat(?:-[xy]|-round|-space)?|no-repeat|fixed|local|scroll|linear-.*|radial-.*|conic-.*|\[.+\])$/u;
+    const tailwindBorderNonColor =
+      /^(?:0|2|4|8|t|r|b|l|x|y|s|e|solid|dashed|dotted|double|hidden|none|collapse|separate|continuous|spacing-.*|[trblxyse]-(?:0|2|4|8|\[.+\])|\[.+\])$/u;
+
+    const isKnownColor = (value: string) =>
+      lightColors.has(value) || tailwindPaletteColor.test(value);
+
+    const walkSourceFiles = (dir: string, out: string[] = []): string[] => {
+      for (const entry of NodeFS.readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = NodePath.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkSourceFiles(fullPath, out);
+        } else if (/\.(?:ts|tsx)$/u.test(entry.name) && !/\.test\.(?:ts|tsx)$/u.test(entry.name)) {
+          out.push(fullPath);
+        }
+      }
+      return out;
+    };
+
+    // Extract string literals inside JSX `className` / `*ClassName` attributes (including balanced `{...}`).
+    const extractClassNameStrings = (source: string): Array<{ text: string; line: number }> => {
+      const results: Array<{ text: string; line: number }> = [];
+      const attrRegex = /\b(?:[a-zA-Z0-9_]*[Cc]lassName)\s*=\s*/gu;
+      let match: RegExpExecArray | null;
+      while ((match = attrRegex.exec(source)) !== null) {
+        let index = match.index + match[0].length;
+        const line = source.slice(0, match.index).split("\n").length;
+        const first = source[index];
+        if (first === '"' || first === "'") {
+          const end = source.indexOf(first, index + 1);
+          if (end > index) {
+            results.push({ text: source.slice(index + 1, end), line });
+          }
+          continue;
+        }
+        if (first === "{") {
+          let depth = 1;
+          index += 1;
+          const start = index;
+          let quote: string | null = null;
+          while (index < source.length && depth > 0) {
+            const ch = source[index]!;
+            if (quote !== null) {
+              if (ch === "\\") {
+                index += 2;
+                continue;
+              }
+              if (ch === quote) quote = null;
+            } else if (ch === '"' || ch === "'" || ch === "`") {
+              quote = ch;
+            } else if (ch === "{") {
+              depth += 1;
+            } else if (ch === "}") {
+              depth -= 1;
+            }
+            index += 1;
+          }
+          const expr = source.slice(start, index - 1);
+          // Collect all quoted string segments & static template literal chunks.
+          for (const lit of expr.matchAll(/"([^"]*)"|'([^']*)'|`([^`]*)`/gu)) {
+            const raw = lit[1] ?? lit[2] ?? (lit[3] ?? "").replace(/\$\{[^}]*\}/gu, " ");
+            results.push({ text: raw, line });
+          }
+        }
+      }
+      return results;
+    };
+
+    const issues: string[] = [];
+    for (const filePath of walkSourceFiles(srcDir)) {
+      const rel = NodePath.relative(mobileRoot, filePath);
+      const source = NodeFS.readFileSync(filePath, "utf8");
+
+      // Check for any custom `font-t3-*` token anywhere in source strings.
+      for (const fontMatch of source.matchAll(/\b(font-t3-[a-z0-9-]+)\b/gu)) {
+        const utility = fontMatch[1]!;
+        if (!definedFontUtilities.has(utility)) {
+          const line = source.slice(0, fontMatch.index).split("\n").length;
+          issues.push(`${rel}:${line} undefined font utility "${utility}"`);
+        }
+      }
+
+      // Reject known web-only token regressions even inside helper functions/objects.
+      for (const webOnly of source.matchAll(
+        /\b(?:bg-surface(?:-subtle|-muted)?|bg-background|bg-accent|text-muted-foreground|border-surface)\b/gu,
+      )) {
+        const line = source.slice(0, webOnly.index).split("\n").length;
+        issues.push(
+          `${rel}:${line} web-only token "${webOnly[0]}" is undefined in mobile global.css`,
+        );
+      }
+
+      // React Native <View> ignores text-* color classes; ensure text colors live on <Text>.
+      for (const viewText of source.matchAll(/<View\b[^>]*className=(?:"[^"]*"|\{[^}]*\})/gu)) {
+        const tag = viewText[0];
+        if (
+          /\btext-(?:foreground|primary|danger|white|black|neutral|zinc|emerald|red|amber|sky|blue)/u.test(
+            tag,
+          )
+        ) {
+          const line = source.slice(0, viewText.index).split("\n").length;
+          issues.push(`${rel}:${line} <View> has text-* color class (React Native ignores it)`);
+        }
+      }
+
+      // Guard against low-contrast solid emerald-600 / green-500 fills paired with white text/icons.
+      const lines = source.split("\n");
+      lines.forEach((lineText, idx) => {
+        if (/\bbg-(?:emerald-600|green-500)(?!\/)\b/u.test(lineText)) {
+          issues.push(
+            `${rel}:${idx + 1} low-contrast fill "${lineText.trim()}" (use emerald-700/green-700 for white text/icons)`,
+          );
+        }
+      });
+
+      for (const { text, line } of extractClassNameStrings(source)) {
+        for (const rawToken of text.split(/\s+/u)) {
+          if (!rawToken) continue;
+          // Strip responsive/state variants like `dark:`, `active:`, `disabled:`.
+          const base = rawToken.split(":").at(-1) ?? rawToken;
+          // Strip opacity modifier like `/12`, `/45`, `/[0.08]`.
+          const withoutOpacity = base.replace(/\/(?:\d+|\[[^\]]+\])$/u, "");
+
+          if (withoutOpacity.startsWith("bg-")) {
+            const value = withoutOpacity.slice(3);
+            if (!isKnownColor(value) && !tailwindBgNonColor.test(value)) {
+              issues.push(`${rel}:${line} undefined bg token "${rawToken}"`);
+            }
+          } else if (withoutOpacity.startsWith("text-")) {
+            const value = withoutOpacity.slice(5);
+            if (
+              !isKnownColor(value) &&
+              !definedTextSizes.has(value) &&
+              !tailwindTextNonColor.test(value)
+            ) {
+              issues.push(`${rel}:${line} undefined text token "${rawToken}"`);
+            }
+          } else if (withoutOpacity.startsWith("border-")) {
+            const value = withoutOpacity.slice(7);
+            const sideColor = /^(?:t|r|b|l|x|y|s|e)-(.+)$/u.exec(value);
+            const colorCandidate = sideColor ? sideColor[1]! : value;
+            if (
+              !isKnownColor(value) &&
+              !isKnownColor(colorCandidate) &&
+              !tailwindBorderNonColor.test(value)
+            ) {
+              issues.push(`${rel}:${line} undefined border token "${rawToken}"`);
+            }
+          }
+        }
+      }
+    }
+
+    expect(issues).toEqual([]);
+  });
 });

@@ -238,7 +238,7 @@ export function ThreadTerminalSessionTabs(props: {
                 isActive ? "border-foreground bg-foreground/10" : "border-border"
               }`}
             >
-              <Text className={`text-xs ${isActive ? "text-foreground" : "text-muted-foreground"}`}>
+              <Text className={`text-xs ${isActive ? "text-foreground" : "text-foreground-muted"}`}>
                 {session.displayLabel}
               </Text>
               {session.working ? (

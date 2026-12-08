@@ -24,23 +24,36 @@ export function resolveMobileAgentMood(input: {
   return "idle";
 }
 
-function statusTone(status: string): string {
+function statusTone(status: string): { readonly container: string; readonly text: string } {
   if (status === "running" || status === "available" || status === "completed") {
-    return "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300";
+    return {
+      container: "bg-emerald-500/12",
+      text: "text-emerald-800 dark:text-emerald-300",
+    };
   }
   if (status === "failed" || status === "expired") {
-    return "bg-red-500/12 text-red-700 dark:text-red-300";
+    return {
+      container: "bg-red-500/12",
+      text: "text-red-700 dark:text-red-300",
+    };
   }
   if (status === "waiting-input" || status === "pending-approval") {
-    return "bg-amber-500/12 text-amber-800 dark:text-amber-300";
+    return {
+      container: "bg-amber-500/12",
+      text: "text-amber-800 dark:text-amber-300",
+    };
   }
-  return "bg-subtle text-foreground-muted";
+  return {
+    container: "bg-subtle",
+    text: "text-foreground-muted",
+  };
 }
 
 export function StatusChip({ value }: { readonly value: string }) {
+  const tone = statusTone(value);
   return (
-    <View className={`max-w-full shrink-0 rounded-full px-2 py-1 ${statusTone(value)}`}>
-      <Text className="text-2xs font-t3-bold" numberOfLines={1}>
+    <View className={`max-w-full shrink-0 rounded-full px-2 py-1 ${tone.container}`}>
+      <Text className={`text-2xs font-t3-bold ${tone.text}`} numberOfLines={1}>
         {value}
       </Text>
     </View>
