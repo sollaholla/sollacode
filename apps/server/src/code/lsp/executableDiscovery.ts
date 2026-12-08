@@ -102,7 +102,8 @@ function splitPathEnv(pathEnv: string, isWin: boolean): ReadonlyArray<string> {
   return entries;
 }
 
-function resolveExecutableExtensions(
+export function resolveExecutableExtensions(
+  bin: string,
   isWin: boolean,
   pathExtEnv: string | undefined,
 ): ReadonlyArray<string> {
@@ -120,7 +121,12 @@ function resolveExecutableExtensions(
       exts.push(lower);
     }
   }
-  exts.push("");
+  const lowerBin = bin.toLowerCase();
+  // On Windows, only probe extensionless `""` when `bin` already carries a
+  // recognized PATHEXT suffix so extensionless POSIX shims never shadow `.exe`/`.cmd`.
+  if (exts.some((ext) => lowerBin.endsWith(ext))) {
+    return [""];
+  }
   return exts;
 }
 
@@ -136,7 +142,7 @@ export async function resolveTrustedLspExecutable(
 ): Promise<string | null> {
   const isWin = platform === "win32";
   const pathMod = isWin ? NodePath.win32 : NodePath.posix;
-  const exts = resolveExecutableExtensions(isWin, pathExtEnv);
+  const exts = resolveExecutableExtensions(bin, isWin, pathExtEnv);
   const pathDirs = splitPathEnv(pathEnv ?? "", isWin);
 
   for (const dir of pathDirs) {

@@ -120,7 +120,7 @@ export function DatabaseStorageRow(props: {
             {scheduled === null ? view.requirement : view.scheduledNote}
           </Text>
           {view.diskWarning === null ? null : (
-            <Text className="text-sm text-amber-700 dark:text-amber-300">{view.diskWarning}</Text>
+            <Text className="text-sm text-amber-800 dark:text-amber-300">{view.diskWarning}</Text>
           )}
           {view.lastResult === null ? null : (
             <Text
@@ -128,7 +128,7 @@ export function DatabaseStorageRow(props: {
                 view.lastResult.tone === "error"
                   ? "text-sm text-danger-foreground"
                   : view.lastResult.tone === "warning"
-                    ? "text-sm text-amber-700 dark:text-amber-300"
+                    ? "text-sm text-amber-800 dark:text-amber-300"
                     : "text-sm text-foreground-muted"
               }
             >

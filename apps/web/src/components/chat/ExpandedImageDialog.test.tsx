@@ -1,4 +1,7 @@
 // @vitest-environment happy-dom
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import { act, StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -49,6 +52,16 @@ describe("ExpandedImageDialog", () => {
     // Darkroom overlay forces `.dark` and white/full-opacity SVG icons in light mode.
     expect(html).toContain("dark fixed inset-0");
     expect(html).toContain("text-current opacity-100");
+    // Scoped `.dark` overlays inside Light Mode depend on top-level `.dark`
+    // semantic token overrides rather than `:root { @variant dark { ... } }`.
+    const cssPath = [
+      NodePath.resolve(process.cwd(), "apps/web/src/index.css"),
+      NodePath.resolve(process.cwd(), "src/index.css"),
+    ].find((candidate) => NodeFS.existsSync(candidate));
+    expect(cssPath).toBeDefined();
+    const indexCss = NodeFS.readFileSync(cssPath!, "utf8");
+    expect(indexCss).not.toContain("@variant dark {");
+    expect(indexCss).toContain(".dark {\n  color-scheme: dark;");
   });
 
   it("retains the bounded desktop dialog presentation and centers small images above long captions", () => {

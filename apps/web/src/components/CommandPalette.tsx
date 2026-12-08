@@ -10,30 +10,22 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type KeyboardEvent,
-  type ReactNode,
 } from "react";
 
-import { onOpenCommandPalette } from "../commandPaletteBus";
-import { ComposerHandleContext, useComposerHandleContext } from "../composerHandleContext";
+import { useComposerHandleContext } from "../composerHandleContext";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOnScreenKeyboard } from "../hooks/useOnScreenKeyboard";
-import { useRouteThreadTarget } from "../hooks/useRouteThreadTarget";
 import { useClientSettings } from "../hooks/useSettings";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { isPreviewFocused } from "../lib/previewFocus";
-import { isTerminalFocused } from "../lib/terminalFocus";
 import { cn, isMacPlatform } from "../lib/utils";
-import { selectVisibleRightPanelSurfaces, useRightPanelStore } from "../rightPanelStore";
 import { useListedProjects, useProjects, useThreadShells } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { primaryServerKeybindingsAtom, primaryServerProvidersAtom } from "../state/server";
-import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { RenameAgentDialog, type AgentRenameTarget } from "./agents/RenameAgentDialog";
-import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { shouldRestoreComposerFocus } from "./ChatView.logic";
 import {
   ADDON_ICON_CLASS,
@@ -46,7 +38,6 @@ import {
   filterCommandPaletteGroups,
   getCommandPaletteInputPlaceholder,
   getCommandPaletteMode,
-  reduceCommandPaletteUiState,
   type SearchOverlayMode,
 } from "./CommandPalette.logic";
 import { CommandPaletteContent } from "./CommandPaletteContent";
@@ -54,8 +45,8 @@ import { CommandPaletteResults } from "./CommandPaletteResults";
 import {
   focusElementIfAvailable,
   isActiveFocusInDocumentContent,
-  overlayModeForCommand,
   remoteProjectInputPlaceholder,
+  restoreFocusWhenBackgroundInteractive,
 } from "./commandPalette/addProjectRemote";
 import {
   CommandPaletteInputAccessory,
@@ -70,131 +61,18 @@ import { CommandDialog, CommandDialogPopup } from "./ui/command";
 import { syncAriaHiddenInert } from "./ui/modalInert";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
-export function CommandPalette({ children }: { children: ReactNode }) {
-  const [renameTarget, setRenameTarget] = useState<AgentRenameTarget | null>(null);
-  const [state, dispatch] = useReducer(reduceCommandPaletteUiState, {
-    open: false,
-    mode: "command",
-    openIntent: null,
-  });
-  const setOpen = useCallback((open: boolean) => dispatch({ _tag: "SetOpen", open }), []);
-  const toggleMode = useCallback(
-    (mode: SearchOverlayMode) => dispatch({ _tag: "ToggleMode", mode }),
-    [],
-  );
-  const openAddProject = useCallback(() => dispatch({ _tag: "OpenAddProject" }), []);
-  const openNewThreadIn = useCallback(() => dispatch({ _tag: "OpenNewThreadIn" }), []);
-  const clearOpenIntent = useCallback(() => dispatch({ _tag: "ClearOpenIntent" }), []);
-  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
-  const composerHandleRef = useRef<ChatComposerHandle | null>(null);
-  const routeTarget = useRouteThreadTarget();
-  const routeThreadRef = routeTarget?.kind === "server" ? routeTarget.threadRef : null;
-  const terminalOpen = useTerminalUiStateStore((state) =>
-    routeThreadRef
-      ? selectThreadTerminalUiState(state.terminalUiStateByThreadKey, routeThreadRef)
-          .mainSurface === "terminal"
-      : false,
-  );
-  const previewOpen = useRightPanelStore((state) =>
-    routeThreadRef
-      ? selectVisibleRightPanelSurfaces(state.byThreadKey, routeThreadRef).some(
-          (surface) => surface.kind === "preview",
-        )
-      : false,
-  );
-
-  useEffect(() => {
-    if (!state.open || state.mode === "command") return;
-    const onEscapeKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.isComposing || event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      toggleMode("command");
-    };
-    window.addEventListener("keydown", onEscapeKeyDown, true);
-    return () => window.removeEventListener("keydown", onEscapeKeyDown, true);
-  }, [state.mode, state.open, toggleMode]);
-
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      // Resolve with the complete shortcut context so customized bindings
-      // using any documented `when` condition (e.g. previewFocus) work.
-      const command = resolveShortcutCommand(event, keybindings, {
-        context: {
-          terminalFocus: isTerminalFocused(),
-          terminalOpen,
-          previewFocus: isPreviewFocused(),
-          previewOpen,
-        },
-      });
-      const mode = overlayModeForCommand(command);
-      if (mode === null) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      toggleMode(mode);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [keybindings, previewOpen, terminalOpen, toggleMode]);
-
-  useEffect(
-    () =>
-      onOpenCommandPalette((detail) => {
-        if (detail.open === "new-thread-in") {
-          openNewThreadIn();
-        } else if (detail.open === "add-project") {
-          openAddProject();
-        } else {
-          setOpen(true);
-        }
-      }),
-    [openAddProject, openNewThreadIn, setOpen],
-  );
-
-  return (
-    <ComposerHandleContext value={composerHandleRef}>
-      <CommandDialog
-        open={state.open}
-        onOpenChange={(open, eventDetails) => {
-          if (!open && eventDetails.reason === "escape-key" && state.mode !== "command") {
-            eventDetails.cancel();
-            toggleMode("command");
-            return;
-          }
-          setOpen(open);
-        }}
-      >
-        {children}
-        <CommandPaletteDialog
-          onRenameAgent={setRenameTarget}
-          open={state.open}
-          mode={state.mode}
-          openIntent={state.openIntent}
-          setOpen={setOpen}
-          openOverlayMode={toggleMode}
-          clearOpenIntent={clearOpenIntent}
-        />
-      </CommandDialog>
-      {renameTarget ? (
-        <RenameAgentDialog {...renameTarget} onClose={() => setRenameTarget(null)} />
-      ) : null}
-    </ComposerHandleContext>
-  );
-}
-
 export function CommandPaletteOverlay(props: {
   readonly open: boolean;
   readonly mode: SearchOverlayMode;
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly restoreFocusRef?: React.RefObject<HTMLElement | null> | undefined;
+  readonly restoreFocusOnCompleteRef?: React.MutableRefObject<(() => boolean) | null> | undefined;
   readonly setOpen: (open: boolean) => void;
   readonly toggleMode: (mode: SearchOverlayMode) => void;
   readonly clearOpenIntent: () => void;
 }) {
   const [renameTarget, setRenameTarget] = useState<AgentRenameTarget | null>(null);
+  const restoreFocusOnCompleteRef = useRef<(() => boolean) | null>(null);
   return (
     <>
       <CommandDialog
@@ -207,6 +85,11 @@ export function CommandPaletteOverlay(props: {
           }
           props.setOpen(open);
         }}
+        onOpenChangeComplete={(open) => {
+          if (!open) {
+            restoreFocusOnCompleteRef.current?.();
+          }
+        }}
       >
         <CommandPaletteDialog
           onRenameAgent={setRenameTarget}
@@ -214,6 +97,7 @@ export function CommandPaletteOverlay(props: {
           mode={props.mode}
           openIntent={props.openIntent}
           restoreFocusRef={props.restoreFocusRef}
+          restoreFocusOnCompleteRef={restoreFocusOnCompleteRef}
           setOpen={props.setOpen}
           openOverlayMode={props.toggleMode}
           clearOpenIntent={props.clearOpenIntent}
@@ -232,6 +116,7 @@ function CommandPaletteDialog(props: {
   readonly mode: SearchOverlayMode;
   readonly openIntent: CommandPaletteOpenIntent | null;
   readonly restoreFocusRef?: React.RefObject<HTMLElement | null> | undefined;
+  readonly restoreFocusOnCompleteRef?: React.MutableRefObject<(() => boolean) | null> | undefined;
   readonly setOpen: (open: boolean) => void;
   readonly openOverlayMode: (mode: SearchOverlayMode) => void;
   readonly clearOpenIntent: () => void;
@@ -273,18 +158,14 @@ function CommandPaletteDialog(props: {
     return () => document.removeEventListener("focusin", onFocusIn, true);
   }, [lastFocusedBeforeOpenRef, props.open, props.restoreFocusRef]);
 
-  // Runs after `<CommandDialogPopup>` unmounts and `useModalInertBackground`
+  // Runs after close once Base UI releases `aria-hidden` and `modalInert`
   // removes `inert` from `#root`, so programmatic `.focus()` never gets
-  // swallowed by an inert ancestor.
+  // swallowed by an inert ancestor or dropped onto `document.body`.
   useEffect(() => {
-    const wasOpen = wasOpenRef.current;
-    wasOpenRef.current = props.open;
-    if (!wasOpen || props.open) return;
-
     const restoreFocus = () => {
       syncAriaHiddenInert();
       // If executing a command already focused a new dialog or control, keep it.
-      if (isActiveFocusInDocumentContent()) return;
+      if (isActiveFocusInDocumentContent()) return true;
 
       const previousFocus = lastFocusedBeforeOpenRef.current;
       // Restore the exact invoking control (WAI-ARIA APG Dialog pattern) when
@@ -295,38 +176,44 @@ function CommandPaletteDialog(props: {
           shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })
         ) {
           composerHandleRef?.current?.focusAtEnd();
-          if (isActiveFocusInDocumentContent()) return;
+          if (isActiveFocusInDocumentContent()) return true;
         }
       } else if (focusElementIfAvailable(previousFocus)) {
-        return;
+        return true;
       }
 
       if (
         shouldRestoreComposerFocus({ previewFocused: isPreviewFocused(), usesOnScreenKeyboard })
       ) {
         composerHandleRef?.current?.focusAtEnd();
-        if (isActiveFocusInDocumentContent()) return;
+        if (isActiveFocusInDocumentContent()) return true;
       }
 
       const candidates = document.querySelectorAll<HTMLElement>(
         'main button:not([disabled]), main a[href], main [tabindex]:not([tabindex="-1"]), [data-slot="sidebar"] button:not([disabled]), button:not([disabled])',
       );
       for (const candidate of candidates) {
-        if (focusElementIfAvailable(candidate)) return;
+        if (focusElementIfAvailable(candidate)) return true;
       }
+      return false;
     };
 
-    restoreFocus();
-    if (typeof requestAnimationFrame !== "function") return;
-    // Also verify after the next paint in case Base UI's close transition or
-    // Lexical's async focus queue settled after unmount.
-    const rafId = requestAnimationFrame(() => {
-      if (!isActiveFocusInDocumentContent()) {
-        restoreFocus();
-      }
-    });
-    return () => cancelAnimationFrame(rafId);
-  }, [composerHandleRef, lastFocusedBeforeOpenRef, props.open, usesOnScreenKeyboard]);
+    if (props.restoreFocusOnCompleteRef) {
+      props.restoreFocusOnCompleteRef.current = restoreFocus;
+    }
+
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = props.open;
+    if (!wasOpen || props.open) return;
+
+    return restoreFocusWhenBackgroundInteractive(restoreFocus);
+  }, [
+    composerHandleRef,
+    lastFocusedBeforeOpenRef,
+    props.open,
+    props.restoreFocusOnCompleteRef,
+    usesOnScreenKeyboard,
+  ]);
 
   // Keep `<CommandDialogPopup>` mounted under Base UI's `<CommandDialog>` so
   // `useTransitionStatus` / `useOpenChangeComplete` cleanly unmount the portal

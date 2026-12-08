@@ -477,21 +477,51 @@ export const makeBrowserSessionDownloads = (options: {
       await sweepAbandonedHolds(canonicalDir);
     };
 
-    const resolveUniqueDownloadPathAsync = async (
-      directory: string,
+    const moveStagedFileToUniqueDestination = async (
+      verifiedStagingPath: string,
+      canonicalDir: string,
       fileName: string,
-    ): Promise<string | null> => {
-      const existing = new Set<string>();
-      const entries = await NodeFSP.readdir(directory).catch(() => [] as Array<string>);
-      for (const entry of entries) {
-        existing.add(NodePath.join(directory, entry));
+    ): Promise<string> => {
+      const occupiedPaths = new Set<string>();
+      for (;;) {
+        // Synchronously probe disk + `inFlightDownloadPaths` and immediately reserve
+        // with zero `await` in between so concurrent settlements cannot pick the same path.
+        const candidate = resolveUniqueDownloadPath({
+          directory: canonicalDir,
+          fileName,
+          join: NodePath.join,
+          exists: (target) =>
+            occupiedPaths.has(target) ||
+            inFlightDownloadPaths.has(target) ||
+            pathExistsSync(target),
+        });
+        if (candidate === null) {
+          throw new Error("Could not allocate a unique download path.");
+        }
+        inFlightDownloadPaths.add(candidate);
+        try {
+          try {
+            // Atomic non-overwriting link + unlink prevents POSIX silent overwrites
+            // even if an external writer drops a file between existence check and move.
+            await NodeFSP.link(verifiedStagingPath, candidate);
+            await NodeFSP.unlink(verifiedStagingPath).catch(() => undefined);
+            return candidate;
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException | null)?.code;
+            if (code === "EEXIST") {
+              occupiedPaths.add(candidate);
+              continue;
+            }
+            if (code === "EXDEV" || code === "ENOTSUP" || code === "EPERM" || code === "ENOSYS") {
+              await NodeFSP.rename(verifiedStagingPath, candidate);
+              return candidate;
+            }
+            throw error;
+          }
+        } finally {
+          inFlightDownloadPaths.delete(candidate);
+        }
       }
-      return resolveUniqueDownloadPath({
-        directory,
-        fileName,
-        join: NodePath.join,
-        exists: (candidate) => existing.has(candidate) || inFlightDownloadPaths.has(candidate),
-      });
     };
 
     /**
@@ -519,7 +549,6 @@ export const makeBrowserSessionDownloads = (options: {
         return;
       }
       let verifiedStagingPath: string | null = null;
-      let finalPath: string | null = null;
       try {
         const verifiedStaging = await verifyStagingDirectoryAsync(held.directory);
         if (verifiedStaging === null) {
@@ -531,12 +560,11 @@ export const makeBrowserSessionDownloads = (options: {
         if (stagedStat.isSymbolicLink() || !stagedStat.isFile()) {
           throw new Error("Staged download entry is not a regular file.");
         }
-        finalPath = await resolveUniqueDownloadPathAsync(canonicalDir, held.fileName);
-        if (finalPath === null) {
-          throw new Error("Could not allocate a unique download path.");
-        }
-        inFlightDownloadPaths.add(finalPath);
-        await NodeFSP.rename(verifiedStagingPath, finalPath);
+        const finalPath = await moveStagedFileToUniqueDestination(
+          verifiedStagingPath,
+          canonicalDir,
+          held.fileName,
+        );
         publishDownload(held.webContentsId, {
           fileName: NodePath.basename(finalPath),
           path: finalPath,
@@ -555,7 +583,6 @@ export const makeBrowserSessionDownloads = (options: {
       } finally {
         inFlightDownloadPaths.delete(held.stagingPath);
         if (verifiedStagingPath !== null) inFlightDownloadPaths.delete(verifiedStagingPath);
-        if (finalPath !== null) inFlightDownloadPaths.delete(finalPath);
       }
       if (persistPromise !== null) await persistPromise;
     };
@@ -614,6 +641,11 @@ export const makeBrowserSessionDownloads = (options: {
               });
             } catch (error) {
               inFlightDownloadPaths.delete(savePath);
+              try {
+                item.cancel();
+              } catch {
+                // Best-effort abort if attaching `done` fails after `setSavePath`.
+              }
               throw error;
             }
             return;
@@ -666,17 +698,10 @@ export const makeBrowserSessionDownloads = (options: {
             decision: null,
           };
           heldDownloads.set(id, held);
+          let pendingNotified = false;
           try {
-            notifyApproval(webContentsId, {
-              kind: "pending",
-              approval: { id, domain, fileName },
-            });
-            if (admission.notify && Notification.isSupported()) {
-              heldDownloadNotifiedAtMs = Date.now();
-              new Notification(
-                heldDownloadNotice({ heldCount: heldDownloads.size, domain, fileName }),
-              ).show();
-            }
+            // Wire `done` BEFORE emitting the pending approval card so a failing
+            // listener registration never leaves an orphaned card or untracked bytes.
             item.once("done", (_doneEvent, state) => {
               if (!heldDownloads.has(id)) {
                 inFlightDownloadPaths.delete(stagingPath);
@@ -694,9 +719,33 @@ export const makeBrowserSessionDownloads = (options: {
               held.landed = true;
               void settleHeldDownload(id, held);
             });
+            notifyApproval(webContentsId, {
+              kind: "pending",
+              approval: { id, domain, fileName },
+            });
+            pendingNotified = true;
+            if (admission.notify && Notification.isSupported()) {
+              heldDownloadNotifiedAtMs = Date.now();
+              try {
+                new Notification(
+                  heldDownloadNotice({ heldCount: heldDownloads.size, domain, fileName }),
+                ).show();
+              } catch {
+                // Desktop notification failures are non-fatal; the in-app approval card stays live.
+              }
+            }
           } catch (error) {
             heldDownloads.delete(id);
             inFlightDownloadPaths.delete(stagingPath);
+            try {
+              item.cancel();
+            } catch {
+              // Best-effort abort so unapproved bytes never download untracked.
+            }
+            if (pendingNotified) {
+              notifyApproval(webContentsId, { kind: "settled", id });
+            }
+            void removeStagedDownloadSafely(directory, stagingPath);
             throw error;
           }
         } catch {

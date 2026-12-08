@@ -1,8 +1,13 @@
 // @vitest-environment happy-dom
-import { act, createElement, StrictMode, useRef, useState } from "react";
+import { act, createElement, StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  focusElementIfAvailable,
+  isActiveFocusInDocumentContent,
+  restoreFocusWhenBackgroundInteractive,
+} from "../commandPalette/addProjectRemote";
 import { CommandDialog, CommandDialogPopup } from "./command";
 import { DIALOG_BACKDROP_CLASS } from "./dialog-styles";
 import { syncAriaHiddenInert, useModalFocusTrap, useModalInertBackground } from "./modalInert";
@@ -771,12 +776,27 @@ describe("syncAriaHiddenInert", () => {
     function Harness() {
       const [open, setOpen] = useState(false);
       const [session, setSession] = useState(0);
+      const triggerRef = useRef<HTMLButtonElement | null>(null);
+      const wasOpenRef = useRef(false);
+
+      useEffect(() => {
+        const wasOpen = wasOpenRef.current;
+        wasOpenRef.current = open;
+        if (!wasOpen || open) return;
+        return restoreFocusWhenBackgroundInteractive(() => {
+          syncAriaHiddenInert();
+          if (isActiveFocusInDocumentContent()) return true;
+          return focusElementIfAvailable(triggerRef.current);
+        });
+      }, [open]);
+
       return createElement(
         "div",
         null,
         createElement(
           "button",
           {
+            ref: triggerRef,
             type: "button",
             "data-testid": "open-palette",
             onClick: () => {
@@ -802,8 +822,9 @@ describe("syncAriaHiddenInert", () => {
             CommandDialogPopup,
             {
               "aria-label": "Command palette",
+              "data-command-palette": "true",
               finalFocus: () => false,
-            },
+            } as React.ComponentProps<typeof CommandDialogPopup>,
             createElement("input", {
               key: session,
               autoFocus: true,
@@ -823,6 +844,7 @@ describe("syncAriaHiddenInert", () => {
       const closeBtn = appRoot.querySelector<HTMLButtonElement>('[data-testid="close-palette"]')!;
 
       for (let cycle = 1; cycle <= 3; cycle++) {
+        openBtn.focus();
         await act(async () => {
           openBtn.click();
           await vi.advanceTimersByTimeAsync(50);
@@ -842,6 +864,9 @@ describe("syncAriaHiddenInert", () => {
         expect(appRoot.inert).toBe(true);
         expect(appRoot.querySelectorAll("[inert]").length).toBe(0);
         expect(document.activeElement).toBe(input);
+        // Active element inside the palette must NOT count as document content
+        // so synchronous post-close restoration never bails out while closing.
+        expect(isActiveFocusInDocumentContent()).toBe(false);
 
         await act(async () => {
           closeBtn.click();
@@ -849,6 +874,8 @@ describe("syncAriaHiddenInert", () => {
         });
         syncAriaHiddenInert();
         expect(appRoot.inert).toBe(false);
+        expect(document.activeElement).toBe(openBtn);
+        expect(isActiveFocusInDocumentContent()).toBe(true);
       }
     } finally {
       rectSpy.mockRestore();

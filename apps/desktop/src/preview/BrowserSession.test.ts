@@ -945,6 +945,88 @@ describe("BrowserSession", () => {
           assert.strictEqual(secondHeldItem.savedTo(), firstStagingPath);
           secondHeldItem.finish("cancelled");
           yield* browserSessions.flushPendingDownloadCleanups?.() ?? Effect.void;
+
+          // Concurrent settlement of two held downloads with the same filename must
+          // never overwrite each other on POSIX — both must survive with distinct names.
+          const concurrentEvents: Array<{ kind: string; id: string }> = [];
+          browserSessions.onDownloadApproval((_wcId, event) => {
+            if (event.kind === "pending") {
+              concurrentEvents.push({ kind: event.kind, id: event.approval.id });
+            } else {
+              concurrentEvents.push({ kind: event.kind, id: event.id });
+            }
+          });
+          const concurrentA = makeDownloadItem(
+            "concurrent.txt",
+            "https://untrusted.example/concurrent-a.txt",
+          );
+          const concurrentB = makeDownloadItem(
+            "concurrent.txt",
+            "https://untrusted.example/concurrent-b.txt",
+          );
+          dedupWillDownload(concurrentA);
+          dedupWillDownload(concurrentB);
+          NodeFS.writeFileSync(concurrentA.savedTo(), "first-payload");
+          NodeFS.writeFileSync(concurrentB.savedTo(), "second-payload");
+          concurrentA.finish("completed");
+          concurrentB.finish("completed");
+          const [idA, idB] = concurrentEvents
+            .filter((e) => e.kind === "pending")
+            .slice(-2)
+            .map((e) => e.id);
+          assert.isDefined(idA);
+          assert.isDefined(idB);
+          yield* Effect.all(
+            [
+              browserSessions.answerDownloadApproval(idA!, "allow-once"),
+              browserSessions.answerDownloadApproval(idB!, "allow-once"),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const landedOne = NodePath.join(dedupWorkspace, "concurrent.txt");
+          const landedTwo = NodePath.join(dedupWorkspace, "concurrent (1).txt");
+          assert.isTrue(NodeFS.existsSync(landedOne));
+          assert.isTrue(NodeFS.existsSync(landedTwo));
+          assert.deepStrictEqual(
+            [
+              NodeFS.readFileSync(landedOne, "utf8"),
+              NodeFS.readFileSync(landedTwo, "utf8"),
+            ].toSorted(),
+            ["first-payload", "second-payload"],
+          );
+
+          // If `item.once("done")` throws AFTER `item.setSavePath(stagingPath)`, the held
+          // transfer must be cancelled, no pending approval card may be left orphaned,
+          // and `inFlightDownloadPaths` must be released immediately.
+          const beforeThrowPendingCount = concurrentEvents.filter(
+            (e) => e.kind === "pending",
+          ).length;
+          const throwingOnceItem = makeDownloadItem(
+            "abort-on-once.txt",
+            "https://untrusted.example/abort-on-once.txt",
+          );
+          let cancelCount = 0;
+          throwingOnceItem.cancel = () => {
+            cancelCount += 1;
+          };
+          throwingOnceItem.once = () => {
+            throw new Error("simulated listener failure");
+          };
+          dedupWillDownload(throwingOnceItem);
+          assert.strictEqual(cancelCount, 1);
+          assert.strictEqual(
+            concurrentEvents.filter((e) => e.kind === "pending").length,
+            beforeThrowPendingCount,
+          );
+          yield* browserSessions.flushPendingDownloadCleanups?.() ?? Effect.void;
+          const afterThrowItem = makeDownloadItem(
+            "abort-on-once.txt",
+            "https://untrusted.example/abort-on-once.txt",
+          );
+          dedupWillDownload(afterThrowItem);
+          assert.strictEqual(NodePath.basename(afterThrowItem.savedTo()), "abort-on-once.txt");
+          afterThrowItem.finish("cancelled");
+          yield* browserSessions.flushPendingDownloadCleanups?.() ?? Effect.void;
         }).pipe(Effect.provide(customLayer));
 
         // Canonicalizing `fallbackDownloadsDir` keeps deduplication accurate even

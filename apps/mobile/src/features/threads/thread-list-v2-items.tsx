@@ -45,9 +45,9 @@ const MONO_FONT = Platform.select({
 const STATUS_LABEL_BY_STATUS: Partial<
   Record<ThreadListV2Status, { label: string; className: string }>
 > = {
-  approval: { label: "Approval", className: "text-amber-700 dark:text-amber-300" },
+  approval: { label: "Approval", className: "text-amber-800 dark:text-amber-300" },
   input: { label: "Input", className: "text-indigo-600 dark:text-indigo-300" },
-  paused: { label: "Paused", className: "text-amber-700 dark:text-amber-300" },
+  paused: { label: "Paused", className: "text-amber-800 dark:text-amber-300" },
   working: { label: "Working", className: "text-sky-600 dark:text-sky-400" },
   failed: { label: "Failed", className: "text-red-700 dark:text-red-300" },
 };
@@ -437,7 +437,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               "flex-1 text-xs",
               selected
                 ? "text-user-bubble-foreground-muted"
-                : "text-amber-700/80 dark:text-amber-300/80",
+                : "text-amber-800 dark:text-amber-300/80",
             )}
             numberOfLines={1}
           >

@@ -243,7 +243,14 @@ export function overlayModeForCommand(command: string | null): SearchOverlayMode
 export function isActiveFocusInDocumentContent(): boolean {
   const active = document.activeElement;
   return (
-    active instanceof HTMLElement && active !== document.body && active !== document.documentElement
+    active instanceof HTMLElement &&
+    active.isConnected &&
+    active !== document.body &&
+    active !== document.documentElement &&
+    !active.inert &&
+    active.closest(
+      '[inert], [aria-hidden="true"], [data-command-palette="true"], [data-closed], [data-ending-style]',
+    ) === null
   );
 }
 
@@ -260,4 +267,50 @@ export function focusElementIfAvailable(element: HTMLElement | null): boolean {
   }
   element.focus({ preventScroll: true });
   return isActiveFocusInDocumentContent();
+}
+
+/**
+ * Runs `restore` immediately and, if `#root` is still waiting on a controlled
+ * modal (such as Base UI `Dialog.Root`) to flush its closing `inert` /
+ * `aria-hidden` teardown, observes `#root` and restores focus the instant
+ * `#root` becomes interactive again.
+ */
+export function restoreFocusWhenBackgroundInteractive(restore: () => boolean): () => void {
+  if (restore()) {
+    return () => {};
+  }
+  const appRoot = document.getElementById("root");
+  let observer: MutationObserver | null = null;
+  let rafId: number | null = null;
+  const cleanup = () => {
+    observer?.disconnect();
+    observer = null;
+    if (rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  };
+  const attempt = () => {
+    if (restore()) {
+      cleanup();
+    }
+  };
+  if (appRoot && typeof MutationObserver !== "undefined") {
+    observer = new MutationObserver(() => {
+      if (!appRoot.inert && appRoot.getAttribute("aria-hidden") !== "true") {
+        attempt();
+      }
+    });
+    observer.observe(appRoot, {
+      attributes: true,
+      attributeFilter: ["inert", "aria-hidden"],
+    });
+  }
+  if (typeof requestAnimationFrame === "function") {
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      attempt();
+    });
+  }
+  return cleanup;
 }

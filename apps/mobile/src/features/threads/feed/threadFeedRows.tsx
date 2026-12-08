@@ -224,7 +224,7 @@ export function UserMessageContent(props: {
   const hasReviewComment = segments.some((segment) => segment.kind === "review-comment");
   const interruptedBadge =
     interrupted.titles.length > 0 ? (
-      <Text className="mt-1 text-[11px] font-t3-medium text-amber-700 dark:text-amber-400">
+      <Text className="mt-1 text-[11px] font-t3-medium text-amber-800 dark:text-amber-400">
         {describeInterruptedTasks(interrupted.titles)}
       </Text>
     ) : null;

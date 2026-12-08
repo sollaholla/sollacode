@@ -45,7 +45,7 @@ function ToggleRow(props: {
       <View
         className={cn(
           "size-5 items-center justify-center rounded-md border",
-          props.checked ? "border-blue-500 bg-blue-500" : "border-neutral-300 dark:border-white/20",
+          props.checked ? "border-blue-600 bg-blue-600" : "border-neutral-300 dark:border-white/20",
         )}
       >
         {props.checked ? <Text className="font-t3-bold text-xs text-white">✓</Text> : null}
@@ -122,7 +122,7 @@ function UsernameFields(
 
   return (
     <View className="gap-2">
-      <Text className="font-t3-bold text-sm text-amber-700 dark:text-amber-300">
+      <Text className="font-t3-bold text-sm text-amber-800 dark:text-amber-300">
         This is for username only. Do not enter your password here.
       </Text>
       <TextInput
@@ -167,7 +167,7 @@ function UsernameFields(
         accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
-          canSubmit ? "bg-blue-500" : "bg-neutral-200 dark:bg-neutral-700/60",
+          canSubmit ? "bg-blue-600" : "bg-neutral-200 dark:bg-neutral-700/60",
         )}
         disabled={!canSubmit}
         onPress={() => void submit()}
@@ -266,7 +266,7 @@ function SecretFields(
         accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
-          canSubmit ? "bg-blue-500" : "bg-neutral-200 dark:bg-neutral-700/60",
+          canSubmit ? "bg-blue-600" : "bg-neutral-200 dark:bg-neutral-700/60",
         )}
         disabled={!canSubmit}
         onPress={() => void submit()}
@@ -319,7 +319,7 @@ export function PasskeyRequestAction(props: {
         accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
-          busy || props.disabled ? "bg-neutral-200 dark:bg-neutral-700/60" : "bg-blue-500",
+          busy || props.disabled ? "bg-neutral-200 dark:bg-neutral-700/60" : "bg-blue-600",
         )}
         disabled={busy || props.disabled}
         onPress={() => void turnOn()}

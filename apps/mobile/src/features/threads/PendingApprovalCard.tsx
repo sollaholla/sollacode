@@ -49,7 +49,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
           <SymbolView name={meta.icon} size={16} tintColor="#d97706" type="monochrome" />
         </View>
         <View className="min-w-0 flex-1">
-          <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-amber-600 dark:text-amber-300">
+          <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-amber-800 dark:text-amber-300">
             {isResponding ? "Resolving permission…" : "Permission needed"}
           </Text>
           <Text className="mt-0.5 font-t3-bold text-base text-neutral-950 dark:text-neutral-50">
@@ -81,7 +81,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
         <View className="flex-row gap-2">
           <Pressable
             accessibilityRole="button"
-            className="min-h-11 flex-1 items-center justify-center rounded-xl bg-blue-500 px-3 py-2.5 active:opacity-85 disabled:opacity-50"
+            className="min-h-11 flex-1 items-center justify-center rounded-xl bg-blue-600 px-3 py-2.5 active:opacity-85 disabled:opacity-50"
             disabled={isResponding}
             onPress={() => void props.onRespond(props.approval.requestId, "accept")}
           >

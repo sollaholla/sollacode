@@ -18,12 +18,12 @@ export function SettingsPhoneHome(): React.JSX.Element {
 
   return (
     <div data-testid="settings-phone-home" className="relative flex min-h-0 flex-1 flex-col">
-      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 px-4 pt-3">
+      <div className="pointer-events-none absolute inset-x-0 top-0 z-20 px-4 pt-3 md:hidden">
         <div className="pointer-events-auto">
           <SettingsMobileSearch />
         </div>
       </div>
-      <div className="settings-search-scroll-fade [--settings-search-fade-start:3.625rem] [--settings-search-fade-end:4.875rem] flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-y-contain px-4 pt-[4.875rem] pb-safe scroll-pt-[5rem]">
+      <div className="settings-search-scroll-fade [--settings-search-fade-start:3.625rem] [--settings-search-fade-end:4.875rem] flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-y-contain px-4 pt-[4.875rem] pb-safe scroll-pt-[5rem] md:pt-4">
         {visibleSettingsNavGroups({ messagesHost }).map((group) => (
           <section key={group.label} aria-label={group.label} className="flex flex-col gap-1.5">
             <h2 className="px-1 text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground">

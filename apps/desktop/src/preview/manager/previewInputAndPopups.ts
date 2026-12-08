@@ -54,10 +54,12 @@ export function isAllowedPopupNavigationUrl(url: string): boolean {
 /**
  * Attaches security guards to a guest preview child popup `WebContents` so it
  * can never spawn untracked nested `BrowserWindow`s, attach nested `<webview>`s,
- * or navigate to non-HTTP(S) schemes.
+ * or navigate/redirect to non-HTTP(S) schemes.
  */
 export function attachPopupSecurityGuards(
-  popupWebContents: Pick<Electron.WebContents, "setWindowOpenHandler" | "on" | "off">,
+  popupWebContents: Pick<Electron.WebContents, "setWindowOpenHandler" | "on" | "off"> & {
+    readonly isDestroyed?: () => boolean;
+  },
   options: {
     readonly onSafeNewTab?: ((url: string, background: boolean) => void) | undefined;
   } = {},
@@ -84,9 +86,12 @@ export function attachPopupSecurityGuards(
   };
   popupWebContents.on("will-attach-webview", onWillAttachWebview);
   popupWebContents.on("will-navigate", onWillNavigate as never);
+  popupWebContents.on("will-redirect", onWillNavigate as never);
   return () => {
+    if (popupWebContents.isDestroyed?.()) return;
     popupWebContents.off("will-attach-webview", onWillAttachWebview);
     popupWebContents.off("will-navigate", onWillNavigate as never);
+    popupWebContents.off("will-redirect", onWillNavigate as never);
   };
 }
 
@@ -708,12 +713,12 @@ export function makePreviewInputAndPopupOperations(
           blankHandoffPending = false;
           pendingBlankPopupIds.delete(popupWebContents.id);
           detachSignInListeners();
-          detachPopupSecurityGuards();
           window.off("closed", closed);
           window.off("resize", videoSourceChanged);
-          popupWebContents.off("zoom-changed", videoSourceChanged);
-          popupWebContents.off("did-navigate", videoSourceChanged);
           if (!popupWebContents.isDestroyed()) {
+            detachPopupSecurityGuards();
+            popupWebContents.off("zoom-changed", videoSourceChanged);
+            popupWebContents.off("did-navigate", videoSourceChanged);
             popupWebContents.off("destroyed", closed);
             popupWebContents.off("will-navigate", willNavigate);
             popupWebContents.off("did-navigate", onPopupDidNavigate);

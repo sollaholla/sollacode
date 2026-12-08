@@ -139,7 +139,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
   return (
     <View className="gap-3 rounded-[20px] border border-neutral-200 bg-neutral-100 p-4 dark:border-white/8 dark:bg-neutral-900">
       <View className="flex-row items-center justify-between gap-2">
-        <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-amber-700 dark:text-amber-300">
+        <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-amber-800 dark:text-amber-300">
           {isResponding ? "Saving contact…" : isUpdate ? "Update Contact" : "New Contact"}
         </Text>
         {sensitiveFields.length > 0 ? (
@@ -309,7 +309,7 @@ function ResponseApprovalCard(props: PendingUserInputCardProps) {
 
   return (
     <View className="gap-3 rounded-[20px] border border-amber-400/35 bg-neutral-100 p-4 dark:border-amber-400/25 dark:bg-neutral-900">
-      <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-amber-700 dark:text-amber-300">
+      <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-amber-800 dark:text-amber-300">
         {isResponding
           ? "Resolving response…"
           : responseApprovalTitle(props.pendingUserInput.responseApproval)}
@@ -499,7 +499,7 @@ function QuestionCard(props: PendingUserInputCardProps) {
         accessibilityRole="button"
         className={cn(
           "min-h-11 items-center justify-center rounded-2xl px-4 py-3.5",
-          props.answers ? "bg-blue-500" : "bg-neutral-200 dark:bg-neutral-700/60",
+          props.answers ? "bg-blue-600" : "bg-neutral-200 dark:bg-neutral-700/60",
         )}
         disabled={props.answers === null || isResponding}
         onPress={() => void props.onSubmit()}

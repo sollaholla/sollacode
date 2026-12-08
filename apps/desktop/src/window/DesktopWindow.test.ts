@@ -1647,7 +1647,36 @@ describe("DesktopWindow", () => {
     fake.webContentsListeners.get("will-navigate")?.(allowedNavEvent, allowedNavEvent.url);
     assert.equal(allowedNavEvent.preventDefault.mock.calls.length, 0);
 
+    const blockedRedirectEvent = { url: "file:///etc/passwd", preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-redirect")?.(
+      blockedRedirectEvent,
+      blockedRedirectEvent.url,
+    );
+    assert.equal(blockedRedirectEvent.preventDefault.mock.calls.length, 1);
+
+    const allowedRedirectEvent = {
+      url: "https://nested.example/redirected",
+      preventDefault: vi.fn(),
+    };
+    fake.webContentsListeners.get("will-redirect")?.(
+      allowedRedirectEvent,
+      allowedRedirectEvent.url,
+    );
+    assert.equal(allowedRedirectEvent.preventDefault.mock.calls.length, 0);
+
     detach();
-    assert.equal(offMock.mock.calls.length, 2);
+    assert.equal(offMock.mock.calls.length, 3);
+
+    // Calling detach when the popup WebContents is already destroyed must be a safe no-op.
+    const destroyedOffMock = vi.fn();
+    const destroyedPopupWc = {
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
+      off: destroyedOffMock,
+      isDestroyed: () => true,
+    } as unknown as Parameters<typeof attachPopupSecurityGuards>[0];
+    const detachDestroyed = attachPopupSecurityGuards(destroyedPopupWc);
+    detachDestroyed();
+    assert.equal(destroyedOffMock.mock.calls.length, 0);
   });
 });

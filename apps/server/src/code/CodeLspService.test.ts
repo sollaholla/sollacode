@@ -17,7 +17,10 @@ import {
   layer as CodeLspServiceLayer,
   resolveTrustedLspExecutable,
 } from "./CodeLspService.ts";
-import { toRelativeWithinRootAsync } from "./lsp/executableDiscovery.ts";
+import {
+  resolveExecutableExtensions,
+  toRelativeWithinRootAsync,
+} from "./lsp/executableDiscovery.ts";
 
 const CodeLspTestLayer = CodeLspServiceLayer.pipe(
   Layer.provide(WorkspacePaths.layer),
@@ -541,5 +544,13 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
       `\\\\attacker.example\\share;"//attacker.example/share";.\\local-bin;\\tools;/tools;${dirWithRealBin};"C:\\Tools;Quoted\\bin"`,
     );
     expect(uncOnlyWin).toBeNull();
+
+    // Windows PATHEXT must not append extensionless `""` unless `bin` already
+    // carries a recognized PATHEXT suffix (prevents POSIX shims shadowing `.cmd`).
+    expect(
+      resolveExecutableExtensions("typescript-language-server", true, ".EXE;.CMD;.BAT"),
+    ).toEqual([".exe", ".cmd", ".bat"]);
+    expect(resolveExecutableExtensions("clangd.EXE", true, ".EXE;.CMD")).toEqual([""]);
+    expect(resolveExecutableExtensions("gopls", false, ".EXE;.CMD")).toEqual([""]);
   });
 });

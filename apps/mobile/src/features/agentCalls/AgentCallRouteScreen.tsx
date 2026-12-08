@@ -308,7 +308,7 @@ export function AgentCallRouteScreen({ route }: AgentCallRouteProps) {
             <Pressable
               accessibilityRole="button"
               disabled={placing}
-              className="mt-2 min-h-[42px] self-start justify-center rounded-[10px] bg-blue-500 px-4 active:opacity-70"
+              className="mt-2 min-h-[42px] self-start justify-center rounded-[10px] bg-blue-600 px-4 active:opacity-70"
               onPress={() => void callBack(environmentId, call.vmAgentId)}
             >
               <Text className="text-sm font-t3-bold text-white">
