@@ -1105,6 +1105,72 @@ describe("AssetAccess", () => {
   );
 
   it.effect(
+    "refuses forbidden host roots ($HOME, /, /etc, /tmp) for thread-dir-tree issuance and blocks .env files and root symlink swaps",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const hostPlatform = yield* HostProcessPlatform;
+        const forbiddenDirs =
+          hostPlatform === "win32"
+            ? [NodeOS.homedir(), process.env.SystemRoot ?? "C:\\Windows"]
+            : [NodeOS.homedir(), "/", "/etc", "/tmp"];
+
+        for (const forbiddenDir of forbiddenDirs) {
+          const err = yield* issueAssetUrl({
+            resource: {
+              _tag: "thread-file",
+              threadId: ThreadId.make("thread-forbidden-root"),
+              path: forbiddenDir,
+            },
+            threadNamesFile: true,
+          }).pipe(Effect.flip);
+          expect(err).toMatchObject({
+            _tag: "AssetThreadFileRefusedError",
+            reason: "sensitive-path",
+          });
+        }
+
+        const sandbox = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-asset-dir-tree-env-",
+        });
+        const allowedDir = path.join(sandbox, "project");
+        const outsideDir = path.join(sandbox, "other");
+        yield* fileSystem.makeDirectory(allowedDir, { recursive: true });
+        yield* fileSystem.makeDirectory(outsideDir, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(allowedDir, "readme.txt"), "ok");
+        yield* fileSystem.writeFileString(path.join(allowedDir, ".env"), "SECRET=1");
+        yield* fileSystem.writeFileString(path.join(allowedDir, ".env.local"), "SECRET=2");
+        yield* fileSystem.writeFileString(path.join(outsideDir, "readme.txt"), "swapped");
+
+        const issued = yield* issueAssetUrl({
+          resource: {
+            _tag: "thread-file",
+            threadId: ThreadId.make("thread-dir-env"),
+            path: allowedDir,
+          },
+          threadNamesFile: true,
+        });
+        const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const sep = suffix.indexOf("/");
+        const token = suffix.slice(0, sep);
+        const rootName = decodeURIComponent(suffix.slice(sep + 1));
+
+        expect(yield* resolveAsset(token, `${rootName}/readme.txt`)).toMatchObject({
+          kind: "file",
+          fileViewer: true,
+        });
+        expect(yield* resolveAsset(token, `${rootName}/.env`)).toBeNull();
+        expect(yield* resolveAsset(token, `${rootName}/.env.local`)).toBeNull();
+
+        // Swapping the signed directory root with a symlink must fail closed.
+        yield* fileSystem.remove(allowedDir, { recursive: true });
+        yield* fileSystem.symlink(outsideDir, allowedDir);
+        expect(yield* resolveAsset(token, `${rootName}/readme.txt`)).toBeNull();
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
     "rejects symlink swaps on exact-file tokens, fails closed on non-raster external images, and enforces workspace sensitive-path + dot-prefix rules",
     () =>
       Effect.gen(function* () {

@@ -206,9 +206,12 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
   }
 
   if (surface.kind === "preview") {
+    const previewBoundaryKey = `${pane}:${activeThreadKey}:${surface.id}:${surface.resourceId ?? ""}`;
     return (
       <Suspense fallback={PREVIEW_SURFACE_LOADING_FALLBACK}>
         <RenderErrorBoundary
+          key={previewBoundaryKey}
+          resetKey={previewBoundaryKey}
           fallback={
             <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
               Couldn’t load the preview surface. Close the tab and open it again.
@@ -229,6 +232,7 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
   }
 
   if (surface.kind === "simulator") {
+    const simulatorBoundaryKey = `${pane}:${activeThreadKey}:${surface.id}`;
     return (
       <Suspense
         fallback={
@@ -242,6 +246,8 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
         }
       >
         <RenderErrorBoundary
+          key={simulatorBoundaryKey}
+          resetKey={simulatorBoundaryKey}
           fallback={
             <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
               Couldn’t load the Simulator surface. Close the tab and open it again.
@@ -249,7 +255,7 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
           }
         >
           <SimulatorSurface
-            key={`${pane}:${activeThreadKey}:${surface.id}`}
+            key={simulatorBoundaryKey}
             surfaceId={surface.id}
             threadRef={activeThreadRef}
             tabId={surface.resourceId}
@@ -280,9 +286,12 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
   }
 
   if (surface.kind === "diff") {
+    const diffBoundaryKey = `${pane}:${activeThreadKey}:${diffPanelGitStatusResolutionKey}`;
     return (
       <Suspense fallback={DIFF_SURFACE_LOADING_FALLBACK}>
         <RenderErrorBoundary
+          key={diffBoundaryKey}
+          resetKey={diffBoundaryKey}
           fallback={
             <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
               Couldn’t load the diff surface. Close the tab and open it again.
@@ -290,7 +299,7 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
           }
         >
           <DiffPanel
-            key={`${pane}:${activeThreadKey}:${diffPanelGitStatusResolutionKey}`}
+            key={diffBoundaryKey}
             mode="embedded"
             threadRef={activeThreadRef}
             composerDraftTarget={composerDraftTarget}
@@ -318,6 +327,7 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
   }
 
   if (surface.kind === "code" && activeProject && activeWorkspaceRoot) {
+    const codeBoundaryKey = `${pane}:${activeThreadKey}:${activeWorkspaceRoot}`;
     return (
       <Suspense
         fallback={
@@ -331,6 +341,8 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
         }
       >
         <RenderErrorBoundary
+          key={codeBoundaryKey}
+          resetKey={codeBoundaryKey}
           fallback={
             <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
               Couldn’t load the Code IDE. Close the Code panel and open it again.
@@ -338,7 +350,7 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
           }
         >
           <CodeSurface
-            key={`${pane}:${activeThreadKey}:${activeWorkspaceRoot}`}
+            key={codeBoundaryKey}
             environmentId={activeProject.environmentId}
             cwd={activeWorkspaceRoot}
             projectName={activeProject.title}
@@ -362,9 +374,12 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
   }
 
   if (surface.kind === "host-file") {
+    const hostFileBoundaryKey = `${pane}:${surface.id}:${surface.path}`;
     return (
       <Suspense fallback={FILE_SURFACE_LOADING_FALLBACK}>
         <RenderErrorBoundary
+          key={hostFileBoundaryKey}
+          resetKey={hostFileBoundaryKey}
           fallback={
             <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
               Couldn’t show this file. Close the tab and open it again.
@@ -388,9 +403,13 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
     activeProject &&
     activeWorkspaceRoot
   ) {
+    const filePanelMountKey = `${pane}:${activeProject.environmentId}:${activeWorkspaceRoot}`;
+    const fileBoundaryResetKey = `${filePanelMountKey}:${surface.kind === "file" ? (surface.relativePath ?? "") : "files"}`;
     return (
       <Suspense fallback={FILE_SURFACE_LOADING_FALLBACK}>
         <RenderErrorBoundary
+          key={filePanelMountKey}
+          resetKey={fileBoundaryResetKey}
           fallback={
             <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
               Couldn’t load the file preview. Close the Files panel and open it again.
@@ -398,7 +417,7 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
           }
         >
           <FilePreviewPanel
-            key={`${pane}:${activeProject.environmentId}:${activeWorkspaceRoot}`}
+            key={filePanelMountKey}
             environmentId={activeProject.environmentId}
             cwd={activeWorkspaceRoot}
             projectName={activeProject.title}

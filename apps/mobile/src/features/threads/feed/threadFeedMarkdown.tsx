@@ -17,6 +17,7 @@ import {
 import { markdownFileIconSource } from "@t3tools/mobile-markdown-text/file-icons";
 import { resolveMarkdownLinkPresentation } from "@t3tools/mobile-markdown-text/links";
 import { CopyTextButton } from "../../../components/CopyTextButton";
+import { SafeMarkdownImage } from "../../../components/SafeMarkdownImage";
 import {
   resolveMarkdownFontSizes,
   resolveNativeMarkdownTypography,
@@ -473,6 +474,16 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
           lineHeight={markdownFontSizes.codeBlockLineHeight}
           textColor={blockTextColor}
           theme={themeMode}
+        />
+      ),
+      image: ({ url, href, alt, title, node }) => (
+        <SafeMarkdownImage
+          uri={url ?? href ?? node.href}
+          alt={alt ?? node.alt}
+          title={title ?? node.title}
+          backgroundColor={blockBackgroundColor}
+          textColor={inlineTextColor}
+          fontFamily={regularFontFamily}
         />
       ),
     });

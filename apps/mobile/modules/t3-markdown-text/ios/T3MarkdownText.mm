@@ -347,7 +347,9 @@ T3MarkdownOutsideTapCoordinatorForWindow(UIWindow *window)
     const NSRange savedRange = _textView.selectedRange;
     _suppressSelectionChange = YES;
     _textView.attributedText = convertedAttrString;
-    if (savedRange.length > 0 && NSMaxRange(savedRange) <= _textView.attributedText.length) {
+    if (savedRange.location != NSNotFound &&
+        savedRange.length > 0 &&
+        NSMaxRange(savedRange) <= _textView.attributedText.length) {
       _textView.selectedRange = savedRange;
     }
     _suppressSelectionChange = NO;
@@ -358,20 +360,29 @@ T3MarkdownOutsideTapCoordinatorForWindow(UIWindow *window)
 
   __block std::vector<std::string> lines;
   const int maxLines = props.numberOfLines;
-  [_textView.layoutManager enumerateLineFragmentsForGlyphRange:NSMakeRange(0, convertedAttrString.string.length) usingBlock:^(CGRect rect,
-                                                                                              CGRect usedRect,
-                                                                                              NSTextContainer * _Nonnull textContainer,
-                                                                                              NSRange glyphRange,
-                                                                                              BOOL * _Nonnull stop) {
-    const auto charRange = [self->_textView.layoutManager characterRangeForGlyphRange:glyphRange actualGlyphRange:nil];
-    const auto line = [self->_textView.text substringWithRange:charRange];
-    lines.push_back(line.UTF8String);
-    // enumerateLineFragments overshoots maximumNumberOfLines by one on iOS
-    // 18, so cap explicitly.
-    if (maxLines > 0 && lines.size() >= (size_t)maxLines) {
-      *stop = YES;
-    }
-  }];
+  [_textView.layoutManager ensureLayoutForTextContainer:_textView.textContainer];
+  const NSRange fullGlyphRange =
+      [_textView.layoutManager glyphRangeForTextContainer:_textView.textContainer];
+  if (fullGlyphRange.length > 0) {
+    [_textView.layoutManager enumerateLineFragmentsForGlyphRange:fullGlyphRange
+                                                      usingBlock:^(CGRect rect,
+                                                                   CGRect usedRect,
+                                                                   NSTextContainer * _Nonnull textContainer,
+                                                                   NSRange glyphRange,
+                                                                   BOOL * _Nonnull stop) {
+      const auto charRange = [self->_textView.layoutManager characterRangeForGlyphRange:glyphRange actualGlyphRange:nil];
+      const auto textLength = self->_textView.text.length;
+      if (charRange.location != NSNotFound && NSMaxRange(charRange) <= textLength) {
+        const auto line = [self->_textView.text substringWithRange:charRange];
+        lines.push_back(line.UTF8String ?: "");
+      }
+      // enumerateLineFragments overshoots maximumNumberOfLines by one on iOS
+      // 18, so cap explicitly.
+      if (maxLines > 0 && lines.size() >= (size_t)maxLines) {
+        *stop = YES;
+      }
+    }];
+  }
 
   if (_eventEmitter != nullptr) {
     std::dynamic_pointer_cast<const facebook::react::T3MarkdownTextEventEmitter>(_eventEmitter)

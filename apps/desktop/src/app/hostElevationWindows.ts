@@ -432,6 +432,7 @@ export function buildWindowsServiceInstallScript(
   const serviceDir = NodePath.win32.dirname(options.binaryPath);
   const serviceParentDir = NodePath.win32.dirname(serviceDir);
   const stagedBinaryPath = NodePath.win32.join(serviceDir, "SollaElevationService.staging.exe");
+  const stagedConfigPath = NodePath.win32.join(serviceDir, "authorized-client.staging.json");
 
   return [
     "$ErrorActionPreference = 'Stop'",
@@ -440,6 +441,7 @@ export function buildWindowsServiceInstallScript(
     `$bin = ${quotePowerShellLiteral(options.binaryPath)}`,
     `$staged = ${quotePowerShellLiteral(stagedBinaryPath)}`,
     `$cfg = ${quotePowerShellLiteral(options.configPath)}`,
+    `$stagedCfg = ${quotePowerShellLiteral(stagedConfigPath)}`,
     `$src = ${quotePowerShellLiteral(options.sourcePath)}`,
     `$tokenPath = ${quotePowerShellLiteral(options.tokenPath)}`,
     `$clientExe = ${quotePowerShellLiteral(options.clientExePath)}`,
@@ -449,44 +451,62 @@ export function buildWindowsServiceInstallScript(
     // Harden `$parentDir` BEFORE creating `$dir` so a standard user who
     // pre-created `%ProgramData%\Solla Code` with CREATOR OWNER rights cannot
     // rename `ElevationService` and hijack NT AUTHORITY\SYSTEM execution.
+    // Use `/L` on `icacls.exe` and re-check `ReparsePoint` afterward so a
+    // symlink race cannot redirect ACL operations or directory creation.
     // Grant ONLY SYSTEM (`*S-1-5-18`) and Administrators (`*S-1-5-32-544`) —
-    // never `BUILTIN\Users` — so newly written files like `$cfg` are never
-    // exposed to standard users even briefly during installation.
+    // never `BUILTIN\Users` — so newly written files like `$stagedCfg`/`$cfg`
+    // are never exposed to standard users even briefly during installation.
     "if (-not (Test-Path -LiteralPath $parentDir)) { New-Item -ItemType Directory -Path $parentDir -Force | Out-Null }",
     "$parentItem = Get-Item -LiteralPath $parentDir -Force",
     "if ($parentItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service parent directory.' }",
-    "& icacls.exe $parentDir /setowner '*S-1-5-32-544' | Out-Null",
+    "& icacls.exe $parentDir /L /setowner '*S-1-5-32-544' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service parent directory owner.' }",
-    "& icacls.exe $parentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null",
+    "& icacls.exe $parentDir /L /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to lock down service parent directory permissions.' }",
+    "$parentItemAfter = Get-Item -LiteralPath $parentDir -Force",
+    "if ($parentItemAfter.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service parent directory.' }",
     "if (Test-Path -LiteralPath $dir) { $dirItem = Get-Item -LiteralPath $dir -Force; if ($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service directory.' } }",
     "New-Item -ItemType Directory -Path $dir -Force | Out-Null",
     "$dirItemAfter = Get-Item -LiteralPath $dir -Force",
     "if ($dirItemAfter.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service directory.' }",
-    "& icacls.exe $dir /setowner '*S-1-5-32-544' | Out-Null",
+    "& icacls.exe $dir /L /setowner '*S-1-5-32-544' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service directory owner.' }",
-    "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null",
+    "& icacls.exe $dir /L /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to apply service directory ACLs.' }",
-    "foreach ($target in @($staged, $bin, $cfg)) { if (Test-Path -LiteralPath $target) { $item = Get-Item -LiteralPath $target -Force; if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to overwrite a symlinked service file.' } } }",
+    "$dirItemPostAcl = Get-Item -LiteralPath $dir -Force",
+    "if ($dirItemPostAcl.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service directory.' }",
+    "foreach ($target in @($staged, $stagedCfg, $bin, $cfg)) { if (Test-Path -LiteralPath $target) { $item = Get-Item -LiteralPath $target -Force; if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to overwrite a symlinked service file.' } } }",
     "if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }",
+    "if (Test-Path -LiteralPath $stagedCfg) { Remove-Item -LiteralPath $stagedCfg -Force }",
     "& $csc /nologo /target:exe /optimize+ /platform:x64 /r:System.ServiceProcess.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll ('/r:' + (Join-Path $wpf 'UIAutomationClient.dll')) ('/r:' + (Join-Path $wpf 'UIAutomationTypes.dll')) ('/r:' + (Join-Path $wpf 'WindowsBase.dll')) ('/out:' + $staged) $src",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to compile Windows Elevation Service.' }",
     "$token = [System.IO.File]::ReadAllText($tokenPath).Trim()",
     "if ($token -notmatch '^[0-9a-f]{64}$') { throw 'Invalid Windows Elevation Service authentication token.' }",
     "$configJson = @{ clientExePath = $clientExe; authToken = $token } | ConvertTo-Json -Compress",
-    "[System.IO.File]::WriteAllText($cfg, $configJson, (New-Object System.Text.UTF8Encoding($false)))",
-    "& icacls.exe $cfg /setowner '*S-1-5-32-544' | Out-Null",
+    // Write authorized-client config exclusively to a freshly created staging
+    // file inside locked `$dir` (never in-place over a pre-created/hardlinked
+    // `$cfg`), lock its ACLs, unlink any prior `$cfg`, then swap atomically.
+    "$cfgBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($configJson)",
+    "$cfgStream = [System.IO.File]::Open($stagedCfg, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)",
+    "try { $cfgStream.Write($cfgBytes, 0, $cfgBytes.Length) } finally { $cfgStream.Dispose() }",
+    "& icacls.exe $stagedCfg /L /setowner '*S-1-5-32-544' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to set staged config owner.' }",
+    "& icacls.exe $stagedCfg /L /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to apply staged config ACLs.' }",
+    "if (Test-Path -LiteralPath $cfg) { Remove-Item -LiteralPath $cfg -Force }",
+    "Move-Item -LiteralPath $stagedCfg -Destination $cfg -Force",
+    "& icacls.exe $cfg /L /setowner '*S-1-5-32-544' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to set authorized-client config owner.' }",
-    "& icacls.exe $cfg /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null",
+    "& icacls.exe $cfg /L /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to apply authorized-client config ACLs.' }",
     "& sc.exe stop $svc | Out-Null",
     "for ($i = 0; $i -lt 20; $i++) { $s = Get-Service $svc -ErrorAction SilentlyContinue; if ($null -eq $s -or $s.Status -eq 'Stopped') { break }; Start-Sleep -Milliseconds 150 }",
     "& sc.exe delete $svc | Out-Null",
     "Start-Sleep -Milliseconds 300",
     "Move-Item -LiteralPath $staged -Destination $bin -Force",
-    "& icacls.exe $bin /setowner '*S-1-5-32-544' | Out-Null",
+    "& icacls.exe $bin /L /setowner '*S-1-5-32-544' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service binary owner.' }",
-    "& icacls.exe $bin /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null",
+    "& icacls.exe $bin /L /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to apply service binary ACLs.' }",
     "New-Service -Name $svc -BinaryPathName ('\"' + $bin + '\"') -DisplayName 'Solla Code Elevation Service' -StartupType Automatic | Out-Null",
     "Start-Service -Name $svc",
@@ -512,8 +532,10 @@ export function buildWindowsServiceUninstallScript(options: {
   ].join("\n");
 }
 
-export async function getWindowsElevationStatus(): Promise<DesktopHostElevationStatus> {
-  const sc = await runCommandWithTimeout("sc.exe", ["query", WINDOWS_ELEVATION_SERVICE_NAME], {
+export async function getWindowsElevationStatus(
+  runCommand: typeof runCommandWithTimeout = runCommandWithTimeout,
+): Promise<DesktopHostElevationStatus> {
+  const sc = await runCommand("sc.exe", ["query", WINDOWS_ELEVATION_SERVICE_NAME], {
     timeoutMs: 3_000,
   });
   const state =
@@ -539,11 +561,17 @@ export async function getWindowsElevationStatus(): Promise<DesktopHostElevationS
 
 export async function installWindowsElevationService(
   userDataDir: string,
+  options?: {
+    readonly sourcePath?: string;
+    readonly applyWindowsAcl?: boolean;
+    readonly runCommand?: typeof runCommandWithTimeout;
+  },
 ): Promise<DesktopHostElevationStatus> {
-  const sourcePath = await resolveWindowsServiceSourcePath();
+  const execCommand = options?.runCommand ?? runCommandWithTimeout;
+  const sourcePath = options?.sourcePath ?? (await resolveWindowsServiceSourcePath());
   if (!sourcePath) {
     return {
-      ...(await getWindowsElevationStatus()),
+      ...(await getWindowsElevationStatus(execCommand)),
       windowsServiceDetail: "Could not locate SollaElevationService.cs in this Solla installation.",
     };
   }
@@ -551,17 +579,22 @@ export async function installWindowsElevationService(
   const binaryPath = resolveWindowsServiceBinaryTarget();
   const configPath = resolveWindowsServiceConfigPath();
   const tokenPath = resolveWindowsElevationPipeTokenPath(userDataDir);
+  const pendingTokenPath = `${tokenPath}.pending.${NodeCrypto.randomBytes(8).toString("hex")}`;
   const authToken = NodeCrypto.randomBytes(32).toString("hex");
   try {
-    await writeRestrictedWindowsPipeAuthToken(tokenPath, authToken);
+    await writeRestrictedWindowsPipeAuthToken(pendingTokenPath, authToken, {
+      ...(options?.applyWindowsAcl !== undefined
+        ? { applyWindowsAcl: options.applyWindowsAcl }
+        : {}),
+      runCommand: execCommand,
+    });
   } catch {
     return {
-      ...(await getWindowsElevationStatus()),
+      ...(await getWindowsElevationStatus(execCommand)),
       windowsServiceDetail:
         "Could not secure the Windows Elevation Service authentication token file.",
     };
   }
-  cachedWindowsPipeAuthToken = { dir: userDataDir, token: authToken };
 
   const clientExePath = await NodeFS.promises
     .realpath(process.execPath)
@@ -586,25 +619,47 @@ export async function installWindowsElevationService(
     sourcePath,
     binaryPath,
     configPath,
-    tokenPath,
+    tokenPath: pendingTokenPath,
     clientExePath,
     cscPath,
     wpfRefDir,
   });
   const encodedScript = Buffer.from(installScript, "utf16le").toString("base64");
 
-  const installResult = await runCommandWithTimeout(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      `$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encodedScript}'; exit $p.ExitCode`,
-    ],
-    { timeoutMs: 60_000, windowsHide: false },
-  );
-  const status = await getWindowsElevationStatus();
-  if (installResult.exitCode !== 0 && status.windowsServiceState !== "running") {
+  let installResult: Awaited<ReturnType<typeof runCommandWithTimeout>>;
+  try {
+    installResult = await execCommand(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encodedScript}'; exit $p.ExitCode`,
+      ],
+      { timeoutMs: 60_000, windowsHide: false },
+    );
+
+    if (installResult.exitCode === 0) {
+      // Promote the pending token ONLY after the elevated installer succeeded so
+      // cancelling UAC or hitting a compile error never breaks an existing service.
+      try {
+        await NodeFS.promises.rename(pendingTokenPath, tokenPath);
+      } catch {
+        await writeRestrictedWindowsPipeAuthToken(tokenPath, authToken, {
+          ...(options?.applyWindowsAcl !== undefined
+            ? { applyWindowsAcl: options.applyWindowsAcl }
+            : {}),
+          runCommand: execCommand,
+        });
+      }
+      cachedWindowsPipeAuthToken = { dir: userDataDir, token: authToken };
+    }
+  } finally {
+    await NodeFS.promises.rm(pendingTokenPath, { force: true }).catch(() => {});
+  }
+
+  const status = await getWindowsElevationStatus(execCommand);
+  if (installResult.exitCode !== 0) {
     return {
       ...status,
       windowsServiceDetail:

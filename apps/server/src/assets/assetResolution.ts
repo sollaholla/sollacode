@@ -13,7 +13,11 @@ import { decodeArtifactManifest } from "../artifacts/ArtifactManifest.ts";
 import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { normalizeContainmentPath } from "@t3tools/shared/fileView";
-import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
+import {
+  isForbiddenWorkspaceRootPath,
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+} from "../fileView.ts";
 import { hasGitMetadataSegment } from "../pathSecurity.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
@@ -233,6 +237,14 @@ const resolveThreadFileExactAsset = Effect.fn("AssetAccess.resolveThreadFileExac
     : null;
 });
 
+const HIDDEN_ENV_FILE_SEGMENT_RE = /^\.env(?:\.|$)/iu;
+
+function hasHiddenEnvSegment(filePath: string): boolean {
+  return filePath
+    .split(/[\\/]/u)
+    .some((segment) => segment.length > 0 && HIDDEN_ENV_FILE_SEGMENT_RE.test(segment));
+}
+
 const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAsset")(function* (
   claims: Extract<AssetClaims, { readonly kind: "thread-dir-tree" }>,
   token: string,
@@ -248,25 +260,48 @@ const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAss
   const segments = subPath.length === 0 ? [] : subPath.split(/[\\/]/u);
   if (
     subPath.includes("\0") ||
-    segments.some((segment) => segment === "" || segment === "." || segment === "..") ||
+    segments.some(
+      (segment) =>
+        segment === "" ||
+        segment === "." ||
+        segment === ".." ||
+        HIDDEN_ENV_FILE_SEGMENT_RE.test(segment),
+    ) ||
     hasGitMetadataSegment(subPath)
   ) {
     return null;
   }
-  const candidate =
-    segments.length === 0 ? claims.canonicalDir : path.resolve(claims.canonicalDir, ...segments);
   const fileSystem = yield* FileSystem.FileSystem;
+  const sensitiveOptions = yield* resolveSensitiveHostOptions();
+  // Reject symlink swaps on the capability root itself and refuse broad roots
+  // even if an older signed token is replayed.
+  const rootIsSymlink = Option.isSome(
+    yield* fileSystem.readLink(claims.canonicalDir).pipe(Effect.option),
+  );
+  if (rootIsSymlink) return null;
+  const liveCanonicalDir = yield* fileSystem
+    .realPath(claims.canonicalDir)
+    .pipe(Effect.orElseSucceed(() => null));
+  if (
+    liveCanonicalDir === null ||
+    normalizeContainmentPath(liveCanonicalDir) !== normalizeContainmentPath(claims.canonicalDir) ||
+    isForbiddenWorkspaceRootPath(liveCanonicalDir, sensitiveOptions)
+  ) {
+    return null;
+  }
+  const candidate =
+    segments.length === 0 ? liveCanonicalDir : path.resolve(liveCanonicalDir, ...segments);
   const canonicalTarget = yield* fileSystem
     .realPath(candidate)
     .pipe(Effect.orElseSucceed(() => null));
   if (canonicalTarget === null) return null;
   if (
-    !isPathWithinCanonicalRoot(canonicalTarget, claims.canonicalDir) ||
-    hasGitMetadataSegment(canonicalTarget)
+    !isPathWithinCanonicalRoot(canonicalTarget, liveCanonicalDir) ||
+    hasGitMetadataSegment(canonicalTarget) ||
+    hasHiddenEnvSegment(canonicalTarget)
   ) {
     return null;
   }
-  const sensitiveOptions = yield* resolveSensitiveHostOptions();
   if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)) {
     return null;
   }
@@ -278,7 +313,7 @@ const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAss
     return resolvedAsset({
       kind: "directory",
       path: canonicalTarget,
-      rootPath: claims.canonicalDir,
+      rootPath: liveCanonicalDir,
       tokenPrefix: `${ASSET_ROUTE_PREFIX}/${token}/${encodeURIComponent(rootName)}`,
       fileViewer: true,
     });

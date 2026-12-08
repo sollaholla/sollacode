@@ -282,6 +282,8 @@ const FORBIDDEN_WORKSPACE_SYSTEM_ROOTS = [
 const FORBIDDEN_WORKSPACE_EXACT_DIRS = [
   "/var",
   "/private/var",
+  "/tmp",
+  "/private/tmp",
   "/Users",
   "/home",
   "/Volumes",

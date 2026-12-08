@@ -29,3 +29,40 @@ it("renders a message's HTML once the on-demand HTML parser loads", async () => 
     container.remove();
   }
 });
+
+it("blocks insecure, local, private-IP, and Tailscale markdown images while allowing public https and same-origin assets", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const markdown = [
+    "![blocked-http](http://images.example.com/a.png)",
+    "![blocked-loopback](https://127.0.0.1:8080/b.png)",
+    "![blocked-lan](https://192.168.1.5/c.png)",
+    "![blocked-cgnat](https://100.64.0.1/d.png)",
+    "![blocked-tailnet](https://studio.tailnet.ts.net/e.png)",
+    "![blocked-localhost](https://localhost:5733/f.png)",
+    "![blocked-file](file:///etc/passwd)",
+    "![blocked-creds](https://user:pass@images.example.com/g.png)",
+    "![allowed-https](https://images.example.com/ok.png)",
+    "![allowed-asset](/api/assets/tok/ok.png)",
+  ].join("\n\n");
+  try {
+    await act(async () => {
+      root.render(<ChatMarkdown text={markdown} cwd={undefined} />);
+    });
+    const renderedImages = Array.from(container.querySelectorAll("img"));
+    expect(renderedImages.map((img) => img.getAttribute("src"))).toEqual([
+      "https://images.example.com/ok.png",
+      "/api/assets/tok/ok.png",
+    ]);
+    for (const img of renderedImages) {
+      expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
+      expect(img.getAttribute("loading")).toBe("lazy");
+    }
+    expect(container.textContent).toContain("blocked-tailnet");
+    expect(container.textContent).toContain("blocked-loopback");
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});

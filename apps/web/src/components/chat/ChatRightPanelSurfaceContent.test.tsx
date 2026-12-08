@@ -124,8 +124,8 @@ describe("ChatRightPanelSurfaceContent lazy boundaries", () => {
     }
   });
 
-  it("isolates Diff and Preview render errors behind RenderErrorBoundary", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
+  it("isolates Diff and Preview render errors behind RenderErrorBoundary and recovers on tab/thread switch", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     diffBehavior = "throw";
     previewBehavior = "throw";
     const container = document.createElement("div");
@@ -137,6 +137,25 @@ describe("ChatRightPanelSurfaceContent lazy boundaries", () => {
         root.render(<ChatRightPanelSurfaceContent {...baseProps({ id: "diff", kind: "diff" })} />);
       });
       expect(container.textContent).toContain("Couldn’t load the diff surface");
+      expect(errorSpy).toHaveBeenCalledWith(
+        "[RenderErrorBoundary] Caught surface render error",
+        expect.any(Error),
+        expect.any(String),
+      );
+
+      // Switching threads must clear the caught error boundary and render the healthy Diff panel.
+      diffBehavior = "render";
+      await act(async () => {
+        root.render(
+          <ChatRightPanelSurfaceContent
+            {...baseProps({ id: "diff", kind: "diff" })}
+            activeThreadKey="env-1:thread-2"
+          />,
+        );
+      });
+      expect(container.querySelector('[data-testid="diff-loaded"]')?.textContent).toBe(
+        "Diff ready",
+      );
 
       await act(async () => {
         root.render(
@@ -146,6 +165,19 @@ describe("ChatRightPanelSurfaceContent lazy boundaries", () => {
         );
       });
       expect(container.textContent).toContain("Couldn’t load the preview surface");
+
+      // Switching to another preview tab must recover instead of staying stuck on the prior error.
+      previewBehavior = "render";
+      await act(async () => {
+        root.render(
+          <ChatRightPanelSurfaceContent
+            {...baseProps({ id: "browser:tab-2", kind: "preview", resourceId: "tab-2" })}
+          />,
+        );
+      });
+      expect(container.querySelector('[data-testid="preview-loaded"]')?.textContent).toBe(
+        "Preview ready",
+      );
     } finally {
       await act(async () => root.unmount());
       container.remove();

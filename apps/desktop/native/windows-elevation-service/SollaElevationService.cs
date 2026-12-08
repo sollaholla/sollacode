@@ -95,7 +95,10 @@ namespace SollaElevation {
   internal sealed class ElevationHostService : ServiceBase {
     private const int MaxConcurrentClients = 8;
     private const int MaxInitialRequestBytes = 64 * 1024;
+    private const int MaxWorkerResponseBytes = 8 * 1024 * 1024;
     private const int InitialRequestReadTimeoutMs = 5000;
+    private const int WorkerInputReadTimeoutMs = 5000;
+    private const int WinlogonWorkerReadTimeoutMs = 8000;
 
     private readonly CancellationTokenSource _cts = new CancellationTokenSource();
     private readonly SemaphoreSlim _clientSlots = new SemaphoreSlim(MaxConcurrentClients, MaxConcurrentClients);
@@ -536,7 +539,7 @@ namespace SollaElevation {
           return;
         }
         if (kind == "poll" || kind == "respond" || kind == "capture-secure-desktop") {
-          var result = RunOneShotWinlogonWorker(sanitizedLine, responseSerializer);
+          var result = RunOneShotWinlogonWorker(sanitizedLine, responseSerializer, stopToken);
           writer.WriteLine(result);
           return;
         }
@@ -580,13 +583,14 @@ namespace SollaElevation {
             clientWriter.WriteLine(serializer.Serialize(new { ok = false, error = "Could not launch remote-input worker." }));
             return;
           }
-          if (!wait.AsyncWaitHandle.WaitOne(4000)) {
+          var waitIndex = WaitHandle.WaitAny(new[] { wait.AsyncWaitHandle, stopToken.WaitHandle }, 4000);
+          if (waitIndex != 0) {
             clientWriter.WriteLine(serializer.Serialize(new { ok = false, error = "Timed out waiting for remote-input worker." }));
             return;
           }
           workerPipe.EndWaitForConnection(wait);
-          using (var workerWriter = new StreamWriter(workerPipe, new UTF8Encoding(false), 8192, true) { AutoFlush = true })
-          using (var workerReader = new StreamReader(workerPipe, Encoding.UTF8, false, 8192, true)) {
+          var workerReader = new BoundedPipeLineReader(workerPipe);
+          using (var workerWriter = new StreamWriter(workerPipe, new UTF8Encoding(false), 8192, true) { AutoFlush = true }) {
             clientWriter.WriteLine(serializer.Serialize(new { ok = true, ready = true, version = Program.ProtocolVersion }));
             while (!stopToken.IsCancellationRequested) {
               string cmdLine;
@@ -602,7 +606,11 @@ namespace SollaElevation {
                 break;
               }
               workerWriter.WriteLine(cmdLine);
-              var reply = workerReader.ReadLine();
+              string reply;
+              string workerReadError;
+              if (!workerReader.TryReadLine(MaxWorkerResponseBytes, WorkerInputReadTimeoutMs, stopToken, out reply, out workerReadError)) {
+                break;
+              }
               if (reply == null) break;
               clientWriter.WriteLine(reply);
             }
@@ -616,7 +624,7 @@ namespace SollaElevation {
       }
     }
 
-    private static string RunOneShotWinlogonWorker(string requestLine, JavaScriptSerializer serializer) {
+    private static string RunOneShotWinlogonWorker(string requestLine, JavaScriptSerializer serializer, CancellationToken stopToken) {
       var sessionId = NativeMethods.WTSGetActiveConsoleSessionId();
       if (sessionId == 0xFFFFFFFF) {
         return serializer.Serialize(new { ok = true, prompt = (object)null, active = false });
@@ -641,14 +649,22 @@ namespace SollaElevation {
           if (!SpawnSessionWorker(sessionId, "WinSta0\\Winlogon", "--winlogon-worker", workerPipeName, out jobHandle, out processHandle)) {
             return serializer.Serialize(new { ok = false, error = "Could not launch Winlogon helper." });
           }
-          if (!wait.AsyncWaitHandle.WaitOne(3500)) {
+          var waitIndex = WaitHandle.WaitAny(new[] { wait.AsyncWaitHandle, stopToken.WaitHandle }, 3500);
+          if (waitIndex != 0) {
             return serializer.Serialize(new { ok = false, error = "Timed out waiting for Winlogon helper." });
           }
           workerPipe.EndWaitForConnection(wait);
-          using (var writer = new StreamWriter(workerPipe, new UTF8Encoding(false), 8192, true) { AutoFlush = true })
-          using (var reader = new StreamReader(workerPipe, Encoding.UTF8, false, 8192, true)) {
+          var workerReader = new BoundedPipeLineReader(workerPipe);
+          using (var writer = new StreamWriter(workerPipe, new UTF8Encoding(false), 8192, true) { AutoFlush = true }) {
             writer.WriteLine(requestLine);
-            var reply = reader.ReadLine();
+            string reply;
+            string workerReadError;
+            if (!workerReader.TryReadLine(MaxWorkerResponseBytes, WinlogonWorkerReadTimeoutMs, stopToken, out reply, out workerReadError)) {
+              return serializer.Serialize(new {
+                ok = false,
+                error = string.IsNullOrEmpty(workerReadError) ? "Winlogon helper timed out." : workerReadError
+              });
+            }
             return string.IsNullOrWhiteSpace(reply)
               ? serializer.Serialize(new { ok = true, prompt = (object)null, active = false })
               : reply;
@@ -1604,6 +1620,8 @@ namespace SollaElevation {
         using (var bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb))
         using (var graphics = Graphics.FromImage(bitmap)) {
           graphics.CopyFromScreen((int)Math.Round(rect.Left), (int)Math.Round(rect.Top), 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
+          // Fail closed: confirm Winlogon was still active after pixel capture.
+          if (!IsWinlogonActive()) return null;
           using (var ms = new MemoryStream()) {
             bitmap.Save(ms, ImageFormat.Jpeg);
             if (ms.Length == 0 || ms.Length > 450000) return null;

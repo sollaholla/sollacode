@@ -8,6 +8,7 @@ import {
 import { RefreshControl, ScrollView, Text as NativeText, View } from "react-native";
 
 import { MarkdownErrorBoundary } from "../../components/MarkdownErrorBoundary";
+import { SafeMarkdownImage } from "../../components/SafeMarkdownImage";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useFontFamily } from "../../lib/useFontFamily";
 import {
@@ -68,6 +69,16 @@ function useMarkdownPreviewStyles(onLinkPress: (href: string) => void): Markdown
         >
           {children}
         </NativeText>
+      ),
+      image: ({ url, href, alt, title, node }) => (
+        <SafeMarkdownImage
+          uri={url ?? href ?? node.href}
+          alt={alt ?? node.alt}
+          title={title ?? node.title}
+          backgroundColor={codeBackground}
+          textColor={body}
+          fontFamily={regularFontFamily}
+        />
       ),
     };
 

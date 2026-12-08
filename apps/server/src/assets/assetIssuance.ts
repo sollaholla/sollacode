@@ -32,7 +32,7 @@ import * as Path from "effect/Path";
 
 import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
-import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { isForbiddenWorkspaceRootPath, isHardDeniedSensitiveHostPath } from "../fileView.ts";
 import { hasGitMetadataSegment } from "../pathSecurity.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -362,6 +362,15 @@ const buildThreadFileClaim = Effect.fn("AssetAccess.buildThreadFileClaim")(funct
   }
   const expiresAt = input.issuedAt + THREAD_FILE_TOKEN_TTL_MS;
   if (info.value.type === "Directory") {
+    // Never mint a recursive directory capability for filesystem roots, bare
+    // `$HOME`, OS system trees (`/etc`, `/System`, `C:\Windows`), or broad
+    // shared directories (`/Users`, `/home`, `/var`, `/tmp`).
+    if (isForbiddenWorkspaceRootPath(canonicalFile.value, sensitiveOptions)) {
+      return yield* new AssetThreadFileRefusedError({
+        resource: input.resource,
+        reason: "sensitive-path",
+      });
+    }
     const claims: AssetClaims = {
       version: 1,
       kind: "thread-dir-tree",

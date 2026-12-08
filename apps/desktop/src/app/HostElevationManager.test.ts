@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   computeWindowsElevationChallengeProof,
+  installWindowsElevationService,
   parseWindowsWhoamiSid,
   queryWindowsElevationPipe,
   writeRestrictedWindowsPipeAuthToken,
@@ -401,29 +402,45 @@ describe("Windows elevation service hardening", () => {
       wpfRefDir: String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF`,
     });
 
-    const parentOwnerIndex = script.indexOf("& icacls.exe $parentDir /setowner '*S-1-5-32-544'");
+    const parentOwnerIndex = script.indexOf("& icacls.exe $parentDir /L /setowner '*S-1-5-32-544'");
     const parentAclIndex = script.indexOf(
-      "& icacls.exe $parentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'",
+      "& icacls.exe $parentDir /L /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'",
     );
+    const parentPostAclCheckIndex = script.indexOf("$parentItemAfter = Get-Item", parentAclIndex);
     const createDirIndex = script.indexOf("New-Item -ItemType Directory -Path $dir -Force");
     const dirAclIndex = script.indexOf(
-      "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'",
+      "& icacls.exe $dir /L /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'",
     );
+    const dirPostAclCheckIndex = script.indexOf("$dirItemPostAcl = Get-Item", dirAclIndex);
     const compileIndex = script.indexOf("& $csc /nologo /target:exe");
+    const stagedCfgOpenIndex = script.indexOf(
+      "[System.IO.File]::Open($stagedCfg, [System.IO.FileMode]::CreateNew",
+    );
+    const stagedCfgAclIndex = script.indexOf(
+      "& icacls.exe $stagedCfg /L /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F'",
+    );
+    const moveCfgIndex = script.indexOf("Move-Item -LiteralPath $stagedCfg -Destination $cfg");
     const cfgAclIndex = script.indexOf(
-      "& icacls.exe $cfg /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F'",
+      "& icacls.exe $cfg /L /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F'",
     );
     const binAclIndex = script.indexOf(
-      "& icacls.exe $bin /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F'",
+      "& icacls.exe $bin /L /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F'",
     );
 
     expect(parentOwnerIndex).toBeGreaterThan(-1);
     expect(parentAclIndex).toBeGreaterThan(parentOwnerIndex);
-    expect(createDirIndex).toBeGreaterThan(parentAclIndex);
+    expect(parentPostAclCheckIndex).toBeGreaterThan(parentAclIndex);
+    expect(createDirIndex).toBeGreaterThan(parentPostAclCheckIndex);
     expect(dirAclIndex).toBeGreaterThan(createDirIndex);
-    expect(compileIndex).toBeGreaterThan(dirAclIndex);
-    expect(cfgAclIndex).toBeGreaterThan(compileIndex);
+    expect(dirPostAclCheckIndex).toBeGreaterThan(dirAclIndex);
+    expect(compileIndex).toBeGreaterThan(dirPostAclCheckIndex);
+    expect(stagedCfgOpenIndex).toBeGreaterThan(compileIndex);
+    expect(stagedCfgAclIndex).toBeGreaterThan(stagedCfgOpenIndex);
+    expect(moveCfgIndex).toBeGreaterThan(stagedCfgAclIndex);
+    expect(cfgAclIndex).toBeGreaterThan(moveCfgIndex);
     expect(binAclIndex).toBeGreaterThan(cfgAclIndex);
+    // Never write secret config directly over a potentially pre-created `$cfg`.
+    expect(script).not.toContain("WriteAllText($cfg");
     // BUILTIN\Users (*S-1-5-32-545) must never be granted access to the service
     // directory, binary, or authorized-client config.
     expect(script).not.toContain("*S-1-5-32-545");
@@ -565,7 +582,69 @@ describe("Windows elevation service hardening", () => {
     }
   });
 
-  it("verifies SollaElevationService.cs enforces pre-read caller identity, mandatory challenge-response, and SHA-256 promptId verification", async () => {
+  it("preserves the live Windows pipe token on cancelled/failed UAC reinstall and promotes only after exit 0", async () => {
+    const dir = await NodeFS.promises.mkdtemp(
+      NodePath.join(NodeOS.tmpdir(), "solla-elev-reinstall-"),
+    );
+    const tokenPath = resolveWindowsElevationPipeTokenPath(dir);
+    const originalToken = "e".repeat(64);
+    try {
+      await NodeFS.promises.writeFile(tokenPath, originalToken, "utf8");
+      setWindowsElevationUserDataDir(dir);
+      expect(await getWindowsElevationPipeAuthToken(dir)).toBe(originalToken);
+
+      // 1. Cancelled UAC while old service is still RUNNING must keep original token and report error.
+      const cancelledStatus = await installWindowsElevationService(dir, {
+        sourcePath: String.raw`C:\Program Files\Solla Code\SollaElevationService.cs`,
+        applyWindowsAcl: false,
+        runCommand: async (file) => {
+          if (file === "powershell.exe") {
+            return { stdout: "", stderr: "cancelled", exitCode: 1 };
+          }
+          return {
+            stdout: "SERVICE_NAME: SollaElevationService\n  STATE : 4  RUNNING\n",
+            stderr: "",
+            exitCode: 0,
+          };
+        },
+      });
+      expect(cancelledStatus.windowsServiceDetail).toContain("Could not install");
+      expect(await NodeFS.promises.readFile(tokenPath, "utf8")).toBe(originalToken);
+      expect(await getWindowsElevationPipeAuthToken(dir)).toBe(originalToken);
+      expect(
+        (await NodeFS.promises.readdir(dir)).filter((name) => name.includes(".pending.")),
+      ).toEqual([]);
+
+      // 2. Successful elevated reinstall atomically rotates the token and cleans up staging files.
+      const installedStatus = await installWindowsElevationService(dir, {
+        sourcePath: String.raw`C:\Program Files\Solla Code\SollaElevationService.cs`,
+        applyWindowsAcl: false,
+        runCommand: async (file) => {
+          if (file === "powershell.exe") {
+            return { stdout: "", stderr: "", exitCode: 0 };
+          }
+          return {
+            stdout: "SERVICE_NAME: SollaElevationService\n  STATE : 4  RUNNING\n",
+            stderr: "",
+            exitCode: 0,
+          };
+        },
+      });
+      expect(installedStatus.windowsServiceState).toBe("running");
+      expect(installedStatus.windowsServiceDetail).toBeUndefined();
+      const rotatedToken = (await NodeFS.promises.readFile(tokenPath, "utf8")).trim();
+      expect(rotatedToken).toMatch(/^[0-9a-f]{64}$/);
+      expect(rotatedToken).not.toBe(originalToken);
+      expect(await getWindowsElevationPipeAuthToken(dir)).toBe(rotatedToken);
+      expect(
+        (await NodeFS.promises.readdir(dir)).filter((name) => name.includes(".pending.")),
+      ).toEqual([]);
+    } finally {
+      await NodeFS.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies SollaElevationService.cs enforces pre-read caller identity, mandatory challenge-response, bounded worker reads, and SHA-256 promptId verification", async () => {
     const sourcePath = NodePath.resolve(
       import.meta.dirname,
       "../../native/windows-elevation-service/SollaElevationService.cs",
@@ -578,8 +657,24 @@ describe("Windows elevation service hardening", () => {
     expect(source).toContain("FixedTimeEquals");
     expect(source).toContain("MaxConcurrentClients");
     expect(source).toContain("MaxInitialRequestBytes");
+    expect(source).toContain("MaxWorkerResponseBytes");
     expect(source).toContain("InitialRequestReadTimeoutMs");
+    expect(source).toContain("WorkerInputReadTimeoutMs");
+    expect(source).toContain("WinlogonWorkerReadTimeoutMs");
     expect(source).toContain("BoundedPipeLineReader");
+    // Worker pipes must use bounded timed reads (never unbounded synchronous StreamReader.ReadLine).
+    expect(source).not.toContain("workerReader.ReadLine()");
+    expect(source).toContain("workerReader.TryReadLine(MaxWorkerResponseBytes");
+    // CaptureElementJpegBase64 must confirm Winlogon both before and after CopyFromScreen.
+    const captureFnIdx = source.indexOf("CaptureElementJpegBase64(");
+    const copyScreenIdx = source.indexOf("graphics.CopyFromScreen(", captureFnIdx);
+    const postWinlogonCheckIdx = source.indexOf(
+      "if (!IsWinlogonActive()) return null;",
+      copyScreenIdx,
+    );
+    expect(captureFnIdx).toBeGreaterThan(-1);
+    expect(copyScreenIdx).toBeGreaterThan(captureFnIdx);
+    expect(postWinlogonCheckIdx).toBeGreaterThan(copyScreenIdx);
     expect(source).toContain('request.Remove("authToken")');
     expect(source).toContain('request.Remove("clientProof")');
     expect(source).toContain("ComputeChallengeProofHex");

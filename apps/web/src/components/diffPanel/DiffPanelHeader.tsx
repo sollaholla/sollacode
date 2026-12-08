@@ -124,7 +124,7 @@ export function DiffPanelHeader({
       <div className="flex min-w-0 flex-1 items-center gap-3 [-webkit-app-region:no-drag]">
         <DropdownMenu>
           <DropdownMenuTrigger
-            className="relative inline-flex h-6 max-md:h-11 max-md:min-h-11 pointer-coarse:h-11 pointer-coarse:min-h-11 max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 text-xs font-medium text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
+            className="relative inline-flex h-6 min-w-12 max-md:h-11 max-md:min-h-11 pointer-coarse:h-11 pointer-coarse:min-h-11 max-w-full items-center gap-1 rounded-md bg-muted/70 px-2 text-xs font-medium text-foreground outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
             aria-label={`Diff scope: ${selectedScopeLabel}`}
           >
             <span className="truncate">{selectedScopeLabel}</span>
@@ -309,7 +309,7 @@ export function DiffPanelHeader({
           <DiffStatLabel
             additions={diffLineStat.additions}
             deletions={diffLineStat.deletions}
-            className="mr-1 hidden text-[11px] sm:inline-flex"
+            className="mr-1 hidden text-[11px] @[30rem]/diff-header:inline-flex"
             layout="inline"
           />
         )}
@@ -331,7 +331,7 @@ export function DiffPanelHeader({
                 }
               >
                 <PanelLeftIcon className="size-3" />
-                <span className="ml-1 hidden font-mono text-[10px] tabular-nums sm:inline">
+                <span className="ml-1 hidden font-mono text-[10px] tabular-nums @[24rem]/diff-header:inline">
                   {fileCount}
                 </span>
               </TooltipTrigger>
@@ -369,7 +369,7 @@ export function DiffPanelHeader({
                     type="button"
                     size="icon-xs"
                     variant="outline"
-                    className="hidden sm:inline-flex max-md:size-11 pointer-coarse:size-11"
+                    className="hidden @[30rem]/diff-header:inline-flex max-md:size-11 pointer-coarse:size-11"
                     aria-label={allDiffFilesCollapsed ? "Expand all files" : "Collapse all files"}
                     onClick={onToggleAllDiffFilesCollapsed}
                   />
@@ -388,7 +388,7 @@ export function DiffPanelHeader({
           </>
         )}
         <ToggleGroup
-          className="hidden shrink-0 sm:inline-flex"
+          className="hidden shrink-0 @[30rem]/diff-header:inline-flex"
           variant="outline"
           size="xs"
           value={[diffRenderMode]}
@@ -418,7 +418,7 @@ export function DiffPanelHeader({
           <TooltipTrigger
             render={
               <Toggle
-                className="hidden sm:inline-flex max-md:size-11 pointer-coarse:size-11"
+                className="hidden @[30rem]/diff-header:inline-flex max-md:size-11 pointer-coarse:size-11"
                 aria-label={wordWrap ? "Disable diff line wrapping" : "Enable diff line wrapping"}
                 variant="outline"
                 size="xs"
@@ -439,7 +439,7 @@ export function DiffPanelHeader({
           <TooltipTrigger
             render={
               <Toggle
-                className="hidden sm:inline-flex max-md:size-11 pointer-coarse:size-11"
+                className="hidden @[30rem]/diff-header:inline-flex max-md:size-11 pointer-coarse:size-11"
                 aria-label={
                   diffIgnoreWhitespace ? "Show whitespace changes" : "Hide whitespace changes"
                 }
@@ -465,7 +465,7 @@ export function DiffPanelHeader({
                 type="button"
                 size="icon-xs"
                 variant="outline"
-                className="sm:hidden max-md:size-11 pointer-coarse:size-11"
+                className="@[30rem]/diff-header:hidden max-md:size-11 pointer-coarse:size-11"
                 aria-label="Diff display options"
               />
             }

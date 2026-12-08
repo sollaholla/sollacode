@@ -256,6 +256,9 @@ const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
     // `solla` carries chat and project mentions; the link renderer turns them
     // into chips and never hands them to the OS.
     href: [...(defaultSchema.protocols?.href ?? []), ...MARKDOWN_FILE_LINK_HREF_PROTOCOLS, "solla"],
+    // Permit only `https:` (plus scheme-less same-origin `/api/assets/` paths
+    // validated by `ChatMarkdownImage`) for inline markdown images.
+    src: ["https"],
   },
 } satisfies Parameters<typeof rehypeSanitize>[0];
 

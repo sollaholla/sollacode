@@ -1,6 +1,7 @@
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ScopedThreadRef, ServerProviderSkill } from "@t3tools/contracts";
 import { parseComposerReferenceHref } from "@t3tools/shared/composerReferences";
+import { isSafeMarkdownImageSrc } from "@t3tools/shared/publicImageUrl";
 import type { AsyncResult } from "effect/unstable/reactivity";
 import { createContext, Suspense, type ReactElement, useContext } from "react";
 import type { Components } from "react-markdown";
@@ -382,7 +383,10 @@ const ChatMarkdownPre: NonNullable<Components["pre"]> = function ChatMarkdownPre
       fenceTitle={fenceTitle}
       theme={resolvedTheme}
     >
-      <RenderErrorBoundary fallback={<pre {...props}>{children}</pre>}>
+      <RenderErrorBoundary
+        resetKey={`${language ?? ""}:${codeBlock.code}`}
+        fallback={<pre {...props}>{children}</pre>}
+      >
         <Suspense fallback={<pre {...props}>{children}</pre>}>
           <SuspenseShikiCodeBlock
             className={codeBlock.className}
@@ -397,10 +401,28 @@ const ChatMarkdownPre: NonNullable<Components["pre"]> = function ChatMarkdownPre
   );
 };
 
+const ChatMarkdownImage: NonNullable<Components["img"]> = ({ src, alt, title, ...props }) => {
+  if (!isSafeMarkdownImageSrc(src, { allowSameOriginAssetPath: true })) {
+    const label = alt?.trim() || title?.trim();
+    return label ? <span className="text-muted-foreground">{label}</span> : null;
+  }
+  return (
+    <img
+      {...props}
+      src={src}
+      alt={alt ?? ""}
+      title={title}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      className="my-2 max-h-96 max-w-full rounded-md object-contain"
+    />
+  );
+};
+
 /**
  * Module-level stable component map passed to `ReactMarkdown`. Keeping every
  * element renderer at module scope guarantees React reconciles existing
- * tables, `<details>`, code blocks, and favicons in place across streaming
+ * tables, `<details>`, code blocks, and images in place across streaming
  * token updates instead of unmounting and remounting subtrees.
  */
 export const CHAT_MARKDOWN_COMPONENTS: Components = {
@@ -410,6 +432,7 @@ export const CHAT_MARKDOWN_COMPONENTS: Components = {
   li: ChatMarkdownListItem,
   input: ChatMarkdownInput,
   a: ChatMarkdownAnchor,
+  img: ChatMarkdownImage,
   code: ChatMarkdownCode,
   table: ChatMarkdownTable,
   h1: ChatMarkdownH1,
