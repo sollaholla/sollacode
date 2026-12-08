@@ -25,7 +25,10 @@ import {
   parseWebContentsConsoleMessage,
   type PreviewInputSignal,
 } from "./previewHelpers.ts";
-import type { PreviewInputAndPopupOperations } from "./previewInputAndPopups.ts";
+import {
+  isAllowedPopupNavigationUrl,
+  type PreviewInputAndPopupOperations,
+} from "./previewInputAndPopups.ts";
 
 export function makePreviewGuestListenerOperations(
   ctx: PreviewControlContext,
@@ -655,6 +658,15 @@ export function makePreviewGuestListenerOperations(
       }
       runFork(showGuestContextMenu(tabId, wc, params));
     };
+    const guardGuestNavigation = (
+      event: Electron.Event & { readonly url?: string },
+      url?: string,
+    ): void => {
+      const targetUrl = typeof url === "string" ? url : (event.url ?? "");
+      if (!isAllowedPopupNavigationUrl(targetUrl)) {
+        event.preventDefault();
+      }
+    };
     const didCreateWindow = (
       window: BrowserWindow,
       details?: { readonly options?: Electron.BrowserWindowConstructorOptions },
@@ -678,6 +690,8 @@ export function makePreviewGuestListenerOperations(
         wc.off("did-navigate", navigationCommitted);
         wc.off("did-navigate-in-page", inPageNavigationCommitted);
         wc.off("did-start-navigation", navigationStarted);
+        wc.off("will-navigate", guardGuestNavigation as never);
+        wc.off("will-redirect", guardGuestNavigation as never);
         wc.off("page-title-updated", sync);
         wc.off("audio-state-changed", audioStateChanged);
         wc.off("did-start-loading", sync);
@@ -700,6 +714,8 @@ export function makePreviewGuestListenerOperations(
     const install = Effect.fn("PreviewManager.installWebContentsListeners")(function* () {
       yield* attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
         wc.on("before-mouse-event", beforeMouse);
+        wc.on("will-navigate", guardGuestNavigation as never);
+        wc.on("will-redirect", guardGuestNavigation as never);
         wc.on("did-navigate", navigationCommitted);
         wc.on("did-navigate-in-page", inPageNavigationCommitted);
         wc.on("did-start-navigation", navigationStarted);
@@ -719,7 +735,7 @@ export function makePreviewGuestListenerOperations(
         installSelectMenus(wc);
         wc.on("zoom-changed", videoZoomChanged);
         wc.setWindowOpenHandler(({ url, disposition, features, frameName, postBody }) => {
-          if (!listenersActive) return { action: "deny" };
+          if (!listenersActive || !isAllowedPopupNavigationUrl(url)) return { action: "deny" };
           // OAuth SDKs retain the child's WindowProxy so the provider can
           // message the opener and close the child, and some submit POST data
           // to it. Denying such a request returns null, which reads as a popup

@@ -206,7 +206,7 @@ export function guestWindowOpenTarget(request: {
     return "child-window";
   }
   const url = request.url.trim();
-  if (url === "" || url === "about:blank") return "blank-handoff";
+  if (url === "" || url.toLowerCase() === "about:blank") return "blank-handoff";
   if (request.disposition !== "foreground-tab") return "preview-tab";
   try {
     const opener = new URL(request.openerUrl);

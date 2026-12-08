@@ -401,7 +401,26 @@ export function attachMainWindowWebContentsPolicies(input: {
     }
   };
   window.webContents.on("will-navigate", handleRendererNavigation);
-  window.webContents.on("will-redirect", handleRendererNavigation);
+  window.webContents.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
+    const mainFrame =
+      typeof isMainFrame === "boolean"
+        ? isMainFrame
+        : ((event as { readonly isMainFrame?: boolean }).isMainFrame ?? true);
+    if (!mainFrame) {
+      // Subframe redirects (e.g. inside sandboxed artifact iframes) must never
+      // invoke `shell.openExternal` or bypass iframe sandbox restrictions.
+      if (
+        !isSameOriginRendererNavigation({
+          applicationUrl,
+          navigationUrl: url,
+        })
+      ) {
+        event.preventDefault();
+      }
+      return;
+    }
+    handleRendererNavigation(event, url);
+  });
 }
 
 /**

@@ -72,6 +72,8 @@ export function CommandPaletteOverlay(props: {
 }) {
   const [renameTarget, setRenameTarget] = useState<AgentRenameTarget | null>(null);
   const restoreFocusOnCompleteRef = useRef<(() => boolean) | null>(null);
+  const openRef = useRef(props.open);
+  openRef.current = props.open;
   return (
     <>
       <CommandDialog
@@ -85,7 +87,7 @@ export function CommandPaletteOverlay(props: {
           props.setOpen(open);
         }}
         onOpenChangeComplete={(open) => {
-          if (!open) {
+          if (!open && !openRef.current) {
             restoreFocusOnCompleteRef.current?.();
           }
         }}
@@ -214,6 +216,45 @@ function CommandPaletteDialog(props: {
     usesOnScreenKeyboard,
   ]);
 
+  // Synchronously clear any stale `inert` from an aborted close transition and
+  // guarantee keyboard focus enters the palette input immediately on reopen
+  // (including `Escape` -> immediate `Enter` before the exit animation finishes).
+  useLayoutEffect(() => {
+    if (!props.open) return;
+    let cancelled = false;
+    let rafId: number | null = null;
+    const ensurePaletteInputFocused = () => {
+      if (cancelled || !openRef.current) return;
+      syncAriaHiddenInert();
+      const dialog = document.querySelector<HTMLElement>('[data-command-palette="true"]');
+      if (!dialog) return;
+      if (dialog.inert) {
+        dialog.inert = false;
+      }
+      if (dialog.contains(document.activeElement)) return;
+      const target =
+        dialog.querySelector<HTMLElement>(
+          'input:not([disabled]), textarea:not([disabled]), [contenteditable="true"]',
+        ) ?? dialog;
+      target.focus({ preventScroll: true });
+    };
+
+    ensurePaletteInputFocused();
+    queueMicrotask(ensurePaletteInputFocused);
+    if (typeof requestAnimationFrame === "function") {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        ensurePaletteInputFocused();
+      });
+    }
+    return () => {
+      cancelled = true;
+      if (rafId !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  }, [openSession, props.mode, props.open]);
+
   // Keep `<CommandDialogPopup>` mounted under Base UI's `<CommandDialog>` so
   // `useTransitionStatus` / `useOpenChangeComplete` cleanly unmount the portal
   // when closing finishes rather than stranding `data-ending-style` across reopens.
@@ -229,6 +270,7 @@ function CommandPaletteDialog(props: {
       className={cn("overflow-hidden p-0", props.mode === "content" && "h-105")}
       data-command-palette="true"
       data-palette-mode={props.mode}
+      data-palette-open={props.open ? "true" : undefined}
       data-testid="command-palette"
       // Handled deterministically in the post-close effect above once
       // `syncAriaHiddenInert` has un-inerted `#root`.

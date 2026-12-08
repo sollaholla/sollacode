@@ -83,7 +83,7 @@ export function MobileExpandedWorkLogDetail(props: {
   return (
     <View className="ml-7 border-l border-neutral-300/60 pb-1 pl-3 pt-0.5 dark:border-white/[0.12]">
       {loading && loaded === null ? (
-        <Text className="pb-1 text-3xs text-foreground-muted opacity-70">Loading full output…</Text>
+        <Text className="pb-1 text-3xs text-foreground-tertiary">Loading full output…</Text>
       ) : null}
       {content ? (
         <ScrollView
@@ -107,7 +107,7 @@ export function MobileExpandedWorkLogDetail(props: {
       {loaded ? (
         <View className="mt-1 flex-row items-center justify-between">
           {loaded.truncated ? (
-            <Text className="text-3xs text-foreground-muted opacity-65">Showing first 512 KB</Text>
+            <Text className="text-3xs text-foreground-tertiary">Showing first 512 KB</Text>
           ) : (
             <View />
           )}

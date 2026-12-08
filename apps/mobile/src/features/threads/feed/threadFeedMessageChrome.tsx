@@ -158,7 +158,9 @@ export function MessageVoiceNote(props: {
             hitSlop={10}
             onPress={() => setExpanded(!expanded)}
           >
-            <Text className="text-xs text-neutral-500">Transcribed {expanded ? "▴" : "▾"}</Text>
+            <Text className="text-xs text-foreground-muted">
+              Transcribed {expanded ? "▴" : "▾"}
+            </Text>
           </Pressable>
           {expanded ? <Text>{props.attachment.transcript}</Text> : null}
         </>
@@ -262,9 +264,7 @@ export function EditedMessageChipRow(props: {
         hitSlop={6}
         className="px-1 py-0.5 active:opacity-60"
       >
-        <Text className="font-sans text-[11px] text-neutral-500 dark:text-neutral-400">
-          View original
-        </Text>
+        <Text className="font-sans text-[11px] text-foreground-muted">View original</Text>
       </Pressable>
     ) : null;
 
@@ -277,7 +277,7 @@ export function EditedMessageChipRow(props: {
         hitSlop={6}
         className="px-1 py-0.5 active:opacity-60"
       >
-        <Text className="font-sans text-[11px] text-neutral-500 dark:text-neutral-400">
+        <Text className="font-sans text-[11px] text-foreground-muted">
           {props.laterEditCount === 1 ? "Newer edit" : `Newer edits (${props.laterEditCount})`}
         </Text>
       </Pressable>

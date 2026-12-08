@@ -109,6 +109,9 @@ describe("blank windows a page fills in later", () => {
     expect(PreviewManager.guestWindowOpenTarget({ ...request, url: "about:blank" })).toBe(
       "blank-handoff",
     );
+    expect(PreviewManager.guestWindowOpenTarget({ ...request, url: "ABOUT:BLANK" })).toBe(
+      "blank-handoff",
+    );
     expect(PreviewManager.guestWindowOpenTarget({ ...request, frameName: "_blank" })).toBe(
       "blank-handoff",
     );
@@ -526,6 +529,84 @@ describe("PreviewManager", () => {
     ),
   );
 
+  effectIt.effect(
+    "blocks disallowed URL schemes on guest window.open, will-navigate, and will-redirect",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const webContents = makeTestPreviewWebContents(() =>
+            Promise.reject(new Error("no capture in this test")),
+          ) as unknown as {
+            id: number;
+            on: ReturnType<typeof vi.fn>;
+            setWindowOpenHandler: ReturnType<typeof vi.fn>;
+          };
+          fromId.mockImplementation((id) => (id === 42 ? (webContents as never) : null));
+          yield* manager.createTab("tab_guest_scheme_guard");
+          yield* manager.registerWebview("tab_guest_scheme_guard", 42);
+
+          const openHandler = webContents.setWindowOpenHandler.mock.calls[0]?.[0] as
+            | ((details: {
+                url: string;
+                disposition: string;
+                features: string;
+                frameName: string;
+              }) => { action: string })
+            | undefined;
+          expect(openHandler).toBeDefined();
+
+          for (const badUrl of [
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "javascript:alert(1)",
+            "sollacode://app/settings",
+          ]) {
+            expect(
+              openHandler!({
+                url: badUrl,
+                disposition: "new-window",
+                features: "width=500,height=600",
+                frameName: "",
+              }),
+              `expected window.open(${badUrl}) to be denied`,
+            ).toEqual({ action: "deny" });
+          }
+
+          const willNavigateCall = webContents.on.mock.calls.find(
+            (call: ReadonlyArray<unknown>) => call[0] === "will-navigate",
+          );
+          const willRedirectCall = webContents.on.mock.calls.find(
+            (call: ReadonlyArray<unknown>) => call[0] === "will-redirect",
+          );
+          expect(willNavigateCall).toBeDefined();
+          expect(willRedirectCall).toBeDefined();
+          const onWillNavigate = willNavigateCall![1] as (
+            event: { preventDefault: ReturnType<typeof vi.fn>; url?: string },
+            url?: string,
+          ) => void;
+          const onWillRedirect = willRedirectCall![1] as (
+            event: { preventDefault: ReturnType<typeof vi.fn>; url?: string },
+            url?: string,
+          ) => void;
+
+          for (const badUrl of ["file:///etc/passwd", "javascript:alert(1)", "sollacode://app/"]) {
+            const navEvent = { preventDefault: vi.fn(), url: badUrl };
+            onWillNavigate(navEvent, badUrl);
+            expect(navEvent.preventDefault).toHaveBeenCalledOnce();
+
+            const redirEvent = { preventDefault: vi.fn(), url: badUrl };
+            onWillRedirect(redirEvent, badUrl);
+            expect(redirEvent.preventDefault).toHaveBeenCalledOnce();
+          }
+
+          const allowedEvent = { preventDefault: vi.fn(), url: "https://example.com/ok" };
+          onWillNavigate(allowedEvent, "https://example.com/ok");
+          onWillRedirect(allowedEvent, "https://example.com/ok");
+          expect(allowedEvent.preventDefault).not.toHaveBeenCalled();
+        }),
+      ),
+  );
+
   effectIt.effect("waits out a held download and reports the file the user allowed", () =>
     withManager((manager) =>
       Effect.gen(function* () {
@@ -568,6 +649,84 @@ describe("PreviewManager", () => {
         ]);
       }),
     ),
+  );
+
+  effectIt.effect(
+    "blocks disallowed URL schemes on guest window.open, will-navigate, and will-redirect",
+    () =>
+      withManager((manager) =>
+        Effect.gen(function* () {
+          const webContents = makeTestPreviewWebContents(() =>
+            Promise.reject(new Error("no capture in this test")),
+          ) as unknown as {
+            id: number;
+            on: ReturnType<typeof vi.fn>;
+            setWindowOpenHandler: ReturnType<typeof vi.fn>;
+          };
+          fromId.mockImplementation((id) => (id === 42 ? (webContents as never) : null));
+          yield* manager.createTab("tab_guest_scheme_guard");
+          yield* manager.registerWebview("tab_guest_scheme_guard", 42);
+
+          const openHandler = webContents.setWindowOpenHandler.mock.calls[0]?.[0] as
+            | ((details: {
+                url: string;
+                disposition: string;
+                features: string;
+                frameName: string;
+              }) => { action: string })
+            | undefined;
+          expect(openHandler).toBeDefined();
+
+          for (const badUrl of [
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "javascript:alert(1)",
+            "sollacode://app/settings",
+          ]) {
+            expect(
+              openHandler!({
+                url: badUrl,
+                disposition: "new-window",
+                features: "width=500,height=600",
+                frameName: "",
+              }),
+              `expected window.open(${badUrl}) to be denied`,
+            ).toEqual({ action: "deny" });
+          }
+
+          const willNavigateCall = webContents.on.mock.calls.find(
+            (call: ReadonlyArray<unknown>) => call[0] === "will-navigate",
+          );
+          const willRedirectCall = webContents.on.mock.calls.find(
+            (call: ReadonlyArray<unknown>) => call[0] === "will-redirect",
+          );
+          expect(willNavigateCall).toBeDefined();
+          expect(willRedirectCall).toBeDefined();
+          const onWillNavigate = willNavigateCall![1] as (
+            event: { preventDefault: ReturnType<typeof vi.fn>; url?: string },
+            url?: string,
+          ) => void;
+          const onWillRedirect = willRedirectCall![1] as (
+            event: { preventDefault: ReturnType<typeof vi.fn>; url?: string },
+            url?: string,
+          ) => void;
+
+          for (const badUrl of ["file:///etc/passwd", "javascript:alert(1)", "sollacode://app/"]) {
+            const navEvent = { preventDefault: vi.fn(), url: badUrl };
+            onWillNavigate(navEvent, badUrl);
+            expect(navEvent.preventDefault).toHaveBeenCalledOnce();
+
+            const redirEvent = { preventDefault: vi.fn(), url: badUrl };
+            onWillRedirect(redirEvent, badUrl);
+            expect(redirEvent.preventDefault).toHaveBeenCalledOnce();
+          }
+
+          const allowedEvent = { preventDefault: vi.fn(), url: "https://example.com/ok" };
+          onWillNavigate(allowedEvent, "https://example.com/ok");
+          onWillRedirect(allowedEvent, "https://example.com/ok");
+          expect(allowedEvent.preventDefault).not.toHaveBeenCalled();
+        }),
+      ),
   );
 
   effectIt.effect("stops waiting when a held download is refused, with no file", () =>

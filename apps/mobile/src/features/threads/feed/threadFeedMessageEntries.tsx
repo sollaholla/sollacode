@@ -235,7 +235,7 @@ export function renderFeedMessageEntry(
               hitSlop={6}
               className="px-1 py-0.5 active:opacity-60"
             >
-              <Text className="font-sans text-[11px] text-neutral-500 dark:text-neutral-400">
+              <Text className="font-sans text-[11px] text-foreground-muted">
                 {edits.length === 1 ? "Edited" : `Edited (${edits.length})`}
               </Text>
             </Pressable>
@@ -245,7 +245,7 @@ export function renderFeedMessageEntry(
               hitSlop={6}
               className="px-1 py-0.5 active:opacity-60"
             >
-              <Text className="font-sans text-[11px] text-neutral-500 dark:text-neutral-400">
+              <Text className="font-sans text-[11px] text-foreground-muted">
                 {showOriginal ? "Show latest" : "Show original"}
               </Text>
             </Pressable>

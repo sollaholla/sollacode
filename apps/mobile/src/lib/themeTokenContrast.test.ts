@@ -110,7 +110,35 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
           contrastRatio(t["--color-primary"]!, surface),
           `${variant} --color-primary on ${surface}`,
         ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrastRatio(t["--color-switch-active"]!, surface),
+          `${variant} --color-switch-active on ${surface}`,
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
+          contrastRatio(t["--color-icon-subtle"]!, surface),
+          `${variant} --color-icon-subtle on ${surface}`,
+        ).toBeGreaterThanOrEqual(3.0);
       }
+
+      // Placeholder text must pass SC 1.4.3 (>= 4.5:1) on both input and screen surfaces.
+      for (const inputSurface of [t["--color-input"]!, t["--color-screen"]!]) {
+        expect(
+          contrastRatio(t["--color-placeholder"]!, inputSurface),
+          `${variant} --color-placeholder on ${inputSurface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+
+      // Tertiary text must remain >= 4.5:1 even on `--color-subtle-strong` chips/pills.
+      const subtleStrongBase = variant === "light" ? t["--color-screen"]! : t["--color-card-alt"]!;
+      const subtleStrongColor = composite(
+        parseColor(t["--color-subtle-strong"]!),
+        parseColor(subtleStrongBase),
+      );
+      const subtleStrongBg = `rgb(${subtleStrongColor.r}, ${subtleStrongColor.g}, ${subtleStrongColor.b})`;
+      expect(
+        contrastRatio(t["--color-foreground-tertiary"]!, subtleStrongBg),
+        `${variant} --color-foreground-tertiary on subtle-strong`,
+      ).toBeGreaterThanOrEqual(4.5);
 
       expect(
         contrastRatio(t["--color-primary-foreground"]!, t["--color-primary"]!),

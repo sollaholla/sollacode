@@ -98,7 +98,7 @@ export function SaveStatusBadge({
   if (status.kind === "saved") {
     return (
       <span className="inline-flex h-5 items-center gap-1 px-1.5 text-[11px] text-muted-foreground">
-        <Check className="size-3 text-emerald-500" />
+        <Check className="size-3 text-emerald-700 dark:text-emerald-400" />
         Saved
       </span>
     );

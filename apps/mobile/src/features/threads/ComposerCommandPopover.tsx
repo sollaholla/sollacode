@@ -14,6 +14,7 @@ import { Image, Pressable, ScrollView, useColorScheme, View, type ViewStyle } fr
 
 import { AppText as Text } from "../../components/AppText";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
+import { useThemeColor } from "../../lib/useThemeColor";
 export type ComposerCommandItem =
   | SollaFeatureMentionItem
   | SollaToolMentionItem
@@ -178,7 +179,8 @@ const CommandRow = memo(function CommandRow(props: {
   readonly isLast: boolean;
 }) {
   const iconName = itemIcon(props.item);
-  const iconColor = "#a1a1aa";
+  const iconColor = String(useThemeColor("--color-icon-muted"));
+  const borderColor = String(useThemeColor("--color-border"));
 
   return (
     <Pressable
@@ -192,7 +194,7 @@ const CommandRow = memo(function CommandRow(props: {
         gap: 10,
         opacity: pressed ? 0.6 : 1,
         borderBottomWidth: props.isLast ? 0 : 0.5,
-        borderBottomColor: "rgba(255,255,255,0.1)",
+        borderBottomColor: borderColor,
       })}
     >
       {props.item.type === "path" ? (
@@ -205,7 +207,7 @@ const CommandRow = memo(function CommandRow(props: {
       </Text>
       {props.item.description ? (
         <Text
-          className="min-w-0 flex-1 text-xs text-zinc-400"
+          className="min-w-0 flex-1 text-xs text-foreground-muted"
           numberOfLines={props.item.type === "solla-feature" ? 2 : 1}
         >
           {props.item.type === "solla-tool" ? (
@@ -226,6 +228,7 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
   props: ComposerCommandPopoverProps,
 ) {
   const isDarkMode = useColorScheme() === "dark";
+  const iconColor = String(useThemeColor("--color-icon-muted"));
   const [previewedItemId, setPreviewedItemId] = useState<string | null>(null);
 
   return (
@@ -249,7 +252,7 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
                     className={
                       index === 0
                         ? "px-3.5 pt-2.5 pb-1"
-                        : "border-t border-white/10 px-3.5 pt-2.5 pb-1"
+                        : "border-t border-border px-3.5 pt-2.5 pb-1"
                     }
                   >
                     <Text className="text-3xs font-t3-bold tracking-[0.8px] uppercase text-foreground-muted">
@@ -276,7 +279,7 @@ export const ComposerCommandPopover = memo(function ComposerCommandPopover(
                           setPreviewedItemId((current) => (current === item.id ? null : item.id))
                         }
                       >
-                        <SymbolView name="eye" size={15} tintColor="#a1a1aa" type="monochrome" />
+                        <SymbolView name="eye" size={15} tintColor={iconColor} type="monochrome" />
                       </Pressable>
                     </View>
                     {previewedItemId === item.id ? (

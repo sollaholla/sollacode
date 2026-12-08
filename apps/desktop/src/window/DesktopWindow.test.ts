@@ -1334,17 +1334,42 @@ describe("DesktopWindow", () => {
         if (!willRedirect) {
           return yield* Effect.die("will-redirect listener was not registered");
         }
+        // Main-frame cross-origin redirect opens external browser and prevents navigation.
         let redirectPrevented = false;
         willRedirect(
           {
+            isMainFrame: true,
             preventDefault: () => {
               redirectPrevented = true;
             },
           },
           "https://evil.example/redirect",
+          false,
+          true,
         );
         yield* Effect.promise(() => Promise.resolve());
         assert.isTrue(redirectPrevented);
+        assert.deepEqual(openedExternalUrls, [
+          "https://accounts.microsoft.com/oauth",
+          "https://evil.example/redirect",
+        ]);
+
+        // Subframe cross-origin redirect (e.g. inside a sandboxed artifact iframe)
+        // must be prevented WITHOUT ever invoking `shell.openExternal`.
+        let subframeRedirectPrevented = false;
+        willRedirect(
+          {
+            isMainFrame: false,
+            preventDefault: () => {
+              subframeRedirectPrevented = true;
+            },
+          },
+          "https://subframe-evil.example/bounce",
+          false,
+          false,
+        );
+        yield* Effect.promise(() => Promise.resolve());
+        assert.isTrue(subframeRedirectPrevented);
         assert.deepEqual(openedExternalUrls, [
           "https://accounts.microsoft.com/oauth",
           "https://evil.example/redirect",

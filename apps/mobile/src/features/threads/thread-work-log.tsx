@@ -111,7 +111,7 @@ export function ThreadWorkLog(props: {
   return (
     <View className="-mx-1 mb-1 px-1 py-0">
       {!onlyToolRows ? (
-        <Text className="px-0.5 pb-0.5 font-t3-medium text-2xs text-foreground-muted opacity-60">
+        <Text className="px-0.5 pb-0.5 font-t3-medium text-2xs text-foreground-tertiary">
           work log
         </Text>
       ) : null}
@@ -211,20 +211,20 @@ export function ThreadWorkLog(props: {
                           {row.filePreview.fileName}
                         </Text>
                         {row.filePreview.extraFileCount > 0 ? (
-                          <Text className="font-mono text-3xs text-foreground-muted opacity-70">
+                          <Text className="font-mono text-3xs text-foreground-tertiary">
                             {" "}
                             +{row.filePreview.extraFileCount} more
                           </Text>
                         ) : null}
                         {row.filePreview.directory ? (
-                          <Text className="font-mono text-3xs text-foreground-muted opacity-50">
+                          <Text className="font-mono text-3xs text-foreground-tertiary">
                             {" "}
                             {row.filePreview.directory}
                           </Text>
                         ) : null}
                       </>
                     ) : row.detail ? (
-                      <Text className="text-foreground-muted opacity-60"> {row.detail}</Text>
+                      <Text className="text-foreground-tertiary"> {row.detail}</Text>
                     ) : null}
                   </Text>
 
@@ -240,7 +240,7 @@ export function ThreadWorkLog(props: {
                         </Text>
                       </View>
                     ) : row.fileChangeDiff?.noChanges ? (
-                      <Text className="pr-0.5 font-mono text-3xs text-foreground-muted opacity-65">
+                      <Text className="pr-0.5 font-mono text-3xs text-foreground-tertiary">
                         0 changes
                       </Text>
                     ) : null}
@@ -319,10 +319,7 @@ export function ThreadWorkLog(props: {
                     {sollaMessage.body}
                   </Text>
                   {sollaMessage.reply ? (
-                    <Text
-                      numberOfLines={1}
-                      className="mt-0.5 text-2xs text-foreground-muted opacity-75"
-                    >
+                    <Text numberOfLines={1} className="mt-0.5 text-2xs text-foreground-tertiary">
                       Reply: {sollaMessage.reply}
                     </Text>
                   ) : null}
@@ -377,7 +374,7 @@ export function ThreadWorkLog(props: {
                     </Text>
                     {sollaMessage.reply ? (
                       <View className="mt-2 border-t border-neutral-300/40 pt-1.5 dark:border-white/[0.1]">
-                        <Text className="mb-0.5 font-t3-medium text-3xs uppercase tracking-wide text-foreground-muted opacity-70">
+                        <Text className="mb-0.5 font-t3-medium text-3xs uppercase tracking-wide text-foreground-tertiary">
                           Reply
                         </Text>
                         <Text selectable className="text-xs leading-relaxed text-foreground-muted">

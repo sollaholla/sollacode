@@ -18,7 +18,7 @@
       --color-foreground: #262626;
       --color-foreground-secondary: #404040;
       --color-foreground-muted: #57575c;
-      --color-foreground-tertiary: #63636b;
+      --color-foreground-tertiary: #5b5b63;
 
       /* Borders & separators */
       --color-border: rgba(0, 0, 0, 0.08);
@@ -41,7 +41,7 @@
       --color-secondary: #ffffff;
       --color-secondary-foreground: #262626;
       --color-secondary-border: rgba(0, 0, 0, 0.08);
-      --color-switch-active: #b98a26;
+      --color-switch-active: #966b15;
 
       /* Danger */
       --color-danger: #fef2f2;
@@ -52,12 +52,12 @@
       --color-input: #ffffff;
       --color-input-border: rgba(0, 0, 0, 0.1);
       --color-sidebar-search: rgba(118, 118, 128, 0.12);
-      --color-placeholder: #a3a3a3;
+      --color-placeholder: #5f5f66;
 
       /* Icons */
       --color-icon: #262626;
       --color-icon-muted: #525252;
-      --color-icon-subtle: #a3a3a3;
+      --color-icon-subtle: #63636b;
 
       /* Header / glass chrome */
       --color-header: rgba(255, 255, 255, 0.97);
@@ -112,7 +112,7 @@
       --color-foreground: #f5f5f5;
       --color-foreground-secondary: #a3a3a3;
       --color-foreground-muted: #a1a1aa;
-      --color-foreground-tertiary: #8e8e93;
+      --color-foreground-tertiary: #98989f;
 
       /* Borders & separators */
       --color-border: rgba(255, 255, 255, 0.06);
@@ -146,12 +146,12 @@
       --color-input: #141414;
       --color-input-border: rgba(255, 255, 255, 0.08);
       --color-sidebar-search: rgba(118, 118, 128, 0.24);
-      --color-placeholder: #8e8e93;
+      --color-placeholder: #98989f;
 
       /* Icons */
       --color-icon: #f5f5f5;
       --color-icon-muted: #a3a3a3;
-      --color-icon-subtle: #8e8e93;
+      --color-icon-subtle: #98989f;
 
       /* Header / glass chrome */
       --color-header: rgba(10, 10, 10, 0.97);

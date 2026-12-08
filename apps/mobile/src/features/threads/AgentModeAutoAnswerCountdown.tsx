@@ -116,7 +116,7 @@ export function AgentModeAutoAnswerCountdown(props: { readonly countdown: AutoAn
     return () => clearInterval(timer);
   }, [countdown]);
   return (
-    <Text className="font-sans text-sm text-neutral-500 dark:text-neutral-400">
+    <Text className="font-sans text-sm text-foreground-muted">
       {autoAnswerCountdownLabel(countdown, now)}
     </Text>
   );

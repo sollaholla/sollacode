@@ -61,7 +61,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
       {props.approval.detail ? (
         <View className="overflow-hidden rounded-xl border border-neutral-200/80 bg-white dark:border-white/10 dark:bg-neutral-950">
           <View className="border-b border-neutral-200/70 bg-neutral-50 px-3 py-1.5 dark:border-white/8 dark:bg-neutral-900/70">
-            <Text className="font-t3-medium text-2xs text-neutral-500 dark:text-neutral-400">
+            <Text className="font-t3-medium text-2xs text-foreground-muted">
               {meta.detailLabel}
             </Text>
           </View>

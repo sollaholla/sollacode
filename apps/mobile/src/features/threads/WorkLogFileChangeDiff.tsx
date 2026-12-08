@@ -72,7 +72,7 @@ function MobileSingleFileDiff(props: {
         <Text className="min-w-0 flex-1 font-mono text-2xs text-foreground" numberOfLines={1}>
           <Text className="font-t3-medium text-foreground">{split.fileName || file.path}</Text>
           {split.directory ? (
-            <Text className="text-foreground-muted opacity-60"> {split.directory}</Text>
+            <Text className="text-foreground-tertiary"> {split.directory}</Text>
           ) : null}
         </Text>
       </View>
@@ -87,9 +87,7 @@ function MobileSingleFileDiff(props: {
             </Text>
           </>
         ) : isNoChanges ? (
-          <Text className="font-mono text-3xs text-foreground-muted opacity-70">
-            No line changes
-          </Text>
+          <Text className="font-mono text-3xs text-foreground-tertiary">No line changes</Text>
         ) : null}
       </View>
     </View>
@@ -155,10 +153,7 @@ function MobileSingleFileDiff(props: {
                   )}
                 >
                   {line.kind === "hunk" || line.kind === "meta" ? (
-                    <Text
-                      selectable
-                      className="font-mono text-3xs text-foreground-muted opacity-75"
-                    >
+                    <Text selectable className="font-mono text-3xs text-foreground-tertiary">
                       {line.text}
                     </Text>
                   ) : (
@@ -168,7 +163,7 @@ function MobileSingleFileDiff(props: {
                           "w-3.5 font-mono text-3xs",
                           line.kind === "add" && "text-emerald-700 dark:text-emerald-400",
                           line.kind === "del" && "text-rose-700 dark:text-rose-400",
-                          line.kind === "context" && "text-foreground-muted opacity-40",
+                          line.kind === "context" && "text-foreground-tertiary",
                         )}
                       >
                         {line.kind === "add" ? "+" : line.kind === "del" ? "-" : " "}
@@ -192,7 +187,7 @@ function MobileSingleFileDiff(props: {
           </ScrollView>
           {remaining > 0 || shownLines.length > INITIAL_MOBILE_DIFF_LINES || file.truncated ? (
             <View className="flex-row flex-wrap items-center justify-between gap-1.5 border-t border-neutral-300/50 px-2.5 py-1.5 dark:border-white/[0.08]">
-              <Text className="text-3xs text-foreground-muted opacity-75">
+              <Text className="text-3xs text-foreground-tertiary">
                 Showing {shownLines.length} of {lines.length} lines
                 {file.truncated
                   ? ` (preview truncated — +${file.additions} / -${file.deletions} total)`
@@ -291,7 +286,7 @@ export function MobileWorkEntryFileChangeDiff(props: {
               >
                 <Text className="font-t3-medium text-foreground">{split.fileName || filePath}</Text>
                 {split.directory ? (
-                  <Text className="text-foreground-muted opacity-60"> {split.directory}</Text>
+                  <Text className="text-foreground-tertiary"> {split.directory}</Text>
                 ) : null}
               </Text>
             );

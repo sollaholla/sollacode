@@ -734,6 +734,21 @@ describe("syncAriaHiddenInert", () => {
     expect(appRoot.inert).toBe(true);
     expect(hiddenInner.inert).toBe(false);
     expect(appRoot.querySelectorAll("[inert]").length).toBe(0);
+
+    // Close transition marks `popup.inert = true` and un-inerts `#root`;
+    // on immediate 0ms reopen while stale `data-closed`/`data-ending-style`
+    // remain, `data-palette-open="true"` must immediately clear `popup.inert`
+    // and re-isolate `#root`.
+    popup.removeAttribute("data-open");
+    popup.setAttribute("data-closed", "");
+    syncAriaHiddenInert();
+    expect(popup.inert).toBe(true);
+    expect(appRoot.inert).toBe(false);
+
+    popup.setAttribute("data-palette-open", "true");
+    syncAriaHiddenInert();
+    expect(popup.inert).toBe(false);
+    expect(appRoot.inert).toBe(true);
   });
 
   it("keeps Base UI CommandDialogPopup interactive and focused across repeated open/close/reopen cycles under StrictMode", async () => {
@@ -790,6 +805,18 @@ describe("syncAriaHiddenInert", () => {
         });
       }, [open]);
 
+      useEffect(() => {
+        if (!open) return;
+        syncAriaHiddenInert();
+        const dialog = document.querySelector<HTMLElement>('[data-command-palette="true"]');
+        if (dialog) {
+          if (dialog.inert) dialog.inert = false;
+          if (!dialog.contains(document.activeElement)) {
+            dialog.querySelector<HTMLElement>("input")?.focus({ preventScroll: true });
+          }
+        }
+      }, [open, session]);
+
       return createElement(
         "div",
         null,
@@ -823,6 +850,7 @@ describe("syncAriaHiddenInert", () => {
             {
               "aria-label": "Command palette",
               "data-command-palette": "true",
+              "data-palette-open": open ? "true" : undefined,
               finalFocus: () => false,
             } as React.ComponentProps<typeof CommandDialogPopup>,
             createElement("input", {
@@ -877,6 +905,33 @@ describe("syncAriaHiddenInert", () => {
         expect(document.activeElement).toBe(openBtn);
         expect(isActiveFocusInDocumentContent()).toBe(true);
       }
+
+      // Rapid 0ms close -> immediate reopen before exit timers complete must
+      // never leave `dialog.inert = true` or strand focus on `document.body`.
+      await act(async () => {
+        openBtn.click();
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      await act(async () => {
+        closeBtn.click();
+      });
+      // Reopen immediately with zero elapsed transition time.
+      await act(async () => {
+        openBtn.click();
+        await Promise.resolve();
+      });
+      syncAriaHiddenInert();
+      const rapidDialog = document.body.querySelector<HTMLElement>(
+        '[data-slot="command-dialog-popup"]',
+      );
+      const rapidInput = document.body.querySelector<HTMLInputElement>(
+        '[data-testid="palette-input"]',
+      );
+      expect(rapidDialog).not.toBeNull();
+      expect(rapidInput).not.toBeNull();
+      expect(rapidDialog!.inert).toBe(false);
+      expect(appRoot.inert).toBe(true);
+      expect(document.activeElement).toBe(rapidInput);
     } finally {
       rectSpy.mockRestore();
       await act(async () => root.unmount());

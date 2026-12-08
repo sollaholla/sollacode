@@ -383,7 +383,9 @@ export function CodeExternalFolderDialog({
                       <span className="truncate font-medium">
                         {inferProjectTitleFromPath(folder)}
                       </span>
-                      {selected ? <Check className="size-3 shrink-0 text-emerald-500" /> : null}
+                      {selected ? (
+                        <Check className="size-3 shrink-0 text-emerald-700 dark:text-emerald-400" />
+                      ) : null}
                     </button>
                   );
                 })}
