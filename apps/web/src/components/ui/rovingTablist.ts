@@ -37,7 +37,9 @@ export function handleRovingTabListKeyDown<T extends string>(options: {
   if (nextTab === undefined) return;
 
   event.preventDefault();
-  onSelect(nextTab);
+  if (nextTab !== currentTab) {
+    onSelect(nextTab);
+  }
 
   const tablist = event.currentTarget.closest<HTMLElement>('[role="tablist"]');
   const tabElements = tablist?.querySelectorAll<HTMLElement>('[role="tab"]');

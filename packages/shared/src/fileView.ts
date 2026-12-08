@@ -35,7 +35,7 @@ export function hasExecutableFileName(path: string): boolean {
  * instead of opening in a passive viewer.
  */
 export function hasShellExecutableExtension(path: string): boolean {
-  return /\.(?:exe|com|app|bat|cmd|command|tool|dmg|pkg|msi|msp|msix|appx|iso|diagcab|vbs|vbe|ps1|scr|pif|lnk|wsf|jse|js|hta|chm|reg|msc|cpl|url|appref-ms|jar|sh|zsh|bash|csh|ksh|terminal|webloc|inetloc|workflow|action|scpt|applescript|appimage|desktop|run|bin)[\\/]*$/iu.test(
+  return /\.(?:exe|com|app|bundle|bat|cmd|command|tool|dmg|pkg|mpkg|prefpane|msi|msp|msix|appx|iso|diagcab|vbs|vbe|ps1|scr|pif|lnk|wsf|jse|js|hta|chm|reg|msc|cpl|url|appref-ms|jar|sh|zsh|bash|csh|ksh|terminal|webloc|inetloc|workflow|action|scpt|scptd|applescript|appex|saver|plugin|qlgenerator|wdgt|appimage|desktop|run|bin)[\\/]*$/iu.test(
     path,
   );
 }
@@ -110,6 +110,7 @@ export function isPathWithinCanonicalRoot(
   canonicalRoot: string,
   options?: { readonly caseInsensitive?: boolean },
 ): boolean {
+  if (isUncPath(canonicalPath) || isUncPath(canonicalRoot)) return false;
   const target = normalizeContainmentPath(canonicalPath, options);
   const root = normalizeContainmentPath(canonicalRoot, options);
   if (target === root) return true;
@@ -238,6 +239,9 @@ export function isHardDeniedSensitiveHostPath(
     readonly homeDir?: string | undefined;
   },
 ): boolean {
+  if (isUncPath(canonicalPath)) {
+    return true;
+  }
   const normalizedTarget = normalizeContainmentPath(canonicalPath, CASE_INSENSITIVE);
   if (
     options.stateDir !== undefined &&
@@ -317,11 +321,11 @@ const FORBIDDEN_WORKSPACE_EXACT_DIRS = [
 
 /**
  * Paths that must never be registered as a Solla project workspace root or
- * git clone destination: filesystem roots, bare `$HOME`, OS system directories,
- * and any hard-denied sensitive host/Solla path. Comparisons are
- * unconditionally case-insensitive so mixed-case macOS/Windows paths cannot
- * bypass containment. Ordinary subdirectories under `$HOME` (such as
- * `~/Documents/my-repo`) remain allowed.
+ * git clone destination: network UNC shares, filesystem roots, bare `$HOME`,
+ * OS system directories, and any hard-denied sensitive host/Solla path.
+ * Comparisons are unconditionally case-insensitive so mixed-case macOS/Windows
+ * paths cannot bypass containment. Ordinary subdirectories under `$HOME` (such
+ * as `~/Documents/my-repo`) remain allowed.
  */
 export function isForbiddenWorkspaceRootPath(
   canonicalPath: string,
@@ -331,7 +335,7 @@ export function isForbiddenWorkspaceRootPath(
     readonly homeDir?: string | undefined;
   },
 ): boolean {
-  if (isHardDeniedSensitiveHostPath(canonicalPath, options)) {
+  if (isUncPath(canonicalPath) || isHardDeniedSensitiveHostPath(canonicalPath, options)) {
     return true;
   }
   const normalizedTarget = normalizeContainmentPath(canonicalPath, CASE_INSENSITIVE);

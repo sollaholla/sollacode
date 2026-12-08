@@ -236,4 +236,44 @@ describe("ReviewService", () => {
         assert.deepStrictEqual(detectCalls, []);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("rejects UNC diff preview cwd without probing realPath or VCS detection", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-unc-ws-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-unc-base-" });
+      const detectCalls: Array<{ readonly cwd: string }> = [];
+      const uncInputs = [
+        "\\\\attacker.example\\share\\repo",
+        "//attacker.example/share/repo",
+        "\\/attacker.example\\share\\repo",
+        "/\\attacker.example/share/repo",
+      ];
+      const realPathUncCalls: Array<string> = [];
+      const spyLayer = makeLayer({ workspaceRoot, baseDir, detectCalls }).pipe(
+        Layer.provide(
+          Layer.succeed(FileSystem.FileSystem, {
+            ...fs,
+            realPath: (target) => {
+              if (uncInputs.includes(target)) {
+                realPathUncCalls.push(target);
+              }
+              return fs.realPath(target);
+            },
+          }),
+        ),
+      );
+
+      for (const uncCwd of uncInputs) {
+        const error = yield* Effect.gen(function* () {
+          const review = yield* ReviewService.ReviewService;
+          return yield* review.getDiffPreview({ cwd: uncCwd }).pipe(Effect.flip);
+        }).pipe(Effect.provide(spyLayer));
+
+        assert.strictEqual(error._tag, "VcsRepositoryDetectionError");
+      }
+      assert.deepStrictEqual(realPathUncCalls, []);
+      assert.deepStrictEqual(detectCalls, []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

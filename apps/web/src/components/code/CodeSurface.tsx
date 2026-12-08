@@ -113,6 +113,7 @@ export default function CodeSurface({
     retargetPathAction,
     removePathAction,
     setSidebarOpenAction,
+    setSidebarViewAction,
     toggleSidebarViewAction,
     setSidebarWidthAction,
     setBottomPanelOpenAction,
@@ -613,6 +614,7 @@ export default function CodeSurface({
             debugSlot={debugSlot}
             breakpointCount={workspaceBreakpoints.length}
             problemCount={errorCount + warningCount}
+            onSelectSidebarView={(view) => setSidebarViewAction(threadRef, view)}
             onToggleSidebarView={(view) => toggleSidebarViewAction(threadRef, view)}
             onSidebarWidthChange={(width) => setSidebarWidthAction(threadRef, width)}
             onOpenFile={handleOpenFile}

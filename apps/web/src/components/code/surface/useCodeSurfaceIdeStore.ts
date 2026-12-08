@@ -44,6 +44,7 @@ export function useCodeSurfaceIdeStore(
   const retargetPathAction = useCodeIdeStore((state) => state.retargetPath);
   const removePathAction = useCodeIdeStore((state) => state.removePath);
   const setSidebarOpenAction = useCodeIdeStore((state) => state.setSidebarOpen);
+  const setSidebarViewAction = useCodeIdeStore((state) => state.setSidebarView);
   const toggleSidebarViewAction = useCodeIdeStore((state) => state.toggleSidebarView);
   const setSidebarWidthAction = useCodeIdeStore((state) => state.setSidebarWidth);
   const setBottomPanelOpenAction = useCodeIdeStore((state) => state.setBottomPanelOpen);
@@ -85,6 +86,7 @@ export function useCodeSurfaceIdeStore(
     retargetPathAction,
     removePathAction,
     setSidebarOpenAction,
+    setSidebarViewAction,
     toggleSidebarViewAction,
     setSidebarWidthAction,
     setBottomPanelOpenAction,

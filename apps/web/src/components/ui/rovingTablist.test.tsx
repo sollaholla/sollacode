@@ -120,4 +120,72 @@ describe("handleRovingTabListKeyDown", () => {
       container.remove();
     }
   });
+
+  it("does not invoke onSelect when Home or End stays on the already-selected boundary tab", async () => {
+    const onSelect = vi.fn();
+    function BoundaryList(props: { readonly current: (typeof VERTICAL_TABS)[number] }) {
+      return (
+        <div role="tablist" aria-orientation="vertical">
+          {VERTICAL_TABS.map((tab) => (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              tabIndex={props.current === tab ? 0 : -1}
+              aria-selected={props.current === tab}
+              onKeyDown={(event) =>
+                handleRovingTabListKeyDown({
+                  event,
+                  tabs: VERTICAL_TABS,
+                  currentTab: props.current,
+                  orientation: "vertical",
+                  onSelect,
+                })
+              }
+            >
+              {tab}
+            </button>
+          ))}
+        </div>
+      );
+    }
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<BoundaryList current="files" />));
+      const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+      tabs()[0]!.focus();
+
+      const homeEvent = new KeyboardEvent("keydown", {
+        key: "Home",
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        tabs()[0]!.dispatchEvent(homeEvent);
+      });
+      expect(homeEvent.defaultPrevented).toBe(true);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(tabs()[0]);
+
+      await act(async () => root.render(<BoundaryList current="git" />));
+      tabs()[2]!.focus();
+      const endEvent = new KeyboardEvent("keydown", {
+        key: "End",
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        tabs()[2]!.dispatchEvent(endEvent);
+      });
+      expect(endEvent.defaultPrevented).toBe(true);
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(tabs()[2]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });

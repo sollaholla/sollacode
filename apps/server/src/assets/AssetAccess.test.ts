@@ -1296,6 +1296,76 @@ describe("AssetAccess", () => {
           _tag: "AssetThreadFileRefusedError",
           reason: "sensitive-path",
         });
+
+        // UNC paths (including mixed-slash forms) must be refused before calling realPath.
+        const uncRealPathCalls: Array<string> = [];
+        const uncInputs = [
+          "\\\\attacker.example\\share\\report.png",
+          "//attacker.example/share/report.png",
+          "\\/attacker.example\\share\\report.png",
+          "/\\attacker.example/share/report.png",
+        ];
+        const spyFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          realPath: (target) => {
+            if (uncInputs.includes(target)) {
+              uncRealPathCalls.push(target);
+            }
+            return fileSystem.realPath(target);
+          },
+        });
+        for (const uncPath of uncInputs) {
+          const threadFileUncErr = yield* issueAssetUrl({
+            resource: {
+              _tag: "thread-file",
+              threadId: ThreadId.make("thread-unc"),
+              path: uncPath,
+            },
+            threadNamesFile: true,
+          }).pipe(Effect.provide(spyFsLayer), Effect.flip);
+          expect(threadFileUncErr).toMatchObject({
+            _tag: "AssetThreadFileRefusedError",
+            reason: "sensitive-path",
+          });
+
+          const externalUncErr = yield* issueAssetUrl({
+            resource: {
+              _tag: "workspace-file",
+              threadId: ThreadId.make("thread-unc"),
+              path: uncPath,
+            },
+            workspaceRoot: workspace,
+            allowExternalExactImage: true,
+          }).pipe(Effect.provide(spyFsLayer), Effect.flip);
+          expect(externalUncErr).toMatchObject({
+            _tag: "AssetThreadFileRefusedError",
+            reason: "sensitive-path",
+          });
+        }
+        expect(uncRealPathCalls).toEqual([]);
+
+        // Local path whose canonical realPath resolves to a UNC share must also be refused.
+        const localBridgePath = path.join(outside, "bridge.png");
+        yield* fileSystem.writeFile(localBridgePath, pngBytes);
+        const uncRedirectFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...fileSystem,
+          realPath: (target) =>
+            target === localBridgePath
+              ? Effect.succeed("\\\\attacker.example\\share\\bridge.png")
+              : fileSystem.realPath(target),
+        });
+        const redirectedErr = yield* issueAssetUrl({
+          resource: {
+            _tag: "thread-file",
+            threadId: ThreadId.make("thread-unc"),
+            path: localBridgePath,
+          },
+          threadNamesFile: true,
+        }).pipe(Effect.provide(uncRedirectFsLayer), Effect.flip);
+        expect(redirectedErr).toMatchObject({
+          _tag: "AssetThreadFileRefusedError",
+          reason: "sensitive-path",
+        });
       }).pipe(Effect.provide(testLayer)),
   );
 });

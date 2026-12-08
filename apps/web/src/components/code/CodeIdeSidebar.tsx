@@ -46,6 +46,7 @@ export interface CodeIdeSidebarProps {
   readonly debugSlot?: ReactNode;
   readonly breakpointCount?: number;
   readonly problemCount?: number;
+  readonly onSelectSidebarView?: (view: CodeSidebarView) => void;
   readonly onToggleSidebarView: (view: CodeSidebarView) => void;
   readonly onSidebarWidthChange: (width: number) => void;
   readonly onOpenFile: (relativePath: string, reveal?: { line?: number; column?: number }) => void;
@@ -155,10 +156,14 @@ export function WorkspaceSearchPane({
         <div className="flex items-center gap-1">
           <button
             type="button"
+            aria-label="Match case"
+            aria-pressed={caseSensitive}
             onClick={() => setCaseSensitive((v) => !v)}
             className={cn(
-              "rounded font-mono transition-colors",
-              compactMobile ? "min-h-8 px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10.5px]",
+              "inline-flex items-center justify-center rounded font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              compactMobile
+                ? "min-h-8 min-w-8 px-2.5 py-1 text-xs"
+                : "min-h-6 min-w-6 px-1.5 py-0.5 text-[10.5px]",
               caseSensitive
                 ? "bg-[var(--gold-tint)] text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -169,10 +174,14 @@ export function WorkspaceSearchPane({
           </button>
           <button
             type="button"
+            aria-label="Match whole word"
+            aria-pressed={wholeWord}
             onClick={() => setWholeWord((v) => !v)}
             className={cn(
-              "rounded font-mono transition-colors",
-              compactMobile ? "min-h-8 px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10.5px]",
+              "inline-flex items-center justify-center rounded font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              compactMobile
+                ? "min-h-8 min-w-8 px-2.5 py-1 text-xs"
+                : "min-h-6 min-w-6 px-1.5 py-0.5 text-[10.5px]",
               wholeWord
                 ? "bg-[var(--gold-tint)] text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -183,10 +192,14 @@ export function WorkspaceSearchPane({
           </button>
           <button
             type="button"
+            aria-label="Use regular expression"
+            aria-pressed={useRegex}
             onClick={() => setUseRegex((v) => !v)}
             className={cn(
-              "rounded font-mono transition-colors",
-              compactMobile ? "min-h-8 px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10.5px]",
+              "inline-flex items-center justify-center rounded font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              compactMobile
+                ? "min-h-8 min-w-8 px-2.5 py-1 text-xs"
+                : "min-h-6 min-w-6 px-1.5 py-0.5 text-[10.5px]",
               useRegex
                 ? "bg-[var(--gold-tint)] text-foreground"
                 : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -228,10 +241,11 @@ export function WorkspaceSearchPane({
               <div key={filePath} className="mb-1">
                 <button
                   type="button"
+                  aria-expanded={!collapsed}
                   onClick={() => toggleGroup(filePath)}
                   className={cn(
-                    "flex w-full items-center gap-1.5 px-2.5 text-left hover:bg-accent/60",
-                    compactMobile ? "min-h-10 py-2 text-sm" : "py-1 text-xs",
+                    "flex w-full items-center gap-1.5 px-2.5 text-left hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    compactMobile ? "min-h-10 py-2 text-sm" : "min-h-6 py-1 text-xs",
                   )}
                 >
                   {collapsed ? (
@@ -265,8 +279,8 @@ export function WorkspaceSearchPane({
                             })
                           }
                           className={cn(
-                            "flex w-full items-baseline gap-2 rounded px-2 text-left font-mono text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                            compactMobile ? "min-h-10 py-2 text-xs" : "py-0.5 text-[11px]",
+                            "flex w-full items-baseline gap-2 rounded px-2 text-left font-mono text-muted-foreground hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            compactMobile ? "min-h-10 py-2 text-xs" : "min-h-6 py-0.5 text-[11px]",
                           )}
                         >
                           <span className="w-8 shrink-0 text-right text-[10.5px] opacity-60">
@@ -315,6 +329,7 @@ export function OutlinePane({
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
           placeholder="Filter symbols…"
+          aria-label="Filter symbols"
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
@@ -340,8 +355,8 @@ export function OutlinePane({
               type="button"
               onClick={() => onJumpToLine(sym.line)}
               className={cn(
-                "flex w-full items-center gap-2 px-3 text-left hover:bg-accent/60",
-                compactMobile ? "min-h-11 py-2 text-sm" : "py-1 text-xs",
+                "flex w-full items-center gap-2 px-3 text-left hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                compactMobile ? "min-h-11 py-2 text-sm" : "min-h-6 py-1 text-xs",
               )}
             >
               <span className="w-11 shrink-0 rounded bg-muted/80 px-1 py-0.5 text-center font-mono text-[10px] text-muted-foreground">
@@ -384,6 +399,7 @@ export function CodeIdeSidebar({
   gitHistorySlot,
   debugSlot,
   breakpointCount = 0,
+  onSelectSidebarView,
   onToggleSidebarView,
   onSidebarWidthChange,
   onOpenFile,
@@ -466,7 +482,7 @@ export function CodeIdeSidebar({
                         tabs: ACTIVITY_ITEMS.map((entry) => entry.id),
                         currentTab: sidebarView,
                         orientation: "vertical",
-                        onSelect: onToggleSidebarView,
+                        onSelect: onSelectSidebarView ?? onToggleSidebarView,
                       })
                     }
                     onClick={() => onToggleSidebarView(item.id)}
@@ -554,7 +570,7 @@ export function CodeIdeSidebar({
                   <button
                     type="button"
                     onClick={onOpenExternalFolder}
-                    className="min-w-0 flex-1 text-left"
+                    className="min-w-0 flex-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="truncate font-medium text-foreground">{projectName}</div>
                     <div className="truncate font-mono text-[10px] text-muted-foreground">
@@ -585,8 +601,9 @@ export function CodeIdeSidebar({
                 <div className="shrink-0 border-b border-border">
                   <button
                     type="button"
+                    aria-expanded={openEditorsExpanded}
                     onClick={() => setOpenEditorsExpanded((v) => !v)}
-                    className="flex w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {openEditorsExpanded ? (
                       <ChevronDown className="size-3" />
@@ -616,7 +633,7 @@ export function CodeIdeSidebar({
                             <button
                               type="button"
                               onClick={() => onOpenFile(tabPath)}
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              className="flex min-h-6 min-w-0 flex-1 items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               <PierreEntryIcon
                                 pathValue={tabPath}
@@ -630,7 +647,7 @@ export function CodeIdeSidebar({
                               type="button"
                               aria-label={`Close ${basename(tabPath)}`}
                               onClick={() => onCloseTab(tabPath)}
-                              className="relative flex size-6 shrink-0 items-center justify-center rounded pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="relative flex size-6 shrink-0 items-center justify-center rounded pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               {isDirty ? (
                                 <>
@@ -662,8 +679,9 @@ export function CodeIdeSidebar({
                 <div className="shrink-0 border-b border-border">
                   <button
                     type="button"
+                    aria-expanded={changedFilesExpanded}
                     onClick={() => setChangedFilesExpanded((v) => !v)}
-                    className="flex w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+                    className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {changedFilesExpanded ? (
                       <ChevronDown className="size-3" />
@@ -684,7 +702,7 @@ export function CodeIdeSidebar({
                           type="button"
                           onClick={() => onOpenFile(file.path)}
                           className={cn(
-                            "flex w-full items-center gap-1.5 px-2.5 py-0.5 text-left text-xs hover:bg-accent/50",
+                            "flex min-h-6 w-full items-center gap-1.5 px-2.5 py-0.5 text-left text-xs hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             file.path === activeTabPath
                               ? "bg-[var(--gold-tint)] text-foreground"
                               : "text-muted-foreground hover:text-foreground",
@@ -759,6 +777,7 @@ export function CodeIdeSidebar({
           <div
             role="separator"
             aria-orientation="vertical"
+            aria-label="Resize code sidebar"
             onPointerDown={startResize}
             className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize hover:bg-primary/20"
           />

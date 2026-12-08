@@ -7,7 +7,11 @@ import {
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "@t3tools/shared/fileView";
+import {
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Effect from "effect/Effect";
@@ -356,6 +360,17 @@ const readLocalArtifactFile = Effect.fn("ThreadArtifact.readLocalFile")(function
     return yield* new ThreadArtifactInvalidInputError({
       field: `files.${input.path}.localPath`,
       reason: describeLocalPathRejection(input.localPath, resolution.rejection),
+    });
+  }
+
+  if (
+    isUncPath(input.localDir ?? "") ||
+    isUncPath(input.localPath) ||
+    isUncPath(resolution.absolutePath)
+  ) {
+    return yield* new ThreadArtifactInvalidInputError({
+      field: `files.${input.path}.localPath`,
+      reason: "network share paths cannot be published as artifacts",
     });
   }
 

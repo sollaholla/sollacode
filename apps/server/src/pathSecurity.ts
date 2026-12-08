@@ -84,6 +84,9 @@ export function canonicalizePathStrict<E>(
   target: string,
   mapUnexpectedError: (resolvedPath: string, cause: PlatformError.PlatformError) => E,
 ): Effect.Effect<string, E> {
+  if (isUncPath(target)) {
+    return Effect.succeed(target);
+  }
   return Effect.gen(function* () {
     const resolved = path.resolve(target);
     let probe = resolved;

@@ -267,6 +267,11 @@ it.effect("reveals files and macOS .app bundles in file-manager instead of execu
     const appBundleWithSlash = `${appBundle}/`;
     const symlinkToAppBundle = path.join(dir, "benign-link");
     yield* fileSystem.symlink(appBundle, symlinkToAppBundle);
+    const scriptBundle = path.join(dir, "Demo.scptd");
+    yield* fileSystem.makeDirectory(scriptBundle);
+    const appexBundle = path.join(dir, "Extension.appex");
+    yield* fileSystem.makeDirectory(appexBundle);
+    const appexBundleWithSlash = `${appexBundle}/`;
 
     const spawned: Array<ChildProcess.StandardCommand> = [];
     yield* Effect.gen(function* () {
@@ -276,6 +281,8 @@ it.effect("reveals files and macOS .app bundles in file-manager instead of execu
       yield* launcher.launchEditor({ editor: "file-manager", cwd: appBundle });
       yield* launcher.launchEditor({ editor: "file-manager", cwd: appBundleWithSlash });
       yield* launcher.launchEditor({ editor: "file-manager", cwd: symlinkToAppBundle });
+      yield* launcher.launchEditor({ editor: "file-manager", cwd: scriptBundle });
+      yield* launcher.launchEditor({ editor: "file-manager", cwd: appexBundleWithSlash });
     }).pipe(
       Effect.provide(
         testLayer({
@@ -286,12 +293,14 @@ it.effect("reveals files and macOS .app bundles in file-manager instead of execu
       ),
     );
 
-    assert.equal(spawned.length, 5);
+    assert.equal(spawned.length, 7);
     assert.deepEqual(spawned[0]?.args, ["--", dir]);
     assert.deepEqual(spawned[1]?.args, ["-R", "--", scriptFile]);
     assert.deepEqual(spawned[2]?.args, ["-R", "--", appBundle]);
     assert.deepEqual(spawned[3]?.args, ["-R", "--", appBundleWithSlash]);
     assert.deepEqual(spawned[4]?.args, ["-R", "--", symlinkToAppBundle]);
+    assert.deepEqual(spawned[5]?.args, ["-R", "--", scriptBundle]);
+    assert.deepEqual(spawned[6]?.args, ["-R", "--", appexBundleWithSlash]);
 
     for (const uncPath of [
       "\\\\attacker.example\\share\\project",

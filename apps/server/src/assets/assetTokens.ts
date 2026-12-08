@@ -31,6 +31,7 @@ import {
   isForbiddenWorkspaceRootPath,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
+  isUncPath,
 } from "../fileView.ts";
 import { hasGitMetadataSegment } from "../pathSecurity.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
@@ -310,6 +311,7 @@ export const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanon
     readonly relativePath: string;
     readonly allowServerOwnedRoot?: boolean;
   }) {
+    if (isUncPath(input.workspaceRoot) || isUncPath(input.relativePath)) return null;
     const fileSystem = yield* FileSystem.FileSystem;
     const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
     const resolved = yield* workspacePaths.resolveRelativePathWithinRoot(input).pipe(
@@ -324,7 +326,14 @@ export const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanon
       optionOnNotFound(fileSystem.realPath(input.workspaceRoot)),
       optionOnNotFound(fileSystem.realPath(resolved.value.absolutePath)),
     ]);
-    if (Option.isNone(canonicalRoot) || Option.isNone(canonicalFile)) return null;
+    if (
+      Option.isNone(canonicalRoot) ||
+      Option.isNone(canonicalFile) ||
+      isUncPath(canonicalRoot.value) ||
+      isUncPath(canonicalFile.value)
+    ) {
+      return null;
+    }
 
     const path = yield* Path.Path;
     const relative = path.relative(canonicalRoot.value, canonicalFile.value);

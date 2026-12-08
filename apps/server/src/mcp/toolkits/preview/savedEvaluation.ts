@@ -13,7 +13,11 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
-import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "@t3tools/shared/fileView";
+import {
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "@t3tools/shared/fileView";
 
 export class SaveTargetRefused extends Error {}
 export class UploadSourceRefused extends Error {}
@@ -102,6 +106,9 @@ export async function resolveSaveTarget(
   roots: ReadonlyArray<string>,
   options: ResolveSaveTargetOptions = {},
 ): Promise<string> {
+  if (isUncPath(requested)) {
+    throw new SaveTargetRefused("network share paths cannot be written.");
+  }
   if (!NodePath.isAbsolute(requested)) {
     throw new SaveTargetRefused("it isn't an absolute path. Give the full path.");
   }
@@ -205,6 +212,9 @@ export async function resolveUploadSource(
     readonly caseInsensitive?: boolean | undefined;
   } = {},
 ): Promise<string> {
+  if (isUncPath(requested)) {
+    throw new UploadSourceRefused("network share paths cannot be uploaded.");
+  }
   if (!NodePath.isAbsolute(requested)) {
     throw new UploadSourceRefused("it isn't an absolute path. Give the full path.");
   }

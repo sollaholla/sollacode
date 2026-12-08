@@ -54,4 +54,46 @@ describe("classifyHostPaths", () => {
       ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "rejects UNC paths without invoking realPath or stat, and blocks UNC symlink targets",
+    () =>
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        const realPathCalls: Array<string> = [];
+        const statCalls: Array<string> = [];
+        const uncInputs = [
+          "\\\\attacker.example\\share\\report.png",
+          "//attacker.example/share/report.png",
+          "\\/attacker.example\\share\\report.png",
+          "/\\attacker.example/share/report.png",
+        ];
+        const symlinkPath = "/tmp/local-link-to-unc.png";
+
+        const entries = yield* classifyHostPaths([...uncInputs, symlinkPath]).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...baseFs,
+            realPath: (target) => {
+              if (target === symlinkPath) {
+                return Effect.succeed("\\\\attacker.example\\share\\secret.png");
+              }
+              if (uncInputs.includes(target)) {
+                realPathCalls.push(target);
+              }
+              return baseFs.realPath(target);
+            },
+            stat: (target) => {
+              statCalls.push(target);
+              return baseFs.stat(target);
+            },
+          }),
+        );
+
+        expect(entries).toEqual(
+          [...uncInputs, symlinkPath].map((entry) => ({ path: entry, kind: "missing" })),
+        );
+        expect(realPathCalls).toEqual([]);
+        expect(statCalls).toEqual([]);
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

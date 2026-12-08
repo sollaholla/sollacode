@@ -33,7 +33,11 @@ import * as Path from "effect/Path";
 import { isSafeArtifactDirectoryName } from "../artifacts/threadArtifactValidation.ts";
 import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
-import { isForbiddenWorkspaceRootPath, isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import {
+  isForbiddenWorkspaceRootPath,
+  isHardDeniedSensitiveHostPath,
+  isUncPath,
+} from "../fileView.ts";
 import { hasGitMetadataSegment } from "../pathSecurity.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -157,6 +161,12 @@ const buildWorkspaceFileClaim = Effect.fn("AssetAccess.buildWorkspaceFileClaim")
     ),
   );
   const normalizedResourcePath = normalizeEmbeddedWindowsAbsolutePath(input.resource.path);
+  if (isUncPath(input.resource.path) || isUncPath(normalizedResourcePath)) {
+    return yield* new AssetThreadFileRefusedError({
+      resource: input.resource,
+      reason: "sensitive-path",
+    });
+  }
   const resourcePathIsAbsolute = path.isAbsolute(normalizedResourcePath);
   const relativePath = resourcePathIsAbsolute
     ? path.relative(workspaceRoot, normalizedResourcePath)
@@ -192,6 +202,7 @@ const buildWorkspaceFileClaim = Effect.fn("AssetAccess.buildWorkspaceFileClaim")
     }
     const sensitiveOptions = yield* resolveSensitiveHostOptions();
     if (
+      isUncPath(canonicalFile.value) ||
       hasGitMetadataSegment(normalizedResourcePath) ||
       hasGitMetadataSegment(canonicalFile.value) ||
       isHardDeniedSensitiveHostPath(canonicalFile.value, sensitiveOptions)
@@ -317,6 +328,12 @@ const buildThreadFileClaim = Effect.fn("AssetAccess.buildThreadFileClaim")(funct
     });
   }
   const requestedFile = normalizeEmbeddedWindowsAbsolutePath(input.resource.path);
+  if (isUncPath(input.resource.path) || isUncPath(requestedFile)) {
+    return yield* new AssetThreadFileRefusedError({
+      resource: input.resource,
+      reason: "sensitive-path",
+    });
+  }
   if (!path.isAbsolute(requestedFile)) {
     return yield* new AssetWorkspacePathValidationError({
       resource: input.resource,
@@ -339,6 +356,7 @@ const buildThreadFileClaim = Effect.fn("AssetAccess.buildThreadFileClaim")(funct
   }
   const sensitiveOptions = yield* resolveSensitiveHostOptions();
   if (
+    isUncPath(canonicalFile.value) ||
     hasGitMetadataSegment(requestedFile) ||
     hasGitMetadataSegment(canonicalFile.value) ||
     isHardDeniedSensitiveHostPath(canonicalFile.value, sensitiveOptions)

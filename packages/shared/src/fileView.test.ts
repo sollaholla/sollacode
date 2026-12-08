@@ -8,6 +8,7 @@ import {
   hasShellExecutableExtension,
   isForbiddenWorkspaceRootPath,
   isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
   isUncPath,
 } from "./fileView.ts";
 
@@ -215,9 +216,26 @@ describe("shell executable and sensitive path guards", () => {
       "\\\\?\\UNC\\server\\share\\file.txt",
     ]) {
       expect(isUncPath(unc), unc).toBe(true);
+      expect(isHardDeniedSensitiveHostPath(unc, opts), unc).toBe(true);
+      expect(isForbiddenWorkspaceRootPath(unc, opts), unc).toBe(true);
+      expect(isPathWithinCanonicalRoot(unc, "/server/share"), unc).toBe(false);
+      expect(isPathWithinCanonicalRoot("/server/share/file.txt", unc), unc).toBe(false);
     }
     for (const local of ["/Users/me/file.txt", "C:\\Users\\me\\file.txt", "relative/file.txt"]) {
       expect(isUncPath(local), local).toBe(false);
+    }
+    for (const bundle of [
+      "/Users/me/Demo.scptd",
+      "/Users/me/Plugin.appex/",
+      "/Users/me/Installer.mpkg",
+      "/Users/me/Prefs.prefPane",
+      "/Users/me/Preview.qlgenerator",
+      "/Users/me/Screen.saver",
+      "/Users/me/Tool.plugin",
+      "/Users/me/Widget.wdgt",
+      "/Users/me/Module.bundle",
+    ]) {
+      expect(hasShellExecutableExtension(bundle), bundle).toBe(true);
     }
   });
 });

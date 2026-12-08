@@ -34,6 +34,7 @@ import {
   fileViewResponseHeaders,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
+  isUncPath,
   renderFileViewDirectoryPage,
   renderFileViewSignInPage,
   resolveByteRange,
@@ -372,11 +373,7 @@ export const fileViewRouteLayer = Layer.unwrap(
         yield* authenticateRawRouteWithScope(AuthOrchestrationReadScope);
 
         const requestedPath = decodeFileViewPath(url.value.pathname);
-        if (
-          requestedPath === null ||
-          requestedPath.startsWith("//") ||
-          requestedPath.startsWith("\\\\")
-        ) {
+        if (requestedPath === null || isUncPath(requestedPath)) {
           return HttpServerResponse.text("Invalid file path", {
             status: 400,
             headers: FILE_VIEW_PAGE_HEADERS,
@@ -384,10 +381,17 @@ export const fileViewRouteLayer = Layer.unwrap(
         }
 
         const targetPath = path.normalize(requestedPath);
+        if (isUncPath(targetPath)) {
+          return HttpServerResponse.text("Forbidden", {
+            status: 403,
+            headers: FILE_VIEW_PAGE_HEADERS,
+          });
+        }
         const resolvedTargetPath = yield* canonicalizeBestEffort(targetPath);
-        // Deny `.git` metadata and hard-denied sensitive paths before `stat` so
-        // callers cannot use 404 vs 403 responses as an existence oracle.
+        // Deny `.git` metadata, UNC paths, and hard-denied sensitive paths before `stat` so
+        // callers cannot use 404 vs 403 responses as an existence oracle or trigger SMB probes.
         if (
+          isUncPath(resolvedTargetPath) ||
           hasGitMetadataSegment(requestedPath) ||
           hasGitMetadataSegment(resolvedTargetPath) ||
           isHardDeniedSensitiveHostPath(resolvedTargetPath, sensitiveOptions)
@@ -422,6 +426,7 @@ export const fileViewRouteLayer = Layer.unwrap(
         }
         const homeDir = sensitiveOptions.homeDir;
         if (
+          isUncPath(canonicalTarget) ||
           hasGitMetadataSegment(canonicalTarget) ||
           isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)
         ) {

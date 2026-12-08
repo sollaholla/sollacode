@@ -12,7 +12,7 @@ import * as NodeOS from "node:os";
 import { FILE_VIEW_TEXT_MAX_BYTES } from "@t3tools/shared/fileView";
 import { isBinaryExecutableFile } from "../process/executableFile.ts";
 import * as ServerConfig from "../config.ts";
-import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { isHardDeniedSensitiveHostPath, isUncPath } from "../fileView.ts";
 import {
   canonicalizePathBestEffort,
   hasGitMetadataSegment,
@@ -315,6 +315,14 @@ export const make = Effect.gen(function* () {
 
   const resolveRealWorkspaceRoot = Effect.fn("WorkspaceFileSystem.resolveRealWorkspaceRoot")(
     function* (workspaceRoot: string, relativePath: string, resolvedPath: string) {
+      if (isUncPath(workspaceRoot) || isUncPath(resolvedPath)) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot,
+          relativePath,
+          resolvedWorkspaceRoot: workspaceRoot,
+          resolvedPath,
+        });
+      }
       const realWorkspaceRoot = yield* Effect.tryPromise({
         try: () => NodeFSP.realpath(workspaceRoot),
         catch: (cause) =>

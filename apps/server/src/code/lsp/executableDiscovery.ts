@@ -7,6 +7,7 @@ import * as NodePath from "node:path";
 import {
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
+  isUncPath,
   normalizeContainmentPath,
 } from "@t3tools/shared/fileView";
 
@@ -116,6 +117,7 @@ export function resolveTypeScriptModulePath(): string | null {
 }
 
 export async function safeRealpathAsync(p: string): Promise<string> {
+  if (isUncPath(p)) return p;
   const resolved = NodePath.resolve(p);
   let probe = resolved;
   const tail: string[] = [];

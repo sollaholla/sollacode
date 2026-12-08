@@ -23,7 +23,11 @@ import { isExplicitRelativePath, isWindowsAbsolutePath } from "@t3tools/shared/p
 import { normalizeSearchQuery } from "@t3tools/shared/searchRanking";
 import { expandHomePath } from "../pathExpansion.ts";
 
-import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
+import {
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "../fileView.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
@@ -287,17 +291,29 @@ export const make = Effect.gen(function* () {
 
   const browse: WorkspaceEntries["Service"]["browse"] = Effect.fn("WorkspaceEntries.browse")(
     function* (input, options) {
+      if (isUncPath(input.partialPath) || (input.cwd !== undefined && isUncPath(input.cwd))) {
+        return { parentPath: input.partialPath, entries: [] };
+      }
       const resolvedInputPath = yield* resolveBrowseTarget(input, path);
       const endsWithSeparator = /[\\/]$/.test(input.partialPath) || input.partialPath === "~";
       const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
       const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
+      if (isUncPath(resolvedInputPath) || isUncPath(parentPath)) {
+        return { parentPath, entries: [] };
+      }
 
       const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions();
+      if (isHardDeniedSensitiveHostPath(parentPath, sensitiveOptions)) {
+        return { parentPath, entries: [] };
+      }
       const canonicalParent = yield* Effect.tryPromise({
         try: () => NodeFSP.realpath(parentPath),
         catch: () => parentPath,
       }).pipe(Effect.orElseSucceed(() => parentPath));
-      if (isHardDeniedSensitiveHostPath(canonicalParent, sensitiveOptions)) {
+      if (
+        isUncPath(canonicalParent) ||
+        isHardDeniedSensitiveHostPath(canonicalParent, sensitiveOptions)
+      ) {
         return { parentPath, entries: [] };
       }
       const allowedRoots = options?.allowedRoots;

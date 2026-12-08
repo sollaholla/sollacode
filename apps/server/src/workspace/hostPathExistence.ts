@@ -3,7 +3,11 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
-import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
+import {
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "../fileView.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 
 /**
@@ -29,15 +33,19 @@ export const classifyHostPaths = Effect.fn("hostPathExistence.classify")(functio
   return yield* Effect.forEach(
     paths,
     (candidate): Effect.Effect<FilesystemPathExistence> => {
-      if (candidate.includes("\0") || !path.isAbsolute(candidate)) {
+      if (candidate.includes("\0") || isUncPath(candidate) || !path.isAbsolute(candidate)) {
         return Effect.succeed({ path: candidate, kind: "missing" });
       }
-      if (isHardDeniedSensitiveHostPath(path.resolve(candidate), sensitiveOptions)) {
+      const resolvedCandidate = path.resolve(candidate);
+      if (
+        isUncPath(resolvedCandidate) ||
+        isHardDeniedSensitiveHostPath(resolvedCandidate, sensitiveOptions)
+      ) {
         return Effect.succeed({ path: candidate, kind: "missing" });
       }
       return Effect.gen(function* () {
         const canonical = yield* fileSystem.realPath(candidate);
-        if (isHardDeniedSensitiveHostPath(canonical, sensitiveOptions)) {
+        if (isUncPath(canonical) || isHardDeniedSensitiveHostPath(canonical, sensitiveOptions)) {
           return { path: candidate, kind: "missing" } satisfies FilesystemPathExistence;
         }
         if (

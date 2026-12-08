@@ -165,6 +165,41 @@ it.layer(TestLayer)("WorkspacePathsLive", (it) => {
         });
       }),
     );
+
+    it.effect("rejects UNC workspace roots without invoking stat or makeDirectory", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        let statCalls = 0;
+        let mkdirCalls = 0;
+        const workspacePaths = yield* WorkspacePaths.make.pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fileSystem,
+            stat: (target) => {
+              statCalls += 1;
+              return fileSystem.stat(target);
+            },
+            makeDirectory: (target, options) => {
+              mkdirCalls += 1;
+              return fileSystem.makeDirectory(target, options);
+            },
+          }),
+        );
+
+        for (const uncRoot of [
+          "\\\\attacker.example\\share\\repo",
+          "//attacker.example/share/repo",
+          "\\/attacker.example\\share\\repo",
+          "/\\attacker.example/share/repo",
+        ]) {
+          const error = yield* workspacePaths
+            .normalizeWorkspaceRoot(uncRoot, { createIfMissing: true })
+            .pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspacePaths.WorkspaceRootNotExistsError);
+        }
+        expect(statCalls).toBe(0);
+        expect(mkdirCalls).toBe(0);
+      }),
+    );
   });
 
   describe("resolveRelativePathWithinRoot", () => {
@@ -201,6 +236,28 @@ it.layer(TestLayer)("WorkspacePathsLive", (it) => {
         expect(error.message).toContain(
           "Workspace file path must be relative to the project root: ../escape.md",
         );
+      }),
+    );
+
+    it.effect("rejects UNC relative paths", () =>
+      Effect.gen(function* () {
+        const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
+        const cwd = yield* makeTempDir();
+
+        for (const uncPath of [
+          "\\\\attacker.example\\share\\secret.txt",
+          "//attacker.example/share/secret.txt",
+          "\\/attacker.example\\share\\secret.txt",
+          "/\\attacker.example/share/secret.txt",
+        ]) {
+          const error = yield* workspacePaths
+            .resolveRelativePathWithinRoot({
+              workspaceRoot: cwd,
+              relativePath: uncPath,
+            })
+            .pipe(Effect.flip);
+          expect(error).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+        }
       }),
     );
   });

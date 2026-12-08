@@ -479,7 +479,7 @@ export const makeProjectFilesystemWorkspaceHandlers = (
                 requiredScope: AuthOrchestrationReadScope,
               });
             }
-            return yield* Effect.promise(() => executableConfirmations.inspect(expanded));
+            return yield* Effect.promise(() => executableConfirmations.inspect(check.canonicalCwd));
           }),
           { "rpc.aggregate": "workspace" },
         ),

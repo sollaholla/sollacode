@@ -18,6 +18,7 @@ import {
   isForbiddenWorkspaceRootPath,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
+  isUncPath,
 } from "../fileView.ts";
 import { hasGitMetadataSegment, hasHiddenEnvSegment, isHiddenEnvSegment } from "../pathSecurity.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
@@ -209,7 +210,9 @@ const resolveThreadFileExactAsset = Effect.fn("AssetAccess.resolveThreadFileExac
   decodedPath: string,
 ) {
   const path = yield* Path.Path;
-  if (decodedPath !== path.basename(claims.canonicalFile)) return null;
+  if (isUncPath(claims.canonicalFile) || decodedPath !== path.basename(claims.canonicalFile)) {
+    return null;
+  }
   const fileSystem = yield* FileSystem.FileSystem;
   // Reject symlink swaps at the exact issued path and require canonical identity
   // to stay bound to the originally authorized file.
@@ -222,6 +225,7 @@ const resolveThreadFileExactAsset = Effect.fn("AssetAccess.resolveThreadFileExac
     .pipe(Effect.orElseSucceed(() => null));
   if (
     liveCanonicalFile === null ||
+    isUncPath(liveCanonicalFile) ||
     normalizeContainmentPath(liveCanonicalFile) !== normalizeContainmentPath(claims.canonicalFile)
   ) {
     return null;
@@ -245,6 +249,7 @@ const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAss
   decodedPath: string,
 ) {
   const path = yield* Path.Path;
+  if (isUncPath(claims.canonicalDir)) return null;
   const rootName = path.basename(claims.canonicalDir) || "folder";
   const trimmedPath = decodedPath.replace(/\/+$/u, "");
   if (trimmedPath !== rootName && !trimmedPath.startsWith(`${rootName}/`)) {
@@ -275,6 +280,7 @@ const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAss
     .pipe(Effect.orElseSucceed(() => null));
   if (
     liveCanonicalDir === null ||
+    isUncPath(liveCanonicalDir) ||
     normalizeContainmentPath(liveCanonicalDir) !== normalizeContainmentPath(claims.canonicalDir) ||
     isForbiddenWorkspaceRootPath(liveCanonicalDir, sensitiveOptions)
   ) {
@@ -285,7 +291,7 @@ const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAss
   const canonicalTarget = yield* fileSystem
     .realPath(candidate)
     .pipe(Effect.orElseSucceed(() => null));
-  if (canonicalTarget === null) return null;
+  if (canonicalTarget === null || isUncPath(canonicalTarget)) return null;
   if (
     !isPathWithinCanonicalRoot(canonicalTarget, liveCanonicalDir) ||
     hasGitMetadataSegment(canonicalTarget) ||
@@ -318,7 +324,9 @@ const resolveExternalImageExactAsset = Effect.fn("AssetAccess.resolveExternalIma
     decodedPath: string,
   ) {
     const path = yield* Path.Path;
-    if (decodedPath !== path.basename(claims.canonicalFile)) return null;
+    if (isUncPath(claims.canonicalFile) || decodedPath !== path.basename(claims.canonicalFile)) {
+      return null;
+    }
     const fileSystem = yield* FileSystem.FileSystem;
     // Reject symlink swaps and require exact canonical identity so a signed
     // external-image capability can never be redirected to an arbitrary host file.
@@ -331,6 +339,7 @@ const resolveExternalImageExactAsset = Effect.fn("AssetAccess.resolveExternalIma
       .pipe(Effect.orElseSucceed(() => null));
     if (
       liveCanonicalFile === null ||
+      isUncPath(liveCanonicalFile) ||
       normalizeContainmentPath(liveCanonicalFile) !== normalizeContainmentPath(claims.canonicalFile)
     ) {
       return null;

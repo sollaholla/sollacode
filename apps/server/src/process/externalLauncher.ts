@@ -69,7 +69,8 @@ interface TargetPathAndPosition {
 const TARGET_WITH_POSITION_PATTERN = /^(.*?):(\d+)(?::(\d+))?$/;
 const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]+:/u;
 const WINDOWS_ABSOLUTE_PATH_PATTERN = /^[A-Za-z]:[/\\]/u;
-const MACOS_EXECUTABLE_BUNDLE_PATTERN = /\.(?:app|bundle|pkg|prefpane|action|workflow)$/iu;
+const MACOS_EXECUTABLE_BUNDLE_PATTERN =
+  /\.(?:app|bundle|pkg|mpkg|prefpane|action|workflow|scptd|appex|saver|plugin|qlgenerator|wdgt)$/iu;
 const CONTROL_CHAR_PATTERN = /\p{Cc}/u;
 
 function hasMacosExecutableBundleTarget(filePath: string): boolean {

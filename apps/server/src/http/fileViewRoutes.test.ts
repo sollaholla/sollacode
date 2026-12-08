@@ -205,6 +205,48 @@ describe("fileViewRouteLayer workspace authorization", () => {
             );
             expect(gitResponse.status).toBe(403);
           }
+
+          // Encoded UNC paths (double-slash and mixed-slash) must fail closed before filesystem access.
+          for (const encodedUncSuffix of [
+            "//attacker.example/share/secret.txt",
+            "%5C%5Cattacker.example%5Cshare%5Csecret.txt",
+            "%5C/attacker.example/share/secret.txt",
+            "/%5Cattacker.example/share/secret.txt",
+          ]) {
+            const uncResponse = yield* handler.pipe(
+              Effect.provideService(
+                HttpServerRequest.HttpServerRequest,
+                HttpServerRequest.fromWeb(
+                  new Request(`http://example.test/api/view/${encodedUncSuffix}`),
+                ),
+              ),
+              Effect.provide(depsLayer),
+            );
+            expect([400, 403]).toContain(uncResponse.status);
+          }
+
+          // A file whose realPath resolves to a UNC share must be rejected with 403.
+          const uncRedirectLayer = Layer.mergeAll(
+            depsLayer,
+            Layer.succeed(FileSystem.FileSystem, {
+              ...fs,
+              realPath: (target) =>
+                target === insideFile
+                  ? Effect.succeed("\\\\attacker.example\\share\\note.txt")
+                  : fs.realPath(target),
+            }),
+          );
+          const uncRedirectHandler = yield* HttpRouter.toHttpEffect(fileViewRouteLayer).pipe(
+            Effect.provide(uncRedirectLayer),
+          );
+          const uncRedirectResponse = yield* uncRedirectHandler.pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              HttpServerRequest.fromWeb(new Request(`http://example.test/api/view${insideFile}`)),
+            ),
+            Effect.provide(uncRedirectLayer),
+          );
+          expect(uncRedirectResponse.status).toBe(403);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

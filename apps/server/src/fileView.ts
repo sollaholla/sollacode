@@ -4,9 +4,15 @@ import {
   isForbiddenWorkspaceRootPath,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
+  isUncPath,
 } from "@t3tools/shared/fileView";
 
-export { isForbiddenWorkspaceRootPath, isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot };
+export {
+  isForbiddenWorkspaceRootPath,
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+};
 
 /**
  * What the plain-HTTP file viewer answers with; see `@t3tools/shared/fileView`
