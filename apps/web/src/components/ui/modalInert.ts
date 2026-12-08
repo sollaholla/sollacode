@@ -1,4 +1,4 @@
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 
 const FOCUSABLE_SELECTOR =
   'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"]), [tabindex="-1"]';
@@ -59,7 +59,12 @@ function isExternallyAriaHidden(el: HTMLElement): boolean {
 }
 
 function isIgnoredElement(el: HTMLElement): boolean {
-  if (el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "TEMPLATE") {
+  if (
+    el.tagName === "SCRIPT" ||
+    el.tagName === "STYLE" ||
+    el.tagName === "TEMPLATE" ||
+    el.hasAttribute("data-base-ui-focus-guard")
+  ) {
     return true;
   }
   return el.matches(TOAST_PORTAL_SELECTOR) || el.querySelector(TOAST_PORTAL_SELECTOR) !== null;
@@ -225,9 +230,15 @@ export function syncAriaHiddenInert(): void {
       }
     }
 
-    // When a custom modal renders inline inside `#root`, walk up from the modal
-    // to `#root` and isolate every sibling subtree along the ancestor chain.
-    if (activeBodyChild.id === "root" && activeModal !== activeBodyChild) {
+    // When a custom modal renders inline inside `#root` OR nested inside a
+    // portaled dialog/sheet (e.g., Mobile `CodeQuickOpenDialog` inside
+    // `RightPanelSheet`), walk up to the enclosing body child and isolate every
+    // sibling subtree along the ancestor chain.
+    const isNestedInsideDialog = activeModal.parentElement?.closest(MODAL_DIALOG_SELECTOR) !== null;
+    if (
+      activeModal !== activeBodyChild &&
+      (activeBodyChild.id === "root" || isNestedInsideDialog)
+    ) {
       observeInlineModalRemoval(activeModal, activeBodyChild);
       let current: HTMLElement | null = activeModal;
       while (current && current !== activeBodyChild) {
@@ -418,6 +429,70 @@ export function useModalInertBackground(): void {
 }
 
 /**
+ * Returns whether `el` is currently the topmost active `aria-modal="true"`
+ * dialog/alertdialog in the document.
+ */
+export function isTopmostActiveModal(el: HTMLElement | null): boolean {
+  if (!el || !el.isConnected || el.inert || el.closest("[inert]") !== null) {
+    return false;
+  }
+  const allDialogs = Array.from(document.querySelectorAll<HTMLElement>(MODAL_DIALOG_SELECTOR));
+  const openModals = allDialogs.filter(
+    (dialog) =>
+      dialog.getAttribute("aria-modal") === "true" &&
+      !isClosedOrClosingDialog(dialog) &&
+      !isExternallyAriaHidden(dialog) &&
+      isVisibleElement(dialog),
+  );
+  if (openModals.length === 0) {
+    // In DOM test environments without layout metrics (`width === 0`), fall
+    // back to the last mounted non-closed modal dialog.
+    const mountedModals = allDialogs.filter(
+      (dialog) => dialog.getAttribute("aria-modal") === "true" && !isClosedOrClosingDialog(dialog),
+    );
+    return mountedModals[mountedModals.length - 1] === el;
+  }
+  const ordered =
+    openModals.length > 1
+      ? [...openModals].toSorted(
+          (left, right) => (modalOpenOrder.get(left) ?? 0) - (modalOpenOrder.get(right) ?? 0),
+        )
+      : openModals;
+  return ordered[ordered.length - 1] === el;
+}
+
+/**
+ * Dismisses a custom modal dialog on capture-phase `Escape` whenever it is the
+ * topmost active modal — even if pointer focus moved to non-focusable dialog
+ * text or before an input receives focus — preventing outer sheets/dialogs from
+ * receiving the key event.
+ */
+export function useModalEscapeDismiss(
+  containerRef: RefObject<HTMLElement | null>,
+  onDismiss: () => void,
+  enabled = true,
+): void {
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  useEffect(() => {
+    if (!enabled || typeof document === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (!isTopmostActiveModal(containerRef.current)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      onDismissRef.current();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [containerRef, enabled]);
+}
+
+/**
  * Keeps keyboard focus inside a custom fullscreen modal dialog while mounted,
  * moves initial focus into the modal if it is still outside, and restores focus
  * to the previously focused trigger element when the modal closes.
@@ -426,21 +501,23 @@ export function useModalFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   enabled = true,
 ): void {
-  useEffect(() => {
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+
+  // Capture trigger focus and move focus into the modal synchronously before
+  // paint (and before passive `useModalInertBackground` sets `inert` on the
+  // trigger's ancestor, which would otherwise blur `document.activeElement`).
+  useLayoutEffect(() => {
     if (!enabled || typeof document === "undefined") return;
     const container = containerRef.current;
     if (!container) return;
 
-    const previouslyFocused =
+    previouslyFocusedRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    const getTabbables = (): HTMLElement[] =>
-      Array.from(container.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).filter(
+    if (!container.contains(document.activeElement)) {
+      const first = Array.from(container.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).find(
         isTabbableElement,
       );
-
-    if (!container.contains(document.activeElement)) {
-      const first = getTabbables()[0];
       if (first) {
         first.focus();
       } else {
@@ -450,9 +527,24 @@ export function useModalFocusTrap(
         container.focus();
       }
     }
+  }, [containerRef, enabled]);
+
+  useEffect(() => {
+    if (!enabled || typeof document === "undefined") return;
+    const container = containerRef.current;
+    if (!container) return;
+
+    const getTabbables = (): HTMLElement[] =>
+      Array.from(container.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).filter(
+        isTabbableElement,
+      );
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
+      if (container.inert || container.closest("[inert]") !== null) return;
+      if (container.getAttribute("aria-modal") === "true" && !isTopmostActiveModal(container)) {
+        return;
+      }
       const tabbables = getTabbables();
       if (tabbables.length === 0) {
         event.preventDefault();
@@ -477,6 +569,8 @@ export function useModalFocusTrap(
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
+      const previouslyFocused = previouslyFocusedRef.current;
+      previouslyFocusedRef.current = null;
       if (
         previouslyFocused &&
         previouslyFocused.isConnected &&

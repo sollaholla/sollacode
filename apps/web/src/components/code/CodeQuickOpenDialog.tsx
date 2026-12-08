@@ -1,64 +1,17 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Hash, Search } from "lucide-react";
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type KeyboardEvent as ReactKeyboardEvent,
-  type RefObject,
-} from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import { useProjectFilePickerQuery } from "~/components/files/projectFilesQueryState";
-import { useModalInertBackground } from "~/components/ui/modalInert";
+import {
+  useModalEscapeDismiss,
+  useModalFocusTrap,
+  useModalInertBackground,
+} from "~/components/ui/modalInert";
 import { cn } from "~/lib/utils";
 
 import type { CodeDocumentSymbol } from "./codeSymbols";
-
-const FOCUSABLE_SELECTOR =
-  'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-function trapQuickOpenDialogTab(
-  event: ReactKeyboardEvent<HTMLDivElement>,
-  dialogEl: HTMLDivElement | null,
-): void {
-  if (event.key !== "Tab" || !dialogEl) return;
-  const focusables = [...dialogEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)];
-  if (focusables.length === 0) return;
-  const first = focusables[0]!;
-  const last = focusables[focusables.length - 1]!;
-  const active = document.activeElement;
-  if (event.shiftKey) {
-    if (active === first || !dialogEl.contains(active)) {
-      event.preventDefault();
-      last.focus();
-    }
-  } else if (active === last || !dialogEl.contains(active)) {
-    event.preventDefault();
-    first.focus();
-  }
-}
-
-function useRestoreFocusOnUnmount(inputRef: RefObject<HTMLInputElement | null>, key?: string) {
-  useEffect(() => {
-    const previouslyFocused =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const rafId = requestAnimationFrame(() => inputRef.current?.focus());
-    return () => {
-      cancelAnimationFrame(rafId);
-      if (
-        previouslyFocused &&
-        previouslyFocused.isConnected &&
-        !previouslyFocused.inert &&
-        previouslyFocused.closest("[inert]") === null
-      ) {
-        previouslyFocused.focus();
-      }
-    };
-  }, [inputRef, key]);
-}
 
 export type CodeQuickOpenMode = "files" | "symbols" | "line";
 
@@ -123,7 +76,11 @@ function CodeQuickOpenFilesModal({
   const listboxId = useId();
 
   useModalInertBackground();
-  useRestoreFocusOnUnmount(inputRef);
+  useModalFocusTrap(dialogRef, true);
+  useModalEscapeDismiss(dialogRef, onClose, true);
+  useLayoutEffect(() => {
+    inputRef.current?.focus();
+  }, []);
 
   const fileSearch = useProjectFilePickerQuery(environmentId, cwd, query.trim(), 40);
   const itemCount = fileSearch.entries.length;
@@ -154,13 +111,13 @@ function CodeQuickOpenFilesModal({
         role="dialog"
         aria-modal="true"
         aria-label="Go to file"
+        tabIndex={-1}
         className={cn(
-          "absolute inset-x-0 z-50 mx-auto rounded-xl border border-border bg-popover shadow-2xl",
+          "absolute inset-x-0 z-50 mx-auto rounded-xl border border-border bg-popover shadow-2xl outline-none",
           compactMobile ? "top-2.5 w-[calc(100%-16px)] max-w-[460px]" : "top-10 w-[min(92%,460px)]",
         )}
         data-code-quick-open="files"
         onKeyDown={(event) => {
-          trapQuickOpenDialogTab(event, dialogRef.current);
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
@@ -320,11 +277,15 @@ function CodeQuickOpenLocalModal({
   const listboxId = useId();
 
   useModalInertBackground();
+  useModalFocusTrap(dialogRef, true);
+  useModalEscapeDismiss(dialogRef, onClose, true);
   useEffect(() => {
     setQuery("");
     setActiveIndex(0);
   }, [mode]);
-  useRestoreFocusOnUnmount(inputRef, mode);
+  useLayoutEffect(() => {
+    inputRef.current?.focus();
+  }, [mode]);
 
   const filteredSymbols = useMemo(() => {
     if (mode !== "symbols") return [];
@@ -370,13 +331,13 @@ function CodeQuickOpenLocalModal({
         role="dialog"
         aria-modal="true"
         aria-label={dialogLabel}
+        tabIndex={-1}
         className={cn(
-          "absolute inset-x-0 z-50 mx-auto rounded-xl border border-border bg-popover shadow-2xl",
+          "absolute inset-x-0 z-50 mx-auto rounded-xl border border-border bg-popover shadow-2xl outline-none",
           compactMobile ? "top-2.5 w-[calc(100%-16px)] max-w-[460px]" : "top-10 w-[min(92%,460px)]",
         )}
         data-code-quick-open={mode}
         onKeyDown={(event) => {
-          trapQuickOpenDialogTab(event, dialogRef.current);
           if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();

@@ -9,7 +9,15 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 
+import {
+  hasGitMetadataSegment,
+  isForbiddenWorkspaceRootPath,
+  isHardDeniedSensitiveHostPath,
+  isUncPath,
+} from "@t3tools/shared/fileView";
 import type { PreviewDownload, PreviewDownloadApproval } from "@t3tools/contracts";
+
+import { BrowserSessionDownloadDirectoryError } from "./browserSessionErrors.ts";
 
 import {
   admitHeldDownload,
@@ -83,13 +91,93 @@ interface HeldDownload {
 }
 
 export const makeBrowserSessionDownloads = (options: {
+  readonly homeDirectory: string;
+  readonly baseDir: string;
   readonly stateDir: string;
   readonly browserArtifactsDir: string;
   readonly runFork: (effect: Effect.Effect<void>) => unknown;
 }) =>
   Effect.gen(function* () {
-    const { stateDir, browserArtifactsDir, runFork } = options;
+    const { homeDirectory, baseDir, stateDir, browserArtifactsDir, runFork } = options;
     const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+    const canonicalSensitiveHostOptions = yield* Effect.promise(async () => {
+      const [homeDir, canonicalBaseDir, canonicalStateDir] = await Promise.all([
+        NodeFSP.realpath(homeDirectory).catch(() => homeDirectory),
+        NodeFSP.realpath(baseDir).catch(() => baseDir),
+        NodeFSP.realpath(stateDir).catch(() => stateDir),
+      ]);
+      return { homeDir, baseDir: canonicalBaseDir, stateDir: canonicalStateDir };
+    });
+
+    const resolveValidatedDownloadDirectory = async (directory: string): Promise<string> => {
+      const trimmed = directory.trim();
+      if (
+        trimmed.length === 0 ||
+        trimmed.includes("\0") ||
+        isUncPath(trimmed) ||
+        !NodePath.isAbsolute(trimmed)
+      ) {
+        throw new Error("Download directory must be a local absolute path.");
+      }
+      if (hasGitMetadataSegment(trimmed)) {
+        throw new Error("Download directory cannot target repository metadata (.git).");
+      }
+      const resolved = NodePath.resolve(trimmed);
+      if (isUncPath(resolved) || hasGitMetadataSegment(resolved)) {
+        throw new Error("Download directory is not an allowed local path.");
+      }
+
+      let canonical: string;
+      const existingStat = await NodeFSP.lstat(resolved).catch(() => null);
+      if (existingStat !== null) {
+        try {
+          canonical = await NodeFSP.realpath(resolved);
+        } catch {
+          throw new Error("Download directory target cannot be resolved safely.");
+        }
+        const realStat = await NodeFSP.stat(canonical).catch(() => null);
+        if (realStat === null || !realStat.isDirectory()) {
+          throw new Error("Download directory must be a directory.");
+        }
+      } else {
+        // Allow creating a single leaf folder (e.g. `<workspace>/downloads`)
+        // beneath an existing, validated workspace directory, but never an
+        // arbitrary deep nonexistent path or sensitive/forbidden parent.
+        const parent = NodePath.dirname(resolved);
+        if (parent === resolved) {
+          throw new Error("Download directory cannot target a filesystem root.");
+        }
+        let canonicalParent: string;
+        try {
+          canonicalParent = await NodeFSP.realpath(parent);
+        } catch {
+          throw new Error("Download directory parent must already exist.");
+        }
+        const parentStat = await NodeFSP.stat(canonicalParent).catch(() => null);
+        if (parentStat === null || !parentStat.isDirectory()) {
+          throw new Error("Download directory parent must be a directory.");
+        }
+        if (
+          isUncPath(canonicalParent) ||
+          hasGitMetadataSegment(canonicalParent) ||
+          isHardDeniedSensitiveHostPath(canonicalParent, canonicalSensitiveHostOptions) ||
+          isForbiddenWorkspaceRootPath(canonicalParent, canonicalSensitiveHostOptions)
+        ) {
+          throw new Error("Download directory parent is a protected or forbidden host directory.");
+        }
+        canonical = NodePath.join(canonicalParent, NodePath.basename(resolved));
+      }
+
+      if (
+        isUncPath(canonical) ||
+        hasGitMetadataSegment(canonical) ||
+        isHardDeniedSensitiveHostPath(canonical, canonicalSensitiveHostOptions) ||
+        isForbiddenWorkspaceRootPath(canonical, canonicalSensitiveHostOptions)
+      ) {
+        throw new Error("Download directory cannot target a protected or forbidden host path.");
+      }
+      return canonical;
+    };
     /**
      * Where a preview download lands.
      *
@@ -448,13 +536,21 @@ export const makeBrowserSessionDownloads = (options: {
       partition: string,
       directory: string,
       threadId?: string,
-    ): Effect.Effect<void> =>
+    ): Effect.Effect<void, BrowserSessionDownloadDirectoryError> =>
       Effect.gen(function* () {
-        downloadDirectories.set(partition, directory);
+        const canonicalDirectory = yield* Effect.tryPromise({
+          try: () => resolveValidatedDownloadDirectory(directory),
+          catch: (error) =>
+            new BrowserSessionDownloadDirectoryError({
+              directory,
+              reason: error instanceof Error ? error.message : String(error),
+            }),
+        });
+        downloadDirectories.set(partition, canonicalDirectory);
         if (threadId !== undefined) {
-          threadDownloadDirectories.set(`${partition}\u0000${threadId}`, directory);
+          threadDownloadDirectories.set(`${partition}\u0000${threadId}`, canonicalDirectory);
         }
-        yield* Effect.promise(() => prepareDownloadDirectory(directory));
+        yield* Effect.promise(() => prepareDownloadDirectory(canonicalDirectory));
       });
 
     const forgetDownloadDomains = Effect.fn("BrowserSession.forgetDownloadDomains")(function* () {

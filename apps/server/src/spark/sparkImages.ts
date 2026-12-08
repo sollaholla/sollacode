@@ -19,7 +19,7 @@ import {
   detectWorkspaceRasterMimeType,
   WORKSPACE_RASTER_IMAGE_MAX_BYTES,
 } from "../assets/AssetAccess.ts";
-import { isHardDeniedSensitiveHostPath, isUncPath } from "../fileView.ts";
+import { hasGitMetadataSegment, isHardDeniedSensitiveHostPath, isUncPath } from "../fileView.ts";
 
 import {
   expandHostHomePath,
@@ -257,7 +257,7 @@ const checkSensitiveSparkPath = (
  */
 export const readSparkImage = (path: string, options?: SparkHostPathOptions) =>
   Effect.gen(function* () {
-    if (isUncPath(path)) {
+    if (isUncPath(path) || hasGitMetadataSegment(path)) {
       return Option.none<SparkImageFile>();
     }
     const fileSystem = yield* FileSystem.FileSystem;
@@ -289,7 +289,7 @@ export const readSparkImage = (path: string, options?: SparkHostPathOptions) =>
  */
 export const resolveSparkPdfFile = (path: string, options?: SparkHostPathOptions) =>
   Effect.gen(function* () {
-    if (isUncPath(path)) {
+    if (isUncPath(path) || hasGitMetadataSegment(path)) {
       return Option.none<SparkPdfFileMeta>();
     }
     const fileSystem = yield* FileSystem.FileSystem;

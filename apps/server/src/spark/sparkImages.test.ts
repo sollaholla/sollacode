@@ -177,6 +177,25 @@ describe("readSparkImage", () => {
             yield* resolveSparkPdfFile(`${sshDir}/secret.pdf`, { homeDirectory: fakeHome }),
           ),
         );
+
+        const repoDir = at("repo");
+        const gitDir = `${repoDir}/.git`;
+        yield* fs.makeDirectory(gitDir, { recursive: true });
+        yield* fs.writeFile(`${repoDir}/ok.png`, png);
+        yield* fs.writeFileString(`${repoDir}/ok.pdf`, "%PDF-1.4\n%%EOF");
+        yield* fs.writeFile(`${gitDir}/img.png`, png);
+        yield* fs.writeFileString(`${gitDir}/doc.pdf`, "%PDF-1.4\n%%EOF");
+        yield* fs.symlink(`${repoDir}/ok.png`, `${gitDir}/link.png`);
+        yield* fs.symlink(`${repoDir}/ok.pdf`, `${gitDir}/link.pdf`);
+
+        for (const gitImg of [`${gitDir}/img.png`, `${gitDir}/link.png`]) {
+          assert.isTrue(Option.isNone(yield* readSparkImage(gitImg, { homeDirectory: fakeHome })));
+        }
+        for (const gitPdf of [`${gitDir}/doc.pdf`, `${gitDir}/link.pdf`]) {
+          assert.isTrue(
+            Option.isNone(yield* resolveSparkPdfFile(gitPdf, { homeDirectory: fakeHome })),
+          );
+        }
       }),
     ),
   );

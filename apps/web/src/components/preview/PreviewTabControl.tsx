@@ -26,7 +26,11 @@ import {
 
 import { SenderThreadAvatarIcon } from "~/components/chat/SenderThreadAvatar";
 import { Button } from "~/components/ui/button";
-import { useModalFocusTrap, useModalInertBackground } from "~/components/ui/modalInert";
+import {
+  useModalEscapeDismiss,
+  useModalFocusTrap,
+  useModalInertBackground,
+} from "~/components/ui/modalInert";
 import { useNowMinuteValue } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -186,11 +190,12 @@ export function PreviewTakeOverConfirm(props: {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useModalInertBackground();
   useModalFocusTrap(dialogRef, true);
+  useModalEscapeDismiss(dialogRef, onCancel, true);
 
   return (
     <div
       className={cn(
-        "flex cursor-default items-center justify-center",
+        "pointer-events-auto flex cursor-default items-center justify-center",
         inline ? "px-2" : "absolute inset-0 z-10 bg-background/45 px-4",
       )}
       onPointerDown={swallow}
@@ -217,7 +222,8 @@ export function PreviewTakeOverConfirm(props: {
         role="alertdialog"
         aria-modal="true"
         aria-label={PREVIEW_TAKE_OVER_CONFIRM_TITLE}
-        className="w-full max-w-xs rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg"
+        tabIndex={-1}
+        className="w-full max-w-xs rounded-xl border border-border bg-popover p-4 text-popover-foreground shadow-lg outline-none"
         // A click on the card is not a click on the page behind it.
         onClick={swallow}
       >

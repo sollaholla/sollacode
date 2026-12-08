@@ -417,6 +417,10 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
           NodePath.join(outsideDir, "dangling.ts"),
           NodePath.join(workspaceDir, "dangling.ts"),
         );
+        NodeFS.symlinkSync(
+          NodePath.join(outsideDir, "missing-subdir"),
+          NodePath.join(workspaceDir, "dangling-dir"),
+        );
         NodeFS.writeFileSync(
           NodePath.join(workspaceDir, "tsconfig.json"),
           '{"compilerOptions":{"strict":true,"target":"ES2022","module":"ESNext"}}',
@@ -445,8 +449,13 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
           expect(syncErr._tag).toBe("CodeIdeError");
         }
 
-        // .git/*, escaping symlinks, and dangling symlinks are rejected in resolveFile.
-        for (const badRel of [".git/secret.ts", "escape.ts", "dangling.ts"]) {
+        // .git/*, escaping symlinks, and dangling leaf/directory symlinks are rejected in resolveFile.
+        for (const badRel of [
+          ".git/secret.ts",
+          "escape.ts",
+          "dangling.ts",
+          "dangling-dir/child.ts",
+        ]) {
           const syncErr = yield* lsp
             .syncDocument({
               cwd: workspaceDir,

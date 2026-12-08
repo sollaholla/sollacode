@@ -256,6 +256,76 @@ describe("syncAriaHiddenInert", () => {
     }
   });
 
+  it("isolates outer portaled Sheet siblings behind a nested inline modal and restores them on close while keeping #root inert", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    appRoot.append(document.createElement("button"));
+
+    const sheetPortal = document.createElement("div");
+    sheetPortal.id = "_r_sheet_portal_";
+    const focusGuardStart = document.createElement("span");
+    focusGuardStart.setAttribute("data-base-ui-focus-guard", "");
+    focusGuardStart.tabIndex = 0;
+    const outerSheet = document.createElement("div");
+    outerSheet.setAttribute("role", "dialog");
+    outerSheet.setAttribute("aria-modal", "true");
+    const sheetHeader = document.createElement("header");
+    sheetHeader.append(document.createElement("button"));
+    const sheetBody = document.createElement("section");
+    const editorToolbar = document.createElement("div");
+    editorToolbar.append(document.createElement("button"));
+    const innerModal = document.createElement("div");
+    innerModal.setAttribute("role", "dialog");
+    innerModal.setAttribute("aria-modal", "true");
+    innerModal.append(document.createElement("input"));
+    makeVisible(outerSheet);
+    makeVisible(innerModal);
+
+    sheetBody.append(editorToolbar, innerModal);
+    outerSheet.append(sheetHeader, sheetBody);
+    sheetPortal.append(focusGuardStart, outerSheet);
+
+    const hookHost = document.createElement("div");
+    document.body.append(appRoot, sheetPortal, hookHost);
+    const root = createRoot(hookHost);
+    function AmbientHookHost() {
+      useModalInertBackground();
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(AmbientHookHost));
+      });
+
+      expect(appRoot.inert).toBe(true);
+      expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+      expect(sheetHeader.inert).toBe(true);
+      expect(sheetHeader.getAttribute("aria-hidden")).toBe("true");
+      expect(editorToolbar.inert).toBe(true);
+      expect(editorToolbar.getAttribute("aria-hidden")).toBe("true");
+      expect(focusGuardStart.inert).toBe(false);
+      expect(innerModal.inert).toBe(false);
+
+      // Removing the nested inline modal un-inerts outer Sheet controls via observer
+      // while leaving `#root` inert for the still-open outer Sheet.
+      innerModal.remove();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(sheetHeader.inert).toBe(false);
+      expect(sheetHeader.getAttribute("aria-hidden")).toBeNull();
+      expect(editorToolbar.inert).toBe(false);
+      expect(editorToolbar.getAttribute("aria-hidden")).toBeNull();
+      expect(appRoot.inert).toBe(true);
+      expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("isolates a later-DOM portal when an earlier keepMounted portal opens on top of it", () => {
     const appRoot = document.createElement("div");
     appRoot.id = "root";

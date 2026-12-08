@@ -488,11 +488,17 @@ describe("startFileDrag", () => {
         assert.isFalse(yield* startFileDrag.handler("/Users/me/.ssh/id_ed25519"));
         assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/symlink-to-secret.txt"));
         assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/.git/config"));
+        assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/.git/link-to-readme.txt"));
         assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/symlink-to-git.txt"));
         assert.isFalse(yield* revealFile.handler("/Users/me/proj/.git/config"));
+        assert.isFalse(yield* revealFile.handler("/Users/me/proj/.git/link-to-readme.txt"));
         assert.isFalse(yield* revealFile.handler("/Users/me/proj/symlink-to-git.txt"));
         assert.include(
           yield* openPath.handler("/Users/me/proj/.git/config"),
+          "sensitive system or credential files",
+        );
+        assert.include(
+          yield* openPath.handler("/Users/me/proj/.git/link-to-readme.txt"),
           "sensitive system or credential files",
         );
         assert.include(
@@ -516,9 +522,11 @@ describe("startFileDrag", () => {
                     ? "/Users/me/.solla-code/userdata/secrets/auth"
                     : target === "/Users/me/proj/symlink-to-git.txt"
                       ? "/Users/me/proj/.git/config"
-                      : target === "/Users/me/proj/symlink-to-unc.pdf"
-                        ? "\\\\?\\UNC\\attacker.example\\share\\report.pdf"
-                        : target,
+                      : target === "/Users/me/proj/.git/link-to-readme.txt"
+                        ? "/Users/me/proj/README.md"
+                        : target === "/Users/me/proj/symlink-to-unc.pdf"
+                          ? "\\\\?\\UNC\\attacker.example\\share\\report.pdf"
+                          : target,
                 ),
             }),
             Layer.succeed(DesktopAssets.DesktopAssets, {

@@ -495,7 +495,7 @@ export const startFileDrag = DesktopIpc.makeIpcMethod({
   payload: Schema.String,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.startFileDrag")(function* (requestedPath) {
-    if (isUncPath(requestedPath)) return false;
+    if (isUncPath(requestedPath) || hasGitMetadataSegment(requestedPath)) return false;
     const path = yield* Path.Path;
     if (!path.isAbsolute(requestedPath)) return false;
     const fileSystem = yield* FileSystem.FileSystem;

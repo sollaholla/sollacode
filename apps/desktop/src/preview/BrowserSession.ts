@@ -20,6 +20,7 @@ import {
 import {
   BrowserSessionCacheClearError,
   BrowserSessionCreationError,
+  BrowserSessionDownloadDirectoryError,
   BrowserSessionError,
   BrowserSessionGetSessionError,
   BrowserSessionPartitionDerivationError,
@@ -37,6 +38,7 @@ import { makeBrowserSessionProfiles } from "./browserSessionProfiles.ts";
 export {
   BrowserSessionCacheClearError,
   BrowserSessionCreationError,
+  BrowserSessionDownloadDirectoryError,
   BrowserSessionError,
   BrowserSessionGetSessionError,
   BrowserSessionPartitionDerivationError,
@@ -94,7 +96,10 @@ export class BrowserSession extends Context.Service<
       scope: string,
       directory: string,
       threadId?: string,
-    ) => Effect.Effect<void, BrowserSessionPartitionDerivationError>;
+    ) => Effect.Effect<
+      void,
+      BrowserSessionPartitionDerivationError | BrowserSessionDownloadDirectoryError
+    >;
     /** Recently finished downloads, newest first. */
     readonly recentDownloads: () => ReadonlyArray<PreviewDownload>;
     /**
@@ -141,6 +146,8 @@ export const make = Effect.gen(function* BrowserSessionMake() {
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
 
   const downloads = yield* makeBrowserSessionDownloads({
+    homeDirectory: environment.homeDirectory,
+    baseDir: environment.baseDir,
     stateDir: environment.stateDir,
     browserArtifactsDir: environment.browserArtifactsDir,
     runFork,

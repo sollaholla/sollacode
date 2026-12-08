@@ -259,4 +259,82 @@ describe("CodeQuickOpenDialog", () => {
       appRoot.remove();
     }
   });
+
+  it("dismisses via capture-phase Escape even when focus leaves the input, prevents outer sheet Escape, and preserves original trigger across mode switch", async () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    document.body.append(appRoot);
+    const root = createRoot(appRoot);
+    const outerSheetEscapeSpy = vi.fn();
+    document.addEventListener("keydown", outerSheetEscapeSpy);
+
+    function ModeHarness() {
+      useModalInertBackground();
+      const [mode, setMode] = useState<"line" | "symbols" | null>(null);
+      return (
+        <div>
+          <button type="button" data-testid="trigger" onClick={() => setMode("line")}>
+            Ln 1, Col 1
+          </button>
+          <button type="button" data-testid="switch-symbols" onClick={() => setMode("symbols")}>
+            Switch
+          </button>
+          <CodeQuickOpenDialog
+            mode={mode}
+            environmentId={EnvironmentId.make("env-1")}
+            cwd="/Users/me/acme"
+            theme="dark"
+            symbols={[{ name: "init", kind: "function", line: 1 }]}
+            totalLines={120}
+            onClose={() => setMode(null)}
+            onSelectFile={vi.fn()}
+            onJumpToLine={vi.fn()}
+          />
+        </div>
+      );
+    }
+
+    try {
+      await act(async () => {
+        root.render(<ModeHarness />);
+      });
+      const trigger = appRoot.querySelector<HTMLButtonElement>('[data-testid="trigger"]')!;
+      const switchBtn = appRoot.querySelector<HTMLButtonElement>('[data-testid="switch-symbols"]')!;
+      trigger.focus();
+
+      await act(async () => {
+        trigger.click();
+      });
+
+      // Synchronous focus lands inside the dialog immediately (no rAF race).
+      const lineInput = appRoot.querySelector<HTMLInputElement>('input[aria-label="Go to line"]');
+      expect(document.activeElement).toBe(lineInput);
+
+      // Switching mode from line -> symbols focuses the symbols input while preserving original trigger.
+      await act(async () => {
+        switchBtn.click();
+      });
+      const symbolsInput = appRoot.querySelector<HTMLInputElement>(
+        'input[aria-label="Go to symbol in file"]',
+      );
+      expect(document.activeElement).toBe(symbolsInput);
+
+      // Blur focus out to document.body (simulating clicking non-input dialog text or outer container).
+      symbolsInput!.blur();
+      expect(document.activeElement).toBe(document.body);
+
+      // Capture-phase Escape closes only CodeQuickOpenDialog, blocks outer Sheet bubble listener,
+      // and restores focus to the original trigger button.
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(appRoot.querySelector('[role="dialog"]')).toBeNull();
+      expect(outerSheetEscapeSpy).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      document.removeEventListener("keydown", outerSheetEscapeSpy);
+      await act(async () => root.unmount());
+      appRoot.remove();
+    }
+  });
 });

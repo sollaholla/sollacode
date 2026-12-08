@@ -197,23 +197,25 @@ describe("BrowserSession", () => {
         return granted;
       };
 
+      assert.isTrue(
+        requestAllows("clipboard-sanitized-write"),
+        "request handler should allow clipboard-sanitized-write",
+      );
+      assert.isTrue(
+        checkHandler(null, "clipboard-sanitized-write") as boolean,
+        "check handler should allow clipboard-sanitized-write",
+      );
+
+      // Sensitive read/privacy permissions (`clipboard-read`, `notifications`,
+      // `geolocation`), the stale `clipboard-write` name, and unrelated
+      // permissions must stay denied by default for untrusted guest content.
       for (const permission of [
         "clipboard-read",
-        "clipboard-sanitized-write",
         "notifications",
         "geolocation",
+        "clipboard-write",
+        "midi",
       ]) {
-        assert.isTrue(requestAllows(permission), `request handler should allow ${permission}`);
-        assert.isTrue(
-          checkHandler(null, permission) as boolean,
-          `check handler should allow ${permission}`,
-        );
-      }
-
-      // `clipboard-write` is not a real Electron permission — the async write API
-      // uses `clipboard-sanitized-write` — so the stale name must not be granted,
-      // and unrelated permissions stay denied.
-      for (const permission of ["clipboard-write", "midi"]) {
         assert.isFalse(requestAllows(permission), `request handler should deny ${permission}`);
         assert.isFalse(
           checkHandler(null, permission) as boolean,
@@ -727,6 +729,77 @@ describe("BrowserSession", () => {
         assert.strictEqual(captured[3]?.entry.failed, true);
         assert.strictEqual(captured[3]?.entry.errorText, "net::ERR_CONNECTION_REFUSED");
       }).pipe(Effect.provide(layer)),
+  );
+
+  it.effect(
+    "rejects invalid, UNC, .git, sensitive, forbidden-root, and symlink-escaping download directories without touching disk",
+    () =>
+      Effect.gen(function* () {
+        const tempRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-dl-policy-"));
+        const homeDirectory = NodePath.join(tempRoot, "home");
+        const baseDir = NodePath.join(homeDirectory, ".solla-code");
+        const stateDir = NodePath.join(baseDir, "userdata");
+        const sshDir = NodePath.join(homeDirectory, ".ssh");
+        const workspace = NodePath.join(homeDirectory, "acme");
+        const gitDir = NodePath.join(workspace, ".git");
+        const regularFile = NodePath.join(workspace, "notes.txt");
+        const linkToSsh = NodePath.join(workspace, "link-ssh");
+        const danglingLink = NodePath.join(workspace, "dangling");
+        for (const dir of [stateDir, sshDir, gitDir]) {
+          NodeFS.mkdirSync(dir, { recursive: true });
+        }
+        NodeFS.writeFileSync(regularFile, "notes");
+        NodeFS.symlinkSync(sshDir, linkToSsh);
+        NodeFS.symlinkSync(NodePath.join(tempRoot, "missing-dir"), danglingLink);
+
+        const customEnv = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+          homeDirectory,
+          baseDir,
+          stateDir,
+          logDir: NodePath.join(stateDir, "logs"),
+          serverSettingsPath: NodePath.join(stateDir, "settings.json"),
+          browserArtifactsDir: NodePath.join(stateDir, "browser-artifacts"),
+        } as DesktopEnvironment.DesktopEnvironment["Service"]);
+        const customLayer = BrowserSession.layer.pipe(
+          Layer.provide(customEnv),
+          Layer.provide(NodeServices.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const browserSessions = yield* BrowserSession.BrowserSession;
+          const forbidden = [
+            "relative/downloads",
+            "\\\\attacker.example\\share\\downloads",
+            "//attacker.example/share/downloads",
+            gitDir,
+            NodePath.join(gitDir, "downloads"),
+            sshDir,
+            NodePath.join(sshDir, "downloads"),
+            stateDir,
+            homeDirectory,
+            NodePath.join(homeDirectory, "downloads"),
+            "/",
+            regularFile,
+            linkToSsh,
+            danglingLink,
+            NodePath.join(workspace, "missing-a", "missing-b"),
+          ];
+          for (const badDir of forbidden) {
+            const err = yield* browserSessions
+              .setDownloadDirectory("scope-policy", badDir)
+              .pipe(Effect.flip);
+            assert.strictEqual(err._tag, "BrowserSessionDownloadDirectoryError");
+          }
+          assert.isFalse(NodeFS.existsSync(NodePath.join(sshDir, ".pending-approval")));
+          assert.isFalse(NodeFS.existsSync(NodePath.join(gitDir, ".pending-approval")));
+          assert.isFalse(NodeFS.existsSync(NodePath.join(stateDir, ".pending-approval")));
+
+          // A new `<workspace>/downloads` subfolder under a valid workspace succeeds.
+          const workspaceDownloads = NodePath.join(workspace, "downloads");
+          yield* browserSessions.setDownloadDirectory("scope-policy", workspaceDownloads);
+          assert.isTrue(NodeFS.existsSync(NodePath.join(workspaceDownloads, ".pending-approval")));
+        }).pipe(Effect.provide(customLayer));
+      }),
   );
 });
 

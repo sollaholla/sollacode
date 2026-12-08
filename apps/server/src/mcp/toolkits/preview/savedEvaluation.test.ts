@@ -60,6 +60,10 @@ describe("evaluation results saved to a file", () => {
     const elsewhere = tempDir("save-elsewhere-");
     NodeFS.symlinkSync(elsewhere, NodePath.join(root, "escape"));
     NodeFS.symlinkSync(NodePath.join(elsewhere, "x.png"), NodePath.join(root, "pointer.png"));
+    NodeFS.symlinkSync(
+      NodePath.join(elsewhere, "missing-dir"),
+      NodePath.join(root, "dangling-dir"),
+    );
     const roots = await realRoots([root]);
 
     const refusal = async (path: string) => {
@@ -79,6 +83,9 @@ describe("evaluation results saved to a file", () => {
       /outside the folders/,
     );
     expect(await refusal(NodePath.join(root, "pointer.png"))).toMatch(/link to nothing|outside/);
+    expect(await refusal(NodePath.join(root, "dangling-dir", "child.png"))).toMatch(
+      /link to nothing/,
+    );
     expect(await refusal(NodePath.join(root, "shots.png"))).toMatch(/other than a file/);
     expect(await refusal(NodePath.join(root, ".git", "hooks", "pre-commit"))).toMatch(
       /repository metadata/,

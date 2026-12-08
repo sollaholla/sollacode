@@ -50,6 +50,18 @@ export class BrowserSessionCacheClearError extends Schema.TaggedErrorClass<Brows
   }
 }
 
+export class BrowserSessionDownloadDirectoryError extends Schema.TaggedErrorClass<BrowserSessionDownloadDirectoryError>()(
+  "BrowserSessionDownloadDirectoryError",
+  {
+    directory: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Refused desktop preview download directory ${this.directory}: ${this.reason}`;
+  }
+}
+
 export const BrowserSessionGetSessionError = Schema.Union([
   BrowserSessionPartitionDerivationError,
   BrowserSessionCreationError,
@@ -62,6 +74,7 @@ export const BrowserSessionError = Schema.Union([
   BrowserSessionCreationError,
   BrowserSessionStorageClearError,
   BrowserSessionCacheClearError,
+  BrowserSessionDownloadDirectoryError,
 ]);
 export type BrowserSessionError = typeof BrowserSessionError.Type;
 export const isBrowserSessionError = Schema.is(BrowserSessionError);

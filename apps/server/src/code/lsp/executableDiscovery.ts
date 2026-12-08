@@ -155,16 +155,28 @@ export async function resolveCanonicalPathWithinRootAsync(
     return null;
   }
   const resolved = NodePath.resolve(targetPath);
-  let canonicalTarget: string;
-  try {
-    canonicalTarget = await NodeFSP.realpath(resolved);
-  } catch {
-    // Reject dangling symlinks rather than falling back to parent resolution.
-    const leafStat = await NodeFSP.lstat(resolved).catch(() => null);
-    if (leafStat?.isSymbolicLink()) {
-      return null;
+  let canonicalTarget: string | null = null;
+  let probe = resolved;
+  const tail: string[] = [];
+  while (true) {
+    try {
+      const real = await NodeFSP.realpath(probe);
+      canonicalTarget = tail.length === 0 ? real : NodePath.join(real, ...tail.toReversed());
+      break;
+    } catch {
+      // Fail closed on any dangling leaf or intermediate directory symlink.
+      const probeStat = await NodeFSP.lstat(probe).catch(() => null);
+      if (probeStat?.isSymbolicLink()) {
+        return null;
+      }
+      const parent = NodePath.dirname(probe);
+      if (parent === probe) {
+        canonicalTarget = resolved;
+        break;
+      }
+      tail.push(NodePath.basename(probe));
+      probe = parent;
     }
-    canonicalTarget = await safeRealpathAsync(resolved);
   }
   if (
     isUncPath(canonicalTarget) ||

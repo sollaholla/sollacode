@@ -126,11 +126,23 @@ export async function resolveSaveTarget(
     throw new SaveTargetRefused("it isn't an absolute path. Give the full path.");
   }
   const resolved = NodePath.resolve(requested);
+  const leafProbe = await NodeFSP.lstat(resolved).catch(() => undefined);
   let existing = NodePath.dirname(resolved);
   while (!(await pathExists(existing))) {
+    const probeStat = await NodeFSP.lstat(existing).catch(() => undefined);
+    if (probeStat?.isSymbolicLink()) {
+      throw new SaveTargetRefused("it contains a link to nothing.");
+    }
     const parent = NodePath.dirname(existing);
     if (parent === existing) break;
     existing = parent;
+  }
+  if (leafProbe?.isSymbolicLink()) {
+    try {
+      await NodeFSP.realpath(resolved);
+    } catch {
+      throw new SaveTargetRefused("it is a link to nothing.");
+    }
   }
   if (isUncPath(existing)) {
     throw new SaveTargetRefused("network share paths cannot be written.");
