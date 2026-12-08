@@ -244,6 +244,8 @@ describe("MarkdownExternalLinkContent", () => {
 
       expect(container.querySelector(".chat-markdown-link-leading")?.textContent).toBe("https://");
       expect(container.querySelectorAll("wbr").length).toBe(0);
+      expect(container.querySelectorAll("img").length).toBe(0);
+      expect(container.querySelector(".chat-markdown-link-favicon svg")).not.toBeNull();
       expect(container.textContent).toBe(longUrl);
     } finally {
       await act(async () => root.unmount());

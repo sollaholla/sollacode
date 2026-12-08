@@ -1,5 +1,4 @@
-import { publicFaviconUrlForHost } from "@t3tools/shared/publicFaviconHost";
-import { memo, useMemo, useState, type ReactNode } from "react";
+import { memo, useMemo, type ReactNode } from "react";
 import {
   type CustomRenderers,
   type NodeStyleOverrides,
@@ -84,16 +83,12 @@ export interface MarkdownStyleSet {
   readonly nativeTextStyle: NativeMarkdownTextStyle;
 }
 
-const failedMarkdownFaviconHosts = new Set<string>();
 const markdownLinkStyles = StyleSheet.create({
   inlineIcon: {
     width: 14,
     height: 14,
     marginHorizontal: 3,
     transform: [{ translateY: 2 }],
-  },
-  favicon: {
-    borderRadius: 3,
   },
 });
 
@@ -104,11 +99,6 @@ const MarkdownExternalLink = memo(function MarkdownExternalLink(props: {
   readonly href: string;
   readonly onLinkPress: (href: string) => void;
 }) {
-  const faviconUrl = publicFaviconUrlForHost(props.host, 32);
-  const [failed, setFailed] = useState(
-    () => faviconUrl === null || failedMarkdownFaviconHosts.has(props.host),
-  );
-
   return (
     <NativeText
       className="font-sans"
@@ -120,18 +110,7 @@ const MarkdownExternalLink = memo(function MarkdownExternalLink(props: {
         textDecorationLine: "none",
       }}
     >
-      {!failed && faviconUrl !== null ? (
-        <Image
-          source={{ uri: faviconUrl }}
-          style={[markdownLinkStyles.inlineIcon, markdownLinkStyles.favicon]}
-          onError={() => {
-            failedMarkdownFaviconHosts.add(props.host);
-            setFailed(true);
-          }}
-        />
-      ) : (
-        <NativeText style={{ color: props.color }}>{" ◉ "}</NativeText>
-      )}
+      <NativeText style={{ color: props.color }}>{" ◉ "}</NativeText>
       {props.children}
     </NativeText>
   );

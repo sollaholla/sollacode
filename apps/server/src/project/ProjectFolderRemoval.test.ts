@@ -116,15 +116,32 @@ describe("trashCommand", () => {
     expect(trashCommand({ platform: "freebsd", folder: "/a", hasMacTrashTool: false })).toBeNull();
   });
 
-  it("escapes a Windows path so a quote can't break out of the script", () => {
-    const command = trashCommand({
-      platform: "win32",
-      folder: "C:\\Users\\me\\it's here",
-      hasMacTrashTool: false,
-    });
-    const script = Buffer.from(command?.args.at(-1) ?? "", "base64").toString("utf16le");
-    expect(script).toContain("'C:\\Users\\me\\it''s here'");
-    expect(script).toContain("SendToRecycleBin");
+  it("passes Windows paths via env so ASCII or Unicode smart quotes cannot break out of PowerShell", () => {
+    for (const folder of [
+      "C:\\Users\\me\\it's here",
+      "C:\\Users\\me\\Alice\u2019s App",
+      "C:\\Users\\me\\x\u2019); Start-Process calc; #",
+      "C:\\Users\\me\\\u2018\u2019\u201a\u201b",
+    ]) {
+      const command = trashCommand({
+        platform: "win32",
+        folder,
+        hasMacTrashTool: false,
+      });
+      const script = Buffer.from(command?.args.at(-1) ?? "", "base64").toString("utf16le");
+      expect(script).toContain("$env:SOLLA_TRASH_FOLDER");
+      expect(script).toContain("SendToRecycleBin");
+      expect(script).not.toContain(folder);
+      expect(command?.env).toEqual({ SOLLA_TRASH_FOLDER: folder });
+    }
+
+    expect(
+      trashCommand({
+        platform: "win32",
+        folder: "C:\\Users\\me\\bad\npath",
+        hasMacTrashTool: false,
+      }),
+    ).toBeNull();
   });
 
   it("names the Trash the way each system does", () => {

@@ -29,7 +29,6 @@ import { AgentCursorGlyph } from "~/components/preview/AgentCursorGlyph";
 import { resolvePreviewTabAgentIndicator } from "~/components/preview/previewTabAgentIndicator";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { useTouchLongPress } from "~/hooks/useTouchLongPress";
-import { faviconUrlForOrigin } from "~/lib/favicon";
 import { cn } from "~/lib/utils";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import type { RightPanelSurface } from "~/rightPanelStore";
@@ -91,21 +90,8 @@ function TabTitleEditor(props: {
   );
 }
 
-function PreviewFavicon({ url }: { url: string | null }) {
-  const faviconUrl = faviconUrlForOrigin(url, 32);
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  if (!faviconUrl || failedUrl === faviconUrl) return <Globe2 className="size-3.5 shrink-0" />;
-  return (
-    <img
-      src={faviconUrl}
-      alt=""
-      aria-hidden
-      referrerPolicy="no-referrer"
-      draggable={false}
-      className="size-3.5 shrink-0 rounded-sm"
-      onError={() => setFailedUrl(faviconUrl)}
-    />
-  );
+function PreviewFavicon() {
+  return <Globe2 className="size-3.5 shrink-0" aria-hidden />;
 }
 
 function SurfaceIcon({
@@ -171,8 +157,7 @@ function SurfaceIcon({
           />
         );
       }
-      const url = !snapshot || snapshot.navStatus._tag === "Idle" ? null : snapshot.navStatus.url;
-      return <PreviewFavicon url={url} />;
+      return <PreviewFavicon />;
     }
     case "diff":
       return <FileDiff className="size-3.5 shrink-0" />;

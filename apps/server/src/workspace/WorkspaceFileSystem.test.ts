@@ -673,5 +673,24 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
           }
         }),
     );
+
+    it.effect("blocks reading .git metadata files via readFile", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(
+          cwd,
+          ".git/config",
+          '[remote "origin"]\n\turl = https://user:secret@example.com/repo.git\n',
+        );
+
+        for (const protectedPath of [".git/config", ".git/HEAD", ".git./config"]) {
+          const readErr = yield* workspaceFileSystem
+            .readFile({ cwd, relativePath: protectedPath })
+            .pipe(Effect.flip);
+          expect(readErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+        }
+      }),
+    );
   });
 });

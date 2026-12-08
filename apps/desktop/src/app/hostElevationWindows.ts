@@ -229,11 +229,15 @@ export function resolveWindowsServiceConfigPath(programDataDir?: string): string
   );
 }
 
+// PowerShell lexes ASCII `'` plus Unicode smart single quotes (U+2018–U+201B)
+// as single-quoted string delimiters, so all five must be doubled inside `'...'`.
+const POWERSHELL_SINGLE_QUOTE_RE = /['\u2018\u2019\u201a\u201b]/gu;
+
 function quotePowerShellLiteral(value: string): string {
   if (value.includes("\0") || value.includes("\r") || value.includes("\n")) {
     throw new Error("Invalid control character in Windows service installer path.");
   }
-  return `'${value.replaceAll("'", "''")}'`;
+  return `'${value.replace(POWERSHELL_SINGLE_QUOTE_RE, (quote) => `${quote}${quote}`)}'`;
 }
 
 export interface WindowsServiceInstallScriptOptions {

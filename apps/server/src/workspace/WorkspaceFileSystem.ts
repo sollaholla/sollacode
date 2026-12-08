@@ -462,6 +462,7 @@ export const make = Effect.gen(function* () {
       workspaceRoot: input.cwd,
       relativePath: input.relativePath,
     });
+    yield* assertNotProtected(input.cwd, target.relativePath);
 
     const realWorkspaceRoot = yield* resolveRealWorkspaceRoot(
       input.cwd,
@@ -485,7 +486,6 @@ export const make = Effect.gen(function* () {
       input.relativePath,
       realWorkspaceRoot,
       realTargetPath,
-      { allowProtected: true },
     );
 
     return yield* Effect.acquireUseRelease(

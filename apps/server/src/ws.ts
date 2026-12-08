@@ -166,6 +166,28 @@ export const websocketRpcRouteLayer = Layer.unwrap(
     // watchdog registry.
     const providerAccountSwitch = yield* ProviderAccountSwitch.make();
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.make();
+    const sourceControlDiscoveryLayer = SourceControlDiscovery.layer.pipe(
+      Layer.provide(
+        SourceControlProviderRegistry.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              AzureDevOpsCli.layer,
+              BitbucketApi.layer,
+              GitHubCli.layer,
+              GitLabCli.layer,
+            ),
+          ),
+          Layer.provideMerge(GitVcsDriver.layer),
+          Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer))),
+        ),
+      ),
+      Layer.provide(VcsProcess.layer),
+    );
+    const sourceControlDiscoveryServices = yield* Layer.build(sourceControlDiscoveryLayer);
+    const sourceControlDiscovery = Context.get(
+      sourceControlDiscoveryServices,
+      SourceControlDiscovery.SourceControlDiscovery,
+    );
     const handleRpcUpgrade = Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
       const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -222,23 +244,7 @@ export const websocketRpcRouteLayer = Layer.unwrap(
         ),
         Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
         Layer.provide(
-          SourceControlDiscovery.layer.pipe(
-            Layer.provide(
-              SourceControlProviderRegistry.layer.pipe(
-                Layer.provide(
-                  Layer.mergeAll(
-                    AzureDevOpsCli.layer,
-                    BitbucketApi.layer,
-                    GitHubCli.layer,
-                    GitLabCli.layer,
-                  ),
-                ),
-                Layer.provideMerge(GitVcsDriver.layer),
-                Layer.provide(VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer))),
-              ),
-            ),
-            Layer.provide(VcsProcess.layer),
-          ),
+          Layer.succeed(SourceControlDiscovery.SourceControlDiscovery, sourceControlDiscovery),
         ),
       );
       const rpcWebSocket = RpcServer.toHttpEffectWebsocket(WsRpcGroup, {

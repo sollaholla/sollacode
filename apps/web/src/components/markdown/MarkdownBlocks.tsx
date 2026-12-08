@@ -21,9 +21,7 @@ import React, {
   type ReactNode,
 } from "react";
 
-import { publicFaviconUrlForHost } from "@t3tools/shared/publicFaviconHost";
 import { writeTextToClipboard } from "../../hooks/useCopyToClipboard";
-import { cn } from "../../lib/utils";
 import {
   serializeTableElementToCsv,
   serializeTableElementToMarkdown,
@@ -465,42 +463,12 @@ export function MarkdownDetails({
 
 const MARKDOWN_LINK_FAVICON_CLASS_NAME = "block size-full shrink-0 select-none";
 
-/** Hosts whose favicon request already failed this session — skip straight to the globe. */
-const failedFaviconHosts = new Set<string>();
-/**
- * Hosts whose favicon already loaded. A remounted <img> for one of these is
- * served from the memory cache, but `loading="lazy"` and async decoding both
- * defer the first paint by a frame, which reads as a flash. Known hosts skip
- * both; only a host seen for the first time is lazy.
- */
-const loadedFaviconHosts = new Set<string>();
-
-const MarkdownLinkFavicon = memo(function MarkdownLinkFavicon({ host }: { host: string }) {
-  const [failedHost, setFailedHost] = useState<string | null>(null);
-  const faviconUrl = publicFaviconUrlForHost(host, 32);
-  const known = loadedFaviconHosts.has(host);
+// Render a local globe icon instead of firing third-party Google favicon requests
+// on every rendered chat link so private domains never beacon off-device or log 404s.
+const MarkdownLinkFavicon = memo(function MarkdownLinkFavicon() {
   return (
     <span className="chat-markdown-link-favicon" aria-hidden>
-      {faviconUrl === null || failedHost === host || failedFaviconHosts.has(host) ? (
-        <GlobeIcon className={MARKDOWN_LINK_FAVICON_CLASS_NAME} />
-      ) : (
-        <img
-          src={faviconUrl}
-          alt=""
-          referrerPolicy="no-referrer"
-          loading={known ? "eager" : "lazy"}
-          decoding={known ? "sync" : "async"}
-          draggable={false}
-          className={cn(MARKDOWN_LINK_FAVICON_CLASS_NAME, "rounded-sm")}
-          onLoad={() => {
-            loadedFaviconHosts.add(host);
-          }}
-          onError={() => {
-            failedFaviconHosts.add(host);
-            setFailedHost(host);
-          }}
-        />
-      )}
+      <GlobeIcon className={MARKDOWN_LINK_FAVICON_CLASS_NAME} />
     </span>
   );
 });
@@ -575,7 +543,7 @@ export function handleMarkdownFragmentClick(
 }
 
 export function MarkdownExternalLinkContent({
-  host,
+  host: _host,
   plainText,
   children,
 }: {
@@ -588,7 +556,7 @@ export function MarkdownExternalLinkContent({
     return (
       <>
         <span className="chat-markdown-link-leading">
-          <MarkdownLinkFavicon host={host} />
+          <MarkdownLinkFavicon />
           {plainText.slice(0, leadingLength)}
         </span>
         {plainText.slice(leadingLength)}
@@ -604,7 +572,7 @@ export function MarkdownExternalLinkContent({
     return (
       <>
         <span className="chat-markdown-link-leading">
-          <MarkdownLinkFavicon host={host} />
+          <MarkdownLinkFavicon />
           {firstChild.slice(0, leadingLength)}
         </span>
         {firstChild.slice(leadingLength)}
@@ -616,7 +584,7 @@ export function MarkdownExternalLinkContent({
   return (
     <>
       <span className="chat-markdown-link-leading">
-        <MarkdownLinkFavicon host={host} />
+        <MarkdownLinkFavicon />
         {firstChild}
       </span>
       {childNodes.slice(1)}

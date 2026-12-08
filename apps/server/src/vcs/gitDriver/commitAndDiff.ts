@@ -142,7 +142,7 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
           const stagedSummary = yield* runGitStdoutWithOptions(
             "GitVcsDriver.prepareCommitContext.stagedSummary",
             cwd,
-            ["diff", "--cached", "--name-status"],
+            ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-status"],
             { env },
           ).pipe(Effect.map((stdout) => stdout.trim()));
           if (stagedSummary.length === 0) {
@@ -155,7 +155,7 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
           const stagedPatch = yield* runGitStdoutWithOptions(
             "GitVcsDriver.prepareCommitContext.stagedPatch",
             cwd,
-            ["diff", "--no-ext-diff", "--cached", "--patch", "--minimal"],
+            ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--patch", "--minimal"],
             {
               env,
               maxOutputBytes: PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES,
@@ -514,7 +514,7 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
         runGitStdoutWithOptions(
           "GitVcsDriver.readRangeContext.log",
           cwd,
-          ["log", "--oneline", commitRange, "--"],
+          ["log", "--no-ext-diff", "--no-textconv", "--oneline", commitRange, "--"],
           {
             maxOutputBytes: RANGE_COMMIT_SUMMARY_MAX_OUTPUT_BYTES,
             appendTruncationMarker: true,
@@ -523,7 +523,7 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
         runGitStdoutWithOptions(
           "GitVcsDriver.readRangeContext.diffStat",
           cwd,
-          ["diff", "--stat", diffRange, "--"],
+          ["diff", "--no-ext-diff", "--no-textconv", "--stat", diffRange, "--"],
           {
             maxOutputBytes: RANGE_DIFF_SUMMARY_MAX_OUTPUT_BYTES,
             appendTruncationMarker: true,
@@ -532,7 +532,7 @@ export function makeCommitAndDiff(deps: CommitAndDiffDeps) {
         runGitStdoutWithOptions(
           "GitVcsDriver.readRangeContext.diffPatch",
           cwd,
-          ["diff", "--no-ext-diff", "--patch", "--minimal", diffRange, "--"],
+          ["diff", "--no-ext-diff", "--no-textconv", "--patch", "--minimal", diffRange, "--"],
           {
             maxOutputBytes: RANGE_DIFF_PATCH_MAX_OUTPUT_BYTES,
             appendTruncationMarker: true,

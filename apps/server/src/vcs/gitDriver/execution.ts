@@ -13,6 +13,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, type ChildProcessSpawner } from "effect/unstable/process";
 
 import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
+import { withHardenedGitEnv } from "../gitEnv.ts";
 import { GitCommandError } from "@t3tools/contracts";
 import { compactTraceAttributes } from "@t3tools/shared/observability";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
@@ -343,17 +344,7 @@ export function makeGitCommandExecutor(deps: GitCommandExecutorDeps) {
           ...input.env,
           ...trace2Monitor.env,
         };
-        const existingConfigCount = Number.parseInt(baseGitEnv.GIT_CONFIG_COUNT ?? "0", 10);
-        const configStart =
-          Number.isFinite(existingConfigCount) && existingConfigCount > 0 ? existingConfigCount : 0;
-        const hardenedGitEnv: NodeJS.ProcessEnv = {
-          ...baseGitEnv,
-          GIT_CONFIG_COUNT: String(configStart + 2),
-          [`GIT_CONFIG_KEY_${configStart}`]: "core.fsmonitor",
-          [`GIT_CONFIG_VALUE_${configStart}`]: "false",
-          [`GIT_CONFIG_KEY_${configStart + 1}`]: "protocol.ext.allow",
-          [`GIT_CONFIG_VALUE_${configStart + 1}`]: "never",
-        };
+        const hardenedGitEnv = withHardenedGitEnv(baseGitEnv);
         const child = yield* commandSpawner
           .spawn(
             ChildProcess.make("git", commandInput.args, {

@@ -16,6 +16,7 @@ import {
   VcsProcessTimeoutError,
 } from "@t3tools/contracts";
 import * as ProcessRunner from "../processRunner.ts";
+import { withHardenedGitEnv } from "./gitEnv.ts";
 
 export interface VcsProcessInput {
   readonly operation: string;
@@ -97,6 +98,7 @@ export const make = Effect.gen(function* () {
       argumentCount: input.args.length,
     };
 
+    const processEnv = input.command === "git" ? withHardenedGitEnv(input.env) : input.env;
     const result = yield* processRunner
       .run({
         command: input.command,
@@ -104,7 +106,7 @@ export const make = Effect.gen(function* () {
         cwd: input.cwd,
         ...(input.spawnCwd !== undefined ? { spawnCwd: input.spawnCwd } : {}),
         ...(input.stdin !== undefined ? { stdin: input.stdin } : {}),
-        ...(input.env !== undefined ? { env: input.env } : {}),
+        ...(processEnv !== undefined ? { env: processEnv } : {}),
         timeout: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         maxOutputBytes: input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
         outputMode: "truncate",

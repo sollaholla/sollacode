@@ -9,9 +9,11 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { assert, it } from "@effect/vitest";
 
-import { GitCommandError } from "@t3tools/contracts";
+import { CheckpointRef, GitCommandError } from "@t3tools/contracts";
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "./GitVcsDriver.ts";
+import { withHardenedGitEnv } from "./gitEnv.ts";
+import * as VcsDriver from "./VcsDriver.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 import { runVcsDriverContractSuite } from "./testing/VcsDriverContractHarness.ts";
 
@@ -246,6 +248,75 @@ it.effect("passes end-of-options '--' before paths in worktree remove", () => {
         Layer.provide(
           Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, makeRecordingSpawner(spawnedArgs)),
         ),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  );
+});
+
+it.effect("hardens git env and prevents captureCheckpoint from leaking server env vars", () => {
+  const capturedInputs: Array<VcsProcess.VcsProcessInput> = [];
+  const prevSecret = process.env.T3CODE_TEST_SECRET_TOKEN;
+  process.env.T3CODE_TEST_SECRET_TOKEN = "should-not-leak";
+
+  const mockVcsProcess = Layer.succeed(VcsProcess.VcsProcess, {
+    run: (input) =>
+      Effect.sync(() => {
+        capturedInputs.push(input);
+        const gitSubcommand = input.args[2];
+        const stdout =
+          gitSubcommand === "rev-parse"
+            ? input.args.includes("--git-common-dir")
+              ? "/tmp/fake-git-common"
+              : "1111111111111111111111111111111111111111\n"
+            : gitSubcommand === "write-tree" || gitSubcommand === "commit-tree"
+              ? "2222222222222222222222222222222222222222\n"
+              : "";
+        return {
+          exitCode: ChildProcessSpawner.ExitCode(0),
+          stdout,
+          stderr: "",
+          stdoutTruncated: false,
+          stderrTruncated: false,
+        };
+      }),
+  });
+
+  return Effect.gen(function* () {
+    const vcsDriver = yield* VcsDriver.VcsDriver;
+    assert.isDefined(vcsDriver.checkpoints);
+    yield* vcsDriver.checkpoints!.captureCheckpoint({
+      cwd: "/repo",
+      checkpointRef: CheckpointRef.make("refs/t3/checkpoints/test-1"),
+    });
+
+    const commitCalls = capturedInputs.filter((call) => call.env !== undefined);
+    assert.isAbove(commitCalls.length, 0);
+    for (const call of commitCalls) {
+      assert.strictEqual(call.env?.T3CODE_TEST_SECRET_TOKEN, undefined);
+      assert.strictEqual(call.env?.GIT_AUTHOR_NAME, "Solla Code");
+    }
+
+    const hardened = withHardenedGitEnv({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "a.b" });
+    assert.strictEqual(hardened.GIT_OPTIONAL_LOCKS, "0");
+    assert.strictEqual(hardened.GIT_CONFIG_COUNT, "3");
+    assert.strictEqual(hardened.GIT_CONFIG_KEY_1, "core.fsmonitor");
+    assert.strictEqual(hardened.GIT_CONFIG_VALUE_1, "false");
+    assert.strictEqual(hardened.GIT_CONFIG_KEY_2, "protocol.ext.allow");
+    assert.strictEqual(hardened.GIT_CONFIG_VALUE_2, "never");
+  }).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        if (prevSecret === undefined) {
+          delete process.env.T3CODE_TEST_SECRET_TOKEN;
+        } else {
+          process.env.T3CODE_TEST_SECRET_TOKEN = prevSecret;
+        }
+      }),
+    ),
+    Effect.provide(
+      GitVcsDriver.vcsLayer.pipe(
+        Layer.provide(mockVcsProcess),
         Layer.provideMerge(NodeServices.layer),
       ),
     ),

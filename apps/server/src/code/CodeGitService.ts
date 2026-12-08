@@ -291,7 +291,7 @@ export const make = Effect.gen(function* () {
     const result = yield* runGit(
       "gitBlame",
       root,
-      ["blame", "--line-porcelain", "--", relativePath!],
+      ["blame", "--no-textconv", "--line-porcelain", "--", relativePath!],
       { maxOutputBytes: 4_000_000 },
     );
     if (result.exitCode !== 0) {
@@ -318,6 +318,8 @@ export const make = Effect.gen(function* () {
     const format = `${COMMIT_RECORD_MARKER}%H${COMMIT_FIELD_SEP}%an${COMMIT_FIELD_SEP}%aI${COMMIT_FIELD_SEP}%P${COMMIT_FIELD_SEP}%s${COMMIT_FIELD_SEP}%b`;
     const args = [
       "log",
+      "--no-ext-diff",
+      "--no-textconv",
       `--max-count=${limit}`,
       "--numstat",
       `--format=${format}`,
@@ -360,6 +362,8 @@ export const make = Effect.gen(function* () {
     const metaFormat = `%H${COMMIT_FIELD_SEP}%an${COMMIT_FIELD_SEP}%aI${COMMIT_FIELD_SEP}%s`;
     const metaResult = yield* runGit("gitRevisionMeta", root, [
       "show",
+      "--no-ext-diff",
+      "--no-textconv",
       "-s",
       `--format=${metaFormat}`,
       verifiedHash,
@@ -377,8 +381,17 @@ export const make = Effect.gen(function* () {
     const subject = metaParts[3]?.trim() || "";
 
     const diffArgs = input.compareWithWorkingTree
-      ? ["diff", fullHash, "--", relativePath!]
-      : ["show", "--format=", "--patch", fullHash, "--", relativePath!];
+      ? ["diff", "--no-ext-diff", "--no-textconv", fullHash, "--", relativePath!]
+      : [
+          "show",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--format=",
+          "--patch",
+          fullHash,
+          "--",
+          relativePath!,
+        ];
     const diffResult = yield* runGit("gitRevisionDiff", root, diffArgs, {
       maxOutputBytes: MAX_DIFF_BYTES,
     });
@@ -386,7 +399,7 @@ export const make = Effect.gen(function* () {
     const contentResult = yield* runGit(
       "gitFileAtRevision",
       root,
-      ["show", `${fullHash}:${relativePath!}`],
+      ["show", "--no-textconv", `${fullHash}:${relativePath!}`],
       { maxOutputBytes: MAX_REVISION_FILE_BYTES },
     );
 
@@ -415,7 +428,7 @@ export const make = Effect.gen(function* () {
     const diffResult = yield* runGit(
       "gitWorkingDiffMarkers",
       root,
-      ["diff", "-U0", "HEAD", "--", relativePath!],
+      ["diff", "--no-ext-diff", "--no-textconv", "-U0", "HEAD", "--", relativePath!],
       { maxOutputBytes: MAX_DIFF_BYTES },
     );
     if (diffResult.exitCode !== 0) {

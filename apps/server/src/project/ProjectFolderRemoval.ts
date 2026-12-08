@@ -32,7 +32,7 @@ import { ProcessRunner } from "../processRunner.ts";
 const TRASH_TIMEOUT = Duration.minutes(10);
 
 /** Folders straight inside a home folder that hold a person's whole life, not a project. */
-const STANDARD_HOME_FOLDERS = [
+const STANDARD_HOME_FOLDERS = new Set([
   "applications",
   "appdata",
   "contacts",
@@ -51,10 +51,10 @@ const STANDARD_HOME_FOLDERS = [
   "saved games",
   "searches",
   "videos",
-];
+]);
 
 /** App and system data inside a home folder; nothing under these is a project to bin. */
-const HOME_SYSTEM_FOLDERS = ["library", "appdata"];
+const HOME_SYSTEM_FOLDERS = new Set(["library", "appdata"]);
 
 const POSIX_SYSTEM_FOLDERS = [
   "/Applications",
@@ -77,7 +77,12 @@ const POSIX_SYSTEM_FOLDERS = [
 
 const POSIX_MOUNT_PARENTS = ["/Volumes", "/mnt", "/media"];
 
-const WINDOWS_SYSTEM_FOLDERS = ["windows", "program files", "program files (x86)", "programdata"];
+const WINDOWS_SYSTEM_FOLDERS = new Set([
+  "windows",
+  "program files",
+  "program files (x86)",
+  "programdata",
+]);
 
 export const trashNameFor = (platform: NodeJS.Platform) =>
   platform === "win32" ? "Recycle Bin" : "Trash";
@@ -121,13 +126,13 @@ export function folderRemovalRefusal(context: FolderRemovalContext): string | nu
   if (contains(home, folder)) {
     const first = path.relative(home, folder).split(path.sep)[0]?.toLowerCase() ?? "";
     const direct = path.dirname(folder) === home;
-    if (HOME_SYSTEM_FOLDERS.includes(first)) return "This folder holds app and system data.";
-    if (direct && (STANDARD_HOME_FOLDERS.includes(first) || first.startsWith("."))) {
+    if (HOME_SYSTEM_FOLDERS.has(first)) return "This folder holds app and system data.";
+    if (direct && (STANDARD_HOME_FOLDERS.has(first) || first.startsWith("."))) {
       return "This is one of your standard folders, not just this project.";
     }
   } else if (platform === "win32") {
     const first = folder.split(path.sep)[1] ?? "";
-    if (WINDOWS_SYSTEM_FOLDERS.includes(first) || first === "users") {
+    if (WINDOWS_SYSTEM_FOLDERS.has(first) || first === "users") {
       return "This is a system folder.";
     }
   } else {
@@ -163,8 +168,15 @@ export function trashCommand(input: {
   readonly folder: string;
   /** macOS 15 and later ship `/usr/bin/trash`; older ones go through Finder. */
   readonly hasMacTrashTool: boolean;
-}): { readonly command: string; readonly args: ReadonlyArray<string> } | null {
+}): {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly env?: NodeJS.ProcessEnv;
+} | null {
   const { folder, platform } = input;
+  if (folder.includes("\0") || folder.includes("\r") || folder.includes("\n")) {
+    return null;
+  }
   if (platform === "darwin") {
     return input.hasMacTrashTool
       ? { command: "/usr/bin/trash", args: [folder] }
@@ -182,8 +194,10 @@ export function trashCommand(input: {
         };
   }
   if (platform === "win32") {
-    const literal = folder.replaceAll("'", "''");
-    const script = `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('${literal}', 'OnlyErrorDialogs', 'SendToRecycleBin')`;
+    // Pass the folder via environment variable rather than interpolating it into
+    // PowerShell source so ASCII and Unicode single quotes cannot break out.
+    const script =
+      "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:SOLLA_TRASH_FOLDER, 'OnlyErrorDialogs', 'SendToRecycleBin')";
     return {
       command: "powershell.exe",
       args: [
@@ -192,6 +206,7 @@ export function trashCommand(input: {
         "-EncodedCommand",
         Buffer.from(script, "utf16le").toString("base64"),
       ],
+      env: { SOLLA_TRASH_FOLDER: folder },
     };
   }
   if (platform === "linux") return { command: "gio", args: ["trash", folder] };

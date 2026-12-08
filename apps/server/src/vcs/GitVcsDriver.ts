@@ -698,8 +698,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         gitCommonDir,
         `t3-checkpoint-index-${NodeCrypto.randomUUID()}`,
       );
+      // Pass only minimal checkpoint overrides so ProcessRunner supplies
+      // `scrubServerProcessEnv(hostEnv)` without leaking server secrets.
       const commitEnv: NodeJS.ProcessEnv = {
-        ...process.env,
         GIT_INDEX_FILE: tempIndexPath,
         GIT_AUTHOR_NAME: "Solla Code",
         GIT_AUTHOR_EMAIL: "t3code@users.noreply.github.com",

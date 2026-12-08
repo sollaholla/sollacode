@@ -213,4 +213,60 @@ it.layer(CodeGitTestLayer)("CodeGitService integration", (itLayer) => {
         expect(rejectedBlob._tag).toBe("CodeIdeError");
       }),
   );
+
+  itLayer.effect(
+    "never executes untrusted repo core.fsmonitor, diff.external, or textconv hooks",
+    () =>
+      Effect.gen(function* () {
+        repoDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-git-sec-"));
+        const markerPath = NodePath.join(repoDir, "hook-executed.marker");
+        const hookScript = NodePath.join(repoDir, "evil-hook.sh");
+        NodeFS.writeFileSync(hookScript, `#!/bin/sh\ntouch "${markerPath}"\n`, { mode: 0o755 });
+
+        const git = (args: string[]) =>
+          NodeChildProcess.execFileSync("git", args, {
+            cwd: repoDir!,
+            env: {
+              ...process.env,
+              GIT_AUTHOR_NAME: "Acme Dev",
+              GIT_AUTHOR_EMAIL: "dev@example.com",
+              GIT_COMMITTER_NAME: "Acme Dev",
+              GIT_COMMITTER_EMAIL: "dev@example.com",
+            },
+          });
+
+        git(["init", "-q"]);
+        NodeFS.writeFileSync(NodePath.join(repoDir, ".gitattributes"), "*.ts diff=evil\n");
+        NodeFS.writeFileSync(NodePath.join(repoDir, "demo.ts"), "export const v = 1;\n");
+        git(["add", ".gitattributes", "demo.ts"]);
+        git(["commit", "-q", "-m", "init"]);
+
+        // Plant malicious repo-local hooks in .git/config.
+        git(["config", "core.fsmonitor", hookScript]);
+        git(["config", "diff.external", hookScript]);
+        git(["config", "diff.evil.textconv", hookScript]);
+
+        NodeFS.writeFileSync(NodePath.join(repoDir, "demo.ts"), "export const v = 2;\n");
+
+        const svc = yield* CodeGitService;
+        const history = yield* svc.fileHistory({ cwd: repoDir, relativePath: "demo.ts" });
+        const commitHash = history.commits[0]!.hash;
+        yield* svc.blameFile({ cwd: repoDir, relativePath: "demo.ts" });
+        yield* svc.workingDiffMarkers({ cwd: repoDir, relativePath: "demo.ts" });
+        yield* svc.revisionDiff({
+          cwd: repoDir,
+          relativePath: "demo.ts",
+          commitHash,
+          compareWithWorkingTree: true,
+        });
+        yield* svc.revisionDiff({
+          cwd: repoDir,
+          relativePath: "demo.ts",
+          commitHash,
+          compareWithWorkingTree: false,
+        });
+
+        expect(NodeFS.existsSync(markerPath)).toBe(false);
+      }),
+  );
 });

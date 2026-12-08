@@ -697,7 +697,7 @@ function ChatMarkdown({
     return metaByHref;
   }, [bareFileLinkHrefs, cwd, text]);
   const inlineCodeFileLinkMetaByText = useMemo(() => {
-    if (environmentId === undefined) return candidateInlineCodeFileLinkMetaByText;
+    if (environmentId === null) return candidateInlineCodeFileLinkMetaByText;
     const verified = new Map<string, MarkdownFileLinkMeta>();
     for (const [span, meta] of candidateInlineCodeFileLinkMetaByText) {
       const kind = hostPathKinds.get(meta.filePath);

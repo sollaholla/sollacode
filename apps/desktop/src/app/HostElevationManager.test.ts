@@ -433,6 +433,22 @@ describe("Windows elevation service hardening", () => {
     expect(uninstall).toContain("Remove-Item -LiteralPath $target -Force");
   });
 
+  it("escapes ASCII and Unicode smart single quotes in elevated PowerShell installer literals", () => {
+    const script = buildWindowsServiceInstallScript({
+      sourcePath: String.raw`C:\Program Files\Solla Code\SollaElevationService.cs`,
+      binaryPath: resolveWindowsServiceBinaryTarget(String.raw`C:\ProgramData`),
+      configPath: resolveWindowsServiceConfigPath(String.raw`C:\ProgramData`),
+      tokenPath: "C:\\Users\\Alice\u2018\u2019\u201a\u201b's\\token",
+      clientExePath: String.raw`C:\Program Files\Solla Code\Solla Code.exe`,
+      cscPath: String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`,
+      wpfRefDir: String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF`,
+    });
+
+    expect(script).toContain(
+      "$tokenPath = 'C:\\Users\\Alice\u2018\u2018\u2019\u2019\u201a\u201a\u201b\u201b''s\\token'",
+    );
+  });
+
   it("loads only valid 64-hex pipe auth tokens from userDataDir", async () => {
     const dir = await NodeFS.promises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-elev-token-"));
     try {
