@@ -136,13 +136,52 @@ export async function captureWindowsSecureDesktopFrame(
   };
 }
 
-async function queryWindowsElevationPipe(
+const MAX_ELEVATION_PIPE_HANDSHAKE_BYTES = 16 * 1024;
+const MAX_ELEVATION_PIPE_RESPONSE_BYTES = 6 * 1024 * 1024;
+const PIPE_NONCE_HEX_RE = /^[0-9a-f]{16,64}$/iu;
+
+export function computeWindowsElevationChallengeProof(
+  authToken: string,
+  purpose: "solla-elev-server" | "solla-elev-client",
+  clientNonce: string,
+  serverNonce: string,
+): string {
+  return NodeCrypto.createHmac("sha256", authToken)
+    .update(`${purpose}:${clientNonce}:${serverNonce}`)
+    .digest("hex");
+}
+
+export function verifyWindowsElevationServerProof(
+  authToken: string,
+  clientNonce: string,
+  serverNonce: unknown,
+  serverProof: unknown,
+): serverNonce is string {
+  if (
+    typeof serverNonce !== "string" ||
+    typeof serverProof !== "string" ||
+    !PIPE_NONCE_HEX_RE.test(serverNonce) ||
+    !/^[0-9a-f]{64}$/iu.test(serverProof)
+  ) {
+    return false;
+  }
+  const expected = Buffer.from(
+    computeWindowsElevationChallengeProof(authToken, "solla-elev-server", clientNonce, serverNonce),
+    "utf8",
+  );
+  const actual = Buffer.from(serverProof.toLowerCase(), "utf8");
+  return expected.byteLength === actual.byteLength && NodeCrypto.timingSafeEqual(expected, actual);
+}
+
+export async function queryWindowsElevationPipe(
   payload: Record<string, unknown>,
   timeoutMs = 4_000,
   userDataDir?: string,
+  pipePath: string = WINDOWS_ELEVATION_PIPE_PATH,
 ): Promise<Record<string, unknown> | null> {
   const authToken = await getWindowsElevationPipeAuthToken(userDataDir);
   if (!authToken) return null;
+  const clientNonce = NodeCrypto.randomBytes(16).toString("hex");
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value: Record<string, unknown> | null) => {
@@ -156,23 +195,79 @@ async function queryWindowsElevationPipe(
       }
       resolve(value);
     };
-    const socket = NodeNet.createConnection(WINDOWS_ELEVATION_PIPE_PATH);
+    const socket = NodeNet.createConnection(pipePath);
     const timer = setTimeout(() => finish(null), timeoutMs);
+    let stage: "challenge" | "response" = "challenge";
     let buffer = "";
+    let bufferedBytes = 0;
+
+    const processLines = () => {
+      for (;;) {
+        if (settled) return;
+        const newline = buffer.indexOf("\n");
+        if (newline < 0) return;
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        bufferedBytes = Buffer.byteLength(buffer, "utf8");
+        if (stage === "challenge") {
+          let parsed: Record<string, unknown>;
+          try {
+            parsed = JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            finish(null);
+            return;
+          }
+          if (
+            parsed.ok !== true ||
+            !verifyWindowsElevationServerProof(
+              authToken,
+              clientNonce,
+              parsed.serverNonce,
+              parsed.serverProof,
+            )
+          ) {
+            finish(null);
+            return;
+          }
+          const clientProof = computeWindowsElevationChallengeProof(
+            authToken,
+            "solla-elev-client",
+            clientNonce,
+            parsed.serverNonce,
+          );
+          stage = "response";
+          socket.write(`${JSON.stringify({ ...payload, clientProof })}\n`);
+          continue;
+        }
+        try {
+          finish(JSON.parse(line) as Record<string, unknown>);
+        } catch {
+          finish(null);
+        }
+        return;
+      }
+    };
+
     socket.once("error", () => finish(null));
     socket.once("connect", () => {
-      socket.write(`${JSON.stringify({ ...payload, authToken })}\n`);
+      // Authenticate the pipe server via HMAC challenge-response BEFORE sending
+      // any client proof or UAC credential payload so pipe squatters learn nothing.
+      socket.write(`${JSON.stringify({ kind: "challenge", clientNonce })}\n`);
     });
     socket.on("data", (chunk: Buffer | string) => {
-      buffer += String(chunk);
-      const newline = buffer.indexOf("\n");
-      if (newline < 0) return;
-      const line = buffer.slice(0, newline).trim();
-      try {
-        finish(JSON.parse(line) as Record<string, unknown>);
-      } catch {
+      const chunkBytes =
+        typeof chunk === "string" ? Buffer.byteLength(chunk, "utf8") : chunk.length;
+      const limit =
+        stage === "challenge"
+          ? MAX_ELEVATION_PIPE_HANDSHAKE_BYTES
+          : MAX_ELEVATION_PIPE_RESPONSE_BYTES;
+      bufferedBytes += chunkBytes;
+      if (bufferedBytes > limit) {
         finish(null);
+        return;
       }
+      buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+      processLines();
     });
     socket.once("end", () => finish(null));
   });
@@ -278,8 +373,20 @@ export function buildWindowsServiceInstallScript(
     `$csc = ${quotePowerShellLiteral(options.cscPath)}`,
     `$wpf = ${quotePowerShellLiteral(options.wpfRefDir)}`,
     `$svc = ${quotePowerShellLiteral(serviceName)}`,
-    "foreach ($checkDir in @($parentDir, $dir)) { if (Test-Path -LiteralPath $checkDir) { $item = Get-Item -LiteralPath $checkDir -Force; if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service directory.' } } }",
+    // Harden `$parentDir` BEFORE creating `$dir` so a standard user who
+    // pre-created `%ProgramData%\Solla Code` with CREATOR OWNER rights cannot
+    // rename `ElevationService` and hijack NT AUTHORITY\SYSTEM execution.
+    "if (-not (Test-Path -LiteralPath $parentDir)) { New-Item -ItemType Directory -Path $parentDir -Force | Out-Null }",
+    "$parentItem = Get-Item -LiteralPath $parentDir -Force",
+    "if ($parentItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service parent directory.' }",
+    "& icacls.exe $parentDir /setowner '*S-1-5-32-544' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service parent directory owner.' }",
+    "& icacls.exe $parentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null",
+    "if ($LASTEXITCODE -ne 0) { throw 'Failed to lock down service parent directory permissions.' }",
+    "if (Test-Path -LiteralPath $dir) { $dirItem = Get-Item -LiteralPath $dir -Force; if ($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service directory.' } }",
     "New-Item -ItemType Directory -Path $dir -Force | Out-Null",
+    "$dirItemAfter = Get-Item -LiteralPath $dir -Force",
+    "if ($dirItemAfter.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service directory.' }",
     "& icacls.exe $dir /setowner '*S-1-5-32-544' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service directory owner.' }",
     "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null",

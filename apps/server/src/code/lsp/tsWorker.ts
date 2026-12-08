@@ -22,7 +22,7 @@ const {
 const SENSITIVE_HOME_SEGMENTS = policy.homeRelativeSegments;
 const ALLOWED_STATE_WORKSPACES = policy.allowedStateDirWorkspaceEntries;
 const SENSITIVE_SYSTEM_PATHS = policy.sensitiveSystemPaths;
-const SENSITIVE_NESTED_STATE_DIR_RE = new RegExp(policy.nestedStateDirPattern, "iu");
+const SENSITIVE_NESTED_STATE_DIR_RE = new RegExp(policy.nestedStateDirPattern, "giu");
 const IS_CASE_INSENSITIVE_PLATFORM = process.platform === "darwin" || process.platform === "win32";
 
 function normalizeContainment(value, caseInsensitive) {
@@ -88,8 +88,7 @@ function isSensitiveHostPath(canonicalPath) {
   for (const sysPath of SENSITIVE_SYSTEM_PATHS) {
     if (isWithinCanonical(norm, sysPath, true)) return true;
   }
-  const nestedStateMatch = SENSITIVE_NESTED_STATE_DIR_RE.exec(norm);
-  if (nestedStateMatch !== null) {
+  for (const nestedStateMatch of norm.matchAll(SENSITIVE_NESTED_STATE_DIR_RE)) {
     const stateRootEnd = nestedStateMatch.index + nestedStateMatch[0].replace(/\/$/u, "").length;
     if (matchesSensitiveStateDirEntry(norm, norm.slice(0, stateRootEnd))) {
       return true;

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   isSafeNativeMarkdownFallbackUrl,
+  isSafeNativeMarkdownImageUrl,
   resolveMarkdownLinkPresentation,
 } from "@t3tools/mobile-markdown-text/links";
 
@@ -105,5 +106,22 @@ describe("resolveMarkdownLinkPresentation", () => {
     expect(isSafeNativeMarkdownFallbackUrl("mailto:work@example.com")).toBe(false);
     expect(isSafeNativeMarkdownFallbackUrl("javascript:alert(1)")).toBe(false);
     expect(isSafeNativeMarkdownFallbackUrl("src/main.ts")).toBe(false);
+  });
+
+  it("restricts native iOS markdown images to public https URLs", () => {
+    expect(isSafeNativeMarkdownImageUrl("https://images.example.com/chart.png")).toBe(true);
+    for (const disallowed of [
+      "file:///var/mobile/secret.png",
+      "data:image/png;base64,AAAA",
+      "javascript:alert(1)",
+      "http://images.example.com/chart.png",
+      "https://localhost/chart.png",
+      "https://192.168.1.10/chart.png",
+      "https://[::1]/chart.png",
+      "https://studio.local/chart.png",
+      "https://studio.ts.net/chart.png",
+    ]) {
+      expect(isSafeNativeMarkdownImageUrl(disallowed), disallowed).toBe(false);
+    }
   });
 });

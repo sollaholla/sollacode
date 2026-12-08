@@ -170,18 +170,6 @@ export const fileViewFileResponse = Effect.fn("fileViewFileResponse")(function* 
   const { request, targetPath, size, mode } = input;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const head = yield* Effect.scoped(
-    Effect.gen(function* () {
-      const file = yield* fileSystem.open(targetPath, { flag: "r" });
-      const budget = Math.min(FILE_VIEW_SNIFF_BYTES, Math.max(size, 0));
-      if (budget === 0) return new Uint8Array(0);
-      const chunk = yield* file.readAlloc(budget);
-      return Option.isNone(chunk) ? new Uint8Array(0) : chunk.value;
-    }),
-  ).pipe(Effect.orElseSucceed(() => null));
-  if (head === null) {
-    return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
-  }
   const fileName = path.basename(targetPath);
   const executableResponse = () =>
     HttpServerResponse.text(
@@ -191,33 +179,76 @@ export const fileViewFileResponse = Effect.fn("fileViewFileResponse")(function* 
         headers: FILE_VIEW_PAGE_HEADERS,
       },
     );
-  if (isExecutablePreviewFile(fileName, head, mode)) return executableResponse();
-  const contentType = fileViewContentType({
-    fileName,
-    mimeType: Mime.getType(targetPath),
-    looksBinary: head.includes(0),
-  });
+  const tooLargeResponse = () =>
+    HttpServerResponse.text("This file is too large to open as text (1 MiB limit).", {
+      status: 413,
+      headers: FILE_VIEW_PAGE_HEADERS,
+    });
+
+  // Sniff the file header and, when serving text, read the full bounded body
+  // from a single open file handle to avoid a second open() and TOCTOU races.
+  const opened = yield* Effect.scoped(
+    Effect.gen(function* () {
+      const file = yield* fileSystem.open(targetPath, { flag: "r" });
+      const headBudget = Math.min(FILE_VIEW_SNIFF_BYTES, Math.max(size, 0));
+      const head =
+        headBudget === 0
+          ? new Uint8Array(0)
+          : Option.getOrElse(yield* file.readAlloc(headBudget), () => new Uint8Array(0));
+      if (isExecutablePreviewFile(fileName, head, mode)) {
+        return { _tag: "executable" as const };
+      }
+      const contentType = fileViewContentType({
+        fileName,
+        mimeType: Mime.getType(targetPath),
+        looksBinary: head.includes(0),
+      });
+      if (contentType !== FILE_VIEW_TEXT_CONTENT_TYPE) {
+        return { _tag: "stream" as const, contentType };
+      }
+      if (size > FILE_VIEW_TEXT_MAX_BYTES) {
+        return { _tag: "too-large" as const };
+      }
+      // Read any remaining bytes (up to 1 MiB + 1 to detect growth) from the same handle.
+      const chunks: Uint8Array[] = head.byteLength > 0 ? [head] : [];
+      let totalBytes = head.byteLength;
+      while (totalBytes <= FILE_VIEW_TEXT_MAX_BYTES) {
+        const next = yield* file.readAlloc(FILE_VIEW_TEXT_MAX_BYTES + 1 - totalBytes);
+        if (Option.isNone(next) || next.value.byteLength === 0) break;
+        chunks.push(next.value);
+        totalBytes += next.value.byteLength;
+      }
+      let body: Uint8Array;
+      if (chunks.length === 0) {
+        body = new Uint8Array(0);
+      } else if (chunks.length === 1) {
+        body = chunks[0]!;
+      } else {
+        body = new Uint8Array(totalBytes);
+        let offset = 0;
+        for (const chunk of chunks) {
+          body.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+      }
+      return { _tag: "text" as const, contentType, body };
+    }),
+  ).pipe(Effect.orElseSucceed(() => null));
+
+  if (opened === null) {
+    return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
+  }
+  if (opened._tag === "executable") return executableResponse();
+  if (opened._tag === "too-large") return tooLargeResponse();
+
+  const contentType = opened.contentType;
   const headers = {
     ...fileViewResponseHeaders(contentType, input),
     "Content-Disposition": fileViewContentDisposition(fileName),
   };
-  if (contentType === FILE_VIEW_TEXT_CONTENT_TYPE) {
-    const tooLarge = () =>
-      HttpServerResponse.text("This file is too large to open as text (1 MiB limit).", {
-        status: 413,
-        headers: FILE_VIEW_PAGE_HEADERS,
-      });
-    if (size > FILE_VIEW_TEXT_MAX_BYTES) return tooLarge();
-    // Cap the actual read as well, in case a writer grows the file after stat.
-    const bytes = yield* Effect.scoped(
-      Effect.flatMap(fileSystem.open(targetPath, { flag: "r" }), (file) =>
-        file.readAlloc(FILE_VIEW_TEXT_MAX_BYTES + 1),
-      ),
-    ).pipe(Effect.orElseSucceed(() => null));
-    if (bytes === null)
-      return HttpServerResponse.text("Forbidden", { status: 403, headers: FILE_VIEW_PAGE_HEADERS });
-    const body = Option.getOrElse(bytes, () => new Uint8Array(0));
-    if (body.byteLength > FILE_VIEW_TEXT_MAX_BYTES) return tooLarge();
+  if (opened._tag === "text") {
+    const body = opened.body;
+    if (body.byteLength > FILE_VIEW_TEXT_MAX_BYTES) return tooLargeResponse();
     if (isExecutablePreviewFile(fileName, body, mode)) return executableResponse();
     if (body.includes(0)) {
       return HttpServerResponse.text("This file cannot be opened as text.", {

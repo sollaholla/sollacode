@@ -12,6 +12,7 @@ import * as Path from "effect/Path";
 import { decodeArtifactManifest } from "../artifacts/ArtifactManifest.ts";
 import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import { normalizeContainmentPath } from "@t3tools/shared/fileView";
 import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
 import { hasGitMetadataSegment } from "../pathSecurity.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
@@ -81,6 +82,7 @@ const resolveArtifactAsset = Effect.fn("AssetAccess.resolveArtifactAsset")(funct
   const artifactFile = yield* resolveCanonicalWorkspaceFileForRequest({
     workspaceRoot: revisionRoot,
     relativePath: requestedPath,
+    allowServerOwnedRoot: true,
   });
   return artifactFile
     ? resolvedAsset({
@@ -203,10 +205,21 @@ const resolveThreadFileExactAsset = Effect.fn("AssetAccess.resolveThreadFileExac
   const path = yield* Path.Path;
   if (decodedPath !== path.basename(claims.canonicalFile)) return null;
   const fileSystem = yield* FileSystem.FileSystem;
+  // Reject symlink swaps at the exact issued path and require canonical identity
+  // to stay bound to the originally authorized file.
+  const isSymlink = Option.isSome(
+    yield* fileSystem.readLink(claims.canonicalFile).pipe(Effect.option),
+  );
+  if (isSymlink) return null;
   const liveCanonicalFile = yield* fileSystem
     .realPath(claims.canonicalFile)
     .pipe(Effect.orElseSucceed(() => null));
-  if (liveCanonicalFile === null) return null;
+  if (
+    liveCanonicalFile === null ||
+    normalizeContainmentPath(liveCanonicalFile) !== normalizeContainmentPath(claims.canonicalFile)
+  ) {
+    return null;
+  }
   const sensitiveOptions = yield* resolveSensitiveHostOptions();
   if (
     hasGitMetadataSegment(liveCanonicalFile) ||
@@ -281,10 +294,21 @@ const resolveExternalImageExactAsset = Effect.fn("AssetAccess.resolveExternalIma
     const path = yield* Path.Path;
     if (decodedPath !== path.basename(claims.canonicalFile)) return null;
     const fileSystem = yield* FileSystem.FileSystem;
+    // Reject symlink swaps and require exact canonical identity so a signed
+    // external-image capability can never be redirected to an arbitrary host file.
+    const isSymlink = Option.isSome(
+      yield* fileSystem.readLink(claims.canonicalFile).pipe(Effect.option),
+    );
+    if (isSymlink) return null;
     const liveCanonicalFile = yield* fileSystem
       .realPath(claims.canonicalFile)
       .pipe(Effect.orElseSucceed(() => null));
-    if (liveCanonicalFile === null) return null;
+    if (
+      liveCanonicalFile === null ||
+      normalizeContainmentPath(liveCanonicalFile) !== normalizeContainmentPath(claims.canonicalFile)
+    ) {
+      return null;
+    }
     const sensitiveOptions = yield* resolveSensitiveHostOptions();
     if (
       hasGitMetadataSegment(liveCanonicalFile) ||
@@ -293,7 +317,9 @@ const resolveExternalImageExactAsset = Effect.fn("AssetAccess.resolveExternalIma
       return null;
     }
     const extension = path.extname(liveCanonicalFile).toLowerCase();
-    const validity = yield* workspaceRasterImageValidity(liveCanonicalFile, extension).pipe(
+    const validity = yield* workspaceRasterImageValidity(liveCanonicalFile, extension, {
+      requireRaster: true,
+    }).pipe(
       Effect.tapError((cause) =>
         Effect.logError("Failed to revalidate external image asset.", {
           path: liveCanonicalFile,

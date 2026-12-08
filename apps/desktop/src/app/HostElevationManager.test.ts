@@ -1,8 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off - Tests filesystem token storage and inspects native C# source.
 import * as NodeFS from "node:fs";
+import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  computeWindowsElevationChallengeProof,
+  queryWindowsElevationPipe,
+} from "./hostElevationWindows.ts";
+import { connectDefaultWindowsElevatedPipe } from "./remoteInput/elevatedPipe.ts";
 
 import {
   buildMacosDetectedPrompt,
@@ -392,6 +399,11 @@ describe("Windows elevation service hardening", () => {
       wpfRefDir: String.raw`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF`,
     });
 
+    const parentOwnerIndex = script.indexOf("& icacls.exe $parentDir /setowner '*S-1-5-32-544'");
+    const parentAclIndex = script.indexOf(
+      "& icacls.exe $parentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'",
+    );
+    const createDirIndex = script.indexOf("New-Item -ItemType Directory -Path $dir -Force");
     const dirAclIndex = script.indexOf(
       "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'",
     );
@@ -400,7 +412,10 @@ describe("Windows elevation service hardening", () => {
       "& icacls.exe $cfg /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F'",
     );
 
-    expect(dirAclIndex).toBeGreaterThan(-1);
+    expect(parentOwnerIndex).toBeGreaterThan(-1);
+    expect(parentAclIndex).toBeGreaterThan(parentOwnerIndex);
+    expect(createDirIndex).toBeGreaterThan(parentAclIndex);
+    expect(dirAclIndex).toBeGreaterThan(createDirIndex);
     expect(compileIndex).toBeGreaterThan(dirAclIndex);
     expect(cfgAclIndex).toBeGreaterThan(compileIndex);
     expect(script).toContain("ReparsePoint");
@@ -483,6 +498,9 @@ describe("Windows elevation service hardening", () => {
     expect(source).toContain("InitialRequestReadTimeoutMs");
     expect(source).toContain("BoundedPipeLineReader");
     expect(source).toContain('request.Remove("authToken")');
+    expect(source).toContain('request.Remove("clientProof")');
+    expect(source).toContain("ComputeChallengeProofHex");
+    expect(source).toContain('initialKind == "challenge"');
     // Caller process verification must execute before reading any bytes from the pipe.
     const handleIdx = source.indexOf("HandleClient(NamedPipeServerStream pipe");
     const procCheckIdx = source.indexOf("VerifyAuthorizedClientProcess(", handleIdx);
@@ -490,5 +508,142 @@ describe("Windows elevation service hardening", () => {
     expect(handleIdx).toBeGreaterThan(-1);
     expect(procCheckIdx).toBeGreaterThan(handleIdx);
     expect(readIdx).toBeGreaterThan(procCheckIdx);
+  });
+
+  it("authenticates the Windows pipe server via mutual HMAC before sending secrets and caps oversized pipe reads", async () => {
+    const dir = await NodeFS.promises.mkdtemp(NodePath.join(NodeOS.tmpdir(), "solla-elev-pipe-"));
+    const token = "b".repeat(64);
+    const tokenPath = resolveWindowsElevationPipeTokenPath(dir);
+    await NodeFS.promises.writeFile(tokenPath, `${token}\n`, "utf8");
+    setWindowsElevationUserDataDir(dir);
+
+    const listenOnTempSocket = async (
+      name: string,
+      onConnection: (socket: NodeNet.Socket) => void,
+    ) => {
+      const sockPath = NodePath.join(dir, name);
+      const server = NodeNet.createServer((socket) => {
+        socket.on("error", () => {});
+        onConnection(socket);
+      });
+      await new Promise<void>((resolve) => server.listen(sockPath, resolve));
+      return { server, sockPath };
+    };
+
+    try {
+      // 1. Fake squatter server returns invalid proof: must NEVER receive authToken or UAC secret.
+      const squatterLines: string[] = [];
+      const squatter = await listenOnTempSocket("squatter.sock", (socket) => {
+        let buf = "";
+        socket.on("data", (chunk) => {
+          buf += chunk.toString("utf8");
+          const nl = buf.indexOf("\n");
+          if (nl < 0) return;
+          squatterLines.push(buf.slice(0, nl));
+          socket.write(
+            `${JSON.stringify({ ok: true, serverNonce: "0".repeat(32), serverProof: "f".repeat(64) })}\n`,
+          );
+        });
+      });
+      try {
+        const squatterReply = await queryWindowsElevationPipe(
+          { kind: "respond", promptId: "p1", decision: "approve", secret: "super-secret-password" },
+          1_000,
+          dir,
+          squatter.sockPath,
+        );
+        expect(squatterReply).toBeNull();
+        expect(squatterLines.length).toBe(1);
+        expect(squatterLines.join("\n")).not.toContain(token);
+        expect(squatterLines.join("\n")).not.toContain("super-secret-password");
+
+        const squatterSession = await connectDefaultWindowsElevatedPipe({
+          pipePath: squatter.sockPath,
+          userDataDir: dir,
+        });
+        expect(squatterSession).toBeNull();
+      } finally {
+        await new Promise<void>((resolve) => squatter.server.close(() => resolve()));
+      }
+
+      // 2. Oversized non-newline handshake stream must abort immediately without OOM.
+      const flood = await listenOnTempSocket("flood.sock", (socket) => {
+        socket.once("data", () => {
+          socket.write("x".repeat(32 * 1024));
+        });
+      });
+      try {
+        const floodReply = await queryWindowsElevationPipe(
+          { kind: "ping" },
+          1_000,
+          dir,
+          flood.sockPath,
+        );
+        expect(floodReply).toBeNull();
+      } finally {
+        await new Promise<void>((resolve) => flood.server.close(() => resolve()));
+      }
+
+      // 3. Genuine mutual-HMAC server completes challenge and receives clientProof (never raw token).
+      const genuineRequests: Record<string, unknown>[] = [];
+      const genuine = await listenOnTempSocket("genuine.sock", (socket) => {
+        let buf = "";
+        let serverNonce = "";
+        let clientNonce = "";
+        socket.on("data", (chunk) => {
+          buf += chunk.toString("utf8");
+          let nl = buf.indexOf("\n");
+          while (nl >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            nl = buf.indexOf("\n");
+            const msg = JSON.parse(line) as Record<string, unknown>;
+            if (msg.kind === "challenge") {
+              clientNonce = String(msg.clientNonce);
+              serverNonce = "1".repeat(32);
+              const serverProof = computeWindowsElevationChallengeProof(
+                token,
+                "solla-elev-server",
+                clientNonce,
+                serverNonce,
+              );
+              socket.write(`${JSON.stringify({ ok: true, serverNonce, serverProof })}\n`);
+            } else {
+              genuineRequests.push(msg);
+              const expectedClientProof = computeWindowsElevationChallengeProof(
+                token,
+                "solla-elev-client",
+                clientNonce,
+                serverNonce,
+              );
+              const ok = msg.clientProof === expectedClientProof;
+              socket.write(`${JSON.stringify({ ok, ready: true })}\n`);
+            }
+          }
+        });
+      });
+      try {
+        const reply = await queryWindowsElevationPipe(
+          { kind: "ping" },
+          1_000,
+          dir,
+          genuine.sockPath,
+        );
+        expect(reply).toEqual({ ok: true, ready: true });
+        expect(genuineRequests[0]?.authToken).toBeUndefined();
+        expect(typeof genuineRequests[0]?.clientProof).toBe("string");
+
+        const session = await connectDefaultWindowsElevatedPipe({
+          pipePath: genuine.sockPath,
+          userDataDir: dir,
+        });
+        expect(session).not.toBeNull();
+        session?.close();
+      } finally {
+        await new Promise<void>((resolve) => genuine.server.close(() => resolve()));
+      }
+    } finally {
+      await NodeFS.promises.rm(dir, { recursive: true, force: true });
+    }
   });
 });

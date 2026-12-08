@@ -89,6 +89,17 @@ describe("shell executable and sensitive path guards", () => {
   });
 
   it("detects ELF, Mach-O, PE/MZ, and executable shebang headers", () => {
+    for (const ext of [
+      "run.sh",
+      "launch.command",
+      "script.tool",
+      "install.msix",
+      "pkg.appx",
+      "disk.iso",
+      "fix.diagcab",
+    ]) {
+      expect(hasShellExecutableExtension(ext), ext).toBe(true);
+    }
     expect(hasExecutableBinaryHeader(new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 0, 0, 0]))).toBe(
       true,
     );
@@ -126,6 +137,8 @@ describe("shell executable and sensitive path guards", () => {
       "/Users/me/.solla-code/userdata/browser-passkeys.json",
       "/Users/me/.solla-code/userdata/saved-environments.json",
       "/Users/me/.solla-code/userdata/unknown-runtime-file.json",
+      "/work/.solla-code/userdata/agents/bot/.t3/userdata/secrets/key",
+      "/work/.solla-code/userdata/agents/bot/.solla-code/userdata/state.sqlite",
       "/etc/SHADOW",
       "/private/etc/master.passwd",
       "/private/etc/shadow",
@@ -165,6 +178,8 @@ describe("shell executable and sensitive path guards", () => {
       "/Users/me/Library/Messages",
       "/Users/me/Library/Safari",
       "/Users/me/AppData/Local",
+      "C:\\Users",
+      "c:/users",
       "/Users/me/AppData/Roaming",
       "C:\\Windows\\System32",
     ]) {

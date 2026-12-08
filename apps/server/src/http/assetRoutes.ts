@@ -127,14 +127,14 @@ export const assetRouteLayer = HttpRouter.add(
       });
     }
     const fileSystem = yield* FileSystem.FileSystem;
-    // A client that already holds this picture asks whether it changed. Saying
-    // "no" is a few hundred bytes; the whole file used to be sent again.
+    // Stat file assets once and reuse metadata for both ETag and byte-range sizing.
+    const fileInfo =
+      asset.kind === "file"
+        ? yield* fileSystem.stat(asset.path).pipe(Effect.orElseSucceed(() => null))
+        : null;
     const fileEtag =
-      asset.kind === "file" && asset.artifact !== true
-        ? yield* fileSystem.stat(asset.path).pipe(
-            Effect.map(assetFileEtag),
-            Effect.orElseSucceed(() => null),
-          )
+      fileInfo !== null && asset.kind === "file" && asset.artifact !== true
+        ? assetFileEtag(fileInfo)
         : null;
     const thumbnailSize = wantsAssetThumbnail(url.value, asset)
       ? assetThumbnailSize(url.value)
@@ -245,10 +245,7 @@ export const assetRouteLayer = HttpRouter.add(
     // Advertise range support on every file asset, then honour the request.
     // A media element checks for `Accept-Ranges` before it will seek at all, so
     // the header has to be present even on the initial 200.
-    const assetSize = yield* fileSystem.stat(asset.path).pipe(
-      Effect.map((info) => Number(info.size)),
-      Effect.orElseSucceed(() => Number.NaN),
-    );
+    const assetSize = fileInfo !== null ? Number(fileInfo.size) : Number.NaN;
     const range = Number.isSafeInteger(assetSize)
       ? resolveByteRange(request.headers.range, assetSize)
       : null;

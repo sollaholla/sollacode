@@ -1103,4 +1103,104 @@ describe("AssetAccess", () => {
       }
     }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect(
+    "rejects symlink swaps on exact-file tokens, fails closed on non-raster external images, and enforces workspace sensitive-path + dot-prefix rules",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-asset-exact-swap-",
+        });
+        const workspace = path.join(sandbox, "workspace");
+        const outside = path.join(sandbox, "outside");
+        yield* fileSystem.makeDirectory(workspace, { recursive: true });
+        yield* fileSystem.makeDirectory(outside, { recursive: true });
+
+        const pngBytes = new Uint8Array(64);
+        pngBytes.set([137, 80, 78, 71, 13, 10, 26, 10]);
+        const externalPng = path.join(outside, "photo.png");
+        const externalEnv = path.join(outside, "app.env");
+        yield* fileSystem.writeFile(externalPng, pngBytes);
+        yield* fileSystem.writeFileString(externalEnv, "API_KEY=secret\n");
+
+        // Issue signed external-image-exact token for photo.png, then swap with symlink to app.env.
+        const issuedImage = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: externalPng,
+          },
+          workspaceRoot: workspace,
+          allowExternalExactImage: true,
+        });
+        const imgSuffix = issuedImage.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const imgSep = imgSuffix.indexOf("/");
+        const imgToken = imgSuffix.slice(0, imgSep);
+
+        // Trailing `.junk` segment in signed token must be rejected.
+        expect(yield* resolveAsset(`${imgToken}.junk`, "photo.png")).toBeNull();
+
+        yield* fileSystem.remove(externalPng);
+        yield* fileSystem.symlink(externalEnv, externalPng);
+        expect(yield* resolveAsset(imgToken, "photo.png")).toBeNull();
+
+        // Issue signed thread-file-exact token, then swap with symlink to another non-hard-denied file.
+        const threadDoc = path.join(outside, "report.txt");
+        yield* fileSystem.writeFileString(threadDoc, "public report\n");
+        const issuedDoc = yield* issueAssetUrl({
+          resource: {
+            _tag: "thread-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: threadDoc,
+          },
+          threadNamesFile: true,
+        });
+        const docSuffix = issuedDoc.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const docSep = docSuffix.indexOf("/");
+        const docToken = docSuffix.slice(0, docSep);
+
+        yield* fileSystem.remove(threadDoc);
+        yield* fileSystem.symlink(externalEnv, threadDoc);
+        expect(yield* resolveAsset(docToken, "report.txt")).toBeNull();
+
+        // Workspace asset resolution allows legitimate `..notes.png` filenames,
+        // while blocking nested `.solla-code/userdata/secrets` paths.
+        const dotDotPng = path.join(workspace, "..notes.png");
+        yield* fileSystem.writeFile(dotDotPng, pngBytes);
+        const dotDotIssued = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: "..notes.png",
+          },
+          workspaceRoot: workspace,
+        });
+        const ddSuffix = dotDotIssued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const ddSep = ddSuffix.indexOf("/");
+        expect(
+          yield* resolveAsset(ddSuffix.slice(0, ddSep), ddSuffix.slice(ddSep + 1)),
+        ).not.toBeNull();
+
+        const nestedSecretPng = path.join(
+          workspace,
+          ".solla-code",
+          "userdata",
+          "secrets",
+          "leak.png",
+        );
+        yield* fileSystem.makeDirectory(path.dirname(nestedSecretPng), { recursive: true });
+        yield* fileSystem.writeFile(nestedSecretPng, pngBytes);
+        const sensitiveErr = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: ".solla-code/userdata/secrets/leak.png",
+          },
+          workspaceRoot: workspace,
+        }).pipe(Effect.flip);
+        expect(sensitiveErr._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      }).pipe(Effect.provide(testLayer)),
+  );
 });

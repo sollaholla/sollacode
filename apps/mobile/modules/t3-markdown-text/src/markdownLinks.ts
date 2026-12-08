@@ -411,3 +411,40 @@ export function isSafeNativeMarkdownFallbackUrl(href: string): boolean {
     return false;
   }
 }
+
+const PRIVATE_IMAGE_HOST_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".localdomain",
+  ".internal",
+  ".intranet",
+  ".corp",
+  ".lan",
+  ".home",
+  ".home.arpa",
+  ".arpa",
+  ".private",
+  ".invalid",
+  ".ts.net",
+] as const;
+
+/**
+ * Validates that an image URL rendered directly by iOS native markdown uses
+ * `https:` on a public hostname — never `file:`, `data:`, `javascript:`,
+ * unencrypted `http:`, IP literals, `localhost`, or LAN/Tailscale hosts.
+ */
+export function isSafeNativeMarkdownImageUrl(href: string): boolean {
+  try {
+    const parsed = new URL(href.trim());
+    if (parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.trim().toLowerCase().replace(/\.+$/u, "");
+    if (!host || host === "localhost" || host.includes(":")) return false;
+    if (/^(?:\d{1,3}\.){3}\d{1,3}$/u.test(host)) return false;
+    if (PRIVATE_IMAGE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
+    const labels = host.split(".");
+    if (labels.length < 2 || /^\d+$/u.test(labels.at(-1) ?? "")) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}

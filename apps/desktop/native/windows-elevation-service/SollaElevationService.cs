@@ -42,6 +42,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.ServiceProcess;
 using System.Text;
@@ -396,12 +397,56 @@ namespace SollaElevation {
       return true;
     }
 
+    private static string ComputeChallengeProofHex(string authToken, string purpose, string clientNonce, string serverNonce) {
+      using (var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(authToken))) {
+        var bytes = hmac.ComputeHash(Encoding.UTF8.GetBytes(purpose + ":" + clientNonce + ":" + serverNonce));
+        var sb = new StringBuilder(bytes.Length * 2);
+        for (int i = 0; i < bytes.Length; i++) {
+          sb.Append(bytes[i].ToString("x2"));
+        }
+        return sb.ToString();
+      }
+    }
+
+    private static string GenerateNonceHex() {
+      var bytes = new byte[16];
+      using (var rng = RandomNumberGenerator.Create()) {
+        rng.GetBytes(bytes);
+      }
+      var sb = new StringBuilder(bytes.Length * 2);
+      for (int i = 0; i < bytes.Length; i++) {
+        sb.Append(bytes[i].ToString("x2"));
+      }
+      return sb.ToString();
+    }
+
+    private static bool IsValidNonceHex(string nonce) {
+      if (string.IsNullOrEmpty(nonce) || nonce.Length < 16 || nonce.Length > 64) return false;
+      for (int i = 0; i < nonce.Length; i++) {
+        var c = nonce[i];
+        var isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!isHex) return false;
+      }
+      return true;
+    }
+
     private static bool VerifyAuthorizedClientToken(
       AuthorizedClientConfig config,
       Dictionary<string, object> request,
+      string challengeClientNonce,
+      string challengeServerNonce,
       out string errorMessage
     ) {
       errorMessage = null;
+      if (!string.IsNullOrEmpty(challengeClientNonce) && !string.IsNullOrEmpty(challengeServerNonce)) {
+        var providedProof = request != null && request.ContainsKey("clientProof") ? request["clientProof"] as string : null;
+        var expectedProof = ComputeChallengeProofHex(config.AuthToken, "solla-elev-client", challengeClientNonce, challengeServerNonce);
+        if (!FixedTimeEquals(expectedProof, providedProof)) {
+          errorMessage = "Unauthorized elevation pipe proof.";
+          return false;
+        }
+        return true;
+      }
       var providedToken = request != null && request.ContainsKey("authToken") ? request["authToken"] as string : null;
       if (!FixedTimeEquals(config.AuthToken, providedToken)) {
         errorMessage = "Unauthorized elevation pipe token.";
@@ -444,11 +489,49 @@ namespace SollaElevation {
           writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
           return;
         }
-        if (!VerifyAuthorizedClientToken(config, request, out authError)) {
+
+        string challengeClientNonce = null;
+        string challengeServerNonce = null;
+        var initialKind = request.ContainsKey("kind") ? Convert.ToString(request["kind"]) : "";
+        if (initialKind == "challenge") {
+          var clientNonce = request.ContainsKey("clientNonce") ? request["clientNonce"] as string : null;
+          if (!IsValidNonceHex(clientNonce)) {
+            writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid challenge nonce." }));
+            return;
+          }
+          challengeClientNonce = clientNonce;
+          challengeServerNonce = GenerateNonceHex();
+          var serverProof = ComputeChallengeProofHex(config.AuthToken, "solla-elev-server", challengeClientNonce, challengeServerNonce);
+          writer.WriteLine(responseSerializer.Serialize(new {
+            ok = true,
+            serverNonce = challengeServerNonce,
+            serverProof = serverProof,
+          }));
+          if (!lineReader.TryReadLine(MaxInitialRequestBytes, InitialRequestReadTimeoutMs, stopToken, out line, out readError)) {
+            if (!string.IsNullOrEmpty(readError)) {
+              writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = readError }));
+            }
+            return;
+          }
+          if (string.IsNullOrWhiteSpace(line)) return;
+          try {
+            request = requestSerializer.Deserialize<Dictionary<string, object>>(line);
+          } catch {
+            writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
+            return;
+          }
+          if (request == null) {
+            writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
+            return;
+          }
+        }
+
+        if (!VerifyAuthorizedClientToken(config, request, challengeClientNonce, challengeServerNonce, out authError)) {
           writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = authError }));
           return;
         }
         request.Remove("authToken");
+        request.Remove("clientProof");
         var sanitizedLine = requestSerializer.Serialize(request);
         var kind = request.ContainsKey("kind") ? Convert.ToString(request["kind"]) : "";
         if (kind == "ping") {

@@ -3,6 +3,7 @@ import { Image, ScrollView, Text, useColorScheme, View } from "react-native";
 import type { MarkdownNode } from "react-native-nitro-markdown/headless";
 
 import { CopyTextButton } from "./CopyTextButton";
+import { isSafeNativeMarkdownImageUrl } from "./markdownLinks";
 import { MarkdownTextPrimitive } from "./MarkdownTextPrimitive";
 import {
   nativeMarkdownDocumentRuns,
@@ -380,7 +381,7 @@ function NativeMarkdownImage(props: {
   readonly onLinkPress?: (href: string) => void;
 }) {
   const href = props.node.href;
-  if (!href) {
+  if (!href || !isSafeNativeMarkdownImageUrl(href)) {
     return (
       <SelectableNode
         node={props.node}

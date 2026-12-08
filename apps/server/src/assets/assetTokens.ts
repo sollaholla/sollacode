@@ -27,6 +27,11 @@ import {
   signPayload,
   timingSafeEqualBase64Url,
 } from "../auth/utils.ts";
+import {
+  isForbiddenWorkspaceRootPath,
+  isHardDeniedSensitiveHostPath,
+  isPathWithinCanonicalRoot,
+} from "../fileView.ts";
 import { hasGitMetadataSegment } from "../pathSecurity.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
@@ -300,7 +305,11 @@ export const optionOnNotFound = <A, R>(
   );
 
 export const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanonicalWorkspaceFile")(
-  function* (input: { readonly workspaceRoot: string; readonly relativePath: string }) {
+  function* (input: {
+    readonly workspaceRoot: string;
+    readonly relativePath: string;
+    readonly allowServerOwnedRoot?: boolean;
+  }) {
     const fileSystem = yield* FileSystem.FileSystem;
     const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
     const resolved = yield* workspacePaths.resolveRelativePathWithinRoot(input).pipe(
@@ -321,12 +330,21 @@ export const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanon
     const relative = path.relative(canonicalRoot.value, canonicalFile.value);
     if (
       relative === "" ||
-      relative.startsWith("..") ||
-      path.isAbsolute(relative) ||
+      !isPathWithinCanonicalRoot(canonicalFile.value, canonicalRoot.value) ||
       hasGitMetadataSegment(input.relativePath) ||
       hasGitMetadataSegment(relative)
     ) {
       return null;
+    }
+
+    if (input.allowServerOwnedRoot !== true) {
+      const sensitiveOptions = yield* resolveSensitiveHostOptions();
+      if (
+        isForbiddenWorkspaceRootPath(canonicalRoot.value, sensitiveOptions) ||
+        isHardDeniedSensitiveHostPath(canonicalFile.value, sensitiveOptions)
+      ) {
+        return null;
+      }
     }
 
     const info = yield* optionOnNotFound(fileSystem.stat(canonicalFile.value));
@@ -337,6 +355,7 @@ export const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanon
 export const resolveCanonicalWorkspaceFileForRequest = (input: {
   readonly workspaceRoot: string;
   readonly relativePath: string;
+  readonly allowServerOwnedRoot?: boolean;
 }) =>
   resolveCanonicalWorkspaceFile(input).pipe(
     Effect.tapError((cause) =>
@@ -407,8 +426,14 @@ export const validateWorkspaceRasterImage = Effect.fn("AssetAccess.validateWorks
 );
 
 export const workspaceRasterImageValidity = Effect.fn("AssetAccess.workspaceRasterImageValidity")(
-  function* (canonicalFile: string, extension: string) {
-    if (!WORKSPACE_RASTER_IMAGE_EXTENSIONS.has(extension)) return { valid: true };
+  function* (
+    canonicalFile: string,
+    extension: string,
+    options?: { readonly requireRaster?: boolean },
+  ) {
+    if (!WORKSPACE_RASTER_IMAGE_EXTENSIONS.has(extension)) {
+      return { valid: options?.requireRaster !== true };
+    }
     const fileSystem = yield* FileSystem.FileSystem;
     const info = yield* optionOnNotFound(fileSystem.stat(canonicalFile));
     if (Option.isNone(info) || info.value.size > WORKSPACE_RASTER_IMAGE_MAX_BYTES) {
@@ -451,7 +476,9 @@ export const signAssetClaims = Effect.fn("AssetAccess.signAssetClaims")(function
 export const verifyAssetToken = Effect.fn("AssetAccess.verifyAssetToken")(function* (
   token: string,
 ) {
-  const [encodedPayload, signature] = token.split(".");
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const [encodedPayload, signature] = parts;
   if (!encodedPayload || !signature) return null;
 
   const secretStore = yield* ServerSecretStore.ServerSecretStore;

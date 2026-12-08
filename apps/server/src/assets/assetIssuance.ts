@@ -86,6 +86,7 @@ export const issueArtifactAssetUrl = Effect.fn("AssetAccess.issueArtifactAssetUr
     const canonicalFile = yield* resolveCanonicalWorkspaceFile({
       workspaceRoot: revisionRoot,
       relativePath: normalizedPath,
+      allowServerOwnedRoot: true,
     }).pipe(
       Effect.mapError((cause) => new AssetWorkspaceAssetInspectionError({ resource, cause })),
     );
@@ -105,6 +106,7 @@ export const issueArtifactAssetUrl = Effect.fn("AssetAccess.issueArtifactAssetUr
     const canonicalIcon = yield* resolveCanonicalWorkspaceFile({
       workspaceRoot: revisionRoot,
       relativePath: "icon.svg",
+      allowServerOwnedRoot: true,
     }).pipe(
       Effect.mapError((cause) => new AssetWorkspaceAssetInspectionError({ resource, cause })),
     );
