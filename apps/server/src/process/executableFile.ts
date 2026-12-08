@@ -50,6 +50,21 @@ export function isExecutablePreviewFile(fileName: string, head: Uint8Array, mode
   return executableFormat(fileName, head, mode) !== "ordinary";
 }
 
+/**
+ * Returns true only for native binary executables (PE/ELF/Mach-O or binary
+ * executable extensions like `.exe`/`.com`/`.app`), allowing plain UTF-8 source
+ * scripts (`#!/bin/sh`, `.bat`, `.cmd`) to be read and edited as text inside
+ * the workspace editor.
+ */
+export function isBinaryExecutableFile(fileName: string, head: Uint8Array, mode: number): boolean {
+  const extension = NodePath.extname(fileName).toLowerCase();
+  if ((extension === ".bat" || extension === ".cmd") && head.length === 0) {
+    return false;
+  }
+  const format = executableFormat(fileName, head, mode);
+  return format !== "ordinary" && format !== "script" && format !== "batch";
+}
+
 export function executableLaunchKind(
   platform: NodeJS.Platform,
   path: string,

@@ -10,6 +10,7 @@ import {
   installWindowsElevationService,
   parseWindowsWhoamiSid,
   queryWindowsElevationPipe,
+  uninstallWindowsElevationService,
   writeRestrictedWindowsPipeAuthToken,
 } from "./hostElevationWindows.ts";
 import { connectDefaultWindowsElevatedPipe } from "./remoteInput/elevatedPipe.ts";
@@ -639,6 +640,52 @@ describe("Windows elevation service hardening", () => {
       expect(
         (await NodeFS.promises.readdir(dir)).filter((name) => name.includes(".pending.")),
       ).toEqual([]);
+    } finally {
+      await NodeFS.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves the live Windows pipe token on cancelled/failed UAC uninstall and deletes it only after uninstall succeeds", async () => {
+    const dir = await NodeFS.promises.mkdtemp(
+      NodePath.join(NodeOS.tmpdir(), "solla-elev-uninstall-"),
+    );
+    const tokenPath = resolveWindowsElevationPipeTokenPath(dir);
+    const liveToken = "f".repeat(64);
+    try {
+      await NodeFS.promises.writeFile(tokenPath, liveToken, "utf8");
+      setWindowsElevationUserDataDir(dir);
+      expect(await getWindowsElevationPipeAuthToken(dir)).toBe(liveToken);
+
+      // 1. Cancelled UAC uninstall while service stays RUNNING must keep token file + cache intact.
+      const cancelled = await uninstallWindowsElevationService(dir, {
+        runCommand: async (file) =>
+          file === "powershell.exe"
+            ? { stdout: "", stderr: "cancelled", exitCode: 1 }
+            : {
+                stdout: "SERVICE_NAME: SollaElevationService\n  STATE : 4  RUNNING\n",
+                stderr: "",
+                exitCode: 0,
+              },
+      });
+      expect(cancelled.windowsServiceState).toBe("running");
+      expect(cancelled.windowsServiceDetail).toContain("Could not uninstall");
+      expect(await NodeFS.promises.readFile(tokenPath, "utf8")).toBe(liveToken);
+      expect(await getWindowsElevationPipeAuthToken(dir)).toBe(liveToken);
+
+      // 2. Clean uninstall deletes token file and clears cache.
+      const uninstalled = await uninstallWindowsElevationService(dir, {
+        runCommand: async (file) =>
+          file === "powershell.exe"
+            ? { stdout: "", stderr: "", exitCode: 0 }
+            : {
+                stdout: "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:",
+                stderr: "",
+                exitCode: 1060,
+              },
+      });
+      expect(uninstalled.windowsServiceState).toBe("not-installed");
+      expect(NodeFS.existsSync(tokenPath)).toBe(false);
+      expect(await getWindowsElevationPipeAuthToken(dir)).toBeNull();
     } finally {
       await NodeFS.promises.rm(dir, { recursive: true, force: true });
     }

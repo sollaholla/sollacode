@@ -671,14 +671,18 @@ export async function installWindowsElevationService(
 
 export async function uninstallWindowsElevationService(
   userDataDir: string,
+  options?: {
+    readonly runCommand?: typeof runCommandWithTimeout;
+  },
 ): Promise<DesktopHostElevationStatus> {
+  const execCommand = options?.runCommand ?? runCommandWithTimeout;
   const uninstallScript = buildWindowsServiceUninstallScript({
     binaryPath: resolveWindowsServiceBinaryTarget(),
     configPath: resolveWindowsServiceConfigPath(),
   });
   const encodedScript = Buffer.from(uninstallScript, "utf16le").toString("base64");
 
-  await runCommandWithTimeout(
+  const uninstallResult = await execCommand(
     "powershell.exe",
     [
       "-NoProfile",
@@ -688,13 +692,26 @@ export async function uninstallWindowsElevationService(
     ],
     { timeoutMs: 60_000, windowsHide: false },
   );
-  if (userDataDir) {
-    await NodeFS.promises
-      .rm(resolveWindowsElevationPipeTokenPath(userDataDir), { force: true })
-      .catch(() => {});
+  const status = await getWindowsElevationStatus(execCommand);
+  // Only delete the live client pipe token after uninstall actually succeeded
+  // (or the service is confirmed absent) so cancelling UAC never bricks an
+  // already-running elevation service.
+  if (uninstallResult.exitCode === 0 || status.windowsServiceState === "not-installed") {
+    if (userDataDir) {
+      await NodeFS.promises
+        .rm(resolveWindowsElevationPipeTokenPath(userDataDir), { force: true })
+        .catch(() => {});
+    }
+    cachedWindowsPipeAuthToken = null;
   }
-  cachedWindowsPipeAuthToken = null;
-  return getWindowsElevationStatus();
+  if (uninstallResult.exitCode !== 0 && status.windowsServiceState !== "not-installed") {
+    return {
+      ...status,
+      windowsServiceDetail:
+        "Could not uninstall the Solla Windows Elevation Service. Confirm the Windows UAC prompt and try again.",
+    };
+  }
+  return status;
 }
 
 export async function pollWindowsElevationPrompt(

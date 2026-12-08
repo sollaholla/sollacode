@@ -172,6 +172,22 @@ describe("fileViewRouteLayer workspace authorization", () => {
               : "";
           expect(dirHtml).not.toContain(".git");
 
+          // When omitHiddenEnv is enabled (used for thread-dir-tree listings), `.env*`
+          // files and symlinks to `.env*` must be omitted from the HTML directory page.
+          yield* fs.writeFileString(path.join(workspace, ".env"), "SECRET=1");
+          yield* fs.writeFileString(path.join(workspace, ".env.local"), "SECRET=2");
+          const envDirListing = yield* fileViewDirectoryResponse({
+            targetPath: yield* fs.realPath(workspace),
+            allowedRoots: [yield* fs.realPath(workspace)],
+            omitHiddenEnv: true,
+          });
+          const envDirHtml =
+            envDirListing.body._tag === "Uint8Array"
+              ? new TextDecoder().decode(envDirListing.body.body)
+              : "";
+          expect(envDirHtml).not.toContain(".env");
+          expect(envDirHtml).toContain("note.txt");
+
           for (const forbiddenGitTarget of [
             gitDir,
             gitConfig,

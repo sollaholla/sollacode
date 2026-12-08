@@ -170,6 +170,50 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
 
+    it.effect(
+      "allows reading executable UTF-8 scripts and batch files while still rejecting native binaries",
+      () =>
+        Effect.gen(function* () {
+          const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const cwd = yield* makeTempDir;
+
+          const scriptPath = path.join(cwd, "deploy.sh");
+          const scriptText = "#!/bin/zsh\necho hello\n";
+          yield* fileSystem.writeFileString(scriptPath, scriptText);
+          yield* fileSystem.chmod(scriptPath, 0o755);
+
+          const batchPath = path.join(cwd, "build.bat");
+          const batchText = "@echo off\r\necho ok\r\n";
+          yield* fileSystem.writeFileString(batchPath, batchText);
+
+          const elfPath = path.join(cwd, "tool");
+          yield* fileSystem.writeFile(
+            elfPath,
+            Uint8Array.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x01]),
+          );
+          yield* fileSystem.chmod(elfPath, 0o755);
+
+          const readScript = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "deploy.sh",
+          });
+          expect(readScript.contents).toBe(scriptText);
+
+          const readBatch = yield* workspaceFileSystem.readFile({
+            cwd,
+            relativePath: "build.bat",
+          });
+          expect(readBatch.contents).toBe(batchText);
+
+          const elfError = yield* workspaceFileSystem
+            .readFile({ cwd, relativePath: "tool" })
+            .pipe(Effect.flip);
+          expect(elfError).toBeInstanceOf(WorkspaceFileSystem.WorkspaceBinaryFileError);
+        }),
+    );
+
     it.effect("preserves the real cause and path for I/O failures", () =>
       Effect.gen(function* () {
         const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;

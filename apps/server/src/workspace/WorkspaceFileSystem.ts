@@ -10,7 +10,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import { FILE_VIEW_TEXT_MAX_BYTES } from "@t3tools/shared/fileView";
-import { isExecutablePreviewFile } from "../process/executableFile.ts";
+import { isBinaryExecutableFile } from "../process/executableFile.ts";
 import * as ServerConfig from "../config.ts";
 import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
 import {
@@ -547,7 +547,7 @@ export const make = Effect.gen(function* () {
           const fileBytes = truncated ? trimIncompleteTrailingUtf8(rawBytes) : rawBytes;
           if (
             rawBytes.includes(0) ||
-            isExecutablePreviewFile(path.basename(realTargetPath), rawBytes, stat.mode)
+            isBinaryExecutableFile(path.basename(realTargetPath), rawBytes, stat.mode)
           ) {
             return yield* new WorkspaceBinaryFileError({
               workspaceRoot: input.cwd,

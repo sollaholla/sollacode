@@ -120,6 +120,12 @@ describe("resolveMarkdownLinkPresentation", () => {
       "https://[::1]/chart.png",
       "https://studio.local/chart.png",
       "https://studio.ts.net/chart.png",
+      "https://a.b/chart.png",
+      "https://foo_bar.example.com/chart.png",
+      "https://-bad.example.com/chart.png",
+      "https://foo..bar.com/chart.png",
+      "https://user:pass@images.example.com/chart.png",
+      "https://0x7f000001/chart.png",
     ]) {
       expect(isSafeNativeMarkdownImageUrl(disallowed), disallowed).toBe(false);
     }

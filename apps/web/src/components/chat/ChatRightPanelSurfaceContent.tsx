@@ -168,56 +168,78 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
   if (!activeThreadRef || !surface) return null;
 
   if (surface.kind === "artifact") {
+    const artifactBoundaryKey = `${pane}:${activeThreadKey}:${surface.id}`;
     return (
-      <ThreadArtifactSurface
-        threadRef={activeThreadRef}
-        surface={surface}
-        onCloseSurface={() => onCloseSurface(surface)}
-      />
+      <RenderErrorBoundary
+        key={artifactBoundaryKey}
+        resetKey={artifactBoundaryKey}
+        fallback={
+          <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+            Couldn’t load this artifact. Close the tab and open it again.
+          </div>
+        }
+      >
+        <ThreadArtifactSurface
+          threadRef={activeThreadRef}
+          surface={surface}
+          onCloseSurface={() => onCloseSurface(surface)}
+        />
+      </RenderErrorBoundary>
     );
   }
 
   if (surface.kind === "side-chat") {
+    const sideChatBoundaryKey = `${pane}:${activeThreadKey}:${surface.id}:${surface.resourceId}`;
     return (
-      <div className="flex min-h-0 flex-1 flex-col" data-side-chat-surface>
-        <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-border px-3">
-          <span className="truncate text-xs text-muted-foreground">
-            Interactive sub-agent · isolated from the main chat
-          </span>
-          {activeProject && !isAgentsProjectId(activeProject.id) && (
-            <button
-              type="button"
-              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:cursor-wait disabled:opacity-50"
-              disabled={promotingSideChatThreadId === surface.resourceId}
-              onClick={() => onPromoteSideChat(surface)}
-            >
-              <ArrowUpRightIcon className="size-3.5" aria-hidden />
-              {promotingSideChatThreadId === surface.resourceId
-                ? "Promoting…"
-                : "Promote to thread"}
-            </button>
-          )}
+      <RenderErrorBoundary
+        key={sideChatBoundaryKey}
+        resetKey={sideChatBoundaryKey}
+        fallback={
+          <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+            Couldn’t load the side chat. Close the tab and open it again.
+          </div>
+        }
+      >
+        <div className="flex min-h-0 flex-1 flex-col" data-side-chat-surface>
+          <div className="flex h-9 shrink-0 items-center justify-between gap-3 border-b border-border px-3">
+            <span className="truncate text-xs text-muted-foreground">
+              Interactive sub-agent · isolated from the main chat
+            </span>
+            {activeProject && !isAgentsProjectId(activeProject.id) && (
+              <button
+                type="button"
+                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:cursor-wait disabled:opacity-50"
+                disabled={promotingSideChatThreadId === surface.resourceId}
+                onClick={() => onPromoteSideChat(surface)}
+              >
+                <ArrowUpRightIcon className="size-3.5" aria-hidden />
+                {promotingSideChatThreadId === surface.resourceId
+                  ? "Promoting…"
+                  : "Promote to thread"}
+              </button>
+            )}
+          </div>
+          <RightPanelOwnerContext.Provider value={activeThreadRef}>
+            {renderEmbeddedSideChat(surface)}
+          </RightPanelOwnerContext.Provider>
         </div>
-        <RightPanelOwnerContext.Provider value={activeThreadRef}>
-          {renderEmbeddedSideChat(surface)}
-        </RightPanelOwnerContext.Provider>
-      </div>
+      </RenderErrorBoundary>
     );
   }
 
   if (surface.kind === "preview") {
     const previewBoundaryKey = `${pane}:${activeThreadKey}:${surface.id}:${surface.resourceId ?? ""}`;
     return (
-      <Suspense fallback={PREVIEW_SURFACE_LOADING_FALLBACK}>
-        <RenderErrorBoundary
-          key={previewBoundaryKey}
-          resetKey={previewBoundaryKey}
-          fallback={
-            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-              Couldn’t load the preview surface. Close the tab and open it again.
-            </div>
-          }
-        >
+      <RenderErrorBoundary
+        key={previewBoundaryKey}
+        resetKey={previewBoundaryKey}
+        fallback={
+          <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+            Couldn’t load the preview surface. Close the tab and open it again.
+          </div>
+        }
+      >
+        <Suspense fallback={PREVIEW_SURFACE_LOADING_FALLBACK}>
           <PreviewPanel
             mode="embedded"
             threadRef={activeThreadRef}
@@ -226,31 +248,31 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
             visible
             isPrimaryActionTarget={pane === "primary"}
           />
-        </RenderErrorBoundary>
-      </Suspense>
+        </Suspense>
+      </RenderErrorBoundary>
     );
   }
 
   if (surface.kind === "simulator") {
     const simulatorBoundaryKey = `${pane}:${activeThreadKey}:${surface.id}`;
     return (
-      <Suspense
+      <RenderErrorBoundary
+        key={simulatorBoundaryKey}
+        resetKey={simulatorBoundaryKey}
         fallback={
-          <div
-            role="status"
-            aria-label="Loading simulator"
-            className="flex h-full items-center justify-center text-xs text-muted-foreground"
-          >
-            Loading Simulator…
+          <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+            Couldn’t load the Simulator surface. Close the tab and open it again.
           </div>
         }
       >
-        <RenderErrorBoundary
-          key={simulatorBoundaryKey}
-          resetKey={simulatorBoundaryKey}
+        <Suspense
           fallback={
-            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-              Couldn’t load the Simulator surface. Close the tab and open it again.
+            <div
+              role="status"
+              aria-label="Loading simulator"
+              className="flex h-full items-center justify-center text-xs text-muted-foreground"
+            >
+              Loading Simulator…
             </div>
           }
         >
@@ -262,8 +284,8 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
             simulator={surface.resourceId !== null ? surface.simulator : null}
             visible
           />
-        </RenderErrorBoundary>
-      </Suspense>
+        </Suspense>
+      </RenderErrorBoundary>
     );
   }
 
@@ -288,16 +310,16 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
   if (surface.kind === "diff") {
     const diffBoundaryKey = `${pane}:${activeThreadKey}:${diffPanelGitStatusResolutionKey}`;
     return (
-      <Suspense fallback={DIFF_SURFACE_LOADING_FALLBACK}>
-        <RenderErrorBoundary
-          key={diffBoundaryKey}
-          resetKey={diffBoundaryKey}
-          fallback={
-            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-              Couldn’t load the diff surface. Close the tab and open it again.
-            </div>
-          }
-        >
+      <RenderErrorBoundary
+        key={diffBoundaryKey}
+        resetKey={diffBoundaryKey}
+        fallback={
+          <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+            Couldn’t load the diff surface. Close the tab and open it again.
+          </div>
+        }
+      >
+        <Suspense fallback={DIFF_SURFACE_LOADING_FALLBACK}>
           <DiffPanel
             key={diffBoundaryKey}
             mode="embedded"
@@ -305,47 +327,58 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
             composerDraftTarget={composerDraftTarget}
             initialGitScope={initialDiffPanelGitScope}
           />
-        </RenderErrorBoundary>
-      </Suspense>
+        </Suspense>
+      </RenderErrorBoundary>
     );
   }
 
   if (surface.kind === "plan") {
+    const planBoundaryKey = `${pane}:${activeThreadKey}:plan`;
     return (
-      <PlanSidebar
-        taskList={taskList}
-        proposedPlan={panelProposedPlan}
-        label={planSidebarLabel}
-        environmentId={environmentId}
-        threadRef={activeThreadRef}
-        markdownCwd={gitCwd ?? undefined}
-        workspaceRoot={activeWorkspaceRoot}
-        timestampFormat={timestampFormat}
-        mode="embedded"
-      />
+      <RenderErrorBoundary
+        key={planBoundaryKey}
+        resetKey={planBoundaryKey}
+        fallback={
+          <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+            Couldn’t load the plan panel. Close the tab and open it again.
+          </div>
+        }
+      >
+        <PlanSidebar
+          taskList={taskList}
+          proposedPlan={panelProposedPlan}
+          label={planSidebarLabel}
+          environmentId={environmentId}
+          threadRef={activeThreadRef}
+          markdownCwd={gitCwd ?? undefined}
+          workspaceRoot={activeWorkspaceRoot}
+          timestampFormat={timestampFormat}
+          mode="embedded"
+        />
+      </RenderErrorBoundary>
     );
   }
 
   if (surface.kind === "code" && activeProject && activeWorkspaceRoot) {
     const codeBoundaryKey = `${pane}:${activeThreadKey}:${activeWorkspaceRoot}`;
     return (
-      <Suspense
+      <RenderErrorBoundary
+        key={codeBoundaryKey}
+        resetKey={codeBoundaryKey}
         fallback={
-          <div
-            role="status"
-            aria-label="Loading Code IDE"
-            className="flex h-full items-center justify-center text-xs text-muted-foreground"
-          >
-            Loading Code IDE…
+          <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+            Couldn’t load the Code IDE. Close the Code panel and open it again.
           </div>
         }
       >
-        <RenderErrorBoundary
-          key={codeBoundaryKey}
-          resetKey={codeBoundaryKey}
+        <Suspense
           fallback={
-            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-              Couldn’t load the Code IDE. Close the Code panel and open it again.
+            <div
+              role="status"
+              aria-label="Loading Code IDE"
+              className="flex h-full items-center justify-center text-xs text-muted-foreground"
+            >
+              Loading Code IDE…
             </div>
           }
         >
@@ -368,24 +401,24 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
                 : undefined
             }
           />
-        </RenderErrorBoundary>
-      </Suspense>
+        </Suspense>
+      </RenderErrorBoundary>
     );
   }
 
   if (surface.kind === "host-file") {
     const hostFileBoundaryKey = `${pane}:${surface.id}:${surface.path}`;
     return (
-      <Suspense fallback={FILE_SURFACE_LOADING_FALLBACK}>
-        <RenderErrorBoundary
-          key={hostFileBoundaryKey}
-          resetKey={hostFileBoundaryKey}
-          fallback={
-            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-              Couldn’t show this file. Close the tab and open it again.
-            </div>
-          }
-        >
+      <RenderErrorBoundary
+        key={hostFileBoundaryKey}
+        resetKey={hostFileBoundaryKey}
+        fallback={
+          <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+            Couldn’t show this file. Close the tab and open it again.
+          </div>
+        }
+      >
+        <Suspense fallback={FILE_SURFACE_LOADING_FALLBACK}>
           <HostFilePreview
             key={`${pane}:${surface.id}`}
             threadRef={activeThreadRef}
@@ -393,8 +426,8 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
             sourceThreadId={surface.sourceThreadId}
             sourceActivityId={surface.sourceActivityId}
           />
-        </RenderErrorBoundary>
-      </Suspense>
+        </Suspense>
+      </RenderErrorBoundary>
     );
   }
 
@@ -406,16 +439,16 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
     const filePanelMountKey = `${pane}:${activeProject.environmentId}:${activeWorkspaceRoot}`;
     const fileBoundaryResetKey = `${filePanelMountKey}:${surface.kind === "file" ? (surface.relativePath ?? "") : "files"}`;
     return (
-      <Suspense fallback={FILE_SURFACE_LOADING_FALLBACK}>
-        <RenderErrorBoundary
-          key={filePanelMountKey}
-          resetKey={fileBoundaryResetKey}
-          fallback={
-            <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
-              Couldn’t load the file preview. Close the Files panel and open it again.
-            </div>
-          }
-        >
+      <RenderErrorBoundary
+        key={filePanelMountKey}
+        resetKey={fileBoundaryResetKey}
+        fallback={
+          <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">
+            Couldn’t load the file preview. Close the Files panel and open it again.
+          </div>
+        }
+      >
+        <Suspense fallback={FILE_SURFACE_LOADING_FALLBACK}>
           <FilePreviewPanel
             key={filePanelMountKey}
             environmentId={activeProject.environmentId}
@@ -432,8 +465,8 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
             onOpenInCode={onOpenFileInCodeSurface}
             onPendingChange={onFilePendingChange}
           />
-        </RenderErrorBoundary>
-      </Suspense>
+        </Suspense>
+      </RenderErrorBoundary>
     );
   }
 

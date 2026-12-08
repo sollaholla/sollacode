@@ -53,6 +53,7 @@ import {
   type MarkdownFileLinkMeta,
 } from "../markdown-links";
 import { isPreviewSupportedInRuntime } from "../previewStateStore";
+import { RenderErrorBoundary } from "./RenderErrorBoundary";
 import type { LeadingProviderSlashCommand } from "../providerSlashCommands";
 import { useRightPanelStore } from "../rightPanelStore";
 import { assetEnvironment } from "../state/assets";
@@ -717,14 +718,19 @@ function ChatMarkdown({
       onCopy={handleCopy}
     >
       <ChatMarkdownRenderContext.Provider value={renderContextValue}>
-        <ReactMarkdown
-          remarkPlugins={remarkPlugins}
-          rehypePlugins={rehypePlugins}
-          components={CHAT_MARKDOWN_COMPONENTS}
-          urlTransform={markdownUrlTransform}
+        <RenderErrorBoundary
+          resetKey={text}
+          fallback={<div className="whitespace-pre-wrap break-words text-sm">{text}</div>}
         >
-          {text}
-        </ReactMarkdown>
+          <ReactMarkdown
+            remarkPlugins={remarkPlugins}
+            rehypePlugins={rehypePlugins}
+            components={CHAT_MARKDOWN_COMPONENTS}
+            urlTransform={markdownUrlTransform}
+          >
+            {text}
+          </ReactMarkdown>
+        </RenderErrorBoundary>
       </ChatMarkdownRenderContext.Provider>
       {executable && environmentId && (
         <RunExecutableDialog

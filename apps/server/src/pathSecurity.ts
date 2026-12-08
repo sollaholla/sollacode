@@ -24,6 +24,21 @@ export function hasGitMetadataSegment(relativePath: string): boolean {
   return relativePath.replaceAll("\\", "/").split("/").some(isGitMetadataSegment);
 }
 
+const HIDDEN_ENV_SEGMENT_RE = /^\.env(?:\.|$)/iu;
+
+/** Whether a single path segment is a hidden `.env` or `.env.*` file. */
+export function isHiddenEnvSegment(segment: string): boolean {
+  const withoutAds = segment.split(":")[0] ?? segment;
+  return HIDDEN_ENV_SEGMENT_RE.test(withoutAds);
+}
+
+/** Whether any segment of a slash-separated path targets a `.env` or `.env.*` file. */
+export function hasHiddenEnvSegment(filePath: string): boolean {
+  return filePath
+    .split(/[\\/]/u)
+    .some((segment) => segment.length > 0 && isHiddenEnvSegment(segment));
+}
+
 /**
  * Resolves `target` to its canonical real path, walking upward to the deepest
  * existing ancestor when the leaf does not yet exist so symlinked parent paths

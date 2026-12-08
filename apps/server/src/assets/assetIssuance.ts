@@ -30,6 +30,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
+import { isSafeArtifactDirectoryName } from "../artifacts/threadArtifactValidation.ts";
 import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { isForbiddenWorkspaceRootPath, isHardDeniedSensitiveHostPath } from "../fileView.ts";
@@ -58,6 +59,9 @@ export const issueArtifactAssetUrl = Effect.fn("AssetAccess.issueArtifactAssetUr
   resource: ArtifactAssetResource,
 ) {
   const path = yield* Path.Path;
+  if (!isSafeArtifactDirectoryName(path, resource.artifactId)) {
+    return yield* new AssetPreviewTypeValidationError({ resource });
+  }
   const config = yield* ServerConfig.ServerConfig;
   const expiresAt = (yield* Clock.currentTimeMillis) + ARTIFACT_TOKEN_TTL_MS;
   const revisionRoot = path.join(
@@ -187,7 +191,11 @@ const buildWorkspaceFileClaim = Effect.fn("AssetAccess.buildWorkspaceFileClaim")
       });
     }
     const sensitiveOptions = yield* resolveSensitiveHostOptions();
-    if (isHardDeniedSensitiveHostPath(canonicalFile.value, sensitiveOptions)) {
+    if (
+      hasGitMetadataSegment(normalizedResourcePath) ||
+      hasGitMetadataSegment(canonicalFile.value) ||
+      isHardDeniedSensitiveHostPath(canonicalFile.value, sensitiveOptions)
+    ) {
       return yield* new AssetThreadFileRefusedError({
         resource: input.resource,
         reason: "sensitive-path",

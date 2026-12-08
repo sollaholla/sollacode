@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import { decodeArtifactManifest } from "../artifacts/ArtifactManifest.ts";
+import { isSafeArtifactDirectoryName } from "../artifacts/threadArtifactValidation.ts";
 import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { normalizeContainmentPath } from "@t3tools/shared/fileView";
@@ -18,7 +19,7 @@ import {
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
 } from "../fileView.ts";
-import { hasGitMetadataSegment } from "../pathSecurity.ts";
+import { hasGitMetadataSegment, hasHiddenEnvSegment, isHiddenEnvSegment } from "../pathSecurity.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import {
@@ -56,6 +57,7 @@ const resolveArtifactAsset = Effect.fn("AssetAccess.resolveArtifactAsset")(funct
     return null;
   }
   if (claims.kind === "artifact-icon" && decodedPath !== "icon.svg") return null;
+  if (!isSafeArtifactDirectoryName(path, claims.artifactId)) return null;
   const config = yield* ServerConfig.ServerConfig;
   const revisionRoot = path.join(
     config.artifactsDir,
@@ -237,14 +239,6 @@ const resolveThreadFileExactAsset = Effect.fn("AssetAccess.resolveThreadFileExac
     : null;
 });
 
-const HIDDEN_ENV_FILE_SEGMENT_RE = /^\.env(?:\.|$)/iu;
-
-function hasHiddenEnvSegment(filePath: string): boolean {
-  return filePath
-    .split(/[\\/]/u)
-    .some((segment) => segment.length > 0 && HIDDEN_ENV_FILE_SEGMENT_RE.test(segment));
-}
-
 const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAsset")(function* (
   claims: Extract<AssetClaims, { readonly kind: "thread-dir-tree" }>,
   token: string,
@@ -262,10 +256,7 @@ const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAss
     subPath.includes("\0") ||
     segments.some(
       (segment) =>
-        segment === "" ||
-        segment === "." ||
-        segment === ".." ||
-        HIDDEN_ENV_FILE_SEGMENT_RE.test(segment),
+        segment === "" || segment === "." || segment === ".." || isHiddenEnvSegment(segment),
     ) ||
     hasGitMetadataSegment(subPath)
   ) {

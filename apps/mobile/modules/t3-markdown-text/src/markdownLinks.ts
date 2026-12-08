@@ -1,3 +1,5 @@
+import { isSafePublicHttpsImageUrl } from "@t3tools/shared/publicImageUrl";
+
 import type { MARKDOWN_FILE_ICON_SOURCES } from "./markdownFileIcons.generated";
 
 const WINDOWS_DRIVE_PATH_PATTERN = /^[A-Za-z]:[\\/]/;
@@ -412,46 +414,12 @@ export function isSafeNativeMarkdownFallbackUrl(href: string): boolean {
   }
 }
 
-const PRIVATE_IMAGE_HOST_SUFFIXES = [
-  ".localhost",
-  ".local",
-  ".localdomain",
-  ".internal",
-  ".intranet",
-  ".corp",
-  ".lan",
-  ".home",
-  ".home.arpa",
-  ".arpa",
-  ".private",
-  ".invalid",
-  ".ts.net",
-] as const;
-
-const NUMERIC_IPV4_IMAGE_HOST_RE =
-  /^(?:0x[0-9a-f]+|0[0-7]*|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]*|\d+))*$/iu;
-
 /**
  * Validates that an image URL rendered directly by iOS native markdown uses
- * credential-free `https:` on a public hostname — never `file:`, `data:`,
- * `javascript:`, unencrypted `http:`, IP literals, `localhost`, or
- * LAN/Tailscale hosts.
+ * credential-free `https:` on a public hostname — delegated to the shared
+ * `@t3tools/shared/publicImageUrl` validator so Web, Android, and iOS enforce
+ * one identical policy.
  */
 export function isSafeNativeMarkdownImageUrl(href: string): boolean {
-  try {
-    const parsed = new URL(href.trim());
-    if (parsed.protocol !== "https:") return false;
-    if (parsed.username !== "" || parsed.password !== "") return false;
-    const host = parsed.hostname.trim().toLowerCase().replace(/\.+$/u, "");
-    if (!host || host === "localhost" || host.includes(":")) return false;
-    if (/^(?:\d{1,3}\.){3}\d{1,3}$/u.test(host) || NUMERIC_IPV4_IMAGE_HOST_RE.test(host)) {
-      return false;
-    }
-    if (PRIVATE_IMAGE_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) return false;
-    const labels = host.split(".");
-    if (labels.length < 2 || /^\d+$/u.test(labels.at(-1) ?? "")) return false;
-    return true;
-  } catch {
-    return false;
-  }
+  return isSafePublicHttpsImageUrl(href);
 }

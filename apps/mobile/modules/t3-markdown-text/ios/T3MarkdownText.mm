@@ -93,8 +93,14 @@ static void T3MarkdownTextApplyAttachments(
     const NSRange range = NSMakeRange(
         attachmentRange.location,
         MIN(attachmentRange.length, attributedString.length - attachmentRange.location));
+    // Preserve foreground color, paragraph style, and font attributes so
+    // subsequent async refreshes retain SF Symbol skill tints and indentation.
+    NSMutableDictionary<NSAttributedStringKey, id> *mergedAttributes =
+        [[attributedString attributesAtIndex:range.location effectiveRange:nil] mutableCopy]
+            ?: [NSMutableDictionary dictionary];
+    mergedAttributes[NSAttachmentAttributeName] = attachment;
     NSAttributedString *attachmentString =
-        [NSAttributedString attributedStringWithAttachment:attachment];
+        [[NSAttributedString alloc] initWithString:@"\uFFFC" attributes:mergedAttributes];
     [attributedString replaceCharactersInRange:range withAttributedString:attachmentString];
   }
 }

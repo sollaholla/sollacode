@@ -33,6 +33,7 @@ import {
   WORKSPACE_RASTER_IMAGE_MAX_BYTES,
   detectWorkspaceRasterMimeType,
   ensureUtf8Charset,
+  issueArtifactAssetUrl,
   issueAssetUrl,
   resolveAsset,
 } from "./AssetAccess.ts";
@@ -1267,6 +1268,34 @@ describe("AssetAccess", () => {
           workspaceRoot: workspace,
         }).pipe(Effect.flip);
         expect(sensitiveErr._tag).toBe("AssetWorkspaceAssetNotFoundError");
+
+        // Unsafe artifactId path traversal must be rejected at issuance time.
+        const badArtifactErr = yield* issueArtifactAssetUrl({
+          _tag: "artifact-icon",
+          threadId: ThreadId.make("thread-swap"),
+          artifactId: ThreadArtifactId.make("../escape"),
+          revision: 1,
+        }).pipe(Effect.flip);
+        expect(badArtifactErr._tag).toBe("AssetPreviewTypeValidationError");
+
+        // External exact-image issuance must refuse images stored inside `.git` metadata.
+        const externalGitDir = path.join(outside, ".git");
+        const externalGitPng = path.join(externalGitDir, "hook.png");
+        yield* fileSystem.makeDirectory(externalGitDir, { recursive: true });
+        yield* fileSystem.writeFile(externalGitPng, pngBytes);
+        const externalGitErr = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-swap"),
+            path: externalGitPng,
+          },
+          workspaceRoot: workspace,
+          allowExternalExactImage: true,
+        }).pipe(Effect.flip);
+        expect(externalGitErr).toMatchObject({
+          _tag: "AssetThreadFileRefusedError",
+          reason: "sensitive-path",
+        });
       }).pipe(Effect.provide(testLayer)),
   );
 });

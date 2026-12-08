@@ -70,6 +70,7 @@ export const assetRouteLayer = HttpRouter.add(
         linkForPath,
         allowedRoots: [asset.rootPath],
         sensitiveOptions,
+        omitHiddenEnv: true,
       });
     }
     if (asset.kind === "file" && asset.fileViewer) {

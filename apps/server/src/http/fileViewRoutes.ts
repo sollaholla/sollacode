@@ -41,7 +41,12 @@ import {
 } from "../fileView.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { isExecutablePreviewFile } from "../process/executableFile.ts";
-import { hasGitMetadataSegment, isGitMetadataSegment } from "../pathSecurity.ts";
+import {
+  hasGitMetadataSegment,
+  hasHiddenEnvSegment,
+  isGitMetadataSegment,
+  isHiddenEnvSegment,
+} from "../pathSecurity.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import {
   canonicalizePathBestEffort,
@@ -61,6 +66,7 @@ export const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(
   readonly targetPath: string;
   readonly linkForPath?: (absolutePath: string) => string | null;
   readonly allowedRoots?: ReadonlyArray<string>;
+  readonly omitHiddenEnv?: boolean;
   readonly sensitiveOptions?: {
     readonly stateDir?: string | undefined;
     readonly baseDir?: string | undefined;
@@ -95,6 +101,7 @@ export const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(
         const entryPath = path.join(input.targetPath, name);
         if (
           isGitMetadataSegment(name) ||
+          (input.omitHiddenEnv && isHiddenEnvSegment(name)) ||
           isHardDeniedSensitiveHostPath(entryPath, sensitiveOptions)
         ) {
           return null;
@@ -112,10 +119,13 @@ export const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(
           if (
             resolved === null ||
             hasGitMetadataSegment(resolved) ||
+            (input.omitHiddenEnv && hasHiddenEnvSegment(resolved)) ||
             isHardDeniedSensitiveHostPath(resolved, sensitiveOptions) ||
             !allowedRoots.some((root) => isPathWithinCanonicalRoot(resolved, root))
           ) {
-            return { name, kind: "other", size: null } satisfies FileViewDirectoryEntry;
+            return input.omitHiddenEnv && resolved !== null && hasHiddenEnvSegment(resolved)
+              ? null
+              : ({ name, kind: "other", size: null } satisfies FileViewDirectoryEntry);
           }
           const targetInfo = yield* fileSystem
             .stat(resolved)
