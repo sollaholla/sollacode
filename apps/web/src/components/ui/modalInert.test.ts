@@ -1012,4 +1012,58 @@ describe("syncAriaHiddenInert", () => {
       vi.useRealTimers();
     }
   });
+
+  it("marks a closing stacked portal inert and blurs its focused input before setting aria-hidden", () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    appRoot.append(document.createElement("button"));
+
+    const sheetPortal = document.createElement("div");
+    const sheetDialog = document.createElement("div");
+    sheetDialog.setAttribute("role", "dialog");
+    sheetDialog.setAttribute("aria-modal", "true");
+    sheetDialog.setAttribute("data-open", "");
+    sheetDialog.append(document.createElement("button"));
+    sheetPortal.append(sheetDialog);
+    makeVisible(sheetDialog);
+
+    const palettePortal = document.createElement("div");
+    const paletteDialog = document.createElement("div");
+    paletteDialog.setAttribute("role", "dialog");
+    paletteDialog.setAttribute("aria-modal", "true");
+    paletteDialog.setAttribute("data-controlled-open", "true");
+    const paletteInput = document.createElement("input");
+    paletteDialog.append(paletteInput);
+    palettePortal.append(paletteDialog);
+    makeVisible(paletteDialog);
+
+    document.body.append(appRoot, sheetPortal, palettePortal);
+    syncAriaHiddenInert();
+    paletteInput.focus();
+    expect(document.activeElement).toBe(paletteInput);
+
+    // Record exact DOM state at the moment `aria-hidden="true"` is applied to
+    // the closing stacked portal: it must ALREADY be `inert` and MUST NOT still
+    // contain `document.activeElement` (avoiding Chromium's blocked aria-hidden warning).
+    const events: Array<{ inert: boolean; stillContainsActive: boolean }> = [];
+    const origSetAttr = palettePortal.setAttribute.bind(palettePortal);
+    vi.spyOn(palettePortal, "setAttribute").mockImplementation((name: string, value: string) => {
+      if (name === "aria-hidden" && value === "true") {
+        events.push({
+          inert: palettePortal.inert,
+          stillContainsActive: palettePortal.contains(document.activeElement),
+        });
+      }
+      origSetAttr(name, value);
+    });
+
+    paletteDialog.setAttribute("data-controlled-open", "false");
+    syncAriaHiddenInert();
+
+    expect(events).toEqual([{ inert: true, stillContainsActive: false }]);
+    expect(palettePortal.inert).toBe(true);
+    expect(palettePortal.getAttribute("aria-hidden")).toBe("true");
+    expect(sheetPortal.inert).toBe(false);
+    expect(sheetPortal.getAttribute("aria-hidden")).toBeNull();
+  });
 });

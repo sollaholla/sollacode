@@ -12,6 +12,7 @@ import { SymbolView } from "../../../components/AppSymbol";
 import { AppText as Text } from "../../../components/AppText";
 import { ControlPillMenu } from "../../../components/ControlPill";
 import { EmptyState } from "../../../components/EmptyState";
+import { useThemeColor } from "../../../lib/useThemeColor";
 import { useThreadShells } from "../../../state/entities";
 import { useEnvironments } from "../../../state/environments";
 import { mobilePreferencesAtom, updateMobilePreferencesAtom } from "../../../state/preferences";
@@ -32,6 +33,7 @@ function AgentEnvironmentSection(props: {
 }) {
   const navigation = useNavigation();
   const callIconTint = useColorScheme() === "dark" ? "#34d399" : "#047857";
+  const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const agentsAtom = useMemo(
     () => vmAgentEnvironment.agents({ environmentId: props.environmentId, input: {} }),
     [props.environmentId],
@@ -120,7 +122,7 @@ function AgentEnvironmentSection(props: {
         <SymbolView
           name={folded ? "chevron.right" : "chevron.down"}
           size={11}
-          tintColor="#737373"
+          tintColor={iconSubtleColor}
         />
         {folded && agents.length > 0 ? (
           <Text className="text-xs text-foreground-muted">{agents.length}</Text>
@@ -239,7 +241,7 @@ function AgentEnvironmentSection(props: {
                   accessibilityRole="button"
                   className="min-h-12 w-10 shrink-0 items-center justify-center rounded-r-2xl active:bg-subtle"
                 >
-                  <SymbolView name="ellipsis" size={20} tintColor="#737373" />
+                  <SymbolView name="ellipsis" size={20} tintColor={iconSubtleColor} />
                 </Pressable>
               </ControlPillMenu>
             </View>

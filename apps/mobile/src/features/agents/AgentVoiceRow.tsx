@@ -17,6 +17,7 @@ import { Pressable, View } from "react-native";
 import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text } from "../../components/AppText";
 import { ControlPillMenu } from "../../components/ControlPill";
+import { useThemeColor } from "../../lib/useThemeColor";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
 
@@ -33,6 +34,7 @@ export function AgentVoiceRow(props: {
   readonly agent: VmAgent;
 }) {
   const { agent } = props;
+  const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const setVoice = useAtomCommand(vmAgentEnvironment.setVoice, { reportFailure: false });
   const [error, setError] = useState<string | null>(null);
   const chosen = isAgentCallVoice(agent.voice) ? agent.voice : null;
@@ -83,12 +85,12 @@ export function AgentVoiceRow(props: {
           accessibilityRole="button"
           className="min-h-11 min-w-0 flex-row items-center gap-3 rounded-xl border border-border px-4"
         >
-          <SymbolView name="waveform" size={17} tintColor="#737373" />
+          <SymbolView name="waveform" size={17} tintColor={iconSubtleColor} />
           <Text className="min-w-0 flex-1 font-t3-bold text-foreground">Call voice</Text>
           <Text className="text-sm text-foreground-muted" numberOfLines={1}>
             {current.label}
           </Text>
-          <SymbolView name="chevron.up.chevron.down" size={13} tintColor="#737373" />
+          <SymbolView name="chevron.up.chevron.down" size={13} tintColor={iconSubtleColor} />
         </Pressable>
       </ControlPillMenu>
       {error !== null ? <Text className="text-sm text-danger-foreground">{error}</Text> : null}

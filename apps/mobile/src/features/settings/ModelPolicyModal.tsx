@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import { Modal, Pressable, ScrollView, Switch, View } from "react-native";
 import {
@@ -11,6 +11,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { initialModelPolicyModalState, reduceModelPolicyModalState } from "./modelPolicyModalState";
 
 export function ModelPolicyModal(props: {
   environmentId: EnvironmentId;
@@ -23,18 +24,33 @@ export function ModelPolicyModal(props: {
     useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId)) ??
     DEFAULT_SERVER_SETTINGS;
   const providers = useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? [];
-  const [parent, setParent] = useState(false);
+  const threadPolicy = settings.threadModelPolicies[props.threadId] ?? DEFAULT_MODEL_ACCESS_POLICY;
+  const [state, dispatch] = useReducer(
+    reduceModelPolicyModalState,
+    threadPolicy,
+    initialModelPolicyModalState,
+  );
+  const { parent, draft, search, notice } = state;
   const target = parent && props.parentThreadId ? props.parentThreadId : props.threadId;
   const policy = settings.threadModelPolicies[target] ?? DEFAULT_MODEL_ACCESS_POLICY;
-  const [draft, setDraft] = useState(policy);
-  const [search, setSearch] = useState("");
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const savingRef = useRef(false);
+  const prevVisibleRef = useRef(props.visible);
   const update = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+
   useEffect(() => {
-    setDraft(policy);
-    setNotice(null);
-  }, [policy, props.visible, target]);
+    const justOpened = props.visible && !prevVisibleRef.current;
+    prevVisibleRef.current = props.visible;
+    if (justOpened) {
+      dispatch({ _tag: "ResetForOpen", policy: threadPolicy });
+    }
+  }, [props.visible, threadPolicy]);
+
+  useEffect(() => {
+    if (!props.visible) return;
+    dispatch({ _tag: "SyncServerPolicy", policy });
+  }, [policy, props.visible]);
+
   const catalog = providers.flatMap((provider) =>
     provider.models.map((model) => ({
       instanceId: provider.instanceId,
@@ -70,7 +86,15 @@ export function ModelPolicyModal(props: {
                 accessibilityLabel="Apply to parent agent or chat and all its side chats"
                 value={parent}
                 disabled={saving}
-                onValueChange={setParent}
+                onValueChange={(nextParent) => {
+                  const nextTarget =
+                    nextParent && props.parentThreadId ? props.parentThreadId : props.threadId;
+                  dispatch({
+                    _tag: "SetParent",
+                    parent: nextParent,
+                    policy: settings.threadModelPolicies[nextTarget] ?? DEFAULT_MODEL_ACCESS_POLICY,
+                  });
+                }}
               />
             </View>
           )}
@@ -88,8 +112,7 @@ export function ModelPolicyModal(props: {
               disabled={saving}
               className="rounded-lg border border-border p-3"
               onPress={() => {
-                setNotice(null);
-                setDraft({ ...draft, mode });
+                dispatch({ _tag: "EditDraft", draft: { ...draft, mode } });
               }}
             >
               <Text>
@@ -104,7 +127,7 @@ export function ModelPolicyModal(props: {
                 accessibilityLabel="Search models for restrictions"
                 placeholder="Search models…"
                 value={search}
-                onChangeText={setSearch}
+                onChangeText={(nextSearch) => dispatch({ _tag: "SetSearch", search: nextSearch })}
                 className="min-h-11 rounded-lg border-border p-3 text-foreground"
               />
               {catalog
@@ -122,17 +145,20 @@ export function ModelPolicyModal(props: {
                         (entry) => entry.instanceId === row.instanceId && entry.model === row.model,
                       )}
                       onValueChange={(checked) => {
-                        setNotice(null);
-                        setDraft({
-                          ...draft,
-                          models: checked
-                            ? [...draft.models, { instanceId: row.instanceId, model: row.model }]
-                            : draft.models.filter(
-                                (entry) =>
-                                  !(
-                                    entry.instanceId === row.instanceId && entry.model === row.model
-                                  ),
-                              ),
+                        dispatch({
+                          _tag: "EditDraft",
+                          draft: {
+                            ...draft,
+                            models: checked
+                              ? [...draft.models, { instanceId: row.instanceId, model: row.model }]
+                              : draft.models.filter(
+                                  (entry) =>
+                                    !(
+                                      entry.instanceId === row.instanceId &&
+                                      entry.model === row.model
+                                    ),
+                                ),
+                          },
                         });
                       }}
                     />
@@ -146,10 +172,12 @@ export function ModelPolicyModal(props: {
           <Pressable
             accessibilityRole="button"
             disabled={saving}
-            className="rounded-lg bg-primary p-4"
+            className="rounded-lg bg-primary p-4 disabled:opacity-50"
             onPress={async () => {
+              if (savingRef.current) return;
+              savingRef.current = true;
               setSaving(true);
-              setNotice(null);
+              dispatch({ _tag: "SaveStarted" });
               try {
                 const result = await update({
                   environmentId: props.environmentId,
@@ -158,10 +186,14 @@ export function ModelPolicyModal(props: {
                   },
                 });
                 if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-                setNotice("Restrictions saved.");
+                dispatch({ _tag: "SaveSucceeded" });
               } catch (error) {
-                setNotice(error instanceof Error ? error.message : "Could not save restrictions.");
+                dispatch({
+                  _tag: "SaveFailed",
+                  message: error instanceof Error ? error.message : "Could not save restrictions.",
+                });
               } finally {
+                savingRef.current = false;
                 setSaving(false);
               }
             }}

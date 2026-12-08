@@ -314,6 +314,26 @@ export function syncAriaHiddenInert(): void {
     }
   }
 
+  // Apply `inert = true` and synchronously release any focused descendant
+  // inside elements becoming hidden BEFORE setting `aria-hidden="true"`, so
+  // browsers never block `aria-hidden` on an ancestor with active focus
+  // (e.g. closing a stacked CommandPalette over an open mobile Sheet).
+  for (const el of nextTargets) {
+    if (!el.inert) {
+      el.inert = true;
+      inertManagedElements.add(el);
+    }
+  }
+  const activeElement = document.activeElement;
+  if (activeElement instanceof HTMLElement) {
+    for (const el of nextAriaHiddenTargets) {
+      if (el.contains(activeElement)) {
+        activeElement.blur();
+        break;
+      }
+    }
+  }
+
   for (const el of nextAriaHiddenTargets) {
     if (!ariaHiddenManagedElements.has(el)) {
       ariaHiddenManagedElements.set(el, el.getAttribute("aria-hidden"));
@@ -333,12 +353,6 @@ export function syncAriaHiddenInert(): void {
     }
   }
 
-  for (const el of nextTargets) {
-    if (!el.inert) {
-      el.inert = true;
-      inertManagedElements.add(el);
-    }
-  }
   for (const el of Array.from(inertManagedElements)) {
     if (!nextTargets.has(el)) {
       el.inert = false;

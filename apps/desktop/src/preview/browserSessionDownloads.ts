@@ -816,11 +816,17 @@ export const makeBrowserSessionDownloads = (options: {
       recentDownloads: () => [...recentDownloads],
       onDownload: (listener: (webContentsId: number, download: PreviewDownload) => void) => {
         downloadListeners.add(listener);
+        return () => {
+          downloadListeners.delete(listener);
+        };
       },
       onDownloadApproval: (
         listener: (webContentsId: number, event: DownloadApprovalEvent) => void,
       ) => {
         approvalListeners.add(listener);
+        return () => {
+          approvalListeners.delete(listener);
+        };
       },
       forgetDownloadDomains,
       answerDownloadApproval,

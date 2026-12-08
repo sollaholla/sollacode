@@ -310,9 +310,15 @@ const browserSessionLayer = Layer.succeed(
     recentDownloads: () => [],
     onDownload: (listener) => {
       downloadListener = listener;
+      return () => {
+        if (downloadListener === listener) downloadListener = null;
+      };
     },
     onDownloadApproval: (listener) => {
       downloadApprovalListener = listener;
+      return () => {
+        if (downloadApprovalListener === listener) downloadApprovalListener = null;
+      };
     },
     onNetworkEvent: (listener) => {
       networkEventListener = listener;

@@ -59,11 +59,10 @@ import {
   PanResponder,
   Pressable,
   ScrollView,
-  TextInput,
   View,
 } from "react-native";
 
-import { AppText as Text } from "../../components/AppText";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { AgentAvatar } from "../../components/AgentAvatar";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { ControlPill } from "../../components/ControlPill";
@@ -190,7 +189,7 @@ function PreviewControlOwner({
       ) : (
         <View
           className="size-5 shrink-0 items-center justify-center rounded-full"
-          style={{ backgroundColor: `hsl(${senderAvatarHue(threadId)}, 35%, 40%)` }}
+          style={{ backgroundColor: `hsl(${senderAvatarHue(threadId)}, 35%, 35%)` }}
         >
           <Text className="text-[10px] font-t3-bold text-white">{senderAvatarMonogram(title)}</Text>
         </View>
@@ -854,12 +853,12 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
           {frame?.pendingDownloadApprovals?.map((approval) => (
             <View
               key={approval.id}
-              className="min-w-0 gap-2 rounded-2xl border border-amber-500/40 bg-amber-950 p-4"
+              className="min-w-0 gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/12 p-4"
             >
-              <Text className="font-t3-bold text-amber-100">
+              <Text className="font-t3-bold text-amber-950 dark:text-amber-100">
                 Allow download from {approval.domain}?
               </Text>
-              <Text className="text-sm text-amber-200" selectable>
+              <Text className="text-sm text-amber-900 dark:text-amber-200" selectable>
                 {approval.fileName}
               </Text>
               <View className="flex-row flex-wrap gap-2">
@@ -874,7 +873,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                     key={decision}
                     accessibilityLabel={`${label} for ${approval.fileName}`}
                     accessibilityRole="button"
-                    className="min-h-11 items-center justify-center rounded-xl border border-amber-400/40 px-4"
+                    className="min-h-11 items-center justify-center rounded-xl border border-amber-600/35 bg-card px-4 dark:border-amber-400/35"
                     onPress={() =>
                       void dispatchInput({
                         kind: "answerDownloadApproval",
@@ -883,7 +882,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                       })
                     }
                   >
-                    <Text className="font-t3-bold text-amber-100">{label}</Text>
+                    <Text className="font-t3-bold text-amber-950 dark:text-amber-100">{label}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -901,9 +900,8 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                   accessibilityLabel="Text to type into the desktop tab"
                   autoCapitalize="none"
                   autoCorrect={false}
-                  className="min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-input px-3 py-2 text-sm text-foreground"
+                  className="min-h-11 min-w-0 flex-1 rounded-xl border-border bg-input px-3 py-2 text-sm text-foreground"
                   placeholder="Type into the page"
-                  placeholderTextColorClassName="accent-placeholder"
                   value={keyboardText}
                   onChangeText={setKeyboardText}
                   onSubmitEditing={() => void sendKeyboardText()}

@@ -180,7 +180,7 @@ function ArtifactRequestModal(props: ArtifactRequestModalProps) {
             {!isRevise ? (
               <View className="gap-1.5">
                 <Text className="text-xs font-t3-medium text-foreground-muted">Presets</Text>
-                <View className="flex-row flex-wrap gap-1.5">
+                <View className="flex-row flex-wrap gap-x-2.5 gap-y-4">
                   {THREAD_ARTIFACT_PRESETS.map((preset) => {
                     const selected = activePreset?.id === preset.id;
                     return (
@@ -306,12 +306,13 @@ function ArtifactIcon(props: {
   readonly environmentId: EnvironmentId;
   readonly summary: ThreadArtifactSummary;
 }) {
+  const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const pending = isPendingThreadArtifact(props.summary.artifact);
   const uri = useAssetUrl(props.environmentId, props.summary.iconResource);
   if (pending) {
     return (
       <View className="size-10 items-center justify-center rounded-xl bg-subtle">
-        <SymbolView name="clock" size={18} tintColor="#737373" />
+        <SymbolView name="clock" size={18} tintColor={iconSubtleColor} />
       </View>
     );
   }
@@ -656,6 +657,7 @@ export function ThreadArtifactRouteScreen({ route }: ThreadArtifactRouteProps) {
     readonly revision: number;
   } | null>(null);
   const [busyAction, setBusyAction] = useState<"archive" | "cancel" | null>(null);
+  const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const busy = busyAction !== null;
   const [reviseModalOpen, setReviseModalOpen] = useState(false);
   const revisingBaseRevisionRef = useRef<number | null>(null);
@@ -878,7 +880,7 @@ export function ThreadArtifactRouteScreen({ route }: ThreadArtifactRouteProps) {
           <View className="w-full max-w-md gap-3 rounded-2xl border border-border bg-sheet p-5">
             <View className="flex-row items-center gap-3">
               <View className="size-10 items-center justify-center rounded-xl bg-subtle">
-                <SymbolView name="clock" size={20} tintColor="#737373" />
+                <SymbolView name="clock" size={20} tintColor={iconSubtleColor} />
               </View>
               <View className="min-w-0 flex-1">
                 <Text className="text-base font-t3-bold text-foreground">Work in progress</Text>

@@ -1,7 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import githubDarkDefault from "@shikijs/themes/github-dark-default";
+import githubLightDefault from "@shikijs/themes/github-light-default";
+import { SENDER_AVATAR_HUES } from "@t3tools/client-runtime/state/thread-provenance";
 import { describe, expect, it } from "vite-plus/test";
+
+import {
+  MOBILE_CODE_SURFACE_BACKGROUNDS,
+  resolveMobileSyntaxTokenColor,
+  type MobileCodeSurface,
+} from "../features/review/shikiReviewHighlighter";
 
 interface RgbColor {
   readonly r: number;
@@ -276,12 +285,94 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
         contrastRatio(m.userFenceText!, userFenceBg),
         `${variant} userFenceText on userFenceBackground`,
       ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(t["--color-user-bubble-foreground-muted"]!, userFenceBg),
+        `${variant} user code header on userFenceBackground`,
+      ).toBeGreaterThanOrEqual(4.5);
 
       const codeSurface = composite(parseColor(m.codeBackground!), parseColor(screen));
       const codeBg = `rgb(${codeSurface.r}, ${codeSurface.g}, ${codeSurface.b})`;
       expect(
         contrastRatio(m.inlineCodeText!, codeBg),
         `${variant} inlineCodeText on codeBackground`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(t["--color-foreground-muted"]!, codeBg),
+        `${variant} assistant code header on codeBackground`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Code block language headers must use semantic muted tokens rather than stacking `opacity-70`.
+    expect(markdownSource).not.toContain("uppercase opacity-70");
+  });
+
+  it("keeps every mobile Shiki token and sender avatar hue >= 4.5:1 across all light and dark surfaces", () => {
+    const collectThemeColors = (theme: {
+      readonly fg?: string;
+      readonly tokenColors?: ReadonlyArray<{
+        readonly settings?: { readonly foreground?: string };
+      }>;
+    }): string[] => {
+      const colors = new Set<string>();
+      if (theme.fg) colors.add(theme.fg);
+      for (const entry of theme.tokenColors ?? []) {
+        if (entry.settings?.foreground) {
+          colors.add(entry.settings.foreground);
+        }
+      }
+      return [...colors];
+    };
+
+    const surfaces = Object.keys(MOBILE_CODE_SURFACE_BACKGROUNDS.light) as Array<MobileCodeSurface>;
+    for (const [variant, theme] of [
+      ["light", githubLightDefault],
+      ["dark", githubDarkDefault],
+    ] as const) {
+      const rawColors = collectThemeColors(theme);
+      expect(rawColors.length).toBeGreaterThan(10);
+      for (const surface of surfaces) {
+        const bg = MOBILE_CODE_SURFACE_BACKGROUNDS[variant][surface];
+        for (const rawColor of rawColors) {
+          const resolved = resolveMobileSyntaxTokenColor({
+            color: rawColor,
+            theme: variant,
+            surface,
+          });
+          expect(resolved).toBeDefined();
+          expect(
+            contrastRatio(resolved!, bg),
+            `${variant} Shiki token ${rawColor} -> ${resolved} on ${surface} (${bg})`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+
+    const hslToRgb = (h: number, sPercent: number, lPercent: number): string => {
+      const s = sPercent / 100;
+      const l = lPercent / 100;
+      const c = (1 - Math.abs(2 * l - 1)) * s;
+      const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+      const m = l - c / 2;
+      const [r1, g1, b1] =
+        h < 60
+          ? [c, x, 0]
+          : h < 120
+            ? [x, c, 0]
+            : h < 180
+              ? [0, c, x]
+              : h < 240
+                ? [0, x, c]
+                : h < 300
+                  ? [x, 0, c]
+                  : [c, 0, x];
+      return `rgb(${Math.round((r1 + m) * 255)}, ${Math.round((g1 + m) * 255)}, ${Math.round((b1 + m) * 255)})`;
+    };
+
+    for (const hue of SENDER_AVATAR_HUES) {
+      const bg = hslToRgb(hue, 35, 35);
+      expect(
+        contrastRatio("#ffffff", bg),
+        `sender avatar hsl(${hue}, 35%, 35%) with white monogram`,
       ).toBeGreaterThanOrEqual(4.5);
     }
   });
@@ -541,6 +632,15 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
           issues.push(`${rel}:${line} <Switch> is missing accessibilityLabel`);
         }
       }
+
+      // Guard against hardcoded neutral-500 icon tints that ignore theme tokens.
+      lines.forEach((lineText, idx) => {
+        if (/tintColor\s*=\s*["']#737373["']/iu.test(lineText)) {
+          issues.push(
+            `${rel}:${idx + 1} hardcoded tintColor="#737373" (use useThemeColor("--color-icon-subtle"))`,
+          );
+        }
+      });
 
       for (const { text, line } of extractClassNameStrings(source)) {
         for (const rawToken of text.split(/\s+/u)) {

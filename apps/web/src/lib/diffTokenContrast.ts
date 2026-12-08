@@ -1,55 +1,14 @@
-import { contrastRatio, mixHex, relativeLuminance } from "../theme/colorThemes";
-
-const MIN_DIFF_TOKEN_CONTRAST = 4.5;
-const WHITE = "#ffffff";
-const BLACK = "#000000";
+import {
+  adjustTokenContrast,
+  ensureTokenContrast as ensureSharedTokenContrast,
+} from "@t3tools/shared/colorContrast";
 
 export function adjustDiffTokenContrast(foreground: string, background: string): string | null {
-  if (contrastRatio(foreground, background) >= MIN_DIFF_TOKEN_CONTRAST) return null;
-
-  // Preserve the token's hue and its lighter/darker relationship when possible.
-  const preferred = relativeLuminance(foreground) >= relativeLuminance(background) ? WHITE : BLACK;
-  const target =
-    contrastRatio(preferred, background) >= MIN_DIFF_TOKEN_CONTRAST
-      ? preferred
-      : preferred === WHITE
-        ? BLACK
-        : WHITE;
-
-  let low = 0;
-  let high = 1;
-  let adjusted = target;
-  for (let step = 0; step < 8; step += 1) {
-    const amount = (low + high) / 2;
-    const candidate = mixHex(foreground, target, amount);
-    if (contrastRatio(candidate, background) >= MIN_DIFF_TOKEN_CONTRAST) {
-      adjusted = candidate;
-      high = amount;
-    } else {
-      low = amount;
-    }
-  }
-  return adjusted;
+  return adjustTokenContrast(foreground, background);
 }
 
 const SHIKI_STYLE_ATTR_REGEX = /\bstyle="([^"]*)"/g;
 const INLINE_FOREGROUND_COLOR_REGEX = /(^|;\s*)(color\s*:\s*)(#[0-9a-fA-F]{3,8})\b/gi;
-
-function normalizeHexColor(raw: string): string | null {
-  if (!raw.startsWith("#")) return null;
-  const hex = raw.slice(1);
-  if (hex.length === 3) {
-    return `#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`.toLowerCase();
-  }
-  if (hex.length === 6) {
-    return `#${hex}`.toLowerCase();
-  }
-  if (hex.length === 8) {
-    // Drop alpha suffix only when opaque or treat RGB channels conservatively.
-    return `#${hex.slice(0, 6)}`.toLowerCase();
-  }
-  return null;
-}
 
 /**
  * Adjust a single hex token foreground color so it reaches WCAG AA (4.5:1)
@@ -60,10 +19,7 @@ export function ensureTokenContrast(
   color: string | undefined,
   backgroundHex: string,
 ): string | undefined {
-  if (!color) return undefined;
-  const normalized = normalizeHexColor(color);
-  if (!normalized) return color;
-  return adjustDiffTokenContrast(normalized, backgroundHex) ?? normalized;
+  return ensureSharedTokenContrast(color, backgroundHex);
 }
 
 /**
@@ -76,12 +32,11 @@ export function adjustShikiHtmlContrast(html: string, backgroundHex: string): st
     const updatedStyle = styleValue.replace(
       INLINE_FOREGROUND_COLOR_REGEX,
       (declMatch, lead: string, prop: string, color: string) => {
-        const normalized = normalizeHexColor(color);
-        if (!normalized) return declMatch;
-        let adjusted = adjustedCache.get(normalized);
+        const key = color.toLowerCase();
+        let adjusted = adjustedCache.get(key);
         if (adjusted === undefined) {
-          adjusted = adjustDiffTokenContrast(normalized, backgroundHex);
-          adjustedCache.set(normalized, adjusted);
+          adjusted = adjustDiffTokenContrast(color, backgroundHex);
+          adjustedCache.set(key, adjusted);
         }
         return adjusted ? `${lead}${prop}${adjusted}` : declMatch;
       },
@@ -160,10 +115,50 @@ const WORD_HIGHLIGHT_CONTENT = `${WORD_HIGHLIGHT}, ${WORD_HIGHLIGHT} *`;
 const TOKEN_SELECTOR = "[data-line][data-line-type] span[style]";
 const CONTRAST_STYLE = "style[data-diff-token-contrast]";
 
+function isTransparentCssColor(color: string | undefined): boolean {
+  if (!color) return true;
+  const trimmed = color.trim().toLowerCase();
+  if (trimmed === "" || trimmed === "transparent") return true;
+  const rgba = /^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/u.exec(trimmed);
+  return rgba !== null && Number(rgba[1]) === 0;
+}
+
+function isOpaqueCssColor(color: string): boolean {
+  const trimmed = color.trim().toLowerCase();
+  if (trimmed.startsWith("rgba(")) {
+    const alpha = /,\s*([\d.]+)\s*\)$/u.exec(trimmed);
+    return alpha !== null && Number(alpha[1]) >= 1;
+  }
+  return !isTransparentCssColor(trimmed);
+}
+
+/**
+ * Walks up from `host` to the nearest opaque ancestor background so transparent
+ * diff/file hosts in Light Mode never composite against transparent black.
+ */
+function collectHostBackgroundLayers(host: HTMLElement, view: Window): string[] {
+  const layers: string[] = [];
+  let cursor: HTMLElement | null = host;
+  while (cursor) {
+    const bg = view.getComputedStyle(cursor).backgroundColor;
+    if (!isTransparentCssColor(bg)) {
+      layers.push(bg);
+      if (isOpaqueCssColor(bg)) break;
+    }
+    cursor = cursor.parentElement;
+  }
+  if (layers.length === 0) {
+    const isDark = host.ownerDocument.documentElement.classList.contains("dark");
+    layers.push(isDark ? "#0a0a0a" : "#ffffff");
+  }
+  return layers.toReversed();
+}
+
 function compositeColor(context: CanvasRenderingContext2D, colors: readonly string[]): string {
   // Canvas resolves CSS color spaces and composites translucent word highlights in sRGB.
   context.clearRect(0, 0, 1, 1);
   for (const color of colors) {
+    if (isTransparentCssColor(color)) continue;
     context.fillStyle = "transparent";
     context.fillStyle = color;
     context.fillRect(0, 0, 1, 1);
@@ -187,7 +182,7 @@ function updateDiffTokenContrast(host: HTMLElement, view: Window): void {
   if (!context) return;
 
   const base = view.getComputedStyle(diff).backgroundColor;
-  const hostBackground = view.getComputedStyle(host).backgroundColor;
+  const hostBackgroundLayers = collectHostBackgroundLayers(host, view);
   const regions = new Map<string, { background: string; seen: Set<string> }>();
   const rules: string[] = [];
 
@@ -212,7 +207,7 @@ function updateDiffTokenContrast(host: HTMLElement, view: Window): void {
         wordBackgrounds.push(view.getComputedStyle(layer).backgroundColor);
       }
       const background = compositeColor(context, [
-        hostBackground,
+        ...hostBackgroundLayers,
         base,
         view.getComputedStyle(row).backgroundColor,
         ...wordBackgrounds.toReversed(),
@@ -299,7 +294,7 @@ function updateFileTokenContrast(host: HTMLElement, view: Window): void {
   if (!context) return;
 
   const background = compositeColor(context, [
-    view.getComputedStyle(host).backgroundColor,
+    ...collectHostBackgroundLayers(host, view),
     view.getComputedStyle(root).backgroundColor,
   ]);
   const seen = new Set<string>();

@@ -150,7 +150,7 @@ function MarkdownCodeBlock(props: {
         style={{ borderBottomColor: props.borderColor }}
       >
         <NativeText
-          className="flex-1 font-mono uppercase opacity-70"
+          className="flex-1 font-mono uppercase"
           numberOfLines={1}
           style={{
             color: props.headerTextColor,
@@ -247,6 +247,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
   const themeMode = colorScheme === "dark" ? "dark" : "light";
   const colors = MARKDOWN_COLORS[themeMode];
   const iconSubtleColor = String(useThemeColor("--color-icon-subtle"));
+  const foregroundMutedColor = String(useThemeColor("--color-foreground-muted"));
   const inlineSkillForeground = String(useThemeColor("--color-inline-skill-foreground"));
   const userBubbleForegroundMuted = String(useThemeColor("--color-user-bubble-foreground-muted"));
   const regularFontFamily = useFontFamily("regular");
@@ -359,6 +360,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
       linkColor: string,
       inlineCodeTextColor: string,
       blockBackgroundColor: string,
+      blockHeaderTextColor: string,
       blockTextColor: string,
       copyTintColor: ColorValue,
       preserveSoftBreaks: boolean,
@@ -469,7 +471,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
           content={content}
           copyTintColor={copyTintColor}
           fontSize={markdownFontSizes.codeBlockFontSize}
-          headerTextColor={blockTextColor}
+          headerTextColor={blockHeaderTextColor}
           highlightCode={highlightCode}
           language={language}
           lineHeight={markdownFontSizes.codeBlockLineHeight}
@@ -543,6 +545,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
           markdownUserBodyColor,
           markdownUserInlineCodeText,
           markdownUserFenceBg,
+          userBubbleForegroundMuted,
           markdownUserFenceText,
           userBubbleForegroundMuted,
           true,
@@ -577,6 +580,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
           markdownLinkColor,
           markdownInlineCodeText,
           markdownCodeBg,
+          foregroundMutedColor,
           markdownCodeText,
           iconSubtleColor,
           false,
@@ -607,6 +611,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
   }, [
     boldFontFamily,
     colors,
+    foregroundMutedColor,
     iconSubtleColor,
     inlineSkillForeground,
     markdownFontSizes,

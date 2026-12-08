@@ -153,7 +153,7 @@ export function NoSlopModal(props: NoSlopModalProps) {
                 onSubmitEditing={handleRoleSubmitEditing}
                 className="min-h-12 rounded-xl px-3.5 py-3 text-base"
               />
-              <View className="flex-row flex-wrap gap-2">
+              <View className="flex-row flex-wrap gap-x-2 gap-y-4">
                 {NO_SLOP_ROLE_SUGGESTIONS.map((suggestion) => {
                   const selected = selectedFieldKeys.has(suggestion.toLowerCase());
                   return (

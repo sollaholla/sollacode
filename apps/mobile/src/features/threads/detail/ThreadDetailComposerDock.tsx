@@ -14,6 +14,7 @@ import Animated, { FadeInDown, FadeOut } from "react-native-reanimated";
 
 import { SymbolView } from "../../../components/AppSymbol";
 import type { ComposerEditorHandle } from "../../../components/ComposerEditor";
+import { useThemeColor } from "../../../lib/useThemeColor";
 import { ComposerAgentCall } from "../../agentCalls/ComposerAgentCall";
 import { PendingApprovalCard } from "../PendingApprovalCard";
 import { ClosedPlanNotice, PendingPlanCard } from "../PendingPlanCard";
@@ -43,6 +44,7 @@ export interface ThreadDetailComposerDockProps {
 export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
   const { screenProps } = props;
   const amberIconTint = useColorScheme() === "dark" ? "#fbbf24" : "#b45309";
+  const iconSubtleColor = useThemeColor("--color-icon-subtle");
 
   return (
     <KeyboardStickyView
@@ -169,7 +171,7 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
                     : "Stop resuming other chats"
                 }
                 accessibilityState={{ disabled: screenProps.isStoppingBulkResume === true }}
-                hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
                 disabled={screenProps.isStoppingBulkResume === true}
                 onPress={() => {
                   void Haptics.selectionAsync();
@@ -185,11 +187,16 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Dismiss bulk resume status"
-                  hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+                  hitSlop={{ top: 10, bottom: 10, left: 4, right: 4 }}
                   onPress={screenProps.onDismissBulkResume}
                   className="h-8 w-8 items-center justify-center rounded-full active:opacity-60"
                 >
-                  <SymbolView name="xmark" size={12} tintColor="#737373" type="monochrome" />
+                  <SymbolView
+                    name="xmark"
+                    size={12}
+                    tintColor={iconSubtleColor}
+                    type="monochrome"
+                  />
                 </Pressable>
               ) : null}
             </View>
@@ -304,7 +311,7 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
                 hitSlop={8}
                 className="h-7 w-7 items-center justify-center rounded-full active:opacity-60"
               >
-                <SymbolView name="xmark" size={12} tintColor="#737373" type="monochrome" />
+                <SymbolView name="xmark" size={12} tintColor={iconSubtleColor} type="monochrome" />
               </Pressable>
             </View>
           </View>

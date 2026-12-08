@@ -255,3 +255,73 @@ it("preserves background-color and border-color while adjusting foreground color
     expect(contrastRatio(color, "#f4f4f5")).toBeGreaterThanOrEqual(4.5);
   }
 });
+
+it("alpha-composites 8-digit hex colors before checking contrast and walks transparent hosts to an opaque ancestor", () => {
+  // `#00000040` (25% black) over `#ffffff` composites to ~`#bfbfbf` (< 2:1),
+  // whereas truncating alpha to `#000000` would falsely report 21:1.
+  const translucentAdjusted = adjustDiffTokenContrast("#00000040", "#ffffff");
+  expect(translucentAdjusted).not.toBeNull();
+  expect(contrastRatio(translucentAdjusted!, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+
+  const shikiHtml = '<span style="color:#00000040">muted</span>';
+  const adjustedShiki = adjustShikiHtmlContrast(shikiHtml, "#ffffff");
+  expect(adjustedShiki).not.toContain("#00000040");
+  const shikiMatch = /color:(#[0-9a-f]{6})/i.exec(adjustedShiki);
+  expect(shikiMatch).not.toBeNull();
+  expect(contrastRatio(shikiMatch![1]!, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+
+  // When both the diff host and [data-diff] are transparent in Light Mode,
+  // syncDiffTokenContrast must walk up to the painted ancestor instead of black.
+  const parent = document.createElement("div");
+  const host = document.createElement("div");
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.innerHTML =
+    '<div data-diff><div data-line data-line-type="context"><span style="color:#e6edf3">const x = 1;</span></div></div>';
+  parent.append(host);
+  document.body.append(parent);
+
+  const computedStyle = vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
+    if (el === parent) {
+      return { backgroundColor: "rgb(255, 255, 255)" } as CSSStyleDeclaration;
+    }
+    return { backgroundColor: "rgba(0, 0, 0, 0)" } as CSSStyleDeclaration;
+  });
+  let pixel = "#000000";
+  const canvas = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+    fillStyle: "",
+    fillRect(this: { fillStyle: string }) {
+      const color = this.fillStyle;
+      const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(color);
+      pixel = rgb
+        ? `#${rgb
+            .slice(1)
+            .map((channel) => Number(channel).toString(16).padStart(2, "0"))
+            .join("")}`
+        : color;
+    },
+    clearRect() {},
+    getImageData() {
+      const suffix = Number.parseInt(pixel.slice(1), 16);
+      return { data: [suffix >> 16, (suffix >> 8) & 255, suffix & 255, 255] };
+    },
+  } as unknown as CanvasRenderingContext2D);
+  const requestFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+    cb(0);
+    return 1;
+  });
+
+  try {
+    syncDiffTokenContrast(host, null, "mount");
+    const style = shadow.querySelector("style[data-diff-token-contrast]");
+    const match = /color:(#[0-9a-f]{6})!important/.exec(style?.textContent ?? "");
+    expect(match).not.toBeNull();
+    // Light token `#e6edf3` on white ancestor `#ffffff` must darken to >= 4.5:1.
+    expect(contrastRatio(match![1]!, "#ffffff")).toBeGreaterThanOrEqual(4.5);
+    syncDiffTokenContrast(host, null, "unmount");
+  } finally {
+    requestFrame.mockRestore();
+    computedStyle.mockRestore();
+    canvas.mockRestore();
+    parent.remove();
+  }
+});

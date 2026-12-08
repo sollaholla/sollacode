@@ -108,7 +108,7 @@ export class BrowserSession extends Context.Service<
      */
     readonly onDownload: (
       listener: (webContentsId: number, download: PreviewDownload) => void,
-    ) => void;
+    ) => () => void;
     /**
      * Called when a download from an unapproved site starts, and again when
      * that hold is settled, so the manager can raise and clear the card on the
@@ -116,7 +116,7 @@ export class BrowserSession extends Context.Service<
      */
     readonly onDownloadApproval: (
       listener: (webContentsId: number, event: DownloadApprovalEvent) => void,
-    ) => void;
+    ) => () => void;
     /**
      * Called when a guest completes or fails an HTTP(S) network request on this
      * browser partition, enabling live in-app network diagnostics without attaching

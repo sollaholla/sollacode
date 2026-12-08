@@ -13,6 +13,7 @@ import { SymbolView } from "../../../components/AppSymbol";
 import { AppText as Text } from "../../../components/AppText";
 import { EmptyState } from "../../../components/EmptyState";
 import { scopedThreadKey } from "../../../lib/scopedEntities";
+import { useThemeColor } from "../../../lib/useThemeColor";
 import { requestComposerFocus } from "../../../state/composer-focus-requests";
 import { useThreadShell } from "../../../state/entities";
 import { useAtomCommand } from "../../../state/use-atom-command";
@@ -36,6 +37,7 @@ type AgentRouteProps = StaticScreenProps<{
 export function AgentRouteScreen({ route }: AgentRouteProps) {
   const navigation = useNavigation();
   const amberIconTint = useColorScheme() === "dark" ? "#fbbf24" : "#b45309";
+  const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const environmentId = EnvironmentId.make(route.params.environmentId);
   const vmAgentId = VmAgentId.make(route.params.agentId);
   const agentsAtom = useMemo(
@@ -273,7 +275,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
           className="min-h-11 flex-row items-center gap-3 rounded-xl border border-border px-4"
           onPress={() => setRenaming(true)}
         >
-          <SymbolView name="pencil" size={17} tintColor="#737373" />
+          <SymbolView name="pencil" size={17} tintColor={iconSubtleColor} />
           <Text className="font-t3-bold text-foreground">Rename agent</Text>
         </Pressable>
         {renaming ? (
@@ -365,7 +367,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
         className="min-h-14 min-w-0 flex-row items-center gap-3 rounded-2xl border border-border bg-sheet px-4 active:bg-subtle"
         onPress={() => setTasksOpen((open) => !open)}
       >
-        <SymbolView name="checklist" size={20} tintColor="#737373" />
+        <SymbolView name="checklist" size={20} tintColor={iconSubtleColor} />
         <View className="min-w-0 flex-1">
           <Text className="font-t3-bold text-foreground">
             Tasks{workspace ? ` (${workspace.tasks.length})` : ""}
@@ -377,7 +379,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
         <SymbolView
           name={tasksOpen ? "chevron.up" : "chevron.down"}
           size={16}
-          tintColor="#737373"
+          tintColor={iconSubtleColor}
         />
       </Pressable>
       {tasksOpen ? (
@@ -397,7 +399,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
             className="min-h-14 min-w-0 flex-row items-center gap-3 rounded-2xl border border-border bg-sheet px-4 active:bg-subtle"
             onPress={() => setDashboardOpen((open) => !open)}
           >
-            <SymbolView name="square.grid.2x2" size={20} tintColor="#737373" />
+            <SymbolView name="square.grid.2x2" size={20} tintColor={iconSubtleColor} />
             <View className="min-w-0 flex-1">
               <Text className="font-t3-bold text-foreground">Dashboard</Text>
               <Text className="text-sm text-foreground-muted" numberOfLines={1}>
@@ -407,7 +409,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
             <SymbolView
               name={dashboardOpen ? "chevron.up" : "chevron.down"}
               size={16}
-              tintColor="#737373"
+              tintColor={iconSubtleColor}
             />
           </Pressable>
           {dashboardOpen ? <AgentDashboardSection artifact={workspace.artifact} /> : null}
@@ -420,7 +422,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
         className="min-h-14 min-w-0 flex-row items-center gap-3 rounded-2xl border border-border bg-sheet px-4 active:bg-subtle"
         onPress={() => setActivityOpen((open) => !open)}
       >
-        <SymbolView name="arrow.triangle.branch" size={20} tintColor="#737373" />
+        <SymbolView name="arrow.triangle.branch" size={20} tintColor={iconSubtleColor} />
         <View className="min-w-0 flex-1">
           <Text className="font-t3-bold text-foreground">Delegated activity</Text>
           <Text className="text-sm text-foreground-muted" numberOfLines={1}>
@@ -430,7 +432,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
         <SymbolView
           name={activityOpen ? "chevron.up" : "chevron.down"}
           size={16}
-          tintColor="#737373"
+          tintColor={iconSubtleColor}
         />
       </Pressable>
       {activityOpen ? (

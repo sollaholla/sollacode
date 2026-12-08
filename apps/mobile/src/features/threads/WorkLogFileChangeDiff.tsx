@@ -193,7 +193,7 @@ function MobileSingleFileDiff(props: {
                   ? ` (preview truncated — +${file.additions} / -${file.deletions} total)`
                   : ""}
               </Text>
-              <View className="flex-row items-center gap-1.5">
+              <View className="flex-row items-center gap-3">
                 {shownLines.length > INITIAL_MOBILE_DIFF_LINES ? (
                   <Pressable
                     accessibilityRole="button"

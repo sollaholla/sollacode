@@ -224,7 +224,7 @@ export function ThreadTerminalSessionTabs(props: {
 
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-      <View className="flex-row items-center gap-1.5 px-2 py-1.5">
+      <View className="flex-row items-center gap-2 px-2 py-1.5">
         {props.sessions.map((session) => {
           const isActive = session.terminalId === props.activeTerminalId;
           return (

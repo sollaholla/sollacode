@@ -1,7 +1,12 @@
+import { contrastRatioRgb, parseCssColor } from "@t3tools/shared/colorContrast";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ReviewRenderableFile } from "./reviewModel";
-import { highlightCodeSnippet, highlightReviewFile } from "./shikiReviewHighlighter";
+import {
+  highlightCodeSnippet,
+  highlightReviewFile,
+  MOBILE_CODE_SURFACE_BACKGROUNDS,
+} from "./shikiReviewHighlighter";
 
 function makeRenderableFile(
   input: Partial<ReviewRenderableFile> & Pick<ReviewRenderableFile, "path">,
@@ -136,5 +141,25 @@ describe("highlightCodeSnippet", () => {
         .join(""),
     ).toBe(source);
     expect(highlighted.flat().some((token) => token.color !== null)).toBe(true);
+  });
+
+  it("enforces WCAG 2.2 AA (>= 4.5:1) syntax token contrast on light markdown code blocks", async () => {
+    const source = "// comment\nexport function greet(name: string) { return `hi ${name}`; }";
+    const highlighted = await highlightCodeSnippet({
+      code: source,
+      language: "ts",
+      theme: "light",
+    });
+
+    const bg = parseCssColor(MOBILE_CODE_SURFACE_BACKGROUNDS.light.markdownCode)!;
+    const coloredTokens = highlighted.flat().filter((token) => token.color !== null);
+    expect(coloredTokens.length).toBeGreaterThan(0);
+    for (const token of coloredTokens) {
+      const fg = parseCssColor(token.color!)!;
+      expect(
+        contrastRatioRgb(fg, bg),
+        `light token "${token.content}" (${token.color}) on ${MOBILE_CODE_SURFACE_BACKGROUNDS.light.markdownCode}`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });

@@ -455,7 +455,10 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
           </label>
         </div>
         <div className="settings-search-scroll-fade flex min-h-0 flex-1 flex-col">
-          <SidebarContent ref={sidebarContentRef} className="overflow-x-hidden pt-[3.875rem] pb-10">
+          <SidebarContent
+            ref={sidebarContentRef}
+            className="scroll-pt-[3.875rem] overflow-x-hidden pt-[3.875rem] pb-10"
+          >
             {query.trim().length > 0 ? (
               <SidebarGroup
                 className="px-2.5 py-1.5"
