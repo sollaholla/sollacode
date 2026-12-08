@@ -655,7 +655,7 @@ export function buildChatSearchSnippet(
       if (text.charCodeAt(i) === 10) lineNumber += 1;
     }
   }
-  const lineStart = text.lastIndexOf("\n", Math.max(0, safeStart - 1)) + 1;
+  const lineStart = safeStart === 0 ? 0 : text.lastIndexOf("\n", safeStart - 1) + 1;
   const nextNewline = text.indexOf("\n", safeStart);
   const lineEnd = nextNewline === -1 ? text.length : nextNewline;
   const prepared = prepareRedactedLine(text.slice(lineStart, lineEnd), lineStart, lineEnd);
@@ -1285,7 +1285,7 @@ function executeRowSearch(
       }
 
       if (cachedLine === null || hitStart < cachedLine.lineStart || hitStart > cachedLine.lineEnd) {
-        const lineStart = text.lastIndexOf("\n", Math.max(0, hitStart - 1)) + 1;
+        const lineStart = hitStart === 0 ? 0 : text.lastIndexOf("\n", hitStart - 1) + 1;
         const nextNewline = text.indexOf("\n", hitStart);
         const lineEnd = nextNewline === -1 ? text.length : nextNewline;
         cachedLine = prepareRedactedLine(text.slice(lineStart, lineEnd), lineStart, lineEnd);

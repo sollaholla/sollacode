@@ -473,8 +473,16 @@ describe("chatLocalSearch", () => {
     expect(nullableBranchRes.matches.map((m) => m.matchedText)).toEqual(["x9"]);
     expect(performance.now() - nullableBranchStarted).toBeLessThan(60);
 
-    // BMP character-class ranges spanning `0xD800..0xDFFF` never split emojis into lone surrogates.
-    for (const pat of ["[\\u0000-\\uFFFF]", "[\\uD7FF-\\uE000]", "[\\uD800-\\uDFFF]"]) {
+    // BMP character-class ranges spanning `0xD800..0xDFFF` and bare lone surrogates never split emojis.
+    for (const pat of [
+      "[\\u0000-\\uFFFF]",
+      "[\\uD7FF-\\uE000]",
+      "[\\uD800-\\uDFFF]",
+      "\\uD83D",
+      "\\uDE00",
+      "\\u{D83D}",
+      "\uD83D",
+    ]) {
       const bmpRes = searchChatRows(
         [
           {
@@ -498,6 +506,28 @@ describe("chatLocalSearch", () => {
         expect(match.snippet.match.isWellFormed(), pat).toBe(true);
       }
     }
+
+    // Paired `\uD83D\uDE00` surrogate escapes still match the full emoji cleanly.
+    const pairedSurr = searchChatRows(
+      [
+        {
+          rowIndex: 0,
+          rowId: "pair-surr",
+          kind: "message",
+          rawText: "hi 😀 ok",
+          renderedText: "hi 😀 ok",
+        },
+      ],
+      "\\uD83D\\uDE00",
+      { mode: "regex", caseSensitive: false, markdownSource: false },
+    );
+    expect(pairedSurr.matches.map((m) => m.matchedText)).toEqual(["😀"]);
+
+    // Leading newline at index 0 produces valid snippet bounds (no inverted lineStart > lineEnd).
+    const leadingNl = buildChatSearchSnippet("\nhello world", 0, 1);
+    expect(leadingNl.lineNumber).toBe(1);
+    expect(leadingNl.before).toBe("");
+    expect(leadingNl.after).toBe("");
   });
 
   it("strips GFM table delimiters, stays strictly O(n), preserves Unicode İ offsets, and supports extra-letter prefix typos", () => {

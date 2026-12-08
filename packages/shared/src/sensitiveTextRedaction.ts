@@ -2,7 +2,8 @@ import { REDACTED_HOST, redactEndpointHost } from "./endpointRedaction.ts";
 
 const REDACTED_TEXT_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 const IPV4_HOSTNAME_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
-const PRIVATE_HOST_SUFFIX_RE = /\.(?:ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)$/i;
+const PRIVATE_HOST_SUFFIX_RE =
+  /\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)$/i;
 // Left-anchored and dot-disjoint domain labels keep scanning strictly O(n) on
 // arbitrarily long non-matching inputs (no quadratic backtracking).
 const EMAIL_LOCAL_EXCLUDED = String.raw`\s@<>()[\],;:"':/?=&#`;
@@ -25,14 +26,12 @@ const INLINE_IPV6_WORD_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-
 const INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-z_-]{1,32}:)`;
 const INLINE_IPV6_TRAILING_BOUNDARY = String.raw`(?![0-9a-z_:]|\.\d)`;
 const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?:(?<![0-9a-z_])(?<!:)|${INLINE_IPV6_LABEL_LOOKBEHIND})(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADING_DOUBLE_COLON_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_WORD_LABEL_LOOKBEHIND}(?:${IPV6_FULL_EIGHT_GROUP_PATTERN}|${IPV6_FULL_IPV4_MAPPED_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND}${IPV6_LEADING_DOUBLE_COLON_PATTERN}${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY})`;
-const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9.-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9-])`;
+const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9.-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9-])`;
 const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
   `(?:${INLINE_EMAIL_PATTERN}|${INLINE_IPV6_PATTERN}|${INLINE_IPV4_PATTERN}|${INLINE_PRIVATE_HOST_PATTERN})`,
   "giu",
 );
 const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"':/?=&#]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu;
-const SCHEME_PREFIX_RE = /\b[a-z][a-z0-9+.-]*:\/\//giu;
-const NESTED_SCHEME_PREFIX_RE = /[a-z][a-z0-9+.-]*:\/\//giu;
 const SCP_AUTHORITY_INLINE_RE = new RegExp(
   String.raw`(?<![^\s<>()"'\x60[\]:=,;/])[^\s@:/<>()"'\x60[\]:=,;]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[a-z0-9._-]+):[^\s<>()"'\x60[\],;]+`,
   "giu",
@@ -118,6 +117,63 @@ function scanSchemeUrlEnd(text: string, afterScheme: number, limit: number = tex
   return i;
 }
 
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57);
+}
+
+function isSchemeContChar(code: number): boolean {
+  return isAsciiAlnum(code) || code === 43 || code === 45 || code === 46; // + - .
+}
+
+/**
+ * Strictly O(n) scheme prefix finder anchored on native `indexOf("://")` with
+ * backward scan bounded by `searchFrom` (every character visited at most twice),
+ * eliminating quadratic regex retries on long hyphenated/alphanumeric runs.
+ */
+function findNextSchemePrefix(
+  text: string,
+  from: number,
+  limit: number,
+  requireWordBoundary: boolean,
+): { readonly start: number; readonly afterScheme: number } | null {
+  let searchFrom = from;
+  while (searchFrom < limit) {
+    const colonIdx = text.indexOf("://", searchFrom);
+    if (colonIdx === -1 || colonIdx + 3 > limit) return null;
+
+    let start = colonIdx;
+    while (start > searchFrom && isSchemeContChar(text.charCodeAt(start - 1))) {
+      start -= 1;
+    }
+    // RFC 3986 schemes must begin with an ASCII letter; skip leading `-`, `.`, `+`
+    // without slicing into a leading digit run (e.g. `123https://`).
+    while (start < colonIdx && !isAsciiAlpha(text.charCodeAt(start))) {
+      if (isAsciiAlnum(text.charCodeAt(start))) {
+        start = colonIdx;
+        break;
+      }
+      start += 1;
+    }
+    if (start < colonIdx && isAsciiAlpha(text.charCodeAt(start))) {
+      const prevCode = start > 0 ? text.charCodeAt(start - 1) : -1;
+      const validBoundary =
+        start === 0 ||
+        (requireWordBoundary
+          ? !isAsciiAlnum(prevCode) && prevCode !== 95
+          : !isAsciiAlnum(prevCode));
+      if (validBoundary) {
+        return { start, afterScheme: colonIdx + 3 };
+      }
+    }
+    searchFrom = colonIdx + 3;
+  }
+  return null;
+}
+
 /**
  * Scans disjoint nested `scheme://...` URLs inside a non-sensitive outer URL's
  * query or fragment in strictly O(rawEnd - afterScheme) time so embedded
@@ -129,46 +185,47 @@ function collectNestedSensitiveSchemeSpans(
   rawEnd: number,
   spans: SensitiveEndpointSpan[],
 ): void {
-  const nestedIdx = text.indexOf("://", afterScheme);
-  if (nestedIdx === -1 || nestedIdx >= rawEnd) return;
-
-  const slice = text.slice(afterScheme, rawEnd);
-  NESTED_SCHEME_PREFIX_RE.lastIndex = 0;
-  const nestedMatches: Array<{ readonly start: number; readonly prefixLen: number }> = [];
-  for (
-    let m = NESTED_SCHEME_PREFIX_RE.exec(slice);
-    m !== null;
-    m = NESTED_SCHEME_PREFIX_RE.exec(slice)
-  ) {
-    // Only start a nested scheme at a non-alphanumeric boundary (e.g. `=`, `?`, `&`, `#`, `/`, `,`).
-    if (m.index > 0 && /[a-z0-9]/iu.test(slice[m.index - 1]!)) continue;
-    nestedMatches.push({ start: afterScheme + m.index, prefixLen: m[0].length });
+  const nestedMatches: Array<{ readonly start: number; readonly afterScheme: number }> = [];
+  let cursor = afterScheme;
+  while (cursor < rawEnd) {
+    const found = findNextSchemePrefix(text, cursor, rawEnd, false);
+    if (found === null) break;
+    nestedMatches.push(found);
+    cursor = found.afterScheme;
   }
   if (nestedMatches.length === 0) return;
 
   for (let idx = 0; idx < nestedMatches.length; idx += 1) {
     const current = nestedMatches[idx]!;
     let segLimit = idx + 1 < nestedMatches.length ? nestedMatches[idx + 1]!.start : rawEnd;
-    if (idx + 1 < nestedMatches.length && text[segLimit - 1] === "=") {
-      // Trim the next outer query parameter key (e.g. `&next2=`) before the next nested scheme.
-      let back = segLimit - 2;
-      while (
-        back > current.start &&
-        text[back] !== "&" &&
-        text[back] !== "#" &&
-        text[back] !== "?"
-      ) {
-        back -= 1;
-      }
-      if (
-        back > current.start &&
-        (text[back] === "&" || text[back] === "#" || text[back] === "?")
-      ) {
-        segLimit = back;
+    let sepChar = "";
+    if (idx + 1 < nestedMatches.length) {
+      const charBeforeNext = text[segLimit - 1];
+      if (charBeforeNext === "=") {
+        // Trim the next query/fragment parameter key (e.g. `&next2=` or `?cb=`) before the next nested scheme.
+        let back = segLimit - 2;
+        while (
+          back > current.start &&
+          text[back] !== "&" &&
+          text[back] !== "#" &&
+          text[back] !== "?"
+        ) {
+          back -= 1;
+        }
+        if (
+          back > current.start &&
+          (text[back] === "&" || text[back] === "#" || text[back] === "?")
+        ) {
+          sepChar = text[back]!;
+          segLimit = back;
+        }
+      } else if (charBeforeNext === "&" || charBeforeNext === "#" || charBeforeNext === "?") {
+        sepChar = charBeforeNext;
+        segLimit -= 1;
       }
     }
 
-    const nestedAfterScheme = current.start + current.prefixLen;
+    const nestedAfterScheme = current.afterScheme;
     let nestedEnd = scanSchemeUrlEnd(text, nestedAfterScheme, segLimit);
     // If the nested URL has no `?` of its own, stop at the outer query `&` separator so sibling params stay intact.
     const candidateRaw = text.slice(current.start, nestedEnd);
@@ -179,12 +236,30 @@ function collectNestedSensitiveSchemeSpans(
     }
 
     const trimmed = text.slice(current.start, nestedEnd).replace(/[.,;!?]+$/u, "");
-    if (trimmed.length <= current.prefixLen) continue;
+    if (trimmed.length <= current.afterScheme - current.start) continue;
     if (isSensitiveRemoteUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
+      // If a sensitive nested URL carries its own `?` or `#` (e.g. `?cb=https://public...&secret=...`),
+      // cover its full query/fragment so none of its own secrets leak, and advance past absorbed matches.
+      let finalEnd = current.start + trimmed.length;
+      if (
+        sepChar === "?" ||
+        sepChar === "#" ||
+        candidateRaw.includes("?") ||
+        candidateRaw.includes("#")
+      ) {
+        const fullEnd = scanSchemeUrlEnd(text, nestedAfterScheme, rawEnd);
+        const fullTrimmed = text.slice(current.start, fullEnd).replace(/[.,;!?]+$/u, "");
+        if (fullTrimmed.length > trimmed.length) {
+          finalEnd = current.start + fullTrimmed.length;
+          while (idx + 1 < nestedMatches.length && nestedMatches[idx + 1]!.start < finalEnd) {
+            idx += 1;
+          }
+        }
+      }
       spans.push({
         start: current.start,
-        end: current.start + trimmed.length,
-        replacement: redactEndpointHost(trimmed),
+        end: finalEnd,
+        replacement: redactEndpointHost(text.slice(current.start, finalEnd)),
       });
     }
   }
@@ -224,19 +299,17 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
     spans.some((span) => start < span.end && end > span.start);
 
   if (text.includes("://")) {
-    SCHEME_PREFIX_RE.lastIndex = 0;
-    for (
-      let match = SCHEME_PREFIX_RE.exec(text);
-      match !== null;
-      match = SCHEME_PREFIX_RE.exec(text)
-    ) {
-      const start = match.index;
-      const afterScheme = start + match[0].length;
+    let cursor = 0;
+    const len = text.length;
+    while (cursor < len) {
+      const found = findNextSchemePrefix(text, cursor, len, true);
+      if (found === null) break;
+      const { start, afterScheme } = found;
       const rawEnd = scanSchemeUrlEnd(text, afterScheme);
-      SCHEME_PREFIX_RE.lastIndex = Math.max(SCHEME_PREFIX_RE.lastIndex, rawEnd);
+      cursor = Math.max(afterScheme, rawEnd);
       if (rawEnd <= afterScheme) continue;
       const trimmed = text.slice(start, rawEnd).replace(/[.,;!?]+$/u, "");
-      if (trimmed.length <= match[0].length) continue;
+      if (trimmed.length <= afterScheme - start) continue;
       if (isSensitiveRemoteUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
         spans.push({
           start,

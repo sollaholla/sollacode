@@ -388,6 +388,9 @@ class RegexParser {
       }
     }
     this.pos += 1;
+    if (isSurrogateCode(code)) {
+      return { kind: "char", match: () => false };
+    }
     return { kind: "char", match: makeLiteralMatcher(ch, this.caseSensitive) };
   }
 
@@ -477,7 +480,24 @@ class RegexParser {
           return "u";
         }
         this.pos += 4;
-        return String.fromCharCode(Number.parseInt(hex, 16));
+        const unit = Number.parseInt(hex, 16);
+        // Pair adjacent `\uD800..\uDBFF` + `\uDC00..\uDFFF` escapes into one supplementary character.
+        if (
+          unit >= 0xd800 &&
+          unit <= 0xdbff &&
+          this.pattern[this.pos] === "\\" &&
+          this.pattern[this.pos + 1] === "u"
+        ) {
+          const lowHex = this.pattern.slice(this.pos + 2, this.pos + 6);
+          if (/^[0-9a-fA-F]{4}$/.test(lowHex)) {
+            const lowUnit = Number.parseInt(lowHex, 16);
+            if (lowUnit >= 0xdc00 && lowUnit <= 0xdfff) {
+              this.pos += 6;
+              return String.fromCharCode(unit, lowUnit);
+            }
+          }
+        }
+        return String.fromCharCode(unit);
       }
       default: {
         const code = ch.charCodeAt(0);
@@ -525,6 +545,9 @@ class RegexParser {
 
   private nodeFromDecodedString(decoded: string): AstNode {
     if (decoded.length === 1) {
+      if (isSurrogateCode(decoded.charCodeAt(0))) {
+        return { kind: "char", match: () => false };
+      }
       return { kind: "char", match: makeLiteralMatcher(decoded, this.caseSensitive) };
     }
     const parts: AstNode[] = [];

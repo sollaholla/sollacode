@@ -272,9 +272,20 @@ describe("sensitiveTextRedaction", () => {
       ["http://prod-box./api?token=supersecret ok", ["prod-box", "supersecret"]],
       ["http://mybox.ts.net.:3000/api?key=supersecret ok", ["mybox", "ts.net", "supersecret"]],
       ["http://mybox.local./api?token=supersecret ok", ["mybox", "local", "supersecret"]],
+      ["http://app.localhost:5733/api?token=supersecret ok", ["app.localhost", "supersecret"]],
+      ["http://app.localhost.:5733/api?token=supersecret ok", ["app.localhost", "supersecret"]],
+      ["http://sub.app.localhost/secret?tok=supersecret ok", ["sub.app.localhost", "supersecret"]],
       [
         "https://public.example.org/login?next=https://admin:SuperSecretPass@prod-box/panel?token=xyz ok",
         ["admin:", "SuperSecretPass", "prod-box", "token=xyz"],
+      ],
+      [
+        "https://public.example.org/login?next=https://admin:SuperSecretPass@prod-box/panel?cb=https://public2.example.org/ok&secret=SUPERSECRET ok",
+        ["admin:", "SuperSecretPass", "prod-box", "cb=", "SUPERSECRET"],
+      ],
+      [
+        "https://public.example.org/login?next=https://admin:SuperSecretPass@prod-box/panel#https://public2.example.org/ok&secret=SUPERSECRET ok",
+        ["admin:", "SuperSecretPass", "prod-box", "SUPERSECRET"],
       ],
       [
         "https://public.example.org/login?next=https://admin:SuperSecretPass@public.example.com/secret?token=xyz ok",
@@ -295,10 +306,13 @@ describe("sensitiveTextRedaction", () => {
       }
     }
 
-    // Trailing-dot public FQDNs stay non-sensitive while trailing-dot local/private FQDNs are sensitive.
+    // Trailing-dot public FQDNs stay non-sensitive while `*.localhost` and trailing-dot local/private FQDNs are sensitive.
     expect(isSensitiveRemoteUrl("https://example.com./docs")).toBe(false);
     expect(isSensitiveRemoteUrl("http://localhost.:5733/secret")).toBe(true);
+    expect(isSensitiveRemoteUrl("http://app.localhost:5733/api")).toBe(true);
+    expect(isSensitiveRemoteUrl("http://app.localhost.:5733/api")).toBe(true);
     expect(isSensitiveRemoteUrl("http://mybox.ts.net.:3000/api")).toBe(true);
+    expect(containsInlineSensitiveText("Connect to app.localhost now")).toBe(true);
     expect(redactSensitiveEndpoints("git@[fe80::1%eth0]:org/repo.git?token=secret")).toBe(
       "•••••:org/repo.git",
     );
@@ -309,12 +323,21 @@ describe("sensitiveTextRedaction", () => {
     ).toBe(
       "https://public.example.org/login?a=https://public1.example.org/ok&b=https://•••••/panel",
     );
+    expect(
+      redactSensitiveEndpoints(
+        "https://public.example.org/login?next=https://admin:SuperSecretPass@prod-box/panel?cb=https://public2.example.org/ok&secret=SUPERSECRET",
+      ),
+    ).toBe("https://public.example.org/login?next=https://•••••/panel");
 
-    // Nested public URLs stay strictly O(n) on 60 KB adversarial input.
+    // Scheme scanning stays strictly O(n) on 60 KB adversarial hyphenated/alphanumeric/nested inputs.
     const nestedStart = performance.now();
     const evilNested = `https://public.example.org/?${"a=https://public.example.org/".repeat(2_000)}`;
+    const evilDashed = `${"a-".repeat(30_000)} https://public.example.org/docs`;
+    const evilNestedAlpha = `https://public.example.org/?${"a".repeat(60_000)}=https://public.example.org/`;
     expect(redactSensitiveEndpoints(evilNested)).toBe(evilNested);
-    expect(performance.now() - nestedStart).toBeLessThan(50);
+    expect(redactSensitiveEndpoints(evilDashed)).toBe(evilDashed);
+    expect(redactSensitiveEndpoints(evilNestedAlpha)).toBe(evilNestedAlpha);
+    expect(performance.now() - nestedStart).toBeLessThan(25);
 
     // Preserve URL/delimiter boundaries while redacting embedded PII cleanly.
     expect(redactSensitiveEndpoints("See /api/assets/secret-token-123. Next")).toBe(
