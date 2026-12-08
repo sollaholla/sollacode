@@ -292,6 +292,7 @@ export function ChatRightPanelSurfaceContent(props: ChatRightPanelSurfaceContent
   if (surface.kind === "terminal") {
     return (
       <PersistentThreadTerminalPanel
+        key={`${pane}:${activeThreadKey}:${surface.id}`}
         threadRef={activeThreadRef}
         surface={surface}
         launchContext={activeTerminalLaunchContext}

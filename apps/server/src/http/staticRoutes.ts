@@ -140,6 +140,8 @@ export const staticAndDevRouteLayer = HttpRouter.add(
       }
     }
 
+    let resolvedRelativePath = staticRelativePath;
+    let canonicalStaticRoot: string | null = null;
     const fileInfo = yield* fileSystem.stat(filePath).pipe(Effect.orElseSucceed(() => null));
     if (fileInfo && fileInfo.type === "File") {
       const [realStaticRoot, realFilePath] = yield* Effect.all([
@@ -154,6 +156,8 @@ export const staticAndDevRouteLayer = HttpRouter.add(
         return HttpServerResponse.text("Forbidden", { status: 403 });
       }
       filePath = realFilePath;
+      canonicalStaticRoot = realStaticRoot;
+      resolvedRelativePath = path.relative(realStaticRoot, realFilePath);
     }
     if (!fileInfo || fileInfo.type !== "File") {
       // A missing browser asset must remain a real 404. Falling through to the
@@ -198,27 +202,36 @@ export const staticAndDevRouteLayer = HttpRouter.add(
         headers: { "Accept-Ranges": "bytes", "Content-Range": `bytes */${fileSize}` },
       });
     }
+    const cacheControl = staticCacheControlForPath(resolvedRelativePath);
     // The build writes a Brotli copy beside each hashed asset (see
     // apps/web/buildPerformance.ts); about 20% smaller than gzip, which
     // matters most on a phone's cellular link right after a release.
     // Skip pre-compressed variants when servicing an HTTP Range probe.
     if (
       range === null &&
-      staticRelativePath.replaceAll("\\", "/").startsWith("assets/") &&
+      cacheControl === STATIC_BUNDLE_CACHE_CONTROL &&
+      resolvedRelativePath.replaceAll("\\", "/").startsWith("assets/") &&
       acceptsEncoding(request.headers["accept-encoding"], "br")
     ) {
-      const brotli = yield* fileSystem
-        .readFile(`${filePath}.br`)
+      const realBrotliPath = yield* fileSystem
+        .realPath(`${filePath}.br`)
         .pipe(Effect.orElseSucceed(() => null));
+      const brotli =
+        realBrotliPath !== null &&
+        canonicalStaticRoot !== null &&
+        isPathWithinCanonicalRoot(realBrotliPath, canonicalStaticRoot)
+          ? yield* fileSystem.readFile(realBrotliPath).pipe(Effect.orElseSucceed(() => null))
+          : null;
       if (brotli) {
         return HttpServerResponse.uint8Array(brotli, {
           status: 200,
           contentType,
           headers: {
-            "Cache-Control": staticCacheControlForPath(staticRelativePath),
+            "Cache-Control": cacheControl,
             "content-encoding": "br",
             vary: "Accept-Encoding",
             "X-Content-Type-Options": "nosniff",
+            ...(contentType.startsWith("text/html") ? STATIC_SPA_HTML_SECURITY_HEADERS : {}),
           },
         });
       }
@@ -226,7 +239,6 @@ export const staticAndDevRouteLayer = HttpRouter.add(
     // Unhashed files (icons, the manifest) are `no-cache`: the browser asks
     // again on every load, and without a tag to compare it got the whole file
     // back each time, a 280 KB favicon.ico included.
-    const cacheControl = staticCacheControlForPath(staticRelativePath);
     const etag = cacheControl === STATIC_FILE_CACHE_CONTROL ? assetFileEtag(fileInfo) : null;
     if (
       range === null &&

@@ -76,7 +76,7 @@ export interface PersistentTerminalLaunchContext {
 export function ThreadTerminalDrawerMount(props: ComponentProps<typeof ThreadTerminalDrawer>) {
   return (
     <RenderErrorBoundary
-      resetKey={props.threadId}
+      resetKey={`${props.threadRef.environmentId}:${props.threadId}:${props.activeTerminalGroupId ?? ""}`}
       fallback={
         <div className="flex h-full min-h-0 items-center justify-center px-4 text-center text-sm text-muted-foreground">
           Couldn’t load the terminal. Close it and open it again.

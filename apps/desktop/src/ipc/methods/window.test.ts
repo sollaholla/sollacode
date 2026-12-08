@@ -201,11 +201,12 @@ describe("revealFile", () => {
   const provideRevealFile = (input: {
     readonly exists: boolean;
     readonly revealedPaths: Array<string>;
+    readonly realPathMap?: Readonly<Record<string, string>>;
   }) =>
     Layer.mergeAll(
       FileSystem.layerNoop({
         exists: () => Effect.succeed(input.exists),
-        realPath: (target) => Effect.succeed(target),
+        realPath: (target) => Effect.succeed(input.realPathMap?.[target] ?? target),
       }),
       Path.layer,
       Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
@@ -247,8 +248,21 @@ describe("revealFile", () => {
       assert.isFalse(yield* revealFile.handler("relative/clip.mp4"));
       assert.isFalse(yield* revealFile.handler("\\\\attacker.example\\share\\clip.mp4"));
       assert.isFalse(yield* revealFile.handler("//attacker.example/share/clip.mp4"));
+      assert.isFalse(yield* revealFile.handler("\\/attacker.example\\share\\clip.mp4"));
+      assert.isFalse(yield* revealFile.handler("/\\attacker.example/share/clip.mp4"));
+      assert.isFalse(yield* revealFile.handler("/Users/me/proj/symlink-to-unc.mp4"));
       assert.deepEqual(revealedPaths, []);
-    }).pipe(Effect.provide(provideRevealFile({ exists: true, revealedPaths })));
+    }).pipe(
+      Effect.provide(
+        provideRevealFile({
+          exists: true,
+          revealedPaths,
+          realPathMap: {
+            "/Users/me/proj/symlink-to-unc.mp4": "\\\\attacker.example\\share\\clip.mp4",
+          },
+        }),
+      ),
+    );
   });
 
   it.effect(
@@ -370,6 +384,15 @@ describe("openPath", () => {
         const uncSlashMessage = yield* openPath.handler("//attacker.example/share/doc.pdf");
         assert.include(uncSlashMessage, "UNC");
 
+        const uncMixed1Message = yield* openPath.handler("\\/attacker.example\\share\\doc.pdf");
+        assert.include(uncMixed1Message, "UNC");
+
+        const uncMixed2Message = yield* openPath.handler("/\\attacker.example/share/doc.pdf");
+        assert.include(uncMixed2Message, "UNC");
+
+        const uncSymlinkMessage = yield* openPath.handler("/Users/me/proj/symlink-to-unc.pdf");
+        assert.include(uncSymlinkMessage, "UNC");
+
         assert.deepEqual(openedPaths, ["/Users/me/proj/mz-notes.txt"]);
         assert.isAbove(requestedReadSizes.length, 0);
         for (const size of requestedReadSizes) {
@@ -382,6 +405,7 @@ describe("openPath", () => {
             requestedReadSizes,
             realPathMap: {
               "/Users/me/proj/innocent.txt": "/Users/me/.solla-code/userdata/secrets/auth",
+              "/Users/me/proj/symlink-to-unc.pdf": "\\\\attacker.example\\share\\doc.pdf",
             },
             fileBytes: {
               "/Users/me/proj/disguised.dat": new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 0, 0, 0]),
@@ -458,6 +482,9 @@ describe("startFileDrag", () => {
         assert.isFalse(yield* startFileDrag.handler("relative/report.txt"));
         assert.isFalse(yield* startFileDrag.handler("\\\\attacker.example\\share\\report.txt"));
         assert.isFalse(yield* startFileDrag.handler("//attacker.example/share/report.txt"));
+        assert.isFalse(yield* startFileDrag.handler("\\/attacker.example\\share\\report.txt"));
+        assert.isFalse(yield* startFileDrag.handler("/\\attacker.example/share/report.txt"));
+        assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/symlink-to-unc.pdf"));
         assert.isFalse(yield* startFileDrag.handler("/Users/me/.ssh/id_ed25519"));
         assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/symlink-to-secret.txt"));
       }).pipe(
@@ -475,7 +502,9 @@ describe("startFileDrag", () => {
                 Effect.succeed(
                   target === "/Users/me/proj/symlink-to-secret.txt"
                     ? "/Users/me/.solla-code/userdata/secrets/auth"
-                    : target,
+                    : target === "/Users/me/proj/symlink-to-unc.pdf"
+                      ? "\\\\?\\UNC\\attacker.example\\share\\report.pdf"
+                      : target,
                 ),
             }),
             Layer.succeed(DesktopAssets.DesktopAssets, {

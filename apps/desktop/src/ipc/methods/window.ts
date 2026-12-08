@@ -372,7 +372,7 @@ const isSensitiveDesktopPath = Effect.fn("desktop.ipc.window.isSensitiveDesktopP
 });
 
 function isUncPath(requestedPath: string): boolean {
-  return requestedPath.startsWith("\\\\") || requestedPath.startsWith("//");
+  return /^[/\\]{2}/u.test(requestedPath);
 }
 
 export const revealFile = DesktopIpc.makeIpcMethod({
@@ -388,7 +388,7 @@ export const revealFile = DesktopIpc.makeIpcMethod({
     const canonicalPath = yield* fileSystem
       .realPath(requestedPath)
       .pipe(Effect.orElseSucceed(() => null));
-    if (canonicalPath === null) return false;
+    if (canonicalPath === null || isUncPath(canonicalPath)) return false;
     if (yield* isSensitiveDesktopPath(canonicalPath, { allowBrowserDownloads: true })) {
       return false;
     }
@@ -424,6 +424,9 @@ export const openPath = DesktopIpc.makeIpcMethod({
       .pipe(Effect.orElseSucceed(() => null));
     if (canonicalPath === null) {
       return "Could not resolve the file path safely.";
+    }
+    if (isUncPath(canonicalPath)) {
+      return "Network UNC paths cannot be opened directly.";
     }
     if (yield* isSensitiveDesktopPath(canonicalPath, { allowBrowserDownloads: true })) {
       return "Opening sensitive system or credential files is not allowed.";
@@ -496,7 +499,7 @@ export const startFileDrag = DesktopIpc.makeIpcMethod({
     const canonicalPath = yield* fileSystem
       .realPath(requestedPath)
       .pipe(Effect.orElseSucceed(() => null));
-    if (canonicalPath === null) return false;
+    if (canonicalPath === null || isUncPath(canonicalPath)) return false;
     if (yield* isSensitiveDesktopPath(canonicalPath)) {
       return false;
     }

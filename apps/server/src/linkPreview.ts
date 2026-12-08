@@ -548,79 +548,88 @@ export function fetchWithPinnedIp(
           return;
         }
         activeRes = res;
-        const responseHeaders = new Headers();
-        for (const [key, value] of Object.entries(res.headers)) {
-          if (Array.isArray(value)) {
-            for (const entry of value) responseHeaders.append(key, entry);
-          } else if (typeof value === "string") {
-            responseHeaders.set(key, value);
+        try {
+          const status = res.statusCode ?? 502;
+          if (!Number.isInteger(status) || status < 200 || status > 599) {
+            failRequest(new Error(`Link preview received invalid HTTP status ${String(status)}`));
+            return;
           }
-        }
-        const status = res.statusCode ?? 502;
-        let body: ReadableStream<Uint8Array> | null = null;
-        if (status === 204 || status === 304) {
-          clearDeadline();
-          res.resume();
-        } else {
-          body = new ReadableStream<Uint8Array>({
-            start(controller) {
-              activeController = controller;
-              res.pause();
-              res.on("data", (chunk: Buffer) => {
-                if (streamClosed) return;
-                try {
-                  controller.enqueue(
-                    new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
-                  );
-                } catch {
-                  streamClosed = true;
+          const responseHeaders = new Headers();
+          for (const [key, value] of Object.entries(res.headers)) {
+            if (Array.isArray(value)) {
+              for (const entry of value) responseHeaders.append(key, entry);
+            } else if (typeof value === "string") {
+              responseHeaders.set(key, value);
+            }
+          }
+          let body: ReadableStream<Uint8Array> | null = null;
+          if (status === 204 || status === 205 || status === 304) {
+            clearDeadline();
+            res.resume();
+          } else {
+            body = new ReadableStream<Uint8Array>({
+              start(controller) {
+                activeController = controller;
+                res.pause();
+                res.on("data", (chunk: Buffer) => {
+                  if (streamClosed) return;
+                  try {
+                    controller.enqueue(
+                      new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+                    );
+                  } catch {
+                    streamClosed = true;
+                    clearDeadline();
+                    res.destroy();
+                    return;
+                  }
+                  if ((controller.desiredSize ?? 0) <= 0) {
+                    res.pause();
+                  }
+                });
+                res.on("end", () => {
                   clearDeadline();
-                  res.destroy();
-                  return;
+                  if (streamClosed) return;
+                  streamClosed = true;
+                  try {
+                    controller.close();
+                  } catch {
+                    // Stream already closed or cancelled.
+                  }
+                });
+                res.on("error", (err) => {
+                  clearDeadline();
+                  if (streamClosed) return;
+                  streamClosed = true;
+                  try {
+                    controller.error(err);
+                  } catch {
+                    // Stream already closed or cancelled.
+                  }
+                });
+                res.on("close", () => {
+                  clearDeadline();
+                });
+              },
+              pull() {
+                if (!streamClosed && !res.destroyed) {
+                  res.resume();
                 }
-                if ((controller.desiredSize ?? 0) <= 0) {
-                  res.pause();
-                }
-              });
-              res.on("end", () => {
-                clearDeadline();
-                if (streamClosed) return;
+              },
+              cancel() {
                 streamClosed = true;
-                try {
-                  controller.close();
-                } catch {
-                  // Stream already closed or cancelled.
-                }
-              });
-              res.on("error", (err) => {
                 clearDeadline();
-                if (streamClosed) return;
-                streamClosed = true;
-                try {
-                  controller.error(err);
-                } catch {
-                  // Stream already closed or cancelled.
-                }
-              });
-              res.on("close", () => {
-                clearDeadline();
-              });
-            },
-            pull() {
-              if (!streamClosed && !res.destroyed) {
-                res.resume();
-              }
-            },
-            cancel() {
-              streamClosed = true;
-              clearDeadline();
-              if (!res.destroyed) res.destroy();
-              if (!req.destroyed) req.destroy();
-            },
-          });
+                if (!res.destroyed) res.destroy();
+                if (!req.destroyed) req.destroy();
+              },
+            });
+          }
+          const response = new Response(body, { status, headers: responseHeaders });
+          settled = true;
+          resolve(response);
+        } catch (err) {
+          failRequest(err instanceof Error ? err : new Error(String(err)));
         }
-        settled = true;
-        resolve(new Response(body, { status, headers: responseHeaders }));
       },
     );
 

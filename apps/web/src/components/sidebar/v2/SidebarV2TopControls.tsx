@@ -16,7 +16,14 @@ import { AgentStackSidebarEntry } from "../../agents/AgentStackSidebarEntry";
 import { OrchestratorSidebarEntry } from "../../orchestrator/OrchestratorSidebarEntry";
 import { ProjectFavicon } from "../../ProjectFavicon";
 import { Kbd } from "../../ui/kbd";
-import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../../ui/menu";
+import {
+  Menu,
+  MenuItem,
+  MenuPopup,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuTrigger,
+} from "../../ui/menu";
 import { SidebarGroup, SidebarMenuButton } from "../../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
 
@@ -36,7 +43,7 @@ export interface SidebarV2TopControlsProps {
   readonly onNewThreadClick: () => void;
   readonly onOpenAddProject: () => void;
   readonly onProjectActions: (
-    event: ReactMouseEvent<HTMLButtonElement>,
+    event: ReactMouseEvent<HTMLElement>,
     projectGroup: SidebarProjectSnapshot,
   ) => void;
 }
@@ -150,39 +157,39 @@ export function SidebarV2TopControls(props: SidebarV2TopControlsProps) {
                 {projectGroups.map((project) => {
                   const scopeKey = project.projectKey;
                   return (
-                    <MenuRadioItem
-                      key={scopeKey}
-                      value={scopeKey}
-                      closeOnClick
-                      className="h-8 min-h-8 px-1 py-0 text-sm font-medium [&>span:last-child]:flex [&>span:last-child]:min-w-0 [&>span:last-child]:items-center [&>span:last-child]:gap-2"
-                    >
-                      <ProjectFavicon
-                        environmentId={project.environmentId}
-                        cwd={project.workspaceRoot}
-                        projectName={project.displayName}
-                        className="size-4 shrink-0"
-                      />
-                      <span className="min-w-0 truncate text-sm">{project.displayName}</span>
-                      {primaryEnvironmentId !== null &&
-                      project.environmentId !== primaryEnvironmentId ? (
-                        <ServerIcon
-                          aria-hidden
-                          className="size-3.5 shrink-0 text-muted-foreground"
+                    <div key={scopeKey} className="flex min-w-0 items-center gap-0.5">
+                      <MenuRadioItem
+                        value={scopeKey}
+                        closeOnClick
+                        className="h-8 min-h-8 min-w-0 flex-1 px-1 py-0 text-sm font-medium [&>span:last-child]:flex [&>span:last-child]:min-w-0 [&>span:last-child]:items-center [&>span:last-child]:gap-2"
+                      >
+                        <ProjectFavicon
+                          environmentId={project.environmentId}
+                          cwd={project.workspaceRoot}
+                          projectName={project.displayName}
+                          className="size-4 shrink-0"
                         />
-                      ) : null}
-                      <button
-                        type="button"
+                        <span className="min-w-0 truncate text-sm">{project.displayName}</span>
+                        {primaryEnvironmentId !== null &&
+                        project.environmentId !== primaryEnvironmentId ? (
+                          <ServerIcon
+                            aria-hidden
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                          />
+                        ) : null}
+                      </MenuRadioItem>
+                      <MenuItem
+                        closeOnClick
                         aria-label={`Project actions for ${project.displayName}`}
                         title={`Project actions for ${project.displayName}`}
-                        className="ml-auto inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                        onPointerDown={(event) => event.stopPropagation()}
+                        className="inline-flex size-8 min-h-8 max-md:min-h-8 pointer-coarse:min-h-8 sm:min-h-8 sm:pointer-coarse:min-h-8 shrink-0 cursor-pointer items-center justify-center rounded-md p-0 text-muted-foreground hover:bg-accent hover:text-foreground data-highlighted:bg-accent data-highlighted:text-foreground"
                         onClick={(event) => {
                           void onProjectActions(event, project);
                         }}
                       >
                         <EllipsisIcon className="size-3.5" />
-                      </button>
-                    </MenuRadioItem>
+                      </MenuItem>
+                    </div>
                   );
                 })}
               </MenuRadioGroup>

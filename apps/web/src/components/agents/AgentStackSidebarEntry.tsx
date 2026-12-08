@@ -710,7 +710,7 @@ function AgentEnvironmentSection(props: {
             aria-controls={bodyId}
             data-testid="agent-environment-toggle"
             title={folded ? `Show ${props.environmentLabel}'s agents` : props.environmentLabel}
-            className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 pl-2 text-left text-[11px] text-sidebar-muted-foreground/65 transition-colors hover:text-sidebar-foreground"
+            className="relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-md px-2 text-left text-[11px] text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="min-w-0 truncate">{props.environmentLabel}</span>
             <ChevronDownIcon
@@ -743,12 +743,12 @@ function AgentEnvironmentSection(props: {
           isLocalHost ? (
             <MeetAgentsButton onClick={() => props.onCreateOpenChange(true)} />
           ) : (
-            <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground/60">
+            <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground">
               No agents.
             </p>
           )
         ) : !folded && agents.length === 0 && notice !== null && notice !== "stale" ? (
-          <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground/60">
+          <p className="min-w-0 break-words px-2 py-1 text-xs leading-relaxed text-sidebar-muted-foreground">
             {agentRegistryNoticeCopy(notice)}
           </p>
         ) : (

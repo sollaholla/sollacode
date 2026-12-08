@@ -28,9 +28,15 @@ vi.mock("../preview/PreviewPanel", () => ({
 
 import { EmbeddedPreviewPaneMount, ThreadTerminalDrawerMount } from "./PersistentThreadTerminal";
 
-function terminalProps(threadId: ThreadId): ComponentProps<typeof ThreadTerminalDrawerMount> {
+function terminalProps(
+  threadId: ThreadId,
+  environmentId: EnvironmentId = "env-1" as EnvironmentId,
+  activeTerminalGroupId = "group-1",
+): ComponentProps<typeof ThreadTerminalDrawerMount> {
   return {
     threadId,
+    threadRef: { environmentId, threadId },
+    activeTerminalGroupId,
   } as unknown as ComponentProps<typeof ThreadTerminalDrawerMount>;
 }
 
@@ -79,7 +85,7 @@ describe("PersistentThreadTerminal lazy boundaries", () => {
     }
   });
 
-  it("isolates terminal and preview chunk crashes and recovers when the active thread changes", async () => {
+  it("isolates terminal and preview chunk crashes and recovers when the thread or environment changes", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const container = document.createElement("div");
     document.body.append(container);
@@ -94,7 +100,11 @@ describe("PersistentThreadTerminal lazy boundaries", () => {
 
       terminalBehavior = "render";
       await act(async () => {
-        root.render(<ThreadTerminalDrawerMount {...terminalProps("thread-2" as ThreadId)} />);
+        root.render(
+          <ThreadTerminalDrawerMount
+            {...terminalProps("thread-1" as ThreadId, "env-2" as EnvironmentId)}
+          />,
+        );
       });
       expect(container.querySelector('[data-testid="terminal-loaded"]')?.textContent).toBe(
         "Terminal ready",

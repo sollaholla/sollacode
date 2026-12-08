@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off
 import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
 import { it as effectIt } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -259,6 +260,65 @@ describe("linkPreview", () => {
       for (const timer of timers) clearInterval(timer);
       server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it("handles HTTP 205 Reset Content and rejects out-of-range statuses without throwing uncaught exceptions", async () => {
+    const server205 = NodeHttp.createServer((_req, res) => {
+      res.writeHead(205, { "content-type": "text/plain" });
+      res.end();
+    });
+    const rawInvalidStatusServer = NodeNet.createServer((socket) => {
+      socket.once("data", () => {
+        socket.end("HTTP/1.1 999 Invalid Status\r\nContent-Length: 0\r\n\r\n");
+      });
+    });
+
+    await Promise.all([
+      new Promise<void>((resolve) => server205.listen(0, "127.0.0.1", resolve)),
+      new Promise<void>((resolve) => rawInvalidStatusServer.listen(0, "127.0.0.1", resolve)),
+    ]);
+    try {
+      const addr205 = server205.address();
+      const addrInvalid = rawInvalidStatusServer.address();
+      if (
+        !addr205 ||
+        typeof addr205 === "string" ||
+        !addrInvalid ||
+        typeof addrInvalid === "string"
+      ) {
+        throw new Error("Expected TCP server addresses");
+      }
+
+      const response205 = await fetchWithPinnedIp(
+        {
+          url: new URL(`http://127.0.0.1:${addr205.port}/reset`),
+          address: "127.0.0.1",
+          family: 4,
+        },
+        { Accept: "text/html" },
+        2_000,
+      );
+      expect(response205.status).toBe(205);
+      expect(await response205.text()).toBe("");
+
+      await expect(
+        fetchWithPinnedIp(
+          {
+            url: new URL(`http://127.0.0.1:${addrInvalid.port}/invalid`),
+            address: "127.0.0.1",
+            family: 4,
+          },
+          { Accept: "text/html" },
+          2_000,
+        ),
+      ).rejects.toThrow(/invalid HTTP status 999/iu);
+    } finally {
+      server205.closeAllConnections?.();
+      await Promise.all([
+        new Promise<void>((resolve) => server205.close(() => resolve())),
+        new Promise<void>((resolve) => rawInvalidStatusServer.close(() => resolve())),
+      ]);
     }
   });
 
