@@ -119,16 +119,25 @@ export async function resolveSaveTarget(
     if (parent === existing) break;
     existing = parent;
   }
+  if (isUncPath(existing)) {
+    throw new SaveTargetRefused("network share paths cannot be written.");
+  }
   let target = NodePath.join(
     await NodeFSP.realpath(existing),
     NodePath.relative(existing, resolved),
   );
+  if (isUncPath(target)) {
+    throw new SaveTargetRefused("network share paths cannot be written.");
+  }
   const current = await NodeFSP.lstat(target).catch(() => undefined);
   if (current?.isSymbolicLink()) {
     try {
       target = await NodeFSP.realpath(target);
     } catch {
       throw new SaveTargetRefused("it is a link to nothing.");
+    }
+    if (isUncPath(target)) {
+      throw new SaveTargetRefused("network share paths cannot be written.");
     }
   }
   if (isHardDeniedSensitiveHostPath(target, options.sensitiveHostOptions ?? {})) {
@@ -225,9 +234,8 @@ export async function resolveUploadSource(
   } catch {
     throw new UploadSourceRefused("the file does not exist or cannot be read.");
   }
-  const stat = await NodeFSP.stat(target).catch(() => undefined);
-  if (stat === undefined || !stat.isFile()) {
-    throw new UploadSourceRefused("it is not a regular file.");
+  if (isUncPath(target)) {
+    throw new UploadSourceRefused("network share paths cannot be uploaded.");
   }
   const caseInsensitive = options.caseInsensitive ?? false;
   const inBrowserDownloads =
@@ -243,6 +251,10 @@ export async function resolveUploadSource(
     throw new UploadSourceRefused(
       "it is outside the folders this can upload from: the chat's project folder, its worktree or agent folder, browser downloads, and the temp folder.",
     );
+  }
+  const stat = await NodeFSP.stat(target).catch(() => undefined);
+  if (stat === undefined || !stat.isFile()) {
+    throw new UploadSourceRefused("it is not a regular file.");
   }
   return target;
 }

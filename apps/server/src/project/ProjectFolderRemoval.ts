@@ -8,6 +8,7 @@ import {
   type ProjectFolderRemovalCheck,
   type ProjectRemoveWithFolderResult,
 } from "@t3tools/contracts";
+import { isUncPath } from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -240,7 +241,9 @@ export const make = Effect.gen(function* () {
   const runner = yield* ProcessRunner;
   const trashName = trashNameFor(platform);
   const resolved = (value: string) =>
-    fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
+    isUncPath(value)
+      ? Effect.succeed(value)
+      : fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
 
   const check: ProjectFolderRemoval["Service"]["check"] = Effect.fn("ProjectFolderRemoval.check")(
     function* ({ otherProjects, project }) {
@@ -250,6 +253,9 @@ export const make = Effect.gen(function* () {
         reason,
         trashName,
       });
+      if (isUncPath(project.workspaceRoot)) {
+        return answer("Network share folders cannot be moved to Trash.");
+      }
       if (
         isAgentsProjectId(project.id) ||
         isOrchestratorProjectId(project.id) ||

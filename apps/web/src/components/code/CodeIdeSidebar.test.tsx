@@ -19,8 +19,20 @@ vi.mock("~/state/queries", () => ({
   }),
 }));
 
+vi.mock("~/state/query", () => ({
+  useEnvironmentQuery: () => ({
+    data: undefined,
+    isPending: false,
+    error: null,
+  }),
+}));
+
+import { CodeDebugSidebar } from "./CodeDebugPanel";
+import { CodeGitHistorySidebar } from "./CodeGitHistoryPanel";
 import { CodeIdeSidebar, OutlinePane, WorkspaceSearchPane } from "./CodeIdeSidebar";
 import type { CodeSidebarView } from "./codeIdeStore";
+import { getCodeLanguageSpec } from "./languageRegistry";
+import { CodeSurfaceBottomPanel, CodeSurfaceDesktopStatusBar } from "./surface/CodeSurfaceChrome";
 
 const ENV_ID = EnvironmentId.make("env-test");
 const THREAD_REF = {
@@ -178,6 +190,140 @@ describe("CodeIdeSidebar", () => {
       );
       const filterInput = container.querySelector<HTMLInputElement>('input[type="search"]');
       expect(filterInput?.getAttribute("aria-label")).toBe("Filter symbols");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("exposes accessible states and keyboard tablist navigation across sibling Code IDE panels", async () => {
+    function BottomPanelHarness() {
+      const [activeTab, setActiveTab] = useState<"problems" | "console">("problems");
+      return (
+        <CodeSurfaceBottomPanel
+          height={180}
+          activeTab={activeTab}
+          errorCount={1}
+          warningCount={2}
+          diagnosticsItems={[]}
+          debugConsoleSlot={null}
+          onStartResize={() => {}}
+          onSelectTab={setActiveTab}
+          onClose={() => {}}
+          onOpenDiagnostic={() => {}}
+          onAskChatToFixDiagnostic={() => {}}
+        />
+      );
+    }
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<BottomPanelHarness />));
+      const separator = container.querySelector('[role="separator"]');
+      expect(separator?.getAttribute("aria-label")).toBe("Resize code bottom panel");
+      const tabs = () => [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+      expect(tabs().map((t) => t.getAttribute("aria-selected"))).toEqual(["true", "false"]);
+      await act(async () => {
+        tabs()[0]!.focus();
+        tabs()[0]!.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+        );
+      });
+      expect(tabs().map((t) => t.getAttribute("aria-selected"))).toEqual(["false", "true"]);
+      expect(document.activeElement).toBe(tabs()[1]);
+
+      await act(async () =>
+        root.render(
+          <CodeDebugSidebar
+            environmentId={ENV_ID}
+            cwd="/Users/me/acme"
+            activeTabPath="src/index.ts"
+            session={null}
+            breakpoints={[]}
+            busy={false}
+            onStartSession={() => {}}
+            onControl={() => {}}
+            onToggleBreakpointEnabled={() => {}}
+            onRemoveBreakpoint={() => {}}
+            onClearBreakpoints={() => {}}
+            onJumpToLocation={() => {}}
+            onSendDebugStateToChat={() => {}}
+          />,
+        ),
+      );
+      const debugButtons = [...container.querySelectorAll<HTMLButtonElement>("button")];
+      const launchBtn = debugButtons.find((b) => b.textContent?.trim() === "Launch");
+      const attachBtn = debugButtons.find((b) => b.textContent?.trim() === "Attach Port");
+      const callStackBtn = debugButtons.find((b) => b.textContent?.includes("Call Stack"));
+      const variablesBtn = debugButtons.find((b) => b.textContent?.includes("Variables"));
+      const breakpointsBtn = debugButtons.find((b) => b.textContent?.includes("Breakpoints"));
+      expect(launchBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(attachBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(callStackBtn?.getAttribute("aria-expanded")).toBe("true");
+      expect(variablesBtn?.getAttribute("aria-expanded")).toBe("true");
+      expect(breakpointsBtn?.getAttribute("aria-expanded")).toBe("true");
+
+      await act(async () =>
+        root.render(
+          <CodeGitHistorySidebar
+            environmentId={ENV_ID}
+            cwd="/Users/me/acme"
+            activeTabPath="src/index.ts"
+            selectedCommitHash={null}
+            blameEnabled={true}
+            blameDisplayMode="inline"
+            onToggleBlame={() => {}}
+            onSetBlameMode={() => {}}
+            onSelectCommit={() => {}}
+          />,
+        ),
+      );
+      const gitButtons = [...container.querySelectorAll<HTMLButtonElement>("button")];
+      const inlineBtn = gitButtons.find((b) => b.textContent?.trim() === "Inline");
+      const gutterBtn = gitButtons.find((b) => b.textContent?.trim() === "Gutter");
+      const offBtn = gitButtons.find((b) => b.textContent?.trim() === "Off");
+      const fileScopeBtn = gitButtons.find((b) => b.textContent?.trim() === "Active File");
+      const repoScopeBtn = gitButtons.find((b) => b.textContent?.trim() === "Repository");
+      expect(inlineBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(gutterBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(offBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(fileScopeBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(repoScopeBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(inlineBtn?.className).toContain("min-h-6");
+
+      await act(async () =>
+        root.render(
+          <CodeSurfaceDesktopStatusBar
+            isExternalRoot={false}
+            effectiveCwd="/Users/me/acme"
+            effectiveWorkspaceName="Acme Studio"
+            vcsRefName="main"
+            errorCount={2}
+            warningCount={3}
+            breakpointCount={1}
+            activeBlameLine={null}
+            activeTabPath="src/index.ts"
+            cursorInfo={{ line: 1, column: 1, selectionLength: 0, selectedLines: 0 }}
+            activeLanguageSpec={getCodeLanguageSpec("typescript")}
+            activeLanguageOverride={undefined}
+            lspEngineLabel="TypeScript"
+            lspStatusData={null}
+            onOpenExternalFolder={() => {}}
+            onOpenGitSidebar={() => {}}
+            onToggleProblemsPanel={() => {}}
+            onOpenDebugSidebar={() => {}}
+            onOpenGoToLine={() => {}}
+            onSelectLanguageOverride={() => {}}
+          />,
+        ),
+      );
+      const problemsBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Problems: 2 errors, 3 warnings"]',
+      );
+      expect(problemsBtn).not.toBeNull();
+      expect(problemsBtn?.className).toContain("h-full");
     } finally {
       await act(async () => root.unmount());
       container.remove();

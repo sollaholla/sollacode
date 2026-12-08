@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off
 // node:child_process is intentional: the installer must be detached so it can
 // outlive the desktop backend that it closes and replaces.
+import { isUncPath } from "@t3tools/shared/fileView";
 import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import * as NodeChildProcess from "node:child_process";
@@ -255,6 +256,12 @@ export const make = Effect.fn("DesktopAppUpdater.make")(function* (options?: {
       }
       const platform = host.platform;
       const paths = platformPath(platform);
+      if (isUncPath(requestedArtifactPath)) {
+        return yield* new AppUpdateInvalidArtifactError({
+          path: requestedArtifactPath,
+          reason: "network share paths are not supported",
+        });
+      }
       if (!paths.isAbsolute(requestedArtifactPath)) {
         return yield* new AppUpdateInvalidArtifactError({
           path: requestedArtifactPath,
@@ -300,6 +307,12 @@ export const make = Effect.fn("DesktopAppUpdater.make")(function* (options?: {
             }),
         ),
       );
+      if (isUncPath(artifactPath)) {
+        return yield* new AppUpdateInvalidArtifactError({
+          path: requestedArtifactPath,
+          reason: "network share paths are not supported",
+        });
+      }
       const invocation = buildDesktopAppUpdaterInvocation({
         platform,
         mode: "preflight",

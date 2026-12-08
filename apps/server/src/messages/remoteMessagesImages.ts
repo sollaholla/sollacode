@@ -13,6 +13,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type { ChatAttachment } from "@t3tools/contracts";
+import { isPathWithinCanonicalRoot, isUncPath } from "@t3tools/shared/fileView";
 
 import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
 import { inferImageExtension, parseBase64DataUrl } from "../imageMime.ts";
@@ -45,6 +46,7 @@ const REMOTE_MESSAGES_MAX_TOTAL_DATA_URL_LENGTH = 16 * 1024 * 1024;
 const REMOTE_MESSAGES_MAX_RAW_HEIC_BYTES = 25 * 1024 * 1024;
 
 const realPath = async (filePath: string): Promise<string | null> => {
+  if (isUncPath(filePath)) return null;
   try {
     return await NodeFSP.realpath(filePath);
   } catch {
@@ -52,21 +54,7 @@ const realPath = async (filePath: string): Promise<string | null> => {
   }
 };
 
-const isInside = (file: string, root: string): boolean => {
-  if (NodePath.sep === "\\") {
-    const fileLower = file.toLowerCase();
-    const rootLower = root.toLowerCase();
-    return (
-      fileLower === rootLower ||
-      fileLower.startsWith(
-        rootLower.endsWith(NodePath.sep) ? rootLower : `${rootLower}${NodePath.sep}`,
-      )
-    );
-  }
-  return (
-    file === root || file.startsWith(root.endsWith(NodePath.sep) ? root : `${root}${NodePath.sep}`)
-  );
-};
+const isInside = (file: string, root: string): boolean => isPathWithinCanonicalRoot(file, root);
 
 const expandHome = (filePath: string): string =>
   filePath === "~" || filePath.startsWith("~/")
@@ -92,6 +80,10 @@ export async function prepareInboundBridgeImages(paths: ReadonlyArray<string>): 
   for (const rawPath of paths) {
     const filePath = expandHome(rawPath.trim());
     const name = sanitizeFileName(filePath, "attachment");
+    if (isUncPath(filePath)) {
+      omitted.push(`${name} (network share path refused)`);
+      continue;
+    }
     const extension = NodePath.extname(filePath).toLowerCase();
     const mimeType = BRIDGE_IMAGE_MIME_BY_EXTENSION[extension];
     if (mimeType === undefined) {
@@ -171,6 +163,9 @@ export async function prepareOutboundBridgeImages(input: {
     if (expanded.length === 0) {
       throw new AttachmentRefusedError("An attachment path is empty.");
     }
+    if (isUncPath(expanded)) {
+      throw new AttachmentRefusedError(`${shown} is a network share path, which cannot be sent.`);
+    }
     if (!NodePath.isAbsolute(expanded)) {
       throw new AttachmentRefusedError(`${shown} isn't an absolute path. Give the full path.`);
     }
@@ -184,6 +179,14 @@ export async function prepareOutboundBridgeImages(input: {
     const real = await realPath(expanded);
     if (real === null) {
       throw new AttachmentRefusedError(`There's no file at ${shown}.`);
+    }
+    if (isUncPath(real)) {
+      throw new AttachmentRefusedError(`${shown} is a network share path, which cannot be sent.`);
+    }
+    if (!input.roots.some((root) => isInside(real, root))) {
+      throw new AttachmentRefusedError(
+        `${shown} is outside the folders an agent may text files from: its own working folder and the temp folder. Copy the file into your working folder first, then send that copy.`,
+      );
     }
     const stat = await NodeFSP.stat(real);
     if (!stat.isFile()) {
@@ -199,11 +202,6 @@ export async function prepareOutboundBridgeImages(input: {
     if (stat.size > maxRawBytes) {
       throw new AttachmentRefusedError(
         `${shown} is ${Math.ceil(stat.size / (1024 * 1024))} MB; bridged images are limited to ${REMOTE_MESSAGES_MAX_IMAGE_BYTES / (1024 * 1024)} MB.`,
-      );
-    }
-    if (!input.roots.some((root) => isInside(real, root))) {
-      throw new AttachmentRefusedError(
-        `${shown} is outside the folders an agent may text files from: its own working folder and the temp folder. Copy the file into your working folder first, then send that copy.`,
       );
     }
     checked.push({ real, name: sanitizeFileName(real, "image"), mimeType });

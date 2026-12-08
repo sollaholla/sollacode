@@ -86,9 +86,10 @@ export function CodeGitHistorySidebar({
           <div className="flex items-center gap-0.5 rounded-md border border-border p-0.5">
             <button
               type="button"
+              aria-pressed={blameEnabled && (compactMobile || blameDisplayMode === "inline")}
               onClick={() => onSetBlameMode("inline")}
               className={cn(
-                "rounded px-1.5 py-0.5 text-[10.5px]",
+                "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 blameEnabled && (compactMobile || blameDisplayMode === "inline")
                   ? "bg-[var(--gold-tint)] text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -99,9 +100,10 @@ export function CodeGitHistorySidebar({
             {!compactMobile ? (
               <button
                 type="button"
+                aria-pressed={blameEnabled && blameDisplayMode === "gutter"}
                 onClick={() => onSetBlameMode("gutter")}
                 className={cn(
-                  "rounded px-1.5 py-0.5 text-[10.5px]",
+                  "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   blameEnabled && blameDisplayMode === "gutter"
                     ? "bg-[var(--gold-tint)] text-foreground"
                     : "text-muted-foreground hover:text-foreground",
@@ -112,11 +114,12 @@ export function CodeGitHistorySidebar({
             ) : null}
             <button
               type="button"
+              aria-pressed={!blameEnabled}
               onClick={() => {
                 if (blameEnabled) onToggleBlame();
               }}
               className={cn(
-                "rounded px-1.5 py-0.5 text-[10.5px]",
+                "inline-flex min-h-6 min-w-6 items-center justify-center rounded px-1.5 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 !blameEnabled
                   ? "bg-muted text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -131,9 +134,10 @@ export function CodeGitHistorySidebar({
           <button
             type="button"
             disabled={!activeTabPath}
+            aria-pressed={scope === "file" && Boolean(activeTabPath)}
             onClick={() => setScope("file")}
             className={cn(
-              "flex-1 rounded px-2 py-1 font-medium disabled:opacity-40",
+              "inline-flex min-h-6 flex-1 items-center justify-center rounded px-2 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40",
               scope === "file" && activeTabPath
                 ? "bg-accent text-foreground"
                 : "text-muted-foreground hover:bg-accent/50",
@@ -143,9 +147,10 @@ export function CodeGitHistorySidebar({
           </button>
           <button
             type="button"
+            aria-pressed={scope === "repo" || !activeTabPath}
             onClick={() => setScope("repo")}
             className={cn(
-              "flex-1 rounded px-2 py-1 font-medium",
+              "inline-flex min-h-6 flex-1 items-center justify-center rounded px-2 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               scope === "repo" || !activeTabPath
                 ? "bg-accent text-foreground"
                 : "text-muted-foreground hover:bg-accent/50",

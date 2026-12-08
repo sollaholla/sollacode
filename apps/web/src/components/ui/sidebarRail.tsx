@@ -339,10 +339,10 @@ export function SidebarRail({
 
   const sharedClassName = cn(
     /* disable pointer events only when offcanvas sidebar is collapsed, that's when the rail sits over the native scrollbar on windows and linux. icon mode stays fully clickable. */
-    // Position the 24px rail in the outer corridor (left: 100% - 4px on
-    // left sidebars) so it stays >=24px wide without overlapping
-    // right-aligned sidebar buttons or left-aligned main controls.
-    "absolute inset-y-0 z-20 hidden w-6 transition-[left,right] ease-linear after:absolute after:inset-y-0 after:w-[2px] hover:after:bg-sidebar-border focus-visible:outline-none focus-visible:after:w-[3px] focus-visible:after:bg-ring sm:flex [[data-collapsible=offcanvas][data-state=collapsed]_&]:pointer-events-none",
+    // Keep the resize seam centered on the border (8px wide, extending 4px to
+    // each side) so it never overlaps sidebar buttons or flush workspace chrome
+    // such as the Code IDE activity rail.
+    "absolute inset-y-0 z-20 hidden w-2 transition-[left,right] ease-linear after:absolute after:inset-y-0 after:w-[2px] hover:after:bg-sidebar-border focus-visible:outline-none focus-visible:after:w-[3px] focus-visible:after:bg-ring sm:flex [[data-collapsible=offcanvas][data-state=collapsed]_&]:pointer-events-none",
     "group-data-[side=left]:left-[calc(100%-4px)] group-data-[side=left]:after:left-[3px]",
     "group-data-[side=right]:right-[calc(100%-4px)] group-data-[side=right]:after:right-[3px]",
     "in-data-[side=left]:cursor-w-resize in-data-[side=right]:cursor-e-resize",

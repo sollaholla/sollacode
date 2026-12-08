@@ -5,7 +5,11 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { ExecutableInspection } from "@t3tools/contracts";
-import { EXECUTABLE_HEADER_SNIFF_BYTES, hasExecutableFileName } from "@t3tools/shared/fileView";
+import {
+  EXECUTABLE_HEADER_SNIFF_BYTES,
+  hasExecutableFileName,
+  isUncPath,
+} from "@t3tools/shared/fileView";
 
 import { scrubServerProcessEnv } from "./scrubServerEnv.ts";
 
@@ -98,7 +102,9 @@ export function executableLaunchKind(
 }
 
 async function inspectHostFile(requestedPath: string, platform: NodeJS.Platform) {
+  if (isUncPath(requestedPath)) return null;
   const canonicalPath = await NodeFSP.realpath(requestedPath);
+  if (isUncPath(canonicalPath)) return null;
   if (platform === "win32" && !/^[a-z]:[\\/][^:]*$/iu.test(canonicalPath)) return null;
   let info = await NodeFSP.stat(canonicalPath);
   let head = new Uint8Array(0);

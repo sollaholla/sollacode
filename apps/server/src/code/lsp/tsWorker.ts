@@ -23,7 +23,12 @@ const SENSITIVE_HOME_SEGMENTS = policy.homeRelativeSegments;
 const ALLOWED_STATE_WORKSPACES = policy.allowedStateDirWorkspaceEntries;
 const SENSITIVE_SYSTEM_PATHS = policy.sensitiveSystemPaths;
 const SENSITIVE_NESTED_STATE_DIR_RE = new RegExp(policy.nestedStateDirPattern, "giu");
+const UNC_PATH_RE = new RegExp(policy.uncPathPattern, "u");
 const IS_CASE_INSENSITIVE_PLATFORM = process.platform === "darwin" || process.platform === "win32";
+
+function isUncPath(value) {
+  return typeof value === "string" && UNC_PATH_RE.test(value);
+}
 
 function normalizeContainment(value, caseInsensitive) {
   const replaced = value.replaceAll("\\", "/").replace(/\/+/g, "/");
@@ -34,6 +39,7 @@ function normalizeContainment(value, caseInsensitive) {
 }
 
 function isWithinCanonical(target, rootPath, caseInsensitive) {
+  if (isUncPath(target) || isUncPath(rootPath)) return false;
   const normTarget = normalizeContainment(target, caseInsensitive);
   const normRoot = normalizeContainment(rootPath, caseInsensitive);
   if (normTarget === normRoot) return true;
@@ -44,6 +50,7 @@ function isWithinCanonical(target, rootPath, caseInsensitive) {
 const nativeRealpathSync = typeof fs.realpathSync.native === "function" ? fs.realpathSync.native : fs.realpathSync;
 
 function safeRealpath(p) {
+  if (isUncPath(p)) return p;
   const resolved = path.resolve(p);
   let probe = resolved;
   const tail = [];
@@ -72,6 +79,7 @@ function matchesSensitiveStateDirEntry(normalizedTarget, stateRoot) {
 }
 
 function isSensitiveHostPath(canonicalPath) {
+  if (isUncPath(canonicalPath)) return true;
   const norm = normalizeContainment(canonicalPath, true);
   if (canonicalStateDir && matchesSensitiveStateDirEntry(norm, canonicalStateDir)) {
     return true;
@@ -157,6 +165,7 @@ function readBoundedFileText(absPath) {
 }
 
 function toRelativeWithinRoot(targetPath) {
+  if (isUncPath(targetPath)) return null;
   const realTarget = safeRealpath(targetPath);
   if (!isWithinCanonical(realTarget, canonicalRoot)) return null;
   if (isSensitiveHostPath(realTarget)) return null;
@@ -183,8 +192,9 @@ let compilerOptions = {
 
 const canonicalTsLibDir = safeRealpath(path.dirname(ts.getDefaultLibFilePath(compilerOptions)));
 function isAllowedTsPath(targetPath) {
+  if (isUncPath(targetPath)) return false;
   const canonical = safeRealpath(targetPath);
-  if (isSensitiveHostPath(canonical)) return false;
+  if (isUncPath(canonical) || isSensitiveHostPath(canonical)) return false;
   return isWithinCanonical(canonical, canonicalRoot) || isWithinCanonical(canonical, canonicalTsLibDir);
 }
 

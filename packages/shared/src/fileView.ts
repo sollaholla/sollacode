@@ -17,13 +17,15 @@ export const FILE_VIEW_ROUTE_PREFIX = "/api/view";
 export const FILE_VIEW_TEXT_MAX_BYTES = 1024 * 1024;
 export const EXECUTABLE_HEADER_SNIFF_BYTES = 4096;
 
+const UNC_PATH_RE = /^[/\\]{2}/u;
+
 /**
  * Returns true for network UNC and Windows device-prefix paths (`\\host\share`,
  * `//host/share`, mixed-slash `\/host\share` / `/\host/share`, `\\?\UNC\...`)
  * so local filesystem checks never trigger outbound SMB resolution on Windows.
  */
 export function isUncPath(filePath: string): boolean {
-  return /^[/\\]{2}/u.test(filePath);
+  return UNC_PATH_RE.test(filePath);
 }
 
 export function hasExecutableFileName(path: string): boolean {
@@ -208,6 +210,7 @@ export const SENSITIVE_HOST_POLICY = {
   allowedStateDirWorkspaceEntries: ALLOWED_STATE_DIR_WORKSPACE_ENTRIES,
   sensitiveSystemPaths: SENSITIVE_SYSTEM_PATHS,
   nestedStateDirPattern: SENSITIVE_NESTED_STATE_DIR_RE.source,
+  uncPathPattern: UNC_PATH_RE.source,
 } as const;
 
 const CASE_INSENSITIVE = { caseInsensitive: true } as const;

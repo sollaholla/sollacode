@@ -43,6 +43,7 @@ import {
 } from "~/components/ui/dialog";
 import { Input } from "~/components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
+import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { resolvePathLinkTarget } from "~/terminal-links";
@@ -622,6 +623,8 @@ export interface CodeSurfaceBottomPanelProps {
   readonly onAskChatToFixDiagnostic: (diag: CodeDiagnosticItem) => void;
 }
 
+const BOTTOM_PANEL_TABS = ["problems", "console"] as const;
+
 export function CodeSurfaceBottomPanel({
   height,
   activeTab,
@@ -644,16 +647,32 @@ export function CodeSurfaceBottomPanel({
       <div
         role="separator"
         aria-orientation="horizontal"
+        aria-label="Resize code bottom panel"
         onPointerDown={onStartResize}
         className="absolute inset-x-0 -top-1 z-20 h-2 cursor-row-resize hover:bg-primary/20"
       />
-      <div className="flex h-7 shrink-0 items-center justify-between border-b border-border px-2 text-[11px]">
-        <div className="flex items-center gap-1">
+      <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-2 text-[11px]">
+        <div
+          className="flex items-center gap-1"
+          role="tablist"
+          aria-label="Code bottom panel views"
+        >
           <button
             type="button"
+            role="tab"
+            tabIndex={activeTab === "problems" ? 0 : -1}
+            aria-selected={activeTab === "problems"}
+            onKeyDown={(event) =>
+              handleRovingTabListKeyDown({
+                event,
+                tabs: BOTTOM_PANEL_TABS,
+                currentTab: activeTab,
+                onSelect: onSelectTab,
+              })
+            }
             onClick={() => onSelectTab("problems")}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded px-2 py-0.5 font-medium",
+              "inline-flex min-h-6 items-center gap-1.5 rounded px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               activeTab === "problems"
                 ? "bg-accent text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -669,9 +688,20 @@ export function CodeSurfaceBottomPanel({
           </button>
           <button
             type="button"
+            role="tab"
+            tabIndex={activeTab === "console" ? 0 : -1}
+            aria-selected={activeTab === "console"}
+            onKeyDown={(event) =>
+              handleRovingTabListKeyDown({
+                event,
+                tabs: BOTTOM_PANEL_TABS,
+                currentTab: activeTab,
+                onSelect: onSelectTab,
+              })
+            }
             onClick={() => onSelectTab("console")}
             className={cn(
-              "inline-flex items-center gap-1.5 rounded px-2 py-0.5 font-medium",
+              "inline-flex min-h-6 items-center gap-1.5 rounded px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               activeTab === "console"
                 ? "bg-accent text-foreground"
                 : "text-muted-foreground hover:text-foreground",
@@ -728,7 +758,7 @@ export function CodeSurfaceBottomPanel({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    className="h-5 shrink-0 gap-1 px-1.5 text-[10.5px] opacity-70 hover:opacity-100"
+                    className="min-h-6 shrink-0 gap-1 px-1.5 text-[10.5px] opacity-70 hover:opacity-100"
                     onClick={() => onAskChatToFixDiagnostic(diag)}
                   >
                     <Sparkles className="size-3 text-gold-500" />
@@ -801,12 +831,12 @@ export function CodeSurfaceDesktopStatusBar({
       className="flex h-6 shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-[11px] text-muted-foreground select-none"
       data-code-status-bar
     >
-      <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex h-full min-w-0 items-center gap-2.5">
         <button
           type="button"
           onClick={onOpenExternalFolder}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1 rounded px-1 hover:bg-accent hover:text-foreground",
+            "inline-flex h-full min-w-0 items-center gap-1 rounded px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             isExternalRoot && "bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300",
           )}
           title={
@@ -824,7 +854,7 @@ export function CodeSurfaceDesktopStatusBar({
           <button
             type="button"
             onClick={onOpenGitSidebar}
-            className="inline-flex items-center gap-1 hover:text-foreground"
+            className="inline-flex h-full items-center gap-1 rounded px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             title="Open Git & Revision History"
           >
             <GitBranch className="size-3" />
@@ -834,8 +864,9 @@ export function CodeSurfaceDesktopStatusBar({
         <button
           type="button"
           onClick={onToggleProblemsPanel}
-          className="inline-flex items-center gap-1 hover:text-foreground"
+          className="inline-flex h-full items-center gap-1 rounded px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           title="Toggle Problems panel"
+          aria-label={`Problems: ${errorCount} errors, ${warningCount} warnings`}
         >
           <AlertCircle className={cn("size-3", errorCount > 0 && "text-destructive")} />
           <span>{errorCount}</span>
@@ -851,8 +882,9 @@ export function CodeSurfaceDesktopStatusBar({
           <button
             type="button"
             onClick={onOpenDebugSidebar}
-            className="inline-flex items-center gap-1 text-red-500 hover:text-red-400"
+            className="inline-flex h-full items-center gap-1 rounded px-1 text-red-500 hover:bg-accent hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             title="View Breakpoints"
+            aria-label={`Breakpoints: ${breakpointCount}`}
           >
             <Bug className="size-3" />
             <span>{breakpointCount}</span>
@@ -867,13 +899,13 @@ export function CodeSurfaceDesktopStatusBar({
         ) : null}
       </div>
 
-      <div className="flex shrink-0 items-center gap-2.5">
+      <div className="flex h-full shrink-0 items-center gap-2.5">
         {activeTabPath ? (
           <>
             <button
               type="button"
               onClick={onOpenGoToLine}
-              className="font-mono hover:text-foreground"
+              className="inline-flex h-full items-center rounded px-1 font-mono hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               title="Go to Line (Ctrl+G)"
             >
               Ln {cursorInfo.line}, Col {cursorInfo.column}
@@ -885,7 +917,7 @@ export function CodeSurfaceDesktopStatusBar({
             </button>
             <Menu>
               <MenuTrigger
-                className="rounded px-1 hover:bg-accent hover:text-foreground"
+                className="inline-flex h-full items-center rounded px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 title="Change syntax language mode"
               >
                 {activeLanguageSpec.label}
@@ -910,7 +942,7 @@ export function CodeSurfaceDesktopStatusBar({
             </Menu>
             <Menu>
               <MenuTrigger
-                className="inline-flex items-center gap-1 rounded px-1 font-mono text-[10.5px] opacity-85 hover:bg-accent hover:text-foreground"
+                className="inline-flex h-full items-center gap-1 rounded px-1 font-mono text-[10.5px] opacity-85 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 title="Detected host language servers"
               >
                 <span

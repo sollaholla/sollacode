@@ -28,7 +28,7 @@ import type {
   ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
 
-import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { isHardDeniedSensitiveHostPath, isUncPath } from "../fileView.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 
 const WORKSPACE_INDEX_MAX_ENTRIES = 25_000;
@@ -428,10 +428,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   });
 
   const sensitiveHostOptions = yield* resolveCanonicalSensitiveHostOptions();
-  const canonicalCwd = yield* Effect.tryPromise({
-    try: () => NodeFSP.realpath(NodePath.resolve(cwd)),
-    catch: () => null,
-  }).pipe(Effect.orElseSucceed(() => NodePath.resolve(cwd)));
+  const canonicalCwd = isUncPath(cwd)
+    ? cwd
+    : yield* Effect.tryPromise({
+        try: () => NodeFSP.realpath(NodePath.resolve(cwd)),
+        catch: () => null,
+      }).pipe(Effect.orElseSucceed(() => NodePath.resolve(cwd)));
   const isSensitiveRelativeEntry = (relativePath: string): boolean =>
     isHardDeniedSensitiveHostPath(
       NodePath.resolve(canonicalCwd, relativePath),

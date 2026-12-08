@@ -11,6 +11,7 @@ import {
   stageAttachments,
   STAGED_ATTACHMENT_MAX_AGE_MS,
 } from "./messagesAttachments.ts";
+import { prepareOutboundBridgeImages } from "./remoteMessagesImages.ts";
 
 const tempDir = (prefix: string) =>
   NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), prefix)));
@@ -76,5 +77,31 @@ describe("agent attachments", () => {
     expect(NodeFS.existsSync(old)).toBe(false);
     expect(NodeFS.existsSync(fresh)).toBe(true);
     expect(NodeFS.existsSync(foreign)).toBe(true);
+  });
+
+  it("refuses UNC paths and outside targets in stageAttachments and prepareOutboundBridgeImages", async () => {
+    const root = tempDir("unc-root-");
+    const staging = tempDir("unc-staging-");
+    for (const uncPath of [
+      "\\\\attacker.example\\share\\photo.png",
+      "//attacker.example/share/photo.png",
+      "\\/attacker.example\\share\\photo.png",
+      "/\\attacker.example/share/photo.png",
+    ]) {
+      await expect(
+        stageAttachments({
+          paths: [uncPath],
+          roots: [root],
+          stagingDir: staging,
+          nowMs: 1,
+        }),
+      ).rejects.toThrow(/network share path/);
+      await expect(
+        prepareOutboundBridgeImages({
+          paths: [uncPath],
+          roots: [root],
+        }),
+      ).rejects.toThrow(/network share path/);
+    }
   });
 });

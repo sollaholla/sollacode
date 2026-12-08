@@ -185,5 +185,16 @@ describe("evaluation results saved to a file", () => {
     expect(await refusal(outsideFile)).toMatch(/outside the folders/);
     expect(await refusal(linkOutside)).toMatch(/outside the folders/);
     expect(await refusal(workspaceDir)).toMatch(/not a regular file/);
+    for (const uncPath of [
+      "\\\\attacker.example\\share\\file.png",
+      "//attacker.example/share/file.png",
+      "\\/attacker.example\\share\\file.png",
+      "/\\attacker.example/share/file.png",
+    ]) {
+      expect(await refusal(uncPath)).toMatch(/network share paths/);
+      await expect(resolveSaveTarget(uncPath, roots, options)).rejects.toThrow(
+        /network share paths/,
+      );
+    }
   });
 });

@@ -352,9 +352,11 @@ const readLocalArtifactFile = Effect.fn("ThreadArtifact.readLocalFile")(function
     readonly stateDir?: string | undefined;
   };
 }) {
+  const trimmedLocalPath = input.localPath.trim();
+  const trimmedLocalDir = input.localDir?.trim() ?? "";
   const resolution = resolveArtifactLocalPath({
-    localPath: input.localPath,
-    localDir: input.localDir,
+    localPath: trimmedLocalPath,
+    localDir: trimmedLocalDir || undefined,
   });
   if (!resolution.ok) {
     return yield* new ThreadArtifactInvalidInputError({
@@ -364,8 +366,8 @@ const readLocalArtifactFile = Effect.fn("ThreadArtifact.readLocalFile")(function
   }
 
   if (
-    isUncPath(input.localDir ?? "") ||
-    isUncPath(input.localPath) ||
+    isUncPath(trimmedLocalDir) ||
+    isUncPath(trimmedLocalPath) ||
     isUncPath(resolution.absolutePath)
   ) {
     return yield* new ThreadArtifactInvalidInputError({
@@ -386,12 +388,18 @@ const readLocalArtifactFile = Effect.fn("ThreadArtifact.readLocalFile")(function
       reason: `'${input.localPath}' does not exist or cannot be read`,
     });
   }
+  if (isUncPath(real)) {
+    return yield* new ThreadArtifactInvalidInputError({
+      field: `files.${input.path}.localPath`,
+      reason: "network share paths cannot be published as artifacts",
+    });
+  }
   // The link target, not the link, is what would actually be published — but
   // compare it against the resolved directory, not the one as written. On
   // macOS /tmp is itself a link to /private/tmp, so realpathing only one side
   // makes every path under it look like an escape.
   const realDir = yield* Effect.promise(() =>
-    NodeFSP.realpath(input.localDir ?? "").then(
+    NodeFSP.realpath(trimmedLocalDir).then(
       (value): string | null => value,
       () => null,
     ),
@@ -399,7 +407,13 @@ const readLocalArtifactFile = Effect.fn("ThreadArtifact.readLocalFile")(function
   if (realDir === null) {
     return yield* new ThreadArtifactInvalidInputError({
       field: "localDir",
-      reason: `'${input.localDir ?? ""}' does not exist or cannot be read`,
+      reason: `'${trimmedLocalDir}' does not exist or cannot be read`,
+    });
+  }
+  if (isUncPath(realDir)) {
+    return yield* new ThreadArtifactInvalidInputError({
+      field: "localDir",
+      reason: "network share paths cannot be published as artifacts",
     });
   }
   if (!isInside(realDir, real)) {

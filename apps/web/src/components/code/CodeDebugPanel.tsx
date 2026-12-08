@@ -130,9 +130,10 @@ export function CodeDebugSidebar({
             <div className="flex items-center gap-1 text-[11px]">
               <button
                 type="button"
+                aria-pressed={!attachMode}
                 onClick={() => setAttachMode(false)}
                 className={cn(
-                  "rounded px-2 py-0.5 font-medium",
+                  "inline-flex min-h-6 items-center justify-center rounded px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   !attachMode
                     ? "bg-[var(--gold-tint)] text-foreground"
                     : "text-muted-foreground hover:bg-accent",
@@ -142,9 +143,10 @@ export function CodeDebugSidebar({
               </button>
               <button
                 type="button"
+                aria-pressed={attachMode}
                 onClick={() => setAttachMode(true)}
                 className={cn(
-                  "rounded px-2 py-0.5 font-medium",
+                  "inline-flex min-h-6 items-center justify-center rounded px-2 py-0.5 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   attachMode
                     ? "bg-[var(--gold-tint)] text-foreground"
                     : "text-muted-foreground hover:bg-accent",
@@ -392,8 +394,9 @@ export function CodeDebugSidebar({
         <div className="border-b border-border">
           <button
             type="button"
+            aria-expanded={callStackOpen}
             onClick={() => setCallStackOpen((v) => !v)}
-            className="flex w-full items-center gap-1 px-2 py-1.5 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {callStackOpen ? (
               <ChevronDown className="size-3" />
@@ -423,7 +426,7 @@ export function CodeDebugSidebar({
                       }
                     }}
                     className={cn(
-                      "flex w-full items-center gap-1.5 px-3 py-1 text-left font-mono text-[11px]",
+                      "flex min-h-6 w-full items-center gap-1.5 px-3 py-1 text-left font-mono text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       frame.relativePath
                         ? "text-foreground hover:bg-accent/60"
                         : "cursor-default text-muted-foreground",
@@ -447,8 +450,9 @@ export function CodeDebugSidebar({
         <div className="border-b border-border">
           <button
             type="button"
+            aria-expanded={variablesOpen}
             onClick={() => setVariablesOpen((v) => !v)}
-            className="flex w-full items-center gap-1 px-2 py-1.5 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50"
+            className="flex min-h-6 w-full items-center gap-1 px-2 py-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {variablesOpen ? (
               <ChevronDown className="size-3" />
@@ -493,11 +497,12 @@ export function CodeDebugSidebar({
 
         {/* Breakpoints */}
         <div>
-          <div className="flex items-center justify-between px-2 py-1.5">
+          <div className="flex items-center justify-between px-2 py-0.5">
             <button
               type="button"
+              aria-expanded={breakpointsOpen}
               onClick={() => setBreakpointsOpen((v) => !v)}
-              className="flex items-center gap-1 text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground"
+              className="flex min-h-6 flex-1 items-center gap-1 rounded text-[10.5px] font-semibold tracking-wide text-muted-foreground uppercase hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {breakpointsOpen ? (
                 <ChevronDown className="size-3" />
@@ -543,7 +548,7 @@ export function CodeDebugSidebar({
                     <button
                       type="button"
                       onClick={() => onJumpToLocation(bp.relativePath, bp.line)}
-                      className="flex min-w-0 flex-1 flex-col text-left"
+                      className="flex min-h-6 min-w-0 flex-1 flex-col justify-center rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <span className="truncate font-mono text-[11px] text-foreground">
                         {basename(bp.relativePath)}:{bp.line}

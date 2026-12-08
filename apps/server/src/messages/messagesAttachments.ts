@@ -15,6 +15,7 @@ import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { isPathWithinCanonicalRoot, isUncPath } from "@t3tools/shared/fileView";
 
 export const MAX_TEXT_ATTACHMENTS = 10;
 export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
@@ -39,6 +40,7 @@ const STAGED_DIRECTORY_PATTERN = /^(\d+)-[0-9a-f]{8}$/;
 export class AttachmentRefusedError extends Error {}
 
 const realPath = async (path: string): Promise<string | null> => {
+  if (isUncPath(path)) return null;
   try {
     return await NodeFSP.realpath(path);
   } catch {
@@ -46,8 +48,7 @@ const realPath = async (path: string): Promise<string | null> => {
   }
 };
 
-const isInside = (file: string, root: string): boolean =>
-  file === root || file.startsWith(root.endsWith(NodePath.sep) ? root : `${root}${NodePath.sep}`);
+const isInside = (file: string, root: string): boolean => isPathWithinCanonicalRoot(file, root);
 
 const expandHome = (path: string): string =>
   path === "~" || path.startsWith("~/") ? NodePath.join(NodeOS.homedir(), path.slice(1)) : path;
@@ -112,6 +113,9 @@ export const stageAttachments = async (input: {
     const shown = raw.trim();
     const path = expandHome(shown);
     if (path.length === 0) throw new AttachmentRefusedError("An attachment path is empty.");
+    if (isUncPath(path)) {
+      throw new AttachmentRefusedError(`${shown} is a network share path, which cannot be sent.`);
+    }
     if (!NodePath.isAbsolute(path)) {
       throw new AttachmentRefusedError(`${shown} isn't an absolute path. Give the full path.`);
     }
@@ -123,17 +127,20 @@ export const stageAttachments = async (input: {
     }
     const real = await realPath(path);
     if (real === null) throw new AttachmentRefusedError(`There's no file at ${shown}.`);
+    if (isUncPath(real)) {
+      throw new AttachmentRefusedError(`${shown} is a network share path, which cannot be sent.`);
+    }
+    if (!input.roots.some((root) => isInside(real, root))) {
+      throw new AttachmentRefusedError(
+        `${shown} is outside the folders an agent may text files from: its own working folder and the temp folder. Copy the file into your working folder first, then send that copy.`,
+      );
+    }
     const stat = await NodeFSP.stat(real);
     if (!stat.isFile()) throw new AttachmentRefusedError(`${shown} isn't a file.`);
     if (stat.size === 0) throw new AttachmentRefusedError(`${shown} is empty.`);
     if (stat.size > MAX_ATTACHMENT_BYTES) {
       throw new AttachmentRefusedError(
         `${shown} is ${Math.ceil(stat.size / (1024 * 1024))} MB; files are limited to ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB.`,
-      );
-    }
-    if (!input.roots.some((root) => isInside(real, root))) {
-      throw new AttachmentRefusedError(
-        `${shown} is outside the folders an agent may text files from: its own working folder and the temp folder. Copy the file into your working folder first, then send that copy.`,
       );
     }
     checked.push({ real, extension });

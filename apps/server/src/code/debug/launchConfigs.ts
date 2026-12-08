@@ -14,7 +14,7 @@ import {
   type CodeDebugRuntimeKind,
   type CodeDebugSessionSnapshot,
 } from "@t3tools/contracts";
-import { isPathWithinCanonicalRoot } from "@t3tools/shared/fileView";
+import { isPathWithinCanonicalRoot, isUncPath } from "@t3tools/shared/fileView";
 
 import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
 import { terminateChildProcessTree } from "../../processTree.ts";
@@ -67,6 +67,7 @@ export function escapeRegExp(value: string): string {
 }
 
 export async function safeRealpathAsync(p: string): Promise<string> {
+  if (isUncPath(p)) return p;
   try {
     return await NodeFSP.realpath(p);
   } catch {
@@ -182,13 +183,20 @@ export async function discoverDebugLaunchConfigs(
   }
 
   const MAX_LAUNCH_JSON_BYTES = 256 * 1024;
+  if (isUncPath(root)) {
+    return configs;
+  }
   const launchJsonPath = NodePath.join(root, ".vscode", "launch.json");
   try {
     const [canonicalRoot, canonicalLaunch] = await Promise.all([
       NodeFSP.realpath(root),
       NodeFSP.realpath(launchJsonPath),
     ]);
-    if (!isPathWithinCanonicalRoot(canonicalLaunch, canonicalRoot)) {
+    if (
+      isUncPath(canonicalRoot) ||
+      isUncPath(canonicalLaunch) ||
+      !isPathWithinCanonicalRoot(canonicalLaunch, canonicalRoot)
+    ) {
       return configs;
     }
     const stat = await NodeFSP.stat(canonicalLaunch);
