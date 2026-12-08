@@ -33,7 +33,7 @@ const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
 );
 const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"':/?=&#]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu;
 const SCP_AUTHORITY_INLINE_RE = new RegExp(
-  String.raw`(?<![^\s<>()"'\x60[\]:=,;/])[^\s@:/<>()"'\x60[\]:=,;]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[a-z0-9._-]+):[^\s<>()"'\x60[\],;]+`,
+  String.raw`(?<![^\s<>()"'\x60[\]:=,;/?&#])[^\s@:/<>()"'\x60[\]:=,;/?&#]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[a-z0-9._-]+):(?:[^\s<>()"'\x60[\],;&?#:]|:(?!\/\/))+(?:[?#][^\s<>()"'\x60[\],;]+)?`,
   "giu",
 );
 const SIGNED_ASSET_PATH_RE = /\/api\/assets\//iu;
@@ -138,7 +138,6 @@ function findNextSchemePrefix(
   text: string,
   from: number,
   limit: number,
-  requireWordBoundary: boolean,
 ): { readonly start: number; readonly afterScheme: number } | null {
   let searchFrom = from;
   while (searchFrom < limit) {
@@ -150,17 +149,13 @@ function findNextSchemePrefix(
       walkStart -= 1;
     }
     // Scan forward within `[walkStart, colonIdx)` for the leftmost valid RFC 3986
-    // scheme start (ASCII letter on a valid boundary) so `1.https://`, `123-https://`,
-    // and `?q=123+https://` match `https://` while `123https://` does not.
+    // scheme start (ASCII letter on a non-alphanumeric boundary) so `1.https://`,
+    // `123-https://`, `?q=123+https://`, and Markdown `_https://..._` all match
+    // `https://` while `123https://` does not.
     for (let s = walkStart; s < colonIdx; s += 1) {
       if (!isAsciiAlpha(text.charCodeAt(s))) continue;
       const prevCode = s > 0 ? text.charCodeAt(s - 1) : -1;
-      const validBoundary =
-        s === 0 ||
-        (requireWordBoundary
-          ? !isAsciiAlnum(prevCode) && prevCode !== 95
-          : !isAsciiAlnum(prevCode));
-      if (validBoundary) {
+      if (s === 0 || !isAsciiAlnum(prevCode)) {
         return { start: s, afterScheme: colonIdx + 3 };
       }
     }
@@ -184,6 +179,89 @@ function findOuterAmpCutoff(raw: string): number {
 }
 
 /**
+ * Collects SCP-like SSH authority spans in `text` in strictly O(n) time while:
+ * - stopping before an outer `&` query separator (when `&` precedes both `?` and `#`);
+ * - clamping before any path-embedded `scheme://` URL or subsequent prior span instead
+ *   of discarding the SCP span on overlap.
+ */
+function appendScpAuthoritySpans(text: string, spans: SensitiveEndpointSpan[]): void {
+  if (!text.includes("@") || !text.includes(":")) return;
+  const priorCount = spans.length;
+  let priorIdx = 0;
+  SCP_AUTHORITY_INLINE_RE.lastIndex = 0;
+  for (
+    let match = SCP_AUTHORITY_INLINE_RE.exec(text);
+    match !== null;
+    match = SCP_AUTHORITY_INLINE_RE.exec(text)
+  ) {
+    const start = match.index;
+    let matchEnd = start + match[0].length;
+    const outerAmpOffset = findOuterAmpCutoff(match[0]);
+    if (outerAmpOffset !== -1) {
+      matchEnd = start + outerAmpOffset;
+    }
+
+    // Clamp before a path-embedded `scheme://` (e.g. `git@prod-box:org/https://...`)
+    // when no `?` or `#` starts earlier inside this SCP match. Slice to `matchEnd + 3`
+    // so `indexOf("://")` never scans past this match into the rest of `text`.
+    const rawSlice = text.slice(start, matchEnd);
+    const probeSlice = text.slice(start, Math.min(text.length, matchEnd + 3));
+    const innerScheme = probeSlice.includes("://")
+      ? findNextSchemePrefix(probeSlice, 0, probeSlice.length)
+      : null;
+    if (innerScheme !== null && innerScheme.start > 0) {
+      const qIdx = rawSlice.indexOf("?");
+      const hashIdx = rawSlice.indexOf("#");
+      const queryOrHash = qIdx === -1 ? hashIdx : hashIdx === -1 ? qIdx : Math.min(qIdx, hashIdx);
+      if (queryOrHash === -1 || innerScheme.start < queryOrHash) {
+        matchEnd = start + innerScheme.start;
+      }
+    }
+
+    while (priorIdx < priorCount && spans[priorIdx]!.end <= start) {
+      priorIdx += 1;
+    }
+    if (priorIdx < priorCount) {
+      const prior = spans[priorIdx]!;
+      if (prior.start <= start) continue;
+      if (prior.start < matchEnd) {
+        matchEnd = prior.start;
+      }
+    }
+
+    if (matchEnd > start && matchEnd < start + match[0].length) {
+      // Allow subsequent SCP authorities after `&` or clamped spans in the same token to match.
+      SCP_AUTHORITY_INLINE_RE.lastIndex = matchEnd;
+    }
+
+    const trimmed = text.slice(start, matchEnd).replace(/[.,;!?]+$/u, "");
+    if (trimmed.length === 0 || !SCP_LIKE_AUTHORITY_RE.test(trimmed)) continue;
+    spans.push({
+      start,
+      end: start + trimmed.length,
+      replacement: redactScpAuthority(trimmed),
+    });
+  }
+  if (spans.length > priorCount && priorCount > 0) {
+    spans.sort((a, b) => a.start - b.start);
+  }
+}
+
+function applyEndpointSpans(text: string, spans: ReadonlyArray<SensitiveEndpointSpan>): string {
+  if (spans.length === 0) return text;
+  let out = "";
+  let pos = 0;
+  for (const span of spans) {
+    if (span.start < pos) continue;
+    if (span.start > pos) out += text.slice(pos, span.start);
+    out += span.replacement;
+    pos = span.end;
+  }
+  if (pos < text.length) out += text.slice(pos);
+  return out;
+}
+
+/**
  * Redacts a sensitive `scheme://...` URL's host/credentials/query/fragment AND
  * iteratively redacts any sensitive `scheme://...` URLs or SCP authorities
  * embedded inside its preserved pathname in strictly O(L) time.
@@ -194,17 +272,17 @@ function redactSensitiveUrlWithNestedPaths(rawUrl: string): string {
   if (schemeIdx === -1) return base;
   const pathStart = base.indexOf("/", schemeIdx + 3);
   if (pathStart === -1) return base;
-  const pathname = base.slice(pathStart);
+  let pathname = base.slice(pathStart);
   const hasNestedScheme = pathname.includes("://");
   const hasNestedScp = pathname.includes("@") && pathname.includes(":");
   if (!hasNestedScheme && !hasNestedScp) return base;
 
-  const pathSpans: SensitiveEndpointSpan[] = [];
   if (hasNestedScheme) {
+    const schemeSpans: SensitiveEndpointSpan[] = [];
     const prefixes: Array<{ readonly start: number; readonly afterScheme: number }> = [];
     let cursor = 0;
     while (cursor < pathname.length) {
-      const found = findNextSchemePrefix(pathname, cursor, pathname.length, false);
+      const found = findNextSchemePrefix(pathname, cursor, pathname.length);
       if (found === null) break;
       prefixes.push(found);
       cursor = found.afterScheme;
@@ -216,54 +294,30 @@ function redactSensitiveUrlWithNestedPaths(rawUrl: string): string {
       const candidate = pathname.slice(current.start, segEnd);
       if (candidate.length <= current.afterScheme - current.start) continue;
       if (isSensitiveRemoteUrl(candidate) || SIGNED_ASSET_PATH_RE.test(candidate)) {
-        pathSpans.push({
+        schemeSpans.push({
           start: current.start,
           end: segEnd,
           replacement: redactEndpointHost(candidate),
         });
       }
     }
-  }
-
-  if (hasNestedScp) {
-    const priorCount = pathSpans.length;
-    let priorIdx = 0;
-    SCP_AUTHORITY_INLINE_RE.lastIndex = 0;
-    for (
-      let match = SCP_AUTHORITY_INLINE_RE.exec(pathname);
-      match !== null;
-      match = SCP_AUTHORITY_INLINE_RE.exec(pathname)
-    ) {
-      const trimmed = match[0].replace(/[.,;!?]+$/u, "");
-      if (trimmed.length === 0) continue;
-      const start = match.index;
-      const end = start + trimmed.length;
-      while (priorIdx < priorCount && pathSpans[priorIdx]!.end <= start) {
-        priorIdx += 1;
-      }
-      if (priorIdx < priorCount && pathSpans[priorIdx]!.start < end) continue;
-      pathSpans.push({
-        start,
-        end,
-        replacement: redactScpAuthority(trimmed),
-      });
-    }
-    if (pathSpans.length > priorCount && priorCount > 0) {
-      pathSpans.sort((a, b) => a.start - b.start);
+    if (schemeSpans.length > 0) {
+      pathname = applyEndpointSpans(pathname, schemeSpans);
     }
   }
 
-  if (pathSpans.length === 0) return base;
-  let redactedPath = "";
-  let pos = 0;
-  for (const span of pathSpans) {
-    if (span.start < pos) continue;
-    if (span.start > pos) redactedPath += pathname.slice(pos, span.start);
-    redactedPath += span.replacement;
-    pos = span.end;
+  // Run SCP redaction AFTER scheme redaction so SCP authorities inside nested
+  // sensitive URL pathnames (e.g. `/proxy/https://10.0.0.2/git@prod-box:org/repo`)
+  // and SCP authorities preceding nested URLs are both caught cleanly in O(L).
+  if (pathname.includes("@") && pathname.includes(":")) {
+    const scpSpans: SensitiveEndpointSpan[] = [];
+    appendScpAuthoritySpans(pathname, scpSpans);
+    if (scpSpans.length > 0) {
+      pathname = applyEndpointSpans(pathname, scpSpans);
+    }
   }
-  if (pos < pathname.length) redactedPath += pathname.slice(pos);
-  return `${base.slice(0, pathStart)}${redactedPath}`;
+
+  return `${base.slice(0, pathStart)}${pathname}`;
 }
 
 /**
@@ -277,12 +331,17 @@ function collectNestedSensitiveSchemeSpans(
   rawEnd: number,
   spans: SensitiveEndpointSpan[],
 ): void {
+  const outerSlice = text.slice(afterScheme, rawEnd);
+  if (!outerSlice.includes("://")) return;
   const nestedMatches: Array<{ readonly start: number; readonly afterScheme: number }> = [];
-  let cursor = afterScheme;
-  while (cursor < rawEnd) {
-    const found = findNextSchemePrefix(text, cursor, rawEnd, false);
+  let cursor = 0;
+  while (cursor < outerSlice.length) {
+    const found = findNextSchemePrefix(outerSlice, cursor, outerSlice.length);
     if (found === null) break;
-    nestedMatches.push(found);
+    nestedMatches.push({
+      start: afterScheme + found.start,
+      afterScheme: afterScheme + found.afterScheme,
+    });
     cursor = found.afterScheme;
   }
   if (nestedMatches.length === 0) return;
@@ -398,7 +457,7 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
     let cursor = 0;
     const len = text.length;
     while (cursor < len) {
-      const found = findNextSchemePrefix(text, cursor, len, true);
+      const found = findNextSchemePrefix(text, cursor, len);
       if (found === null) break;
       const { start, afterScheme } = found;
       const rawEnd = scanSchemeUrlEnd(text, afterScheme);
@@ -418,33 +477,7 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
     }
   }
 
-  if (text.includes("@") && text.includes(":")) {
-    const priorCount = spans.length;
-    let priorIdx = 0;
-    SCP_AUTHORITY_INLINE_RE.lastIndex = 0;
-    for (
-      let match = SCP_AUTHORITY_INLINE_RE.exec(text);
-      match !== null;
-      match = SCP_AUTHORITY_INLINE_RE.exec(text)
-    ) {
-      const trimmed = match[0].replace(/[.,;!?]+$/u, "");
-      if (trimmed.length === 0) continue;
-      const start = match.index;
-      const end = start + trimmed.length;
-      while (priorIdx < priorCount && spans[priorIdx]!.end <= start) {
-        priorIdx += 1;
-      }
-      if (priorIdx < priorCount && spans[priorIdx]!.start < end) continue;
-      spans.push({
-        start,
-        end,
-        replacement: redactScpAuthority(trimmed),
-      });
-    }
-    if (spans.length > priorCount && priorCount > 0) {
-      spans.sort((a, b) => a.start - b.start);
-    }
-  }
+  appendScpAuthoritySpans(text, spans);
 
   if (SIGNED_ASSET_PATH_RE.test(text)) {
     const priorCount = spans.length;

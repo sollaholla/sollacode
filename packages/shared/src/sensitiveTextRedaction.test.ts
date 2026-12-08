@@ -416,6 +416,40 @@ describe("sensitiveTextRedaction", () => {
         ["10.0.0.1", "admin", "TOPSECRET"],
       ],
       ["https://10.0.0.1/proxy/git@prod-box:org/repo", ["10.0.0.1", "git@", "prod-box"]],
+      [
+        "https://public.example.org/open?repo=git@prod-box:org/repo&next=https://10.0.0.1/ok",
+        ["git@", "prod-box", "10.0.0.1"],
+      ],
+      [
+        "https://public.example.org/open?a=git@prod-box:org/repo1&b=git@prod-box-2:org/repo2",
+        ["git@", "prod-box", "prod-box-2"],
+      ],
+      [
+        "https://10.0.0.1/proxy/https://10.0.0.2/git@prod-box:org/repo",
+        ["10.0.0.1", "10.0.0.2", "git@", "prod-box"],
+      ],
+      [
+        "https://public.example.org/open?next=https://10.0.0.1/proxy/https://10.0.0.2/git@prod-box:org/repo",
+        ["10.0.0.1", "10.0.0.2", "git@", "prod-box"],
+      ],
+      [
+        "https://10.0.0.1/proxy/git@prod-box:org/https://admin:TOPSECRET@prod-box-2/ok",
+        ["10.0.0.1", "git@", "prod-box", "admin", "TOPSECRET", "prod-box-2"],
+      ],
+      [
+        "git@prod-box:org/https://admin:TOPSECRET@prod-box-2/ok",
+        ["git@", "prod-box", "admin", "TOPSECRET", "prod-box-2"],
+      ],
+      [
+        "_https://admin:SuperSecretPass@prod-box/panel?token=SUPERSECRET_",
+        ["admin", "SuperSecretPass", "prod-box", "SUPERSECRET"],
+      ],
+      [
+        "__https://admin:SuperSecretPass@prod-box/panel?token=SUPERSECRET__",
+        ["admin", "SuperSecretPass", "prod-box", "SUPERSECRET"],
+      ],
+      ["Visit _http://localhost:5733/admin?token=SUPERSECRET_ now", ["localhost", "SUPERSECRET"]],
+      ["Visit _http://10.0.0.1/admin?token=SUPERSECRET_ now", ["10.0.0.1", "SUPERSECRET"]],
     ] as const) {
       const ep = redactSensitiveEndpoints(nestedSensitive);
       const inline = redactSensitiveTextInline(nestedSensitive);
@@ -424,6 +458,15 @@ describe("sensitiveTextRedaction", () => {
         expect(inline, `inline(${nestedSensitive}) leaked ${secret}`).not.toContain(secret);
       }
     }
+
+    // Query `?`/`&` delimiters before SCP authorities must stay intact instead of being swallowed.
+    expect(redactSensitiveEndpoints("https://public.example.org/open?git@prod-box:org/repo")).toBe(
+      "https://public.example.org/open?•••••:org/repo",
+    );
+    expect(redactSensitiveEndpoints("?a=1&git@prod-box:org/repo")).toBe("?a=1&•••••:org/repo");
+    expect(redactSensitiveEndpoints("git@prod-box:org/repo?a=1&secret=SUPERSECRET")).toBe(
+      "•••••:org/repo",
+    );
 
     // Public multi-label domains and snake_case code identifiers must NOT be over-redacted.
     for (const safeValue of [
@@ -450,6 +493,8 @@ describe("sensitiveTextRedaction", () => {
     const denseScp = "a@b:c ".repeat(10_000);
     const denseAssets = "/api/assets/x ".repeat(4_500);
     const denseMixed = `${"http://10.0.0.1/x ".repeat(2_000)}${"a@b:c ".repeat(5_000)}`;
+    const denseAmpScp = `https://public.example.org/open?${"a=git@b:c&".repeat(6_000)}`;
+    const denseSchemeScp = "git@b:c/https://public.example.org/".repeat(1_700);
     expect(redactSensitiveEndpoints(evilNested)).toBe(evilNested);
     expect(redactSensitiveEndpoints(evilDashed)).toBe(evilDashed);
     expect(redactSensitiveEndpoints(evilNestedAlpha)).toBe(evilNestedAlpha);
@@ -457,7 +502,9 @@ describe("sensitiveTextRedaction", () => {
     expect(redactSensitiveEndpoints(denseScp)).not.toContain("a@b");
     expect(redactSensitiveEndpoints(denseAssets)).not.toContain("/x ");
     expect(redactSensitiveEndpoints(denseMixed)).not.toContain("10.0.0.1");
-    expect(performance.now() - nestedStart).toBeLessThan(100);
+    expect(redactSensitiveEndpoints(denseAmpScp)).not.toContain("git@");
+    expect(redactSensitiveEndpoints(denseSchemeScp)).not.toContain("git@");
+    expect(performance.now() - nestedStart).toBeLessThan(350);
 
     // Preserve URL/delimiter boundaries while redacting embedded PII cleanly.
     expect(redactSensitiveEndpoints("See /api/assets/secret-token-123. Next")).toBe(

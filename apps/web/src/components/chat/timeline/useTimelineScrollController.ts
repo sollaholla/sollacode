@@ -244,7 +244,11 @@ export function useTimelineScrollController(options: UseTimelineScrollController
     setManualFollowSuppressed(false);
   }, [releaseDisclosureAnchor]);
   const claimManualNavigation = useCallback(
-    (towardEnd: boolean, disclosure: ReturnType<typeof captureTimelineDisclosure> = null) => {
+    (
+      towardEnd: boolean,
+      disclosure: ReturnType<typeof captureTimelineDisclosure> = null,
+      options?: { readonly flush?: boolean },
+    ) => {
       // A resize/item-measure reconcile may already be between animation
       // frames. Preserve it for after the gesture instead of letting it race
       // the input or silently losing it. A saved-offset restore is dropped:
@@ -268,7 +272,13 @@ export function useTimelineScrollController(options: UseTimelineScrollController
         manualFollowSuppressedRef.current = true;
         // Release the live edge in the input task, before streamed content or
         // the disclosure's own update can change the measured scroll extent.
-        flushSync(() => setManualFollowSuppressed(true));
+        // Passive effect callers (such as local search jumps) pass `{ flush: false }`
+        // because React forbids `flushSync` inside lifecycle methods.
+        if (options?.flush === false) {
+          setManualFollowSuppressed(true);
+        } else {
+          flushSync(() => setManualFollowSuppressed(true));
+        }
       }
       onManualNavigation(towardEnd);
     },

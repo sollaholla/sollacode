@@ -137,6 +137,8 @@ describe("useChatLocalSearch post-load scroll lifecycle", () => {
     expect(scrollToIndex).toHaveBeenCalledWith(
       expect.objectContaining({ index: 0, animated: false }),
     );
+    // Effect-driven search jumps must opt out of `flushSync` so React never logs a lifecycle error.
+    expect(claimManualNavigation).toHaveBeenCalledWith(false, null, { flush: false });
 
     // Expanding a mid-thread fold jumps directly to the newly uncovered match (NOT hardcoded index 0).
     scrollToIndex.mockClear();

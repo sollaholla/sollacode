@@ -256,18 +256,18 @@ export function ThreadLocalSearchBar(props: {
           onSubmitEditing={() => step(1)}
           className="min-h-9 flex-1 text-base text-foreground"
         />
-        {countLabel ? (
-          <Text
-            accessibilityLiveRegion="polite"
-            className={
-              result.invalidRegexMessage !== null || matchCount === 0
+        <Text
+          accessibilityLiveRegion="polite"
+          className={
+            countLabel
+              ? result.invalidRegexMessage !== null || matchCount === 0
                 ? "text-xs font-t3-medium text-danger-foreground"
                 : "text-xs font-t3-medium text-foreground-muted"
-            }
-          >
-            {countLabel}
-          </Text>
-        ) : null}
+              : "pointer-events-none absolute h-0 w-0 opacity-0"
+          }
+        >
+          {countLabel}
+        </Text>
         <Pressable
           accessibilityLabel="Previous match"
           accessibilityRole="button"

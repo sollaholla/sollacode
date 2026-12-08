@@ -162,7 +162,11 @@ export interface UseChatLocalSearchOptions {
   readonly rootRef: RefObject<HTMLDivElement | null> | null;
   readonly hasOlderHistory?: boolean;
   readonly olderHistoryLoading: boolean;
-  readonly claimManualNavigation: (towardEnd: boolean) => void;
+  readonly claimManualNavigation: (
+    towardEnd: boolean,
+    disclosure?: null,
+    options?: { readonly flush?: boolean },
+  ) => void;
   readonly onEnsureThoughtExpanded: (rowId: string) => void;
 }
 
@@ -484,7 +488,7 @@ export function useChatLocalSearch({
     if (match.rowKind === "thought") {
       onEnsureThoughtExpanded(match.rowId);
     }
-    claimManualNavigation(false);
+    claimManualNavigation(false, null, { flush: false });
     void listRef.current?.scrollToIndex({
       index: match.rowIndex,
       animated: false,
