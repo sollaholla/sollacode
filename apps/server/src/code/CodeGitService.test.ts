@@ -269,4 +269,39 @@ it.layer(CodeGitTestLayer)("CodeGitService integration", (itLayer) => {
         expect(NodeFS.existsSync(markerPath)).toBe(false);
       }),
   );
+
+  itLayer.effect(
+    "rejects .git-rooted workspaces, .git relative paths, and escaping symlinks at the service boundary",
+    () =>
+      Effect.gen(function* () {
+        const parent = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-git-bound-"));
+        repoDir = parent;
+        const workspace = NodePath.join(parent, "repo");
+        const outside = NodePath.join(parent, "outside");
+        const gitDir = NodePath.join(workspace, ".git");
+        NodeFS.mkdirSync(gitDir, { recursive: true });
+        NodeFS.mkdirSync(outside, { recursive: true });
+        NodeFS.writeFileSync(NodePath.join(gitDir, "config"), "[core]\n");
+        NodeFS.writeFileSync(NodePath.join(outside, "secret.ts"), "export const s = 1;\n");
+        NodeFS.symlinkSync(gitDir, NodePath.join(parent, "git-alias"));
+        NodeFS.symlinkSync(
+          NodePath.join(outside, "secret.ts"),
+          NodePath.join(workspace, "escape.ts"),
+        );
+
+        const svc = yield* CodeGitService;
+        for (const badCwd of [gitDir, NodePath.join(parent, "git-alias")]) {
+          const err = yield* svc
+            .fileHistory({ cwd: badCwd, relativePath: "config" })
+            .pipe(Effect.flip);
+          expect(err._tag).toBe("CodeIdeError");
+        }
+        for (const badRel of [".git/config", "escape.ts"]) {
+          const err = yield* svc
+            .blameFile({ cwd: workspace, relativePath: badRel })
+            .pipe(Effect.flip);
+          expect(err._tag).toBe("CodeIdeError");
+        }
+      }),
+  );
 });

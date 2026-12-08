@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { DIALOG_BACKDROP_CLASS } from "./dialog-styles";
-import { syncAriaHiddenInert } from "./modalInert";
+import { syncAriaHiddenInert, useModalInertBackground } from "./modalInert";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -198,6 +200,60 @@ describe("syncAriaHiddenInert", () => {
     expect(sidebar.getAttribute("aria-hidden")).toBeNull();
     expect(chatTimeline.inert).toBe(false);
     expect(chatTimeline.getAttribute("aria-hidden")).toBeNull();
+  });
+
+  it("automatically un-inerts #root via MutationObserver when an inline #root modal or its wrapper unmounts without calling syncAriaHiddenInert", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    const sidebar = document.createElement("aside");
+    sidebar.append(document.createElement("button"));
+    const main = document.createElement("main");
+    const statusBar = document.createElement("footer");
+    statusBar.append(document.createElement("button"));
+    const modalWrapper = document.createElement("div");
+    const inlineModal = document.createElement("div");
+    inlineModal.setAttribute("role", "dialog");
+    inlineModal.setAttribute("aria-modal", "true");
+    inlineModal.append(document.createElement("button"));
+    makeVisible(inlineModal);
+    modalWrapper.append(inlineModal);
+    main.append(statusBar, modalWrapper);
+    appRoot.append(sidebar, main);
+
+    // Simulates an unrelated closed Dialog/Sheet keeping `activeModalHooks >= 1`.
+    const hookHost = document.createElement("div");
+    document.body.append(appRoot, hookHost);
+    const root = createRoot(hookHost);
+    function AmbientHookHost() {
+      useModalInertBackground();
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(AmbientHookHost));
+      });
+
+      expect(sidebar.inert).toBe(true);
+      expect(sidebar.getAttribute("aria-hidden")).toBe("true");
+      expect(statusBar.inert).toBe(true);
+      expect(statusBar.getAttribute("aria-hidden")).toBe("true");
+      expect(inlineModal.inert).toBe(false);
+
+      // Unmount the wrapper containing the inline modal WITHOUT calling syncAriaHiddenInert().
+      modalWrapper.remove();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(sidebar.inert).toBe(false);
+      expect(sidebar.getAttribute("aria-hidden")).toBeNull();
+      expect(statusBar.inert).toBe(false);
+      expect(statusBar.getAttribute("aria-hidden")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 
   it("isolates a later-DOM portal when an earlier keepMounted portal opens on top of it", () => {

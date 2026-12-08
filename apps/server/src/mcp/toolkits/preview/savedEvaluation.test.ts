@@ -83,6 +83,10 @@ describe("evaluation results saved to a file", () => {
     expect(await refusal(NodePath.join(root, ".git", "hooks", "pre-commit"))).toMatch(
       /repository metadata/,
     );
+    expect(await refusal(NodePath.join(root, ".git.", "config"))).toMatch(/repository metadata/);
+    expect(await refusal(NodePath.join(root, ".git::$DATA", "config"))).toMatch(
+      /repository metadata/,
+    );
     expect(await refusal(NodePath.join(root, ".t3", "settings.json"))).toMatch(
       /repository metadata/,
     );
@@ -165,8 +169,16 @@ describe("evaluation results saved to a file", () => {
 
     const linkToSsh = NodePath.join(workspaceDir, "link-ssh.txt");
     const linkOutside = NodePath.join(workspaceDir, "link-out.txt");
+    const gitConfig = NodePath.join(workspaceDir, ".git", "config");
+    const downloadsGitConfig = NodePath.join(downloadsDir, ".git", "config");
+    const linkToGitConfig = NodePath.join(workspaceDir, "link-git.txt");
+    NodeFS.mkdirSync(NodePath.dirname(gitConfig), { recursive: true });
+    NodeFS.mkdirSync(NodePath.dirname(downloadsGitConfig), { recursive: true });
+    NodeFS.writeFileSync(gitConfig, '[remote "origin"]\n');
+    NodeFS.writeFileSync(downloadsGitConfig, "[core]\n");
     NodeFS.symlinkSync(sshKey, linkToSsh);
     NodeFS.symlinkSync(outsideFile, linkOutside);
+    NodeFS.symlinkSync(gitConfig, linkToGitConfig);
 
     const roots = await realRoots([workspaceDir, downloadsDir]);
     const options = {
@@ -189,6 +201,9 @@ describe("evaluation results saved to a file", () => {
     expect(await refusal(sshKey)).toMatch(/sensitive system or credential files/);
     expect(await refusal(secretFile)).toMatch(/sensitive system or credential files/);
     expect(await refusal(linkToSsh)).toMatch(/sensitive system or credential files/);
+    expect(await refusal(gitConfig)).toMatch(/repository metadata/);
+    expect(await refusal(downloadsGitConfig)).toMatch(/repository metadata/);
+    expect(await refusal(linkToGitConfig)).toMatch(/repository metadata/);
     expect(await refusal(outsideFile)).toMatch(/outside the folders/);
     expect(await refusal(linkOutside)).toMatch(/outside the folders/);
     expect(await refusal(workspaceDir)).toMatch(/not a regular file/);

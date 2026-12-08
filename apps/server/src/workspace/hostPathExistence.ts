@@ -4,6 +4,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import {
+  hasGitMetadataSegment,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
   isUncPath,
@@ -33,7 +34,12 @@ export const classifyHostPaths = Effect.fn("hostPathExistence.classify")(functio
   return yield* Effect.forEach(
     paths,
     (candidate): Effect.Effect<FilesystemPathExistence> => {
-      if (candidate.includes("\0") || isUncPath(candidate) || !path.isAbsolute(candidate)) {
+      if (
+        candidate.includes("\0") ||
+        isUncPath(candidate) ||
+        hasGitMetadataSegment(candidate) ||
+        !path.isAbsolute(candidate)
+      ) {
         return Effect.succeed({ path: candidate, kind: "missing" });
       }
       const resolvedCandidate = path.resolve(candidate);

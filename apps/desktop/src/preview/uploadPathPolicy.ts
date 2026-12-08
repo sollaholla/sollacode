@@ -1,4 +1,5 @@
 import {
+  hasGitMetadataSegment,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
   isUncPath,
@@ -33,6 +34,13 @@ export const validateDesktopAutomationUploadPath = Effect.fn(
       operation: "automationUpload.validatePath",
       tabId,
       cause: new Error(`Network UNC upload paths are not allowed: ${filePath}`),
+    });
+  }
+  if (hasGitMetadataSegment(filePath)) {
+    return yield* new PreviewOperationError({
+      operation: "automationUpload.validatePath",
+      tabId,
+      cause: new Error("Uploading repository metadata (.git) files is not allowed."),
     });
   }
   if (!path.isAbsolute(filePath)) {
@@ -74,6 +82,13 @@ export const validateDesktopAutomationUploadPath = Effect.fn(
       operation: "automationUpload.validatePath",
       tabId,
       cause: new Error(`Upload path is not a regular file: ${filePath}`),
+    });
+  }
+  if (hasGitMetadataSegment(canonicalPath)) {
+    return yield* new PreviewOperationError({
+      operation: "automationUpload.validatePath",
+      tabId,
+      cause: new Error("Uploading repository metadata (.git) files is not allowed."),
     });
   }
   const [canonicalHomeDir, canonicalBaseDir, canonicalStateDir] = yield* Effect.all([

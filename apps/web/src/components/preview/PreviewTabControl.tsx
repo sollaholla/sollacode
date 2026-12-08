@@ -26,7 +26,7 @@ import {
 
 import { SenderThreadAvatarIcon } from "~/components/chat/SenderThreadAvatar";
 import { Button } from "~/components/ui/button";
-import { useModalFocusTrap } from "~/components/ui/modalInert";
+import { useModalFocusTrap, useModalInertBackground } from "~/components/ui/modalInert";
 import { useNowMinuteValue } from "~/hooks/useNowMinute";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -184,6 +184,7 @@ export function PreviewTakeOverConfirm(props: {
 }) {
   const { onCancel, onConfirm, inline } = props;
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalInertBackground();
   useModalFocusTrap(dialogRef, true);
 
   return (

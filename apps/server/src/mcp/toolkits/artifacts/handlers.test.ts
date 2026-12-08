@@ -463,6 +463,42 @@ it.layer(testLayer)("thread artifact toolkit", (it) => {
         if (sensitiveError._tag === "ThreadArtifactInvalidInputError") {
           expect(sensitiveError.reason).toMatch(/sensitive system or credential files/);
         }
+
+        const gitDir = path.join(okDir, ".git");
+        yield* fileSystem.makeDirectory(gitDir, { recursive: true });
+        yield* fileSystem.writeFileString(path.join(gitDir, "config"), "[core]\n");
+        yield* fileSystem.symlink(path.join(gitDir, "config"), path.join(okDir, "git-link.txt"));
+
+        for (const [localDir, localPath] of [
+          [okDir, ".git/config"],
+          [okDir, "git-link.txt"],
+          [gitDir, "config"],
+        ] as const) {
+          const gitError = yield* Effect.flip(
+            runAs(
+              handleThreadArtifact({
+                action: "publish",
+                key: artifactKey,
+                title: "Git leak attempt",
+                kind: "web",
+                entryPath: "config.txt",
+                localDir,
+                files: [
+                  {
+                    path: "config.txt",
+                    contentType: "text/plain",
+                    localPath,
+                  },
+                ],
+              }),
+              harness.service,
+            ),
+          );
+          expect(gitError._tag).toBe("ThreadArtifactInvalidInputError");
+          if (gitError._tag === "ThreadArtifactInvalidInputError") {
+            expect(gitError.reason).toMatch(/repository metadata/);
+          }
+        }
       }),
   );
 });

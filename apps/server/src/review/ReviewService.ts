@@ -17,9 +17,11 @@ import {
 
 import * as ServerConfig from "../config.ts";
 import {
+  hasGitMetadataSegment,
   isForbiddenWorkspaceRootPath,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
+  isUncPath,
 } from "../fileView.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -92,9 +94,20 @@ export const make = Effect.gen(function* () {
   const assertWorkspaceBoundCwd = Effect.fn("ReviewService.assertWorkspaceBoundCwd")(function* (
     cwd: string,
   ) {
+    if (isUncPath(cwd) || hasGitMetadataSegment(cwd)) {
+      return yield* new VcsRepositoryDetectionError({
+        operation: "ReviewService.getDiffPreview",
+        cwd,
+        detail: "Review diff preview cwd cannot access protected host or Solla state directories.",
+      });
+    }
     const candidate = yield* canonicalizePath(cwd);
 
-    if (isHardDeniedSensitiveHostPath(candidate, sensitiveOptions)) {
+    if (
+      isUncPath(candidate) ||
+      hasGitMetadataSegment(candidate) ||
+      isHardDeniedSensitiveHostPath(candidate, sensitiveOptions)
+    ) {
       return yield* new VcsRepositoryDetectionError({
         operation: "ReviewService.getDiffPreview",
         cwd,

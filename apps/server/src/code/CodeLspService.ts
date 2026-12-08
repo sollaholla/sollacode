@@ -17,14 +17,17 @@ import {
   type CodeLspSyncDocumentInput,
 } from "@t3tools/contracts";
 
+import { hasGitMetadataSegment, isHardDeniedSensitiveHostPath, isUncPath } from "../fileView.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
   buildLspSpawnEnv,
   coalesceClientStartup,
   HOST_LSP_SPECS,
+  resolveCanonicalPathWithinRootAsync,
   resolveTrustedLspExecutable,
   resolveTypeScriptModulePath,
+  safeRealpathAsync,
   TS_LANGUAGE_IDS,
 } from "./lsp/executableDiscovery.ts";
 import { extractLspFrames } from "./lsp/framing.ts";
@@ -152,28 +155,76 @@ export const make = Effect.gen(function* () {
     });
   };
 
-  const resolveFile = Effect.fn("CodeLspService.resolveFile")(
-    function* (cwd: string, relativePath: string) {
-      const root = yield* workspacePaths.normalizeWorkspaceRoot(cwd);
-      const resolved = yield* workspacePaths.resolveRelativePathWithinRoot({
-        workspaceRoot: root,
-        relativePath,
+  const resolveValidatedRoot = Effect.fn("CodeLspService.resolveValidatedRoot")(function* (
+    cwd: string,
+    operation: string,
+  ) {
+    if (isUncPath(cwd) || hasGitMetadataSegment(cwd)) {
+      return yield* new CodeIdeError({
+        operation,
+        detail: "Workspace root is not an allowed local directory.",
       });
-      return { root, absolutePath: resolved.absolutePath };
-    },
-    Effect.mapError(
-      (cause) => new CodeIdeError({ operation: "lsp", detail: cause.message, cause }),
-    ),
-  );
-
-  const status = Effect.fn("CodeLspService.status")(function* (input: CodeLspStatusInput) {
+    }
     const root = yield* workspacePaths
-      .normalizeWorkspaceRoot(input.cwd)
+      .normalizeWorkspaceRoot(cwd)
+      .pipe(
+        Effect.mapError((cause) => new CodeIdeError({ operation, detail: cause.message, cause })),
+      );
+    const canonicalRoot = yield* Effect.promise(() => safeRealpathAsync(root));
+    if (
+      isUncPath(root) ||
+      isUncPath(canonicalRoot) ||
+      hasGitMetadataSegment(root) ||
+      hasGitMetadataSegment(canonicalRoot) ||
+      isHardDeniedSensitiveHostPath(canonicalRoot, sensitiveHostOptions)
+    ) {
+      return yield* new CodeIdeError({
+        operation,
+        detail: "Workspace root is not an allowed local directory.",
+      });
+    }
+    return canonicalRoot;
+  });
+
+  const resolveFile = Effect.fn("CodeLspService.resolveFile")(function* (
+    cwd: string,
+    relativePath: string,
+  ) {
+    const canonicalRoot = yield* resolveValidatedRoot(cwd, "lsp");
+    if (hasGitMetadataSegment(relativePath)) {
+      return yield* new CodeIdeError({
+        operation: "lsp",
+        detail: `File path is not allowed in LSP workspace: ${relativePath}`,
+      });
+    }
+    const resolved = yield* workspacePaths
+      .resolveRelativePathWithinRoot({
+        workspaceRoot: canonicalRoot,
+        relativePath,
+      })
       .pipe(
         Effect.mapError(
-          (cause) => new CodeIdeError({ operation: "lspStatus", detail: cause.message, cause }),
+          (cause) => new CodeIdeError({ operation: "lsp", detail: cause.message, cause }),
         ),
       );
+    const canonicalTarget = yield* Effect.promise(() =>
+      resolveCanonicalPathWithinRootAsync(
+        canonicalRoot,
+        resolved.absolutePath,
+        sensitiveHostOptions,
+      ),
+    );
+    if (canonicalTarget === null) {
+      return yield* new CodeIdeError({
+        operation: "lsp",
+        detail: `File path resolves outside the allowed workspace: ${resolved.relativePath}`,
+      });
+    }
+    return { root: canonicalRoot, absolutePath: canonicalTarget };
+  });
+
+  const status = Effect.fn("CodeLspService.status")(function* (input: CodeLspStatusInput) {
+    const root = yield* resolveValidatedRoot(input.cwd, "lspStatus");
     const tsAvailable = resolveTypeScriptModulePath() !== null;
     const engines: CodeLspEngineInfo[] = yield* Effect.promise(() =>
       Promise.all(

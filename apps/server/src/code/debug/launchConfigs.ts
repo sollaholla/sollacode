@@ -14,7 +14,11 @@ import {
   type CodeDebugRuntimeKind,
   type CodeDebugSessionSnapshot,
 } from "@t3tools/contracts";
-import { isPathWithinCanonicalRoot, isUncPath } from "@t3tools/shared/fileView";
+import {
+  hasGitMetadataSegment,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+} from "@t3tools/shared/fileView";
 
 import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
 import { terminateChildProcessTree } from "../../processTree.ts";
@@ -169,7 +173,7 @@ export async function discoverDebugLaunchConfigs(
 ): Promise<ReadonlyArray<CodeDebugLaunchConfig>> {
   const configs: CodeDebugLaunchConfig[] = [];
 
-  if (activeFilePath) {
+  if (activeFilePath && !isUncPath(activeFilePath) && !hasGitMetadataSegment(activeFilePath)) {
     if (/\.(?:js|mjs|cjs|ts|mts|cts)$/i.test(activeFilePath)) {
       configs.push({
         id: `active-node:${activeFilePath}`,
@@ -192,7 +196,7 @@ export async function discoverDebugLaunchConfigs(
   }
 
   const MAX_LAUNCH_JSON_BYTES = 256 * 1024;
-  if (isUncPath(root)) {
+  if (isUncPath(root) || hasGitMetadataSegment(root)) {
     return configs;
   }
   const launchJsonPath = NodePath.join(root, ".vscode", "launch.json");
@@ -204,6 +208,8 @@ export async function discoverDebugLaunchConfigs(
     if (
       isUncPath(canonicalRoot) ||
       isUncPath(canonicalLaunch) ||
+      hasGitMetadataSegment(canonicalRoot) ||
+      hasGitMetadataSegment(canonicalLaunch) ||
       !isPathWithinCanonicalRoot(canonicalLaunch, canonicalRoot)
     ) {
       return configs;
@@ -229,7 +235,14 @@ export async function discoverDebugLaunchConfigs(
         .replace("${workspaceFolder}/", "")
         .replace("${workspaceFolder}\\", "")
         .trim();
-      if (!trimmedName || !cleanedProgram) continue;
+      if (
+        !trimmedName ||
+        !cleanedProgram ||
+        isUncPath(cleanedProgram) ||
+        hasGitMetadataSegment(cleanedProgram)
+      ) {
+        continue;
+      }
       const runtime: CodeDebugRuntimeKind | null =
         cfg.type === "python" || cfg.type === "debugpy"
           ? "python"

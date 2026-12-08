@@ -445,6 +445,9 @@ const buildProjectFaviconClaim = Effect.fn("AssetAccess.buildProjectFaviconClaim
   const path = yield* Path.Path;
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
 
+  if (isUncPath(resource.cwd) || hasGitMetadataSegment(resource.cwd)) {
+    return yield* new AssetProjectFaviconNotFoundError({ resource });
+  }
   const workspaceRoot = yield* workspacePaths.normalizeWorkspaceRoot(resource.cwd).pipe(
     Effect.mapError(
       (cause) =>
@@ -454,6 +457,9 @@ const buildProjectFaviconClaim = Effect.fn("AssetAccess.buildProjectFaviconClaim
         }),
     ),
   );
+  if (isUncPath(workspaceRoot) || hasGitMetadataSegment(workspaceRoot)) {
+    return yield* new AssetProjectFaviconNotFoundError({ resource });
+  }
   const canonicalWorkspaceRoot = yield* fileSystem.realPath(workspaceRoot).pipe(
     Effect.mapError(
       (cause) =>

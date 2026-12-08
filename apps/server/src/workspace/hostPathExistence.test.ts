@@ -44,13 +44,25 @@ describe("classifyHostPaths", () => {
       yield* fileSystem.writeFileString(outsideFile, "secret");
 
       const canonicalWorkspace = yield* fileSystem.realPath(workspaceDir);
-      const entries = yield* classifyHostPaths([insideFile, outsideFile, outsideDir], {
-        allowedRoots: [canonicalWorkspace],
-      });
+      const gitDir = path.join(workspaceDir, ".git");
+      const gitConfig = path.join(gitDir, "config");
+      const gitLink = path.join(workspaceDir, "git-config-link");
+      yield* fileSystem.makeDirectory(gitDir, { recursive: true });
+      yield* fileSystem.writeFileString(gitConfig, "[core]\n");
+      yield* fileSystem.symlink(gitConfig, gitLink);
+
+      const entries = yield* classifyHostPaths(
+        [insideFile, outsideFile, outsideDir, gitConfig, gitLink],
+        {
+          allowedRoots: [canonicalWorkspace],
+        },
+      );
       expect(entries).toEqual([
         { path: insideFile, kind: "file" },
         { path: outsideFile, kind: "missing" },
         { path: outsideDir, kind: "missing" },
+        { path: gitConfig, kind: "missing" },
+        { path: gitLink, kind: "missing" },
       ]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

@@ -30,6 +30,15 @@ function isUncPath(value) {
   return typeof value === "string" && UNC_PATH_RE.test(value);
 }
 
+function isGitMetadataSegment(segment) {
+  const withoutAds = segment.split(":")[0] ?? segment;
+  return withoutAds.replace(/[. ]+$/u, "").toLowerCase() === ".git";
+}
+
+function hasGitMetadataSegment(value) {
+  return typeof value === "string" && value.replaceAll("\\", "/").split("/").some(isGitMetadataSegment);
+}
+
 function normalizeContainment(value, caseInsensitive) {
   const replaced = value.replaceAll("\\", "/").replace(/\/+/g, "/");
   const isWindowsRoot = /^[A-Za-z]:\/$/u.test(replaced);
@@ -79,7 +88,7 @@ function matchesSensitiveStateDirEntry(normalizedTarget, stateRoot) {
 }
 
 function isSensitiveHostPath(canonicalPath) {
-  if (isUncPath(canonicalPath)) return true;
+  if (isUncPath(canonicalPath) || hasGitMetadataSegment(canonicalPath)) return true;
   const norm = normalizeContainment(canonicalPath, true);
   if (canonicalStateDir && matchesSensitiveStateDirEntry(norm, canonicalStateDir)) {
     return true;
@@ -165,7 +174,7 @@ function readBoundedFileText(absPath) {
 }
 
 function toRelativeWithinRoot(targetPath) {
-  if (isUncPath(targetPath)) return null;
+  if (isUncPath(targetPath) || hasGitMetadataSegment(targetPath)) return null;
   const realTarget = safeRealpath(targetPath);
   if (!isWithinCanonical(realTarget, canonicalRoot)) return null;
   if (isSensitiveHostPath(realTarget)) return null;
@@ -192,7 +201,7 @@ let compilerOptions = {
 
 const canonicalTsLibDir = safeRealpath(path.dirname(ts.getDefaultLibFilePath(compilerOptions)));
 function isAllowedTsPath(targetPath) {
-  if (isUncPath(targetPath)) return false;
+  if (isUncPath(targetPath) || hasGitMetadataSegment(targetPath)) return false;
   const canonical = safeRealpath(targetPath);
   if (isUncPath(canonical) || isSensitiveHostPath(canonical)) return false;
   return isWithinCanonical(canonical, canonicalRoot) || isWithinCanonical(canonical, canonicalTsLibDir);
@@ -223,6 +232,7 @@ const boundedGetAccessibleFileSystemEntries = (dirPath) => {
   const files = [];
   const directories = [];
   for (const entry of dirents) {
+    if (isGitMetadataSegment(entry.name)) continue;
     const fullPath = path.join(dirPath, entry.name);
     if (!isAllowedTsPath(fullPath)) continue;
     if (entry.isSymbolicLink()) {
@@ -336,7 +346,9 @@ const host = {
 const service = ts.createLanguageService(host, ts.createDocumentRegistry());
 
 function updateBuffer(absPath, contents, version) {
+  if (isUncPath(absPath) || hasGitMetadataSegment(absPath)) return null;
   const resolved = path.resolve(absPath);
+  if (!isAllowedTsPath(resolved)) return null;
   const existing = openBuffers.get(resolved);
   const nextVersion = version !== undefined ? version : existing ? existing.version + 1 : 1;
   if (openBuffers.has(resolved)) {
@@ -362,6 +374,10 @@ parentPort.on("message", (msg) => {
   try {
     if (msg.op === "sync") {
       const resolved = updateBuffer(msg.absPath, msg.contents, msg.version);
+      if (resolved === null) {
+        parentPort.postMessage({ id: msg.id, ok: false, error: "File path is outside the allowed workspace." });
+        return;
+      }
       const syntactic = service.getSyntacticDiagnostics(resolved);
       const semantic = service.getSemanticDiagnostics(resolved);
       const all = [...syntactic, ...semantic].slice(0, maxDiagnostics);
@@ -392,6 +408,10 @@ parentPort.on("message", (msg) => {
     }
     if (msg.op === "complete") {
       const resolved = updateBuffer(msg.absPath, msg.contents);
+      if (resolved === null) {
+        parentPort.postMessage({ id: msg.id, ok: false, error: "File path is outside the allowed workspace." });
+        return;
+      }
       const offset = lineColumnToOffset(msg.contents, msg.line, msg.column);
       const info = service.getCompletionsAtPosition(resolved, offset, {
         includeCompletionsForModuleExports: false,
@@ -410,6 +430,10 @@ parentPort.on("message", (msg) => {
     }
     if (msg.op === "hover") {
       const resolved = updateBuffer(msg.absPath, msg.contents);
+      if (resolved === null) {
+        parentPort.postMessage({ id: msg.id, ok: false, error: "File path is outside the allowed workspace." });
+        return;
+      }
       const offset = lineColumnToOffset(msg.contents, msg.line, msg.column);
       const info = service.getQuickInfoAtPosition(resolved, offset);
       if (!info) {
@@ -427,6 +451,10 @@ parentPort.on("message", (msg) => {
     }
     if (msg.op === "definition") {
       const resolved = updateBuffer(msg.absPath, msg.contents);
+      if (resolved === null) {
+        parentPort.postMessage({ id: msg.id, ok: false, error: "File path is outside the allowed workspace." });
+        return;
+      }
       const offset = lineColumnToOffset(msg.contents, msg.line, msg.column);
       const defs = service.getDefinitionAtPosition(resolved, offset);
       const results = [];

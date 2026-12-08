@@ -12,6 +12,7 @@ import {
 
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import { useProjectFilePickerQuery } from "~/components/files/projectFilesQueryState";
+import { useModalInertBackground } from "~/components/ui/modalInert";
 import { cn } from "~/lib/utils";
 
 import type { CodeDocumentSymbol } from "./codeSymbols";
@@ -47,7 +48,12 @@ function useRestoreFocusOnUnmount(inputRef: RefObject<HTMLInputElement | null>, 
     const rafId = requestAnimationFrame(() => inputRef.current?.focus());
     return () => {
       cancelAnimationFrame(rafId);
-      if (previouslyFocused && previouslyFocused.isConnected) {
+      if (
+        previouslyFocused &&
+        previouslyFocused.isConnected &&
+        !previouslyFocused.inert &&
+        previouslyFocused.closest("[inert]") === null
+      ) {
         previouslyFocused.focus();
       }
     };
@@ -116,6 +122,7 @@ function CodeQuickOpenFilesModal({
   const inputRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
 
+  useModalInertBackground();
   useRestoreFocusOnUnmount(inputRef);
 
   const fileSearch = useProjectFilePickerQuery(environmentId, cwd, query.trim(), 40);
@@ -312,6 +319,7 @@ function CodeQuickOpenLocalModal({
   const inputRef = useRef<HTMLInputElement>(null);
   const listboxId = useId();
 
+  useModalInertBackground();
   useEffect(() => {
     setQuery("");
     setActiveIndex(0);

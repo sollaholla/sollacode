@@ -13,6 +13,7 @@ import {
 import {
   EXECUTABLE_HEADER_SNIFF_BYTES,
   hasExecutableBinaryHeader,
+  hasGitMetadataSegment,
   hasShellExecutableExtension,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
@@ -340,6 +341,9 @@ const isSensitiveDesktopPath = Effect.fn("desktop.ipc.window.isSensitiveDesktopP
   canonicalPath: string,
   options?: { readonly allowBrowserDownloads?: boolean },
 ) {
+  if (hasGitMetadataSegment(canonicalPath)) {
+    return true;
+  }
   const fileSystem = yield* FileSystem.FileSystem;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const canonicalHomeDir = yield* fileSystem
@@ -377,7 +381,7 @@ export const revealFile = DesktopIpc.makeIpcMethod({
   payload: Schema.String,
   result: Schema.Boolean,
   handler: Effect.fn("desktop.ipc.window.revealFile")(function* (requestedPath) {
-    if (isUncPath(requestedPath)) return false;
+    if (isUncPath(requestedPath) || hasGitMetadataSegment(requestedPath)) return false;
     const path = yield* Path.Path;
     if (!path.isAbsolute(requestedPath)) return false;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -409,6 +413,9 @@ export const openPath = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.window.openPath")(function* (requestedPath) {
     if (isUncPath(requestedPath)) {
       return "Network UNC paths cannot be opened directly.";
+    }
+    if (hasGitMetadataSegment(requestedPath)) {
+      return "Opening sensitive system or credential files is not allowed.";
     }
     const path = yield* Path.Path;
     if (!path.isAbsolute(requestedPath)) return "That path is not absolute.";

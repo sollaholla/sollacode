@@ -276,4 +276,27 @@ describe("ReviewService", () => {
       assert.deepStrictEqual(detectCalls, []);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("rejects .git-rooted and symlinked-.git diff preview cwd without VCS detection", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspaceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-git-ws-" });
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-review-git-base-" });
+      const gitDir = path.join(workspaceRoot, ".git");
+      const gitAlias = path.join(workspaceRoot, "git-alias");
+      yield* fs.makeDirectory(gitDir, { recursive: true });
+      yield* fs.symlink(gitDir, gitAlias);
+      const detectCalls: Array<{ readonly cwd: string }> = [];
+
+      for (const badCwd of [gitDir, gitAlias]) {
+        const error = yield* Effect.gen(function* () {
+          const review = yield* ReviewService.ReviewService;
+          return yield* review.getDiffPreview({ cwd: badCwd }).pipe(Effect.flip);
+        }).pipe(Effect.provide(makeLayer({ workspaceRoot, baseDir, detectCalls })));
+        assert.strictEqual(error._tag, "VcsRepositoryDetectionError");
+      }
+      assert.deepStrictEqual(detectCalls, []);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

@@ -8,6 +8,7 @@ import {
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
+  hasGitMetadataSegment,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
   isUncPath,
@@ -420,6 +421,16 @@ const readLocalArtifactFile = Effect.fn("ThreadArtifact.readLocalFile")(function
     return yield* new ThreadArtifactInvalidInputError({
       field: `files.${input.path}.localPath`,
       reason: `'${input.localPath}' resolves through a link to '${real}', outside localDir`,
+    });
+  }
+  if (
+    hasGitMetadataSegment(trimmedLocalDir) ||
+    hasGitMetadataSegment(realDir) ||
+    hasGitMetadataSegment(real)
+  ) {
+    return yield* new ThreadArtifactInvalidInputError({
+      field: `files.${input.path}.localPath`,
+      reason: "repository metadata (.git) files cannot be published as artifacts",
     });
   }
   const platform = yield* HostProcessPlatform;

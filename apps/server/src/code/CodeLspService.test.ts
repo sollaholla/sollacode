@@ -388,4 +388,104 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
         expect(hover.contents ?? "").not.toContain("leaked-from-symlink-dir");
       }),
   );
+
+  itLayer.effect(
+    "blocks .git-rooted workspaces, .git relative paths, symlink-escaping files, and ./.git imports in TS worker",
+    () =>
+      Effect.gen(function* () {
+        const parent = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-lsp-git-"));
+        tempDir = parent;
+        const workspaceDir = NodePath.join(parent, "workspace");
+        const outsideDir = NodePath.join(parent, "outside");
+        const gitDir = NodePath.join(workspaceDir, ".git");
+        NodeFS.mkdirSync(gitDir, { recursive: true });
+        NodeFS.mkdirSync(outsideDir, { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(gitDir, "secret.ts"),
+          'export const GIT_TOKEN = "super-secret-git-token";\n',
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(outsideDir, "outside.ts"),
+          'export const OUTSIDE = "outside";\n',
+        );
+        NodeFS.symlinkSync(gitDir, NodePath.join(parent, "git-alias"));
+        NodeFS.symlinkSync(
+          NodePath.join(outsideDir, "outside.ts"),
+          NodePath.join(workspaceDir, "escape.ts"),
+        );
+        NodeFS.symlinkSync(
+          NodePath.join(outsideDir, "dangling.ts"),
+          NodePath.join(workspaceDir, "dangling.ts"),
+        );
+        NodeFS.writeFileSync(
+          NodePath.join(workspaceDir, "tsconfig.json"),
+          '{"compilerOptions":{"strict":true,"target":"ES2022","module":"ESNext"}}',
+        );
+        const probeContents = [
+          'import { GIT_TOKEN } from "./.git/secret";',
+          "export const leaked = GIT_TOKEN;",
+        ].join("\n");
+        NodeFS.writeFileSync(NodePath.join(workspaceDir, "main.ts"), probeContents);
+
+        const lsp = yield* CodeLspService;
+
+        // Direct .git cwd and symlinked .git cwd are rejected for status & syncDocument.
+        for (const badCwd of [gitDir, NodePath.join(parent, "git-alias")]) {
+          const statusErr = yield* lsp.status({ cwd: badCwd }).pipe(Effect.flip);
+          expect(statusErr._tag).toBe("CodeIdeError");
+          const syncErr = yield* lsp
+            .syncDocument({
+              cwd: badCwd,
+              relativePath: "secret.ts",
+              languageId: "typescript",
+              contents: "export const x = 1;",
+              version: 1,
+            })
+            .pipe(Effect.flip);
+          expect(syncErr._tag).toBe("CodeIdeError");
+        }
+
+        // .git/*, escaping symlinks, and dangling symlinks are rejected in resolveFile.
+        for (const badRel of [".git/secret.ts", "escape.ts", "dangling.ts"]) {
+          const syncErr = yield* lsp
+            .syncDocument({
+              cwd: workspaceDir,
+              relativePath: badRel,
+              languageId: "typescript",
+              contents: "export const x = 1;",
+              version: 1,
+            })
+            .pipe(Effect.flip);
+          expect(syncErr._tag).toBe("CodeIdeError");
+        }
+
+        // TS worker refuses to read ./.git/secret.ts even from a legitimate workspace file.
+        const diag = yield* lsp.syncDocument({
+          cwd: workspaceDir,
+          relativePath: "main.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          version: 1,
+        });
+        const hover = yield* lsp.hover({
+          cwd: workspaceDir,
+          relativePath: "main.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          line: 2,
+          column: 25,
+        });
+        const def = yield* lsp.definition({
+          cwd: workspaceDir,
+          relativePath: "main.ts",
+          languageId: "typescript",
+          contents: probeContents,
+          line: 2,
+          column: 25,
+        });
+        expect(diag.diagnostics.some((d) => d.line === 1 && d.severity === "error")).toBe(true);
+        expect(hover.contents ?? "").not.toContain("super-secret-git-token");
+        expect(def.locations.some((loc) => loc.relativePath.includes(".git"))).toBe(false);
+      }),
+  );
 });

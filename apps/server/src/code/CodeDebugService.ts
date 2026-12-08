@@ -40,6 +40,7 @@ import {
 } from "./debug/launchConfigs.ts";
 import { NodeCdpDebugSession } from "./debug/nodeCdpSession.ts";
 import { PythonBdbDebugSession } from "./debug/pythonBdbSession.ts";
+import { resolveCanonicalPathWithinRootAsync } from "./lsp/executableDiscovery.ts";
 
 export { buildNodeDebugSpawnEnv, discoverDebugLaunchConfigs, terminateDebugChildProcess };
 
@@ -77,6 +78,7 @@ export class CodeDebugService extends Context.Service<
 export const make = Effect.gen(function* () {
   const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
   const platform = yield* HostProcessPlatform;
+  const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions();
   const sessions = new Map<string, ActiveDebugSession>();
 
   yield* Effect.addFinalizer(() =>
@@ -88,19 +90,44 @@ export const make = Effect.gen(function* () {
     }),
   );
 
+  const resolveValidatedRoot = Effect.fn("CodeDebugService.resolveValidatedRoot")(function* (
+    cwd: string,
+    operation: string,
+  ) {
+    if (isUncPath(cwd) || hasGitMetadataSegment(cwd)) {
+      return yield* new CodeIdeError({
+        operation,
+        detail: "Workspace root is not an allowed local directory.",
+      });
+    }
+    const root = yield* workspacePaths
+      .normalizeWorkspaceRoot(cwd)
+      .pipe(
+        Effect.mapError((cause) => new CodeIdeError({ operation, detail: cause.message, cause })),
+      );
+    const canonicalRoot = yield* Effect.promise(() => safeRealpathAsync(root));
+    if (
+      isUncPath(root) ||
+      isUncPath(canonicalRoot) ||
+      hasGitMetadataSegment(root) ||
+      hasGitMetadataSegment(canonicalRoot) ||
+      isHardDeniedSensitiveHostPath(canonicalRoot, sensitiveOptions)
+    ) {
+      return yield* new CodeIdeError({
+        operation,
+        detail: "Workspace root is not an allowed local directory.",
+      });
+    }
+    return { root, canonicalRoot };
+  });
+
   const detectConfigs = Effect.fn("CodeDebugService.detectConfigs")(function* (
     input: CodeDebugDetectConfigsInput,
   ) {
-    const root = yield* workspacePaths
-      .normalizeWorkspaceRoot(input.cwd)
-      .pipe(
-        Effect.mapError(
-          (cause) => new CodeIdeError({ operation: "debugDetect", detail: cause.message, cause }),
-        ),
-      );
+    const { canonicalRoot } = yield* resolveValidatedRoot(input.cwd, "debugDetect");
     const [configs, nodeBin, pythonBin] = yield* Effect.promise(() =>
       Promise.all([
-        discoverDebugLaunchConfigs(root, input.activeFilePath),
+        discoverDebugLaunchConfigs(canonicalRoot, input.activeFilePath),
         findExecutable(["node"], platform),
         findExecutable(["python3", "python"], platform),
       ]),
@@ -115,33 +142,42 @@ export const make = Effect.gen(function* () {
   });
 
   const sanitizeBreakpoints = Effect.fn("CodeDebugService.sanitizeBreakpoints")(function* (
-    root: string,
+    canonicalRoot: string,
     breakpoints: ReadonlyArray<CodeDebugBreakpointSpec>,
   ) {
     const safe: CodeDebugBreakpointSpec[] = [];
     for (const bp of breakpoints) {
+      if (isUncPath(bp.relativePath) || hasGitMetadataSegment(bp.relativePath)) {
+        continue;
+      }
       const resolved = yield* workspacePaths
-        .resolveRelativePathWithinRoot({ workspaceRoot: root, relativePath: bp.relativePath })
+        .resolveRelativePathWithinRoot({
+          workspaceRoot: canonicalRoot,
+          relativePath: bp.relativePath,
+        })
         .pipe(Effect.option);
       if (resolved._tag === "Some") {
-        safe.push({
-          relativePath: resolved.value.relativePath,
-          line: bp.line,
-          ...(bp.condition !== undefined ? { condition: bp.condition } : {}),
-        });
+        const canonicalBp = yield* Effect.promise(() =>
+          resolveCanonicalPathWithinRootAsync(
+            canonicalRoot,
+            resolved.value.absolutePath,
+            sensitiveOptions,
+          ),
+        );
+        if (canonicalBp !== null) {
+          safe.push({
+            relativePath: resolved.value.relativePath,
+            line: bp.line,
+            ...(bp.condition !== undefined ? { condition: bp.condition } : {}),
+          });
+        }
       }
     }
     return safe;
   });
 
   const start = Effect.fn("CodeDebugService.start")(function* (input: CodeDebugStartInput) {
-    const root = yield* workspacePaths
-      .normalizeWorkspaceRoot(input.cwd)
-      .pipe(
-        Effect.mapError(
-          (cause) => new CodeIdeError({ operation: "debugStart", detail: cause.message, cause }),
-        ),
-      );
+    const { root, canonicalRoot } = yield* resolveValidatedRoot(input.cwd, "debugStart");
 
     if (input.attachPort !== undefined) {
       if (input.runtime === "python") {
@@ -158,20 +194,6 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    const canonicalRoot = yield* Effect.promise(() => safeRealpathAsync(root));
-    const sensitiveOptions = yield* resolveCanonicalSensitiveHostOptions();
-    if (
-      isUncPath(root) ||
-      isUncPath(canonicalRoot) ||
-      hasGitMetadataSegment(root) ||
-      hasGitMetadataSegment(canonicalRoot) ||
-      isHardDeniedSensitiveHostPath(canonicalRoot, sensitiveOptions)
-    ) {
-      return yield* new CodeIdeError({
-        operation: "debugStart",
-        detail: "Workspace root is not an allowed local directory.",
-      });
-    }
     let program = input.program ?? "";
     let absProgram = "";
     if (input.attachPort === undefined) {
@@ -188,7 +210,11 @@ export const make = Effect.gen(function* () {
             (cause) => new CodeIdeError({ operation: "debugStart", detail: cause.message, cause }),
           ),
         );
-      if (isUncPath(resolved.absolutePath)) {
+      if (
+        isUncPath(resolved.absolutePath) ||
+        hasGitMetadataSegment(program) ||
+        hasGitMetadataSegment(resolved.absolutePath)
+      ) {
         return yield* new CodeIdeError({
           operation: "debugStart",
           detail: `Program path resolves outside workspace root: ${resolved.relativePath}`,
@@ -232,7 +258,7 @@ export const make = Effect.gen(function* () {
       absProgram = canonicalProgram;
     }
 
-    const safeBreakpoints = yield* sanitizeBreakpoints(root, input.breakpoints);
+    const safeBreakpoints = yield* sanitizeBreakpoints(canonicalRoot, input.breakpoints);
 
     // Evict oldest stopped session or enforce active session cap
     for (const [id, existing] of sessions.entries()) {

@@ -1,14 +1,18 @@
 import {
   FILE_VIEW_ROUTE_PREFIX,
   fileViewPath,
+  hasGitMetadataSegment,
   isForbiddenWorkspaceRootPath,
+  isGitMetadataSegment,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
   isUncPath,
 } from "@t3tools/shared/fileView";
 
 export {
+  hasGitMetadataSegment,
   isForbiddenWorkspaceRootPath,
+  isGitMetadataSegment,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
   isUncPath,

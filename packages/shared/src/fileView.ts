@@ -242,12 +242,14 @@ function matchesSensitiveStateDirEntry(normalizedTarget: string, stateRoot: stri
 }
 
 /**
- * Paths that must never be served by `/api/view/*` or opened via desktop
- * `shell.openPath`: Solla's own runtime state/secrets/token/vault files and
- * standard host credential stores. Comparisons are unconditionally
- * case-insensitive so APFS/HFS+/NTFS mixed-case paths cannot bypass them.
- * Workspace folders under `stateDir` (`agents`, `orchestrator`, `quick-chat`)
- * remain accessible when registered as workspaces.
+ * Paths that must never be served by `/api/view/*`, uploaded/published by
+ * automation, inspected by LSP/debug/search helpers, or opened via desktop
+ * `shell.openPath`: Solla's own runtime state/secrets/token/vault files,
+ * `.git` repository metadata, network UNC paths, and standard host credential
+ * stores. Comparisons are unconditionally case-insensitive so APFS/HFS+/NTFS
+ * mixed-case paths cannot bypass them. Workspace folders under `stateDir`
+ * (`agents`, `orchestrator`, `quick-chat`) remain accessible when registered
+ * as workspaces.
  */
 export function isHardDeniedSensitiveHostPath(
   canonicalPath: string,
@@ -257,7 +259,7 @@ export function isHardDeniedSensitiveHostPath(
     readonly homeDir?: string | undefined;
   },
 ): boolean {
-  if (isUncPath(canonicalPath)) {
+  if (isUncPath(canonicalPath) || hasGitMetadataSegment(canonicalPath)) {
     return true;
   }
   const normalizedTarget = normalizeContainmentPath(canonicalPath, CASE_INSENSITIVE);

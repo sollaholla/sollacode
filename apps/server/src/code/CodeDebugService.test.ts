@@ -438,5 +438,66 @@ it.layer(CodeDebugTestLayer, { excludeTestServices: true })(
           expect(danglingErr.detail).toContain("Program file not found");
         }),
     );
+
+    itLayer.effect(
+      "blocks .git roots and .git launch targets in detectConfigs and strips .git/escaped breakpoints",
+      () =>
+        Effect.gen(function* () {
+          const parent = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-code-dbg-git-"));
+          tempDir = parent;
+          const workspace = NodePath.join(parent, "workspace");
+          const gitDir = NodePath.join(workspace, ".git");
+          const vscodeDir = NodePath.join(workspace, ".vscode");
+          const outside = NodePath.join(parent, "outside");
+          NodeFS.mkdirSync(gitDir, { recursive: true });
+          NodeFS.mkdirSync(vscodeDir, { recursive: true });
+          NodeFS.mkdirSync(outside, { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(gitDir, "launch.json"),
+            '{"configurations":[{"name":"Evil","type":"node","program":"app.js"}]}',
+          );
+          NodeFS.symlinkSync(
+            NodePath.join(gitDir, "launch.json"),
+            NodePath.join(vscodeDir, "launch.json"),
+          );
+          NodeFS.symlinkSync(gitDir, NodePath.join(parent, "git-alias"));
+          NodeFS.writeFileSync(NodePath.join(workspace, "app.mjs"), "export const x = 1;\n");
+          NodeFS.writeFileSync(NodePath.join(outside, "out.mjs"), "export const y = 2;\n");
+          NodeFS.symlinkSync(
+            NodePath.join(outside, "out.mjs"),
+            NodePath.join(workspace, "escape-bp.mjs"),
+          );
+
+          const dbg = yield* CodeDebugService;
+          for (const badCwd of [gitDir, NodePath.join(parent, "git-alias")]) {
+            const err = yield* dbg.detectConfigs({ cwd: badCwd }).pipe(Effect.flip);
+            expect(err._tag).toBe("CodeIdeError");
+          }
+
+          const detected = yield* dbg.detectConfigs({
+            cwd: workspace,
+            activeFilePath: ".git/hooks/pre-commit.js",
+          });
+          expect(detected.configs).toEqual([]);
+
+          const started = yield* dbg.start({
+            cwd: workspace,
+            runtime: "node",
+            program: "app.mjs",
+            breakpoints: [
+              { relativePath: ".git/config", line: 1 },
+              { relativePath: "escape-bp.mjs", line: 1 },
+            ],
+          });
+          yield* dbg.setBreakpoints({
+            sessionId: started.sessionId,
+            breakpoints: [
+              { relativePath: ".git/hooks/pre-commit", line: 1 },
+              { relativePath: "escape-bp.mjs", line: 1 },
+            ],
+          });
+          yield* dbg.control({ sessionId: started.sessionId, action: "stop" });
+        }),
+    );
   },
 );

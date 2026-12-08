@@ -14,6 +14,8 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import {
+  hasGitMetadataSegment,
+  isGitMetadataSegment,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
   isUncPath,
@@ -71,19 +73,30 @@ export function evaluationFileContents(value: unknown): EvaluationFile {
   };
 }
 
-const BLOCKED_WORKSPACE_CONTROL_SEGMENTS = new Set([".git", ".t3"]);
+const BLOCKED_WORKSPACE_CONTROL_SEGMENTS = new Set([".t3"]);
 const BLOCKED_WORKSPACE_CONTROL_BASENAMES = new Set(["t3.json"]);
 
+const normalizeControlSegment = (segment: string): string => {
+  const withoutAds = segment.split(":")[0] ?? segment;
+  return withoutAds.replace(/[. ]+$/u, "").toLowerCase();
+};
+
 const isBlockedWorkspaceControlPath = (target: string): boolean => {
-  const segments = target
-    .split(/[\\/]+/)
-    .filter((segment) => segment.length > 0)
-    .map((segment) => segment.toLowerCase());
-  if (segments.some((segment) => BLOCKED_WORKSPACE_CONTROL_SEGMENTS.has(segment))) {
+  const segments = target.split(/[\\/]+/).filter((segment) => segment.length > 0);
+  if (
+    segments.some(
+      (segment) =>
+        isGitMetadataSegment(segment) ||
+        BLOCKED_WORKSPACE_CONTROL_SEGMENTS.has(normalizeControlSegment(segment)),
+    )
+  ) {
     return true;
   }
   const basename = segments.at(-1);
-  return basename !== undefined && BLOCKED_WORKSPACE_CONTROL_BASENAMES.has(basename);
+  return (
+    basename !== undefined &&
+    BLOCKED_WORKSPACE_CONTROL_BASENAMES.has(normalizeControlSegment(basename))
+  );
 };
 
 const pathExists = async (filePath: string): Promise<boolean> => {
@@ -140,13 +153,13 @@ export async function resolveSaveTarget(
       throw new SaveTargetRefused("network share paths cannot be written.");
     }
   }
-  if (isHardDeniedSensitiveHostPath(target, options.sensitiveHostOptions ?? {})) {
-    throw new SaveTargetRefused("sensitive system or credential paths cannot be overwritten.");
-  }
-  if (isBlockedWorkspaceControlPath(target)) {
+  if (isBlockedWorkspaceControlPath(requested) || isBlockedWorkspaceControlPath(target)) {
     throw new SaveTargetRefused(
       "repository metadata and project configuration files (.git, .t3, t3.json) cannot be overwritten.",
     );
+  }
+  if (isHardDeniedSensitiveHostPath(target, options.sensitiveHostOptions ?? {})) {
+    throw new SaveTargetRefused("sensitive system or credential paths cannot be overwritten.");
   }
   const caseInsensitive = options.caseInsensitive ?? false;
   if (
@@ -236,6 +249,9 @@ export async function resolveUploadSource(
   }
   if (isUncPath(target)) {
     throw new UploadSourceRefused("network share paths cannot be uploaded.");
+  }
+  if (hasGitMetadataSegment(requested) || hasGitMetadataSegment(target)) {
+    throw new UploadSourceRefused("repository metadata (.git) files cannot be uploaded.");
   }
   const caseInsensitive = options.caseInsensitive ?? false;
   const inBrowserDownloads =

@@ -487,6 +487,18 @@ describe("startFileDrag", () => {
         assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/symlink-to-unc.pdf"));
         assert.isFalse(yield* startFileDrag.handler("/Users/me/.ssh/id_ed25519"));
         assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/symlink-to-secret.txt"));
+        assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/.git/config"));
+        assert.isFalse(yield* startFileDrag.handler("/Users/me/proj/symlink-to-git.txt"));
+        assert.isFalse(yield* revealFile.handler("/Users/me/proj/.git/config"));
+        assert.isFalse(yield* revealFile.handler("/Users/me/proj/symlink-to-git.txt"));
+        assert.include(
+          yield* openPath.handler("/Users/me/proj/.git/config"),
+          "sensitive system or credential files",
+        );
+        assert.include(
+          yield* openPath.handler("/Users/me/proj/symlink-to-git.txt"),
+          "sensitive system or credential files",
+        );
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -502,9 +514,11 @@ describe("startFileDrag", () => {
                 Effect.succeed(
                   target === "/Users/me/proj/symlink-to-secret.txt"
                     ? "/Users/me/.solla-code/userdata/secrets/auth"
-                    : target === "/Users/me/proj/symlink-to-unc.pdf"
-                      ? "\\\\?\\UNC\\attacker.example\\share\\report.pdf"
-                      : target,
+                    : target === "/Users/me/proj/symlink-to-git.txt"
+                      ? "/Users/me/proj/.git/config"
+                      : target === "/Users/me/proj/symlink-to-unc.pdf"
+                        ? "\\\\?\\UNC\\attacker.example\\share\\report.pdf"
+                        : target,
                 ),
             }),
             Layer.succeed(DesktopAssets.DesktopAssets, {
@@ -514,6 +528,10 @@ describe("startFileDrag", () => {
               focusedMainOrFirst: Effect.succeed(Option.none()),
               isAuxiliaryWindowId: () => false,
               isMainWindowId: () => false,
+            }),
+            Layer.mock(ElectronShell.ElectronShell)({
+              openPath: () => Effect.succeed(""),
+              revealFile: () => Effect.void,
             }),
           ),
         ),

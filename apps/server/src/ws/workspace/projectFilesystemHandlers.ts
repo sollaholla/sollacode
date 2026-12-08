@@ -1,7 +1,7 @@
 import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { isUncPath } from "@t3tools/shared/fileView";
+import { hasGitMetadataSegment, isUncPath } from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
   AuthOrchestrationReadScope,
@@ -126,6 +126,15 @@ export const makeProjectFilesystemWorkspaceHandlers = (
             command: editor,
             args: [],
             cause: new Error(`Invalid editor target path: ${rawTarget}`),
+          });
+        }
+        if (hasGitMetadataSegment(validated.filePath)) {
+          return yield* new ExternalLauncherEditorSpawnError({
+            editor,
+            target: rawTarget,
+            command: editor,
+            args: [],
+            cause: new Error(`Refused to open repository metadata (.git) in editor: ${rawTarget}`),
           });
         }
         const canonicalTarget = yield* canonicalizePathBestEffort(validated.filePath);

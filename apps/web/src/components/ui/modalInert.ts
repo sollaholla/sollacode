@@ -13,6 +13,8 @@ const TOAST_PORTAL_SELECTOR =
 let activeModalHooks = 0;
 let portalObserver: MutationObserver | null = null;
 let attrObserver: MutationObserver | null = null;
+let inlineModalObserver: MutationObserver | null = null;
+let observedInlineModal: HTMLElement | null = null;
 let scheduledRafId: number | null = null;
 let modalOpenSequence = 0;
 const modalOpenOrder = new Map<HTMLElement, number>();
@@ -84,6 +86,37 @@ function isTabbableElement(el: HTMLElement): boolean {
   }
   const style = getComputedStyle(el);
   return style.display !== "none" && style.visibility !== "hidden";
+}
+
+function disconnectInlineModalObserver(): void {
+  inlineModalObserver?.disconnect();
+  inlineModalObserver = null;
+  observedInlineModal = null;
+}
+
+function observeInlineModalRemoval(inlineModal: HTMLElement, appRoot: HTMLElement): void {
+  if (typeof MutationObserver === "undefined") return;
+  if (observedInlineModal === inlineModal && inlineModalObserver !== null) {
+    return;
+  }
+  disconnectInlineModalObserver();
+  observedInlineModal = inlineModal;
+  inlineModalObserver = new MutationObserver(() => {
+    if (observedInlineModal && !observedInlineModal.isConnected) {
+      disconnectInlineModalObserver();
+      syncAriaHiddenInert();
+      scheduleSyncAriaHiddenInert();
+    }
+  });
+  // Watch only direct child removals along the ancestor spine from the inline
+  // modal up to `#root` (no `subtree: true`) so inner typing or background
+  // streaming never wakes the observer or triggers reflows.
+  let cursor: HTMLElement | null = inlineModal.parentElement;
+  while (cursor) {
+    inlineModalObserver.observe(cursor, { childList: true });
+    if (cursor === appRoot) break;
+    cursor = cursor.parentElement;
+  }
 }
 
 /**
@@ -195,6 +228,7 @@ export function syncAriaHiddenInert(): void {
     // When a custom modal renders inline inside `#root`, walk up from the modal
     // to `#root` and isolate every sibling subtree along the ancestor chain.
     if (activeBodyChild.id === "root" && activeModal !== activeBodyChild) {
+      observeInlineModalRemoval(activeModal, activeBodyChild);
       let current: HTMLElement | null = activeModal;
       while (current && current !== activeBodyChild) {
         const parent: HTMLElement | null = current.parentElement;
@@ -207,7 +241,11 @@ export function syncAriaHiddenInert(): void {
         }
         current = parent;
       }
+    } else {
+      disconnectInlineModalObserver();
     }
+  } else {
+    disconnectInlineModalObserver();
   }
 
   for (const el of Array.from(document.querySelectorAll<HTMLElement>('[aria-hidden="true"]'))) {
@@ -278,6 +316,7 @@ function scheduleSyncAriaHiddenInert(): void {
 }
 
 function clearManagedBackgroundInert(): void {
+  disconnectInlineModalObserver();
   if (scheduledRafId !== null && typeof cancelAnimationFrame === "function") {
     cancelAnimationFrame(scheduledRafId);
     scheduledRafId = null;

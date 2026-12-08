@@ -67,15 +67,33 @@ it.layer(NodeServices.layer)("validateDesktopAutomationUploadPath", (it) => {
       const sshKey = path.join(sshDir, "id_ed25519");
       const secretFile = path.join(secretsDir, "token.json");
       const stateDb = path.join(stateDir, "state.sqlite");
+      const gitDir = path.join(workspaceDir, ".git");
+      const downloadsGitDir = path.join(browserArtifactsDir, "downloads", ".git");
+      yield* fileSystem.makeDirectory(gitDir, { recursive: true });
+      yield* fileSystem.makeDirectory(downloadsGitDir, { recursive: true });
+      const gitConfig = path.join(gitDir, "config");
+      const downloadsGitConfig = path.join(downloadsGitDir, "config");
       yield* fileSystem.writeFileString(sshKey, "PRIVATE");
       yield* fileSystem.writeFileString(secretFile, '{"token":"secret"}');
       yield* fileSystem.writeFileString(stateDb, "sqlite");
+      yield* fileSystem.writeFileString(gitConfig, "[core]\n");
+      yield* fileSystem.writeFileString(downloadsGitConfig, "[core]\n");
 
       const symlinkedSecret = path.join(workspaceDir, "harmless.txt");
+      const symlinkedGitConfig = path.join(workspaceDir, "harmless-git.txt");
       yield* fileSystem.symlink(sshKey, symlinkedSecret);
+      yield* fileSystem.symlink(gitConfig, symlinkedGitConfig);
 
       const environment = { homeDirectory, baseDir, stateDir, browserArtifactsDir };
-      for (const forbiddenPath of [sshKey, secretFile, stateDb, symlinkedSecret]) {
+      for (const forbiddenPath of [
+        sshKey,
+        secretFile,
+        stateDb,
+        symlinkedSecret,
+        gitConfig,
+        downloadsGitConfig,
+        symlinkedGitConfig,
+      ]) {
         const failure = yield* Effect.flip(
           validateDesktopAutomationUploadPath({
             filePath: forbiddenPath,

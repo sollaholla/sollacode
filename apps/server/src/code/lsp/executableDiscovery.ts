@@ -5,6 +5,7 @@ import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 
 import {
+  hasGitMetadataSegment,
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
   isUncPath,
@@ -134,17 +135,76 @@ export async function safeRealpathAsync(p: string): Promise<string> {
   }
 }
 
+/**
+ * Resolves `targetPath` to its canonical real path within `canonicalRoot`,
+ * allowing non-existent leaves inside existing canonical parent directories
+ * while rejecting dangling symlinks, UNC paths, `.git` metadata, sensitive
+ * host paths, and escapes outside `canonicalRoot`.
+ */
+export async function resolveCanonicalPathWithinRootAsync(
+  canonicalRoot: string,
+  targetPath: string,
+  sensitiveHostOptions: CanonicalSensitiveHostOptions,
+): Promise<string | null> {
+  if (
+    isUncPath(canonicalRoot) ||
+    isUncPath(targetPath) ||
+    hasGitMetadataSegment(canonicalRoot) ||
+    hasGitMetadataSegment(targetPath)
+  ) {
+    return null;
+  }
+  const resolved = NodePath.resolve(targetPath);
+  let canonicalTarget: string;
+  try {
+    canonicalTarget = await NodeFSP.realpath(resolved);
+  } catch {
+    // Reject dangling symlinks rather than falling back to parent resolution.
+    const leafStat = await NodeFSP.lstat(resolved).catch(() => null);
+    if (leafStat?.isSymbolicLink()) {
+      return null;
+    }
+    canonicalTarget = await safeRealpathAsync(resolved);
+  }
+  if (
+    isUncPath(canonicalTarget) ||
+    hasGitMetadataSegment(canonicalTarget) ||
+    isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveHostOptions) ||
+    !isPathWithinCanonicalRoot(canonicalTarget, canonicalRoot)
+  ) {
+    return null;
+  }
+  return canonicalTarget;
+}
+
 export async function toRelativeWithinRootAsync(
   root: string,
   targetPath: string,
   sensitiveHostOptions: CanonicalSensitiveHostOptions,
 ): Promise<string | null> {
+  if (
+    isUncPath(root) ||
+    isUncPath(targetPath) ||
+    hasGitMetadataSegment(root) ||
+    hasGitMetadataSegment(targetPath)
+  ) {
+    return null;
+  }
   const [realRoot, realTarget] = await Promise.all([
     safeRealpathAsync(root),
     safeRealpathAsync(targetPath),
   ]);
+  if (
+    isUncPath(realRoot) ||
+    isUncPath(realTarget) ||
+    hasGitMetadataSegment(realRoot) ||
+    hasGitMetadataSegment(realTarget) ||
+    isHardDeniedSensitiveHostPath(realRoot, sensitiveHostOptions) ||
+    isHardDeniedSensitiveHostPath(realTarget, sensitiveHostOptions)
+  ) {
+    return null;
+  }
   if (!isPathWithinCanonicalRoot(realTarget, realRoot)) return null;
-  if (isHardDeniedSensitiveHostPath(realTarget, sensitiveHostOptions)) return null;
   if (normalizeContainmentPath(realTarget) === normalizeContainmentPath(realRoot)) return null;
   const normRoot = normalizeContainmentPath(realRoot, { caseInsensitive: false });
   const normTarget = normalizeContainmentPath(realTarget, { caseInsensitive: false });
