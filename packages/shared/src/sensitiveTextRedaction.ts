@@ -26,7 +26,7 @@ const INLINE_IPV6_WORD_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-
 const INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-z_-]{1,32}:)`;
 const INLINE_IPV6_TRAILING_BOUNDARY = String.raw`(?![0-9a-z_:]|\.\d)`;
 const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?:(?<![0-9a-z_])(?<!:)|${INLINE_IPV6_LABEL_LOOKBEHIND})(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADING_DOUBLE_COLON_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_WORD_LABEL_LOOKBEHIND}(?:${IPV6_FULL_EIGHT_GROUP_PATTERN}|${IPV6_FULL_IPV4_MAPPED_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND}${IPV6_LEADING_DOUBLE_COLON_PATTERN}${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY})`;
-const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9.-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9-])`;
+const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9.-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9-]|\.[a-z0-9])`;
 const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
   `(?:${INLINE_EMAIL_PATTERN}|${INLINE_IPV6_PATTERN}|${INLINE_IPV4_PATTERN}|${INLINE_PRIVATE_HOST_PATTERN})`,
   "giu",
@@ -145,28 +145,23 @@ function findNextSchemePrefix(
     const colonIdx = text.indexOf("://", searchFrom);
     if (colonIdx === -1 || colonIdx + 3 > limit) return null;
 
-    let start = colonIdx;
-    while (start > searchFrom && isSchemeContChar(text.charCodeAt(start - 1))) {
-      start -= 1;
+    let walkStart = colonIdx;
+    while (walkStart > searchFrom && isSchemeContChar(text.charCodeAt(walkStart - 1))) {
+      walkStart -= 1;
     }
-    // RFC 3986 schemes must begin with an ASCII letter; skip leading `-`, `.`, `+`
-    // without slicing into a leading digit run (e.g. `123https://`).
-    while (start < colonIdx && !isAsciiAlpha(text.charCodeAt(start))) {
-      if (isAsciiAlnum(text.charCodeAt(start))) {
-        start = colonIdx;
-        break;
-      }
-      start += 1;
-    }
-    if (start < colonIdx && isAsciiAlpha(text.charCodeAt(start))) {
-      const prevCode = start > 0 ? text.charCodeAt(start - 1) : -1;
+    // Scan forward within `[walkStart, colonIdx)` for the leftmost valid RFC 3986
+    // scheme start (ASCII letter on a valid boundary) so `1.https://`, `123-https://`,
+    // and `?q=123+https://` match `https://` while `123https://` does not.
+    for (let s = walkStart; s < colonIdx; s += 1) {
+      if (!isAsciiAlpha(text.charCodeAt(s))) continue;
+      const prevCode = s > 0 ? text.charCodeAt(s - 1) : -1;
       const validBoundary =
-        start === 0 ||
+        s === 0 ||
         (requireWordBoundary
           ? !isAsciiAlnum(prevCode) && prevCode !== 95
           : !isAsciiAlnum(prevCode));
       if (validBoundary) {
-        return { start, afterScheme: colonIdx + 3 };
+        return { start: s, afterScheme: colonIdx + 3 };
       }
     }
     searchFrom = colonIdx + 3;
@@ -231,23 +226,32 @@ function collectNestedSensitiveSchemeSpans(
     const candidateRaw = text.slice(current.start, nestedEnd);
     const ampIdx = candidateRaw.indexOf("&");
     const qIdx = candidateRaw.indexOf("?");
-    if (ampIdx !== -1 && (qIdx === -1 || ampIdx < qIdx)) {
+    const trimmedAtOuterAmp = ampIdx !== -1 && (qIdx === -1 || ampIdx < qIdx);
+    if (trimmedAtOuterAmp) {
       nestedEnd = current.start + ampIdx;
     }
 
     const trimmed = text.slice(current.start, nestedEnd).replace(/[.,;!?]+$/u, "");
     if (trimmed.length <= current.afterScheme - current.start) continue;
     if (isSensitiveRemoteUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
-      // If a sensitive nested URL carries its own `?` or `#` (e.g. `?cb=https://public...&secret=...`),
-      // cover its full query/fragment so none of its own secrets leak, and advance past absorbed matches.
+      // If a sensitive nested URL carries its own `?`/`#`, or embeds another URL inside
+      // its path/query/fragment (not separated by an outer `&`), extend to cover the full
+      // sensitive URL so trailing query secrets never leak, and advance past absorbed matches.
       let finalEnd = current.start + trimmed.length;
-      if (
-        sepChar === "?" ||
-        sepChar === "#" ||
-        candidateRaw.includes("?") ||
-        candidateRaw.includes("#")
-      ) {
-        const fullEnd = scanSchemeUrlEnd(text, nestedAfterScheme, rawEnd);
+      const reachedNextMatch =
+        idx + 1 < nestedMatches.length && !trimmedAtOuterAmp && nestedEnd === segLimit;
+      const hasOwnQueryOrHash = trimmed.includes("?") || trimmed.includes("#");
+      if (hasOwnQueryOrHash || (reachedNextMatch && sepChar !== "&")) {
+        let fullEnd = scanSchemeUrlEnd(text, nestedAfterScheme, rawEnd);
+        if (!hasOwnQueryOrHash && sepChar === "") {
+          // Path-embedded nested URL (e.g. `.../proxy/https://...`): preserve sibling outer `&` if no `?` precedes it.
+          const fullRaw = text.slice(current.start, fullEnd);
+          const fullAmpIdx = fullRaw.indexOf("&");
+          const fullQIdx = fullRaw.indexOf("?");
+          if (fullAmpIdx !== -1 && (fullQIdx === -1 || fullAmpIdx < fullQIdx)) {
+            fullEnd = current.start + fullAmpIdx;
+          }
+        }
         const fullTrimmed = text.slice(current.start, fullEnd).replace(/[.,;!?]+$/u, "");
         if (fullTrimmed.length > trimmed.length) {
           finalEnd = current.start + fullTrimmed.length;
@@ -295,8 +299,6 @@ function redactScpAuthority(raw: string): string {
 export function findSensitiveEndpointSpans(text: string): ReadonlyArray<SensitiveEndpointSpan> {
   if (text.length === 0) return [];
   const spans: SensitiveEndpointSpan[] = [];
-  const overlapsExisting = (start: number, end: number) =>
-    spans.some((span) => start < span.end && end > span.start);
 
   if (text.includes("://")) {
     let cursor = 0;
@@ -323,6 +325,8 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
   }
 
   if (text.includes("@") && text.includes(":")) {
+    const priorCount = spans.length;
+    let priorIdx = 0;
     SCP_AUTHORITY_INLINE_RE.lastIndex = 0;
     for (
       let match = SCP_AUTHORITY_INLINE_RE.exec(text);
@@ -333,16 +337,24 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
       if (trimmed.length === 0) continue;
       const start = match.index;
       const end = start + trimmed.length;
-      if (overlapsExisting(start, end)) continue;
+      while (priorIdx < priorCount && spans[priorIdx]!.end <= start) {
+        priorIdx += 1;
+      }
+      if (priorIdx < priorCount && spans[priorIdx]!.start < end) continue;
       spans.push({
         start,
         end,
         replacement: redactScpAuthority(trimmed),
       });
     }
+    if (spans.length > priorCount && priorCount > 0) {
+      spans.sort((a, b) => a.start - b.start);
+    }
   }
 
   if (SIGNED_ASSET_PATH_RE.test(text)) {
+    const priorCount = spans.length;
+    let priorIdx = 0;
     HOST_RELATIVE_SIGNED_ASSET_RE.lastIndex = 0;
     for (
       let match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(text);
@@ -353,18 +365,21 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
       if (trimmed.length === 0) continue;
       const start = match.index;
       const end = start + trimmed.length;
-      if (overlapsExisting(start, end)) continue;
+      while (priorIdx < priorCount && spans[priorIdx]!.end <= start) {
+        priorIdx += 1;
+      }
+      if (priorIdx < priorCount && spans[priorIdx]!.start < end) continue;
       spans.push({
         start,
         end,
         replacement: redactEndpointHost(trimmed),
       });
     }
+    if (spans.length > priorCount && priorCount > 0) {
+      spans.sort((a, b) => a.start - b.start);
+    }
   }
 
-  if (spans.length > 1) {
-    spans.sort((a, b) => a.start - b.start);
-  }
   return spans;
 }
 

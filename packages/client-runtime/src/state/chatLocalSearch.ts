@@ -906,7 +906,15 @@ function findFuzzyTokenHits(
           // (e.g. `mispell` -> `misspelling`, `auuthent` -> `authentication`).
           const prefixBudget = Math.max(1, maxEdits - 1);
           const prefixLengths = [qLen - 1, qLen, Math.min(wLen, qLen + 1)];
-          for (const pLen of prefixLengths) {
+          for (const rawPLen of prefixLengths) {
+            let pLen = rawPLen;
+            // Never split a UTF-16 supplementary-plane surrogate pair at the prefix boundary.
+            if (pLen > 0 && pLen < wLen) {
+              const boundaryCode = word.folded.charCodeAt(pLen - 1);
+              if (boundaryCode >= 0xd800 && boundaryCode <= 0xdbff) {
+                pLen += 1;
+              }
+            }
             if (pLen < 3 || pLen > wLen) continue;
             const d = damerauLevenshteinBounded(
               foldedToken,

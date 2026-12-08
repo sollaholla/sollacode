@@ -528,6 +528,17 @@ describe("chatLocalSearch", () => {
     expect(leadingNl.lineNumber).toBe(1);
     expect(leadingNl.before).toBe("");
     expect(leadingNl.after).toBe("");
+
+    // Fuzzy prefix matching never splits supplementary-plane `\p{L}` surrogate pairs.
+    const deseretRes = searchChatRows(
+      [{ rowIndex: 0, rowId: "deseret", kind: "message", rawText: "𐐀𐐁𐐂𐐃𐐄𐐅𐐆𐐇" }],
+      "𐐀𐐁𐐉",
+      { mode: "fuzzy", caseSensitive: false, markdownSource: false },
+    );
+    for (const match of deseretRes.matches) {
+      expect(match.matchedText.isWellFormed()).toBe(true);
+      expect(match.snippet.match.isWellFormed()).toBe(true);
+    }
   });
 
   it("strips GFM table delimiters, stays strictly O(n), preserves Unicode İ offsets, and supports extra-letter prefix typos", () => {
