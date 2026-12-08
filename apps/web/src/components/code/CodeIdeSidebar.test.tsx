@@ -31,9 +31,15 @@ import { RightPanelResizeHandle } from "~/components/preview/RightPanelResizeHan
 import { CodeDebugConsole, CodeDebugSidebar } from "./CodeDebugPanel";
 import { CodeGitHistorySidebar, CodeRevisionDiffViewer } from "./CodeGitHistoryPanel";
 import { CodeIdeSidebar, OutlinePane, WorkspaceSearchPane } from "./CodeIdeSidebar";
+import { CodeMobileStatusBar } from "./CodeMobileChrome";
+import { CodeMobileDrawerSheet } from "./CodeMobileDrawerSheet";
 import type { CodeSidebarView } from "./codeIdeStore";
 import { getCodeLanguageSpec } from "./languageRegistry";
-import { CodeSurfaceBottomPanel, CodeSurfaceDesktopStatusBar } from "./surface/CodeSurfaceChrome";
+import {
+  CodeSurfaceBottomPanel,
+  CodeSurfaceDesktopStatusBar,
+  SaveStatusBadge,
+} from "./surface/CodeSurfaceChrome";
 
 const ENV_ID = EnvironmentId.make("env-test");
 const THREAD_REF = {
@@ -390,6 +396,102 @@ describe("CodeIdeSidebar", () => {
       expect(patchBtn?.className).toContain("min-h-6");
       const resizeHandle = container.querySelector('[role="separator"]');
       expect(resizeHandle?.getAttribute("aria-label")).toBe("Resize right panel");
+
+      await act(async () =>
+        root.render(
+          <>
+            <CodeMobileStatusBar
+              workspaceName="Acme Studio"
+              isExternalRoot={true}
+              vcsBranch="main"
+              errorCount={2}
+              warningCount={3}
+              cursorInfo={{ line: 4, column: 9, selectionLength: 0, selectedLines: 0 }}
+              activeTabPath="src/index.ts"
+              activeLanguageLabel="TypeScript"
+              onOpenExternalFolder={() => {}}
+              onOpenGit={() => {}}
+              onOpenProblems={() => {}}
+              onOpenGoToLine={() => {}}
+            />
+            <CodeMobileDrawerSheet
+              openTab="files"
+              environmentId={ENV_ID}
+              cwd="/Users/me/acme"
+              projectName="Acme Studio"
+              isExternalRoot={false}
+              threadRef={THREAD_REF}
+              theme="light"
+              openTabs={["src/index.ts"]}
+              activeTabPath="src/index.ts"
+              dirtyPaths={new Set()}
+              symbols={[]}
+              vcsStatus={{
+                isRepo: true,
+                hasPrimaryRemote: false,
+                isDefaultRef: true,
+                refName: "main",
+                hasWorkingTreeChanges: true,
+                workingTree: {
+                  files: [{ path: "src/index.ts", insertions: 2, deletions: 0 }],
+                  insertions: 2,
+                  deletions: 0,
+                },
+                hasUpstream: false,
+                aheadCount: 0,
+                behindCount: 0,
+                pr: null,
+              }}
+              diagnosticsItems={[]}
+              gitHistorySlot={null}
+              debugSlot={null}
+              debugConsoleSlot={null}
+              onSelectDrawerTab={() => {}}
+              onClose={() => {}}
+              onOpenFile={() => {}}
+              onCloseTab={() => {}}
+              onOpenExternalFolder={() => {}}
+              onResetExternalFolder={() => {}}
+              onAskChatToFixDiagnostic={() => {}}
+            />
+            <SaveStatusBadge
+              status={{ kind: "error", message: "disk full" }}
+              onSaveNow={() => {}}
+              onRetry={() => {}}
+            />
+          </>,
+        ),
+      );
+
+      for (const label of [
+        "External folder: Acme Studio",
+        "Open Git history (main)",
+        "Problems: 2 errors, 3 warnings",
+        "Go to line 4, column 9",
+      ]) {
+        const mobileBtn = container.querySelector<HTMLButtonElement>(
+          `button[aria-label="${label}"]`,
+        );
+        expect(mobileBtn, label).not.toBeNull();
+        expect(mobileBtn?.className).toContain("min-h-6");
+        expect(mobileBtn?.className).toContain("h-full");
+      }
+      const openFileChipBtn = [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          '[data-code-mobile-drawer="files"] button',
+        ),
+      ].find((b) => b.textContent?.includes("index.ts") && !b.getAttribute("aria-label"));
+      expect(openFileChipBtn?.className).toContain("min-h-6");
+      expect(openFileChipBtn?.className).toContain("h-full");
+      const modifiedBadge = container.querySelector<HTMLElement>(
+        '[data-code-mobile-drawer="files"] span.text-amber-800',
+      );
+      expect(modifiedBadge?.textContent).toBe("A");
+      const retryBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.textContent?.trim() === "Retry",
+      );
+      expect(retryBtn?.className).toContain("min-h-6");
+      expect(retryBtn?.className).toContain("focus-visible:ring-2");
     } finally {
       await act(async () => root.unmount());
       container.remove();

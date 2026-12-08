@@ -79,7 +79,7 @@ export function SaveStatusBadge({
       <button
         type="button"
         onClick={onSaveNow}
-        className="relative inline-flex min-h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-amber-700 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-amber-500/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-amber-300"
+        className="relative inline-flex min-h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-amber-800 transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-amber-500/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-amber-300"
         title="Save now (⌘S)"
       >
         <span className="size-1.5 rounded-full bg-amber-500" />
@@ -105,17 +105,21 @@ export function SaveStatusBadge({
   }
   if (status.kind === "conflict") {
     return (
-      <span className="inline-flex h-5 items-center gap-1 rounded bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+      <span className="inline-flex h-5 items-center gap-1 rounded bg-amber-500/15 px-1.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
         <AlertTriangle className="size-3" />
         Conflict
       </span>
     );
   }
   return (
-    <span className="inline-flex h-5 items-center gap-1 rounded bg-destructive/15 px-1.5 text-[11px] text-destructive">
+    <span className="inline-flex min-h-6 items-center gap-1 rounded bg-destructive/15 px-1.5 text-[11px] text-destructive">
       <AlertTriangle className="size-3" />
       <span>Save failed</span>
-      <button type="button" onClick={onRetry} className="underline">
+      <button
+        type="button"
+        onClick={onRetry}
+        className="inline-flex min-h-6 items-center rounded px-0.5 underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
         Retry
       </button>
     </span>
@@ -839,7 +843,7 @@ export function CodeSurfaceDesktopStatusBar({
           onClick={onOpenExternalFolder}
           className={cn(
             "inline-flex h-full min-w-0 items-center gap-1 rounded px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            isExternalRoot && "bg-amber-500/15 font-medium text-amber-700 dark:text-amber-300",
+            isExternalRoot && "bg-amber-500/15 font-medium text-amber-800 dark:text-amber-300",
           )}
           title={
             isExternalRoot

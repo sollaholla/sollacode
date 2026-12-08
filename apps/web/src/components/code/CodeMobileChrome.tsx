@@ -258,7 +258,7 @@ export function CodeMobileHeader({
               {activeName}
             </span>
             {isExternalRoot ? (
-              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-semibold text-amber-700 dark:text-amber-300">
+              <span className="shrink-0 rounded bg-amber-500/15 px-1 py-0.5 text-[9.5px] font-semibold text-amber-800 dark:text-amber-300">
                 External
               </span>
             ) : null}
@@ -287,7 +287,7 @@ export function CodeMobileHeader({
             size="sm"
             variant="secondary"
             onClick={onSaveNow}
-            className="h-8 gap-1 px-2.5 text-xs font-medium text-amber-700 dark:text-amber-300"
+            className="h-8 gap-1 px-2.5 text-xs font-medium text-amber-800 dark:text-amber-300"
           >
             <Save className="size-3.5" />
             Save
@@ -345,7 +345,7 @@ export function CodeMobileHeader({
         <Menu>
           <MenuTrigger
             aria-label="More code actions"
-            className="inline-flex size-9 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="inline-flex size-9 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <MoreHorizontal className="size-4.5" />
           </MenuTrigger>
@@ -591,12 +591,13 @@ export function CodeMobileStatusBar({
       className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-[11px] text-muted-foreground select-none"
       data-code-mobile-status-bar
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex h-full min-w-0 items-center gap-1.5">
         {isExternalRoot ? (
           <button
             type="button"
             onClick={onOpenExternalFolder}
-            className="inline-flex min-w-0 items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-amber-700 active:bg-amber-500/25 dark:text-amber-300"
+            aria-label={`External folder: ${workspaceName}`}
+            className="inline-flex h-full min-h-6 min-w-0 items-center gap-1 rounded bg-amber-500/15 px-1.5 font-medium text-amber-800 active:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-amber-300"
           >
             <FolderOpen className="size-3 shrink-0" />
             <span className="max-w-24 truncate">{workspaceName}</span>
@@ -606,7 +607,8 @@ export function CodeMobileStatusBar({
           <button
             type="button"
             onClick={onOpenGit}
-            className="inline-flex min-w-0 items-center gap-1 active:text-foreground"
+            aria-label={`Open Git history (${vcsBranch})`}
+            className="inline-flex h-full min-h-6 min-w-0 items-center gap-1 rounded px-1 active:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <GitBranch className="size-3 shrink-0" />
             <span className="max-w-28 truncate">{vcsBranch}</span>
@@ -615,14 +617,15 @@ export function CodeMobileStatusBar({
         <button
           type="button"
           onClick={onOpenProblems}
-          className="inline-flex shrink-0 items-center gap-1 active:text-foreground"
+          aria-label={`Problems: ${errorCount} errors, ${warningCount} warnings`}
+          className="inline-flex h-full min-h-6 shrink-0 items-center gap-1 rounded px-1 active:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <AlertCircle className={cn("size-3", errorCount > 0 && "text-destructive")} />
           <span>{errorCount}</span>
           <AlertTriangle
             className={cn(
               "ml-0.5 size-3",
-              warningCount > 0 && "text-amber-700 dark:text-amber-400",
+              warningCount > 0 && "text-amber-800 dark:text-amber-400",
             )}
           />
           <span>{warningCount}</span>
@@ -630,17 +633,16 @@ export function CodeMobileStatusBar({
       </div>
 
       {activeTabPath ? (
-        <div className="flex shrink-0 items-center gap-2.5">
+        <div className="flex h-full shrink-0 items-center gap-2">
           <button
             type="button"
             onClick={onOpenGoToLine}
-            className="font-mono active:text-foreground"
+            aria-label={`Go to line ${cursorInfo.line}, column ${cursorInfo.column}`}
+            className="inline-flex h-full min-h-6 items-center rounded px-1 font-mono active:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             L{cursorInfo.line}:{cursorInfo.column}
           </button>
-          <span className="max-w-24 truncate font-mono text-[10.5px] opacity-85">
-            {activeLanguageLabel}
-          </span>
+          <span className="max-w-24 truncate font-mono text-[10.5px]">{activeLanguageLabel}</span>
         </div>
       ) : null}
     </div>

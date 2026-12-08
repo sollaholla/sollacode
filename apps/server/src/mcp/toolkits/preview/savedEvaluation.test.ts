@@ -1,9 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, realpath: vi.fn(actual.realpath) };
+});
 
 import {
   evaluationFileContents,
@@ -199,5 +206,7 @@ describe("evaluation results saved to a file", () => {
     expect(
       await realRoots(["\\\\attacker.example\\share\\dir", "//attacker.example/share"]),
     ).toEqual([]);
+    vi.mocked(NodeFSP.realpath).mockResolvedValueOnce("\\\\attacker.example\\share\\redirected");
+    expect(await realRoots(["/tmp/link-to-unc"])).toEqual([]);
   });
 });

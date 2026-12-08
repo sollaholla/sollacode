@@ -180,7 +180,7 @@ export function CodeMobileDrawerSheet({
               <button
                 type="button"
                 onClick={onOpenExternalFolder}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <FolderOpen
                   className={cn(
@@ -237,7 +237,7 @@ export function CodeMobileDrawerSheet({
                         <button
                           type="button"
                           onClick={() => handleOpenAndClose(tabPath)}
-                          className="flex max-w-40 items-center gap-1.5 text-left"
+                          className="flex h-full min-h-6 max-w-40 items-center gap-1.5 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <PierreEntryIcon
                             pathValue={tabPath}
@@ -254,7 +254,7 @@ export function CodeMobileDrawerSheet({
                           type="button"
                           aria-label={`Close ${name}`}
                           onClick={() => onCloseTab(tabPath)}
-                          className="inline-flex size-6 items-center justify-center rounded-md hover:bg-foreground/10"
+                          className="inline-flex size-6 items-center justify-center rounded-md hover:bg-foreground/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <X className="size-3.5" />
                         </button>
@@ -277,7 +277,7 @@ export function CodeMobileDrawerSheet({
                     type="button"
                     onClick={() => handleOpenAndClose(file.path)}
                     className={cn(
-                      "flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs active:bg-accent",
+                      "flex min-h-9 w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs active:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       file.path === activeTabPath
                         ? "bg-[var(--gold-tint)] text-foreground"
                         : "text-muted-foreground",
@@ -292,7 +292,7 @@ export function CodeMobileDrawerSheet({
                     <span className="min-w-0 flex-1 truncate text-foreground">
                       {basename(file.path)}
                     </span>
-                    <span className="shrink-0 font-mono text-[10.5px] text-amber-700 dark:text-amber-400">
+                    <span className="shrink-0 font-mono text-[10.5px] text-amber-800 dark:text-amber-400">
                       {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                     </span>
                   </button>
@@ -358,7 +358,7 @@ export function CodeMobileDrawerSheet({
                           column: diag.column,
                         })
                       }
-                      className="flex min-w-0 flex-1 flex-col gap-1 text-left"
+                      className="flex min-h-8 min-w-0 flex-1 flex-col gap-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <div className="flex items-start gap-1.5 text-xs text-foreground">
                         <AlertCircle

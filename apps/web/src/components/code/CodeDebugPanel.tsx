@@ -474,7 +474,7 @@ export function CodeDebugSidebar({
                       {scope.name}
                     </div>
                     {scope.variables.length === 0 ? (
-                      <div className="pl-2 text-[11px] text-muted-foreground/70">(empty)</div>
+                      <div className="pl-2 text-[11px] text-muted-foreground">(empty)</div>
                     ) : (
                       scope.variables.map((v) => (
                         <div
@@ -565,7 +565,7 @@ export function CodeDebugSidebar({
                         {basename(bp.relativePath)}:{bp.line}
                       </span>
                       {bp.condition ? (
-                        <span className="truncate font-mono text-[10px] text-amber-700 dark:text-amber-400">
+                        <span className="truncate font-mono text-[10px] text-amber-800 dark:text-amber-400">
                           if ({bp.condition})
                         </span>
                       ) : null}

@@ -408,3 +408,58 @@ it.effect("filters custom ServerConfig stateDir entries even when cwd traverses 
     }),
   ),
 );
+
+it.effect(
+  "rejects UNC and sensitive host roots (directly or via symlink) before FileFinder.create and passes canonicalCwd",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sandbox = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-search-index-guard-")),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(() => NodeFSP.rm(sandbox, { recursive: true, force: true })),
+        );
+        const realWorkspace = NodePath.join(sandbox, "real-workspace");
+        const linkedWorkspace = NodePath.join(sandbox, "linked-workspace");
+        const customBaseDir = NodePath.join(sandbox, "solla-home");
+        const secretsDir = NodePath.join(customBaseDir, "userdata", "secrets");
+        const linkedSecrets = NodePath.join(sandbox, "linked-secrets");
+        yield* Effect.promise(() => NodeFSP.mkdir(realWorkspace, { recursive: true }));
+        yield* Effect.promise(() => NodeFSP.mkdir(secretsDir, { recursive: true }));
+        yield* Effect.promise(() => NodeFSP.symlink(realWorkspace, linkedWorkspace));
+        yield* Effect.promise(() => NodeFSP.symlink(secretsDir, linkedSecrets));
+
+        const createSpy = vi.spyOn(FileFinder, "create");
+        const configLayer = ServerConfig.layerTest(realWorkspace, customBaseDir).pipe(
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        for (const forbidden of [
+          "\\\\attacker.example\\share\\repo",
+          "//attacker.example/share/repo",
+          secretsDir,
+          linkedSecrets,
+        ]) {
+          const error = yield* Effect.flip(
+            WorkspaceSearchIndex.make(forbidden, "paths").pipe(Effect.provide(configLayer)),
+          );
+          expect(error._tag).toBe("WorkspaceSearchIndexCreateFailed");
+        }
+        expect(createSpy).not.toHaveBeenCalled();
+
+        const canonicalWorkspace = yield* Effect.promise(() => NodeFSP.realpath(realWorkspace));
+        const finder = {
+          destroy: vi.fn(),
+          waitForIndexReady: vi.fn(async () => ({ ok: true as const, value: true })),
+        } as unknown as FileFinder;
+        createSpy.mockReturnValueOnce({ ok: true, value: finder });
+        yield* WorkspaceSearchIndex.make(linkedWorkspace, "paths").pipe(
+          Effect.provide(configLayer),
+        );
+        expect(createSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ basePath: canonicalWorkspace }),
+        );
+      }),
+    ),
+);

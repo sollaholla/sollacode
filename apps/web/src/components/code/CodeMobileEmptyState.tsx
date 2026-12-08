@@ -147,7 +147,7 @@ export function CodeMobileEmptyState({
                       </div>
                     ) : null}
                   </div>
-                  <span className="shrink-0 font-mono text-[11px] text-amber-700 dark:text-amber-400">
+                  <span className="shrink-0 font-mono text-[11px] text-amber-800 dark:text-amber-400">
                     {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                   </span>
                 </button>

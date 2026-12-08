@@ -295,12 +295,13 @@ function withDirectoryAncestors(entries: ReadonlyArray<ProjectEntry>): ProjectEn
 
 const createFinder = Effect.fn("WorkspaceSearchIndex.createFinder")(function* (
   cwd: string,
+  basePath: string,
   variant: WorkspaceSearchIndexVariant,
 ) {
   const result = yield* Effect.try({
     try: () =>
       FileFinder.create({
-        basePath: cwd,
+        basePath,
         disableMmapCache: true,
         // Content indexing costs scan CPU and memory, so only the on-demand
         // content-search index pays for it; path-only consumers (file tree,
@@ -372,7 +373,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       reason: "Protected or network share paths cannot be indexed.",
     });
   }
-  const finder = yield* Effect.acquireRelease(createFinder(cwd, variant), (finder) =>
+  const finder = yield* Effect.acquireRelease(createFinder(cwd, canonicalCwd, variant), (finder) =>
     Effect.try({
       try: () => finder.destroy(),
       catch: (cause) => new WorkspaceSearchIndexDestroyFailed({ cwd, cause }),
