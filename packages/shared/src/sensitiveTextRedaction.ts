@@ -8,8 +8,8 @@ const PRIVATE_HOST_SUFFIX_RE =
 // arbitrarily long non-matching inputs (no quadratic backtracking).
 const EMAIL_LOCAL_EXCLUDED = String.raw`\s@<>()[\],;:"':/?=&#`;
 const INLINE_EMAIL_PATTERN = String.raw`(?<![^${EMAIL_LOCAL_EXCLUDED}])[^${EMAIL_LOCAL_EXCLUDED}]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+`;
-const INLINE_IPV4_PATTERN = String.raw`\b(?:\d{1,3}\.){3}\d{1,3}\b`;
-const INLINE_IPV6_ZONE_PATTERN = String.raw`(?:%[0-9a-z_-]+(?:\.[0-9a-z_-]+)*)?`;
+const INLINE_IPV4_PATTERN = String.raw`(?<![a-z0-9])(?:\d{1,3}\.){3}\d{1,3}(?![a-z0-9])`;
+const INLINE_IPV6_ZONE_PATTERN = String.raw`(?:%[0-9a-z](?:[0-9a-z_-]*[0-9a-z-])?(?:\.[0-9a-z](?:[0-9a-z_-]*[0-9a-z-])?)*)?`;
 const SCP_BRACKETED_IPV6_PATTERN = String.raw`\[[0-9a-f:.]+${INLINE_IPV6_ZONE_PATTERN}\]`;
 const SCP_LIKE_AUTHORITY_RE = new RegExp(
   String.raw`^[^/\s@]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[^:/\s]+):`,
@@ -24,9 +24,9 @@ const INLINE_IPV6_CORE_PATTERN = String.raw`(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADI
 const INLINE_IPV6_LABEL_LOOKBEHIND = String.raw`(?<=(?:[^0-9a-f:\s][0-9a-f]{0,31}|[0-9a-f]{5,32}):)`;
 const INLINE_IPV6_WORD_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-z][0-9a-z_-]{0,31}:)`;
 const INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-z_-]{1,32}:)`;
-const INLINE_IPV6_TRAILING_BOUNDARY = String.raw`(?![0-9a-z_:]|\.\d)`;
-const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?:(?<![0-9a-z_])(?<!:)|${INLINE_IPV6_LABEL_LOOKBEHIND})(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADING_DOUBLE_COLON_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_WORD_LABEL_LOOKBEHIND}(?:${IPV6_FULL_EIGHT_GROUP_PATTERN}|${IPV6_FULL_IPV4_MAPPED_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND}${IPV6_LEADING_DOUBLE_COLON_PATTERN}${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY})`;
-const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9._-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9_-]|\.[a-z0-9])`;
+const INLINE_IPV6_TRAILING_BOUNDARY = String.raw`(?![0-9a-z:]|_{1,2}[0-9a-z]|\.\d)`;
+const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?:(?<![0-9a-z:])(?<![0-9a-z]_{1,2})|${INLINE_IPV6_LABEL_LOOKBEHIND})(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADING_DOUBLE_COLON_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_WORD_LABEL_LOOKBEHIND}(?:${IPV6_FULL_EIGHT_GROUP_PATTERN}|${IPV6_FULL_IPV4_MAPPED_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND}${IPV6_LEADING_DOUBLE_COLON_PATTERN}${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY})`;
+const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9.-])(?<![a-z0-9]_{1,2})[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9-]|_{1,2}[a-z0-9]|\.[a-z0-9])`;
 const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
   `(?:${INLINE_EMAIL_PATTERN}|${INLINE_IPV6_PATTERN}|${INLINE_IPV4_PATTERN}|${INLINE_PRIVATE_HOST_PATTERN})`,
   "giu",
@@ -262,6 +262,107 @@ function applyEndpointSpans(text: string, spans: ReadonlyArray<SensitiveEndpoint
 }
 
 /**
+ * Trims trailing sentence punctuation (`.,;!?` and prose `:`) and paired
+ * Markdown/brace delimiters (`_`, `*`, `~`, `}`) off a scanned URL, plus any
+ * stray trailing non-DNS prose delimiters (`_`, `*`, `~`, `}`) directly attached
+ * to a bare-origin host — while keeping legitimate path underscores like
+ * `https://docs.example.com/foo_bar_`.
+ */
+function trimUrlTrailingDelimiters(
+  text: string,
+  urlStart: number,
+  afterScheme: number,
+  rawEnd: number,
+): number {
+  let end = rawEnd;
+  let openUnderscore = 0;
+  let openStar = 0;
+  let openTilde = 0;
+  let openBrace = 0;
+  let i = urlStart - 1;
+  while (i >= 0) {
+    const ch = text[i];
+    if (ch === "_") openUnderscore += 1;
+    else if (ch === "*") openStar += 1;
+    else if (ch === "~") openTilde += 1;
+    else if (ch === "{") openBrace += 1;
+    else break;
+    i -= 1;
+  }
+
+  while (end > afterScheme) {
+    const ch = text[end - 1];
+    if (
+      ch === "." ||
+      ch === "," ||
+      ch === ";" ||
+      ch === "!" ||
+      ch === "?" ||
+      (ch === ":" && end - 1 > afterScheme && text[end - 2] !== ":")
+    ) {
+      end -= 1;
+      continue;
+    }
+    if (ch === "_" && openUnderscore > 0) {
+      openUnderscore -= 1;
+      end -= 1;
+      continue;
+    }
+    if (ch === "*" && openStar > 0) {
+      openStar -= 1;
+      end -= 1;
+      continue;
+    }
+    if (ch === "~" && openTilde > 0) {
+      openTilde -= 1;
+      end -= 1;
+      continue;
+    }
+    if (ch === "}" && openBrace > 0) {
+      openBrace -= 1;
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+
+  // Bare-origin URL (no `/`, `?`, `#` after `://`): strip stray non-DNS trailing delimiters on the host.
+  if (afterScheme < end) {
+    let hasPathQueryOrHash = false;
+    for (let j = afterScheme; j < end; j += 1) {
+      const ch = text[j];
+      if (ch === "/" || ch === "?" || ch === "#") {
+        hasPathQueryOrHash = true;
+        break;
+      }
+    }
+    if (!hasPathQueryOrHash) {
+      while (end > afterScheme) {
+        const ch = text[end - 1];
+        if (
+          ch === "_" ||
+          ch === "*" ||
+          ch === "~" ||
+          ch === "}" ||
+          ch === "." ||
+          ch === "," ||
+          ch === ";" ||
+          ch === "!" ||
+          ch === "?" ||
+          (ch === ":" && end - 1 > afterScheme && text[end - 2] !== ":")
+        ) {
+          end -= 1;
+          continue;
+        }
+        break;
+      }
+    }
+  }
+
+  return end;
+}
+
+/**
  * Redacts a sensitive `scheme://...` URL's host/credentials/query/fragment AND
  * iteratively redacts any sensitive `scheme://...` URLs or SCP authorities
  * embedded inside its preserved pathname in strictly O(L) time.
@@ -290,7 +391,13 @@ function redactSensitiveUrlWithNestedPaths(rawUrl: string): string {
     for (let i = 0; i < prefixes.length; i += 1) {
       const current = prefixes[i]!;
       const segLimit = i + 1 < prefixes.length ? prefixes[i + 1]!.start : pathname.length;
-      const segEnd = scanSchemeUrlEnd(pathname, current.afterScheme, segLimit);
+      const rawSegEnd = scanSchemeUrlEnd(pathname, current.afterScheme, segLimit);
+      const segEnd = trimUrlTrailingDelimiters(
+        pathname,
+        current.start,
+        current.afterScheme,
+        rawSegEnd,
+      );
       const candidate = pathname.slice(current.start, segEnd);
       if (candidate.length <= current.afterScheme - current.start) continue;
       if (isSensitiveRemoteUrl(candidate) || SIGNED_ASSET_PATH_RE.test(candidate)) {
@@ -386,13 +493,19 @@ function collectNestedSensitiveSchemeSpans(
       nestedEnd = current.start + outerAmpOffset;
     }
 
-    const trimmed = text.slice(current.start, nestedEnd).replace(/[.,;!?]+$/u, "");
+    const trimmedEnd = trimUrlTrailingDelimiters(
+      text,
+      current.start,
+      current.afterScheme,
+      nestedEnd,
+    );
+    const trimmed = text.slice(current.start, trimmedEnd);
     if (trimmed.length <= current.afterScheme - current.start) continue;
     if (isSensitiveRemoteUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
       // If a sensitive nested URL carries its own `?`/`#`, or embeds another URL inside
       // its path/query/fragment (not separated by an outer `&`), extend to cover the full
       // sensitive URL so trailing query/fragment secrets never leak, and advance past absorbed matches.
-      let finalEnd = current.start + trimmed.length;
+      let finalEnd = trimmedEnd;
       const reachedNextMatch =
         idx + 1 < nestedMatches.length && !trimmedAtOuterAmp && nestedEnd === segLimit;
       const hasOwnQueryOrHash = trimmed.includes("?") || trimmed.includes("#");
@@ -405,9 +518,14 @@ function collectNestedSensitiveSchemeSpans(
             fullEnd = current.start + fullAmpOffset;
           }
         }
-        const fullTrimmed = text.slice(current.start, fullEnd).replace(/[.,;!?]+$/u, "");
-        if (fullTrimmed.length > trimmed.length) {
-          finalEnd = current.start + fullTrimmed.length;
+        const fullTrimmedEnd = trimUrlTrailingDelimiters(
+          text,
+          current.start,
+          current.afterScheme,
+          fullEnd,
+        );
+        if (fullTrimmedEnd > trimmedEnd) {
+          finalEnd = fullTrimmedEnd;
           while (idx + 1 < nestedMatches.length && nestedMatches[idx + 1]!.start < finalEnd) {
             idx += 1;
           }
@@ -463,16 +581,17 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
       const rawEnd = scanSchemeUrlEnd(text, afterScheme);
       cursor = Math.max(afterScheme, rawEnd);
       if (rawEnd <= afterScheme) continue;
-      const trimmed = text.slice(start, rawEnd).replace(/[.,;!?]+$/u, "");
+      const trimmedEnd = trimUrlTrailingDelimiters(text, start, afterScheme, rawEnd);
+      const trimmed = text.slice(start, trimmedEnd);
       if (trimmed.length <= afterScheme - start) continue;
       if (isSensitiveRemoteUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
         spans.push({
           start,
-          end: start + trimmed.length,
+          end: trimmedEnd,
           replacement: redactSensitiveUrlWithNestedPaths(trimmed),
         });
       } else {
-        collectNestedSensitiveSchemeSpans(text, afterScheme, rawEnd, spans);
+        collectNestedSensitiveSchemeSpans(text, afterScheme, trimmedEnd, spans);
       }
     }
   }
@@ -619,7 +738,7 @@ export function isSensitiveRemoteUrl(value: string | null | undefined): boolean 
     }
     const host = parsed.hostname
       .replace(/^\[|\]$/g, "")
-      .replace(/\.+$/u, "")
+      .replace(/[._*~}]+$/u, "")
       .toLowerCase();
     if (
       host === "localhost" ||

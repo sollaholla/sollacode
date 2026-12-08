@@ -535,4 +535,119 @@ describe("sensitiveTextRedaction", () => {
     expect(publicEmailUrl).toContain("https://public.example.org/path?email=");
     expect(publicEmailUrl).not.toContain("alice@example.com");
   });
+
+  it("redacts Markdown-emphasized and brace-delimited bare-origin URLs and inline hosts/IPs without over-redacting snake_case or public paths", () => {
+    // Bare-origin URLs wrapped in Markdown emphasis, strikethrough, braces, or prose punctuation
+    const delimitedUrls: ReadonlyArray<readonly [string, string, string]> = [
+      ["Visit _http://10.0.0.1_ now", "Visit _http://•••••/_ now", "10.0.0.1"],
+      ["Visit _http://mybox.ts.net_ now", "Visit _http://•••••/_ now", "mybox.ts.net"],
+      ["Visit __http://mybox.local__ now", "Visit __http://•••••/__ now", "mybox.local"],
+      ["Visit _http://app.localhost_ now", "Visit _http://•••••/_ now", "app.localhost"],
+      ["Visit _https://internal.corp_ now", "Visit _https://•••••/_ now", "internal.corp"],
+      ["Visit *http://10.0.0.1* now", "Visit *http://•••••/* now", "10.0.0.1"],
+      ["Visit **http://mybox.ts.net** now", "Visit **http://•••••/** now", "mybox.ts.net"],
+      ["Visit ~~http://mybox.internal~~ now", "Visit ~~http://•••••/~~ now", "mybox.internal"],
+      ["Visit {http://10.0.0.1} now", "Visit {http://•••••/} now", "10.0.0.1"],
+      ["Visit **_http://10.0.0.1_**. now", "Visit **_http://•••••/_**. now", "10.0.0.1"],
+      ["See _my server http://10.0.0.1_.", "See _my server http://•••••/_.", "10.0.0.1"],
+      ["See **my server http://10.0.0.1.**", "See **my server http://•••••/.**", "10.0.0.1"],
+      ["See _http://10.0.0.1_: offline", "See _http://•••••/_: offline", "10.0.0.1"],
+      ["See _http://[fe80::1]_: offline", "See _http://•••••/_: offline", "fe80::1"],
+      ["See https://10.0.0.1:8080_: offline", "See https://•••••:8080/_: offline", "10.0.0.1"],
+      [
+        "Visit _https://admin:pw@prod-box/panel?token=SUPERSECRET_ now",
+        "Visit _https://•••••/panel_ now",
+        "SUPERSECRET",
+      ],
+      [
+        "Visit _https://public.example.org/open?next=https://10.0.0.1_ now",
+        "Visit _https://public.example.org/open?next=https://•••••/_ now",
+        "10.0.0.1",
+      ],
+      [
+        "Visit **https://public.example.org/open?next=https://mybox.ts.net** now",
+        "Visit **https://public.example.org/open?next=https://•••••/** now",
+        "mybox.ts.net",
+      ],
+      [
+        "See **visit https://public.example.org/open?next=https://mybox.ts.net**",
+        "See **visit https://public.example.org/open?next=https://•••••/**",
+        "mybox.ts.net",
+      ],
+      [
+        "Visit https://public.example.org/open?next=_https://10.0.0.1_ now",
+        "Visit https://public.example.org/open?next=_https://•••••/_ now",
+        "10.0.0.1",
+      ],
+      [
+        "Visit _https://public.example.org/open?next=https://10.0.0.1/foo_bar__ now",
+        "Visit _https://public.example.org/open?next=https://•••••/foo_bar__ now",
+        "10.0.0.1",
+      ],
+      ["https://10.0.0.1/foo_bar_", "https://•••••/foo_bar_", "10.0.0.1"],
+    ];
+
+    for (const [input, expectedEndpoints, secret] of delimitedUrls) {
+      expect(redactSensitiveEndpoints(input), input).toBe(expectedEndpoints);
+      const inlineRedacted = redactSensitiveTextInline(input);
+      expect(inlineRedacted, input).not.toContain(secret);
+      expect(inlineRedacted, input).not.toBe(input);
+    }
+
+    // Direct defense-in-depth URL classifier checks on trailing non-DNS delimiters.
+    for (const raw of [
+      "http://10.0.0.1_",
+      "https://mybox.ts.net*",
+      "http://mybox.local~",
+      "http://10.0.0.1}",
+    ]) {
+      expect(isSensitiveRemoteUrl(raw), raw).toBe(true);
+    }
+
+    // Underscore- and Markdown-emphasized inline IPv4, IPv6, and private host tokens.
+    const emphasizedInlineTokens: ReadonlyArray<readonly [string, string]> = [
+      ["Visit _10.0.0.1_ now", "10.0.0.1"],
+      ["Visit __192.168.1.50__ now", "192.168.1.50"],
+      ["Visit _mybox.ts.net_ now", "mybox.ts.net"],
+      ["Visit __mybox.local__ now", "mybox.local"],
+      ["Visit ___mybox.local___ now", "mybox.local"],
+      ["Visit _fe80::1_ now", "fe80::1"],
+      ["Visit _fe80::1%en0_ now", "fe80::1"],
+      ["Visit _fe80::1%eth_0_ now", "fe80::1"],
+      ["See _the host is mybox.ts.net_", "mybox.ts.net"],
+    ];
+    for (const [input, secret] of emphasizedInlineTokens) {
+      expect(containsInlineSensitiveText(input), input).toBe(true);
+      const redacted = redactSensitiveTextInline(input);
+      expect(redacted, input).not.toContain(secret);
+      expect(redacted.startsWith(input.slice(0, input.indexOf("_") + 1)), input).toBe(true);
+      expect(redacted.endsWith(input.slice(input.lastIndexOf("_"))), input).toBe(true);
+    }
+
+    // Legitimate public URLs with underscores/braces and snake_case identifiers remain untouched.
+    for (const safeValue of [
+      "https://docs.example.com/foo_bar_",
+      "_https://docs.example.com/guide_",
+      "https://docs.example.com/items/{id}",
+      "my_service.local_config",
+      "app_host.internal_flag",
+      "v1_2_3.home_page",
+      "foo_bar.local",
+      "a__b.local",
+      "v1.2.3.4",
+      "1.2.3.4beta",
+    ]) {
+      expect(redactSensitiveEndpoints(safeValue), safeValue).toBe(safeValue);
+      expect(redactSensitiveTextInline(safeValue), safeValue).toBe(safeValue);
+      expect(containsInlineSensitiveText(safeValue), safeValue).toBe(false);
+    }
+
+    // Linear-time guard for large underscore runs before nested URLs and IPv6 zone suffixes.
+    const startedAt = performance.now();
+    const underscoreNested = `${"_".repeat(30_000)}https://public.example.org/open?${"a=https://public.example.org/&".repeat(2_000)}`;
+    const zoneBacktrack = `fe80::1%${"a_".repeat(30_000)}:`;
+    expect(redactSensitiveTextInline(underscoreNested)).toBe(underscoreNested);
+    redactSensitiveTextInline(zoneBacktrack);
+    expect(performance.now() - startedAt).toBeLessThan(200);
+  });
 });

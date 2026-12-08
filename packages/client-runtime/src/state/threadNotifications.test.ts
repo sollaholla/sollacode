@@ -221,6 +221,13 @@ describe("thread notifications", () => {
     ).toBe(
       "Hosts: [address hidden], [address hidden], [address hidden], [address hidden], IP:[address hidden], bind:[address hidden]",
     );
+    expect(
+      notificationDisplayText(
+        "Visit _http://10.0.0.1_ or **http://mybox.ts.net** or _mybox.local_ or _fe80::1_",
+      ),
+    ).toBe(
+      "Visit _http://•••••/_ or **http://•••••/** or _[address hidden]_ or _[address hidden]_",
+    );
 
     // Linear-time guard against ReDoS on large pathological non-matching previews.
     const startedAt = performance.now();
