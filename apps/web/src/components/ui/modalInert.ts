@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 const FOCUSABLE_SELECTOR =
   'button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"]), [tabindex="-1"]';
@@ -365,11 +365,19 @@ export function useModalInertBackground(): void {
       // `document.body` portal mounts/unmounts and modal visibility/role
       // attribute transitions schedule a sync pass.
       portalObserver = new MutationObserver((mutations) => {
+        let sawRemoval = false;
+        let sawAddition = false;
         for (const mutation of mutations) {
-          if (mutation.addedNodes.length > 0 || mutation.removedNodes.length > 0) {
-            scheduleSyncAriaHiddenInert();
-            return;
-          }
+          if (mutation.removedNodes.length > 0) sawRemoval = true;
+          if (mutation.addedNodes.length > 0) sawAddition = true;
+        }
+        if (sawRemoval) {
+          // Synchronously un-inert before Base UI's `FloatingFocusManager`
+          // `queueMicrotask` restores focus to the trigger element.
+          syncAriaHiddenInert();
+          scheduleSyncAriaHiddenInert();
+        } else if (sawAddition) {
+          scheduleSyncAriaHiddenInert();
         }
       });
       portalObserver.observe(document.body, {
@@ -377,6 +385,8 @@ export function useModalInertBackground(): void {
       });
 
       attrObserver = new MutationObserver((mutations) => {
+        let sawClosingTransition = false;
+        let sawOtherChange = false;
         for (const mutation of mutations) {
           if (
             mutation.attributeName === "aria-hidden" &&
@@ -386,8 +396,27 @@ export function useModalInertBackground(): void {
           ) {
             continue;
           }
+          if (
+            mutation.attributeName === "data-closed" ||
+            mutation.attributeName === "data-ending-style" ||
+            mutation.attributeName === "hidden" ||
+            (mutation.attributeName === "data-open" &&
+              mutation.target instanceof HTMLElement &&
+              !mutation.target.hasAttribute("data-open"))
+          ) {
+            sawClosingTransition = true;
+          } else {
+            sawOtherChange = true;
+          }
+        }
+        if (sawClosingTransition) {
+          // Synchronously release `#root.inert` when an always-mounted Base UI
+          // Dialog/AlertDialog/Sheet transitions to closed so `finalFocus` in
+          // the subsequent microtask is never silently dropped by `inert`.
+          syncAriaHiddenInert();
           scheduleSyncAriaHiddenInert();
-          return;
+        } else if (sawOtherChange) {
+          scheduleSyncAriaHiddenInert();
         }
       });
       attrObserver.observe(document.body, {
@@ -501,7 +530,16 @@ export function useModalFocusTrap(
   containerRef: RefObject<HTMLElement | null>,
   enabled = true,
 ): void {
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  // Capture the invoking trigger before DOM commit so `autoFocus` children
+  // inside the modal cannot overwrite `document.activeElement` first.
+  const [initialPreviouslyFocused] = useState<HTMLElement | null>(() =>
+    enabled && typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
+  const previouslyFocusedRef = useRef<HTMLElement | null>(initialPreviouslyFocused);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
 
   // Capture trigger focus and move focus into the modal synchronously before
   // paint (and before passive `useModalInertBackground` sets `inert` on the
@@ -511,8 +549,15 @@ export function useModalFocusTrap(
     const container = containerRef.current;
     if (!container) return;
 
-    previouslyFocusedRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Preserve the original external trigger across React StrictMode
+    // double-invocation and re-runs once focus has already moved inside.
+    if (
+      previouslyFocusedRef.current === null &&
+      document.activeElement instanceof HTMLElement &&
+      !container.contains(document.activeElement)
+    ) {
+      previouslyFocusedRef.current = document.activeElement;
+    }
 
     if (!container.contains(document.activeElement)) {
       const first = Array.from(container.querySelectorAll<HTMLElement>(TABBABLE_SELECTOR)).find(
@@ -569,15 +614,22 @@ export function useModalFocusTrap(
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
+      // Skip discarding/restoring during React StrictMode's simulated
+      // mount-cleanup-remount cycle while the modal stays connected & enabled.
+      if (container.isConnected && enabledRef.current) {
+        return;
+      }
       const previouslyFocused = previouslyFocusedRef.current;
-      previouslyFocusedRef.current = null;
       if (
         previouslyFocused &&
         previouslyFocused.isConnected &&
         !previouslyFocused.inert &&
         previouslyFocused.closest("[inert]") === null
       ) {
+        previouslyFocusedRef.current = null;
         previouslyFocused.focus();
+      } else if (!container.isConnected) {
+        previouslyFocusedRef.current = null;
       }
     };
   }, [containerRef, enabled]);

@@ -1,8 +1,15 @@
+import {
+  hasGitMetadataSegment,
+  isPathWithinCanonicalRoot,
+  isUncPath,
+  normalizeContainmentPath,
+} from "@t3tools/shared/fileView";
 import { webContents } from "electron";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import type * as FileSystem from "effect/FileSystem";
 import * as Metric from "effect/Metric";
 import type * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
@@ -143,6 +150,7 @@ export const deliverEvent = (
   );
 
 export interface PreviewControlPrimitivesDeps {
+  readonly fileSystem: FileSystem.FileSystem;
   readonly path: Effect.Success<typeof Path.Path>;
   readonly resolvedArtifactDirectory: string;
   readonly runFork: <A, E>(effect: Effect.Effect<A, E>) => Fiber.Fiber<A, E>;
@@ -161,6 +169,7 @@ export interface PreviewControlPrimitivesDeps {
 
 export function makePreviewControlPrimitives(deps: PreviewControlPrimitivesDeps) {
   const {
+    fileSystem,
     path,
     resolvedArtifactDirectory,
     runFork,
@@ -299,31 +308,51 @@ export function makePreviewControlPrimitives(deps: PreviewControlPrimitivesDeps)
     yield* recordActivityLeaseMetrics();
   });
 
-  const resolveArtifactPath = (artifactPath: string) =>
-    attempt({ operation: "resolveArtifactPath", artifactPath }, () => {
-      const resolvedPath = path.resolve(artifactPath);
-      const relativePath = path.relative(resolvedArtifactDirectory, resolvedPath);
+  const resolveArtifactPath = (
+    artifactPath: string,
+    options?: { readonly requireRegularFile?: boolean },
+  ) =>
+    Effect.gen(function* () {
+      const outsideError = () =>
+        new PreviewArtifactPathOutsideDirectoryError({
+          artifactPath,
+          artifactDirectory: resolvedArtifactDirectory,
+        });
       if (
-        relativePath.length === 0 ||
-        relativePath === ".." ||
-        relativePath.startsWith(`..${path.sep}`) ||
-        path.isAbsolute(relativePath)
+        artifactPath.includes("\0") ||
+        isUncPath(artifactPath) ||
+        hasGitMetadataSegment(artifactPath) ||
+        !path.isAbsolute(artifactPath)
       ) {
-        return null;
+        return yield* outsideError();
       }
-      return resolvedPath;
-    }).pipe(
-      Effect.flatMap((resolvedPath) =>
-        resolvedPath === null
-          ? Effect.fail(
-              new PreviewArtifactPathOutsideDirectoryError({
-                artifactPath,
-                artifactDirectory: resolvedArtifactDirectory,
-              }),
-            )
-          : Effect.succeed(resolvedPath),
-      ),
-    );
+      const resolvedPath = path.resolve(artifactPath);
+      const canonicalArtifactDir = yield* fileSystem
+        .realPath(resolvedArtifactDirectory)
+        .pipe(Effect.orElseSucceed(() => resolvedArtifactDirectory));
+      const canonicalPath = yield* fileSystem
+        .realPath(resolvedPath)
+        .pipe(Effect.mapError(() => outsideError()));
+      if (
+        isUncPath(canonicalArtifactDir) ||
+        isUncPath(canonicalPath) ||
+        hasGitMetadataSegment(canonicalPath) ||
+        normalizeContainmentPath(canonicalPath) ===
+          normalizeContainmentPath(canonicalArtifactDir) ||
+        !isPathWithinCanonicalRoot(canonicalPath, canonicalArtifactDir)
+      ) {
+        return yield* outsideError();
+      }
+      if (options?.requireRegularFile) {
+        const info = yield* fileSystem
+          .stat(canonicalPath)
+          .pipe(Effect.mapError(() => outsideError()));
+        if (info.type !== "File") {
+          return yield* outsideError();
+        }
+      }
+      return canonicalPath;
+    });
 
   return {
     isWebContentsGone,

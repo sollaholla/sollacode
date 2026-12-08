@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 import { EnvironmentId } from "@t3tools/contracts";
-import { useState } from "react";
-import { act } from "react";
+import { act, StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -224,7 +223,11 @@ describe("CodeQuickOpenDialog", () => {
 
     try {
       await act(async () => {
-        root.render(<Harness />);
+        root.render(
+          <StrictMode>
+            <Harness />
+          </StrictMode>,
+        );
       });
       const sidebar = appRoot.querySelector<HTMLElement>('[data-testid="sidebar"]')!;
       const editorRegion = appRoot.querySelector<HTMLElement>('[data-testid="editor-region"]')!;
@@ -296,7 +299,11 @@ describe("CodeQuickOpenDialog", () => {
 
     try {
       await act(async () => {
-        root.render(<ModeHarness />);
+        root.render(
+          <StrictMode>
+            <ModeHarness />
+          </StrictMode>,
+        );
       });
       const trigger = appRoot.querySelector<HTMLButtonElement>('[data-testid="trigger"]')!;
       const switchBtn = appRoot.querySelector<HTMLButtonElement>('[data-testid="switch-symbols"]')!;

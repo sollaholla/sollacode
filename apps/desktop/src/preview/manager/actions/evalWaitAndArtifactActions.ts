@@ -256,7 +256,7 @@ export function makeEvalWaitAndArtifactActions(ctx: PreviewControlContext) {
   const copyArtifactToClipboard = Effect.fn("PreviewManager.copyArtifactToClipboard")(function* (
     artifactPath: string,
   ) {
-    const resolvedPath = yield* resolveArtifactPath(artifactPath);
+    const resolvedPath = yield* resolveArtifactPath(artifactPath, { requireRegularFile: true });
     const image = yield* attempt(
       { operation: "copyArtifactToClipboard.load", artifactPath: resolvedPath },
       () => nativeImage.createFromPath(resolvedPath),

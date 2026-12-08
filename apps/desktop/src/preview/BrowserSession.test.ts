@@ -798,6 +798,29 @@ describe("BrowserSession", () => {
           const workspaceDownloads = NodePath.join(workspace, "downloads");
           yield* browserSessions.setDownloadDirectory("scope-policy", workspaceDownloads);
           assert.isTrue(NodeFS.existsSync(NodePath.join(workspaceDownloads, ".pending-approval")));
+
+          // A malicious `.pending-approval` symlink inside a valid downloads directory
+          // must be refused before any mkdir, readdir, or recursive sweep touches the target.
+          const victimDir = NodePath.join(tempRoot, "victim");
+          NodeFS.mkdirSync(victimDir, { recursive: true });
+          const victimFile = NodePath.join(victimDir, "keep-me.txt");
+          NodeFS.writeFileSync(victimFile, "precious");
+          const hostileDownloads = NodePath.join(workspace, "hostile-downloads");
+          NodeFS.mkdirSync(hostileDownloads, { recursive: true });
+          NodeFS.symlinkSync(victimDir, NodePath.join(hostileDownloads, ".pending-approval"));
+          const symlinkStagingErr = yield* browserSessions
+            .setDownloadDirectory("scope-policy", hostileDownloads)
+            .pipe(Effect.flip);
+          assert.strictEqual(symlinkStagingErr._tag, "BrowserSessionDownloadDirectoryError");
+          assert.isTrue(NodeFS.existsSync(victimFile));
+
+          const fileStagingDownloads = NodePath.join(workspace, "file-staging-downloads");
+          NodeFS.mkdirSync(fileStagingDownloads, { recursive: true });
+          NodeFS.writeFileSync(NodePath.join(fileStagingDownloads, ".pending-approval"), "not-dir");
+          const fileStagingErr = yield* browserSessions
+            .setDownloadDirectory("scope-policy", fileStagingDownloads)
+            .pipe(Effect.flip);
+          assert.strictEqual(fileStagingErr._tag, "BrowserSessionDownloadDirectoryError");
         }).pipe(Effect.provide(customLayer));
       }),
   );

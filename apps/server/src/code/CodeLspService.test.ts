@@ -17,6 +17,7 @@ import {
   layer as CodeLspServiceLayer,
   resolveTrustedLspExecutable,
 } from "./CodeLspService.ts";
+import { toRelativeWithinRootAsync } from "./lsp/executableDiscovery.ts";
 
 const CodeLspTestLayer = CodeLspServiceLayer.pipe(
   Layer.provide(WorkspacePaths.layer),
@@ -466,6 +467,19 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
             })
             .pipe(Effect.flip);
           expect(syncErr._tag).toBe("CodeIdeError");
+        }
+
+        // `toRelativeWithinRootAsync` must likewise fail closed on dangling leaf/directory symlinks and .git.
+        for (const badTarget of [
+          NodePath.join(workspaceDir, "dangling.ts"),
+          NodePath.join(workspaceDir, "dangling-dir", "child.ts"),
+          NodePath.join(workspaceDir, ".git", "secret.ts"),
+          NodePath.join(workspaceDir, "escape.ts"),
+        ]) {
+          const rel = yield* Effect.promise(() =>
+            toRelativeWithinRootAsync(workspaceDir, badTarget, {}),
+          );
+          expect(rel).toBeNull();
         }
 
         // TS worker refuses to read ./.git/secret.ts even from a legitimate workspace file.

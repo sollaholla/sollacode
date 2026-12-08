@@ -7774,6 +7774,76 @@ describe("PreviewManager", () => {
     ),
   );
 
+  effectIt.effect(
+    "rejects symlinked or .git browser artifact paths escaping the canonical artifact directory",
+    () => {
+      const symlinkFsLayer = FileSystem.layerNoop({
+        makeDirectory: (target) =>
+          Effect.sync(() => {
+            mkdir(target);
+          }),
+        writeFile: (target, data) =>
+          Effect.sync(() => {
+            writeFile(target, data);
+          }),
+        realPath: (target) =>
+          Effect.succeed(
+            target === "/tmp/t3/dev/browser-artifacts/escape.png"
+              ? "/tmp/t3/dev/secrets/token.json"
+              : target === "/tmp/t3/dev/browser-artifacts/git-link.png"
+                ? "/tmp/t3/dev/browser-artifacts/.git/config"
+                : target,
+          ),
+        stat: (target) =>
+          Effect.succeed(
+            (target === "/tmp/t3/dev/browser-artifacts/subdir"
+              ? { type: "Directory", size: 0n }
+              : { type: "File", size: 1n }) as never,
+          ),
+      });
+      const symlinkLayer = PreviewManager.layer.pipe(
+        Layer.provideMerge(browserSessionLayer),
+        Layer.provideMerge(passkeyVaultLayer),
+        Layer.provideMerge(environmentLayer),
+        Layer.provideMerge(symlinkFsLayer),
+        Layer.provideMerge(Path.layer),
+        Layer.provideMerge(Layer.succeed(HostProcessPlatform, "darwin")),
+      );
+      return Effect.gen(function* () {
+        const manager = yield* PreviewManager.PreviewManager;
+        for (const badPath of [
+          "/tmp/t3/dev/browser-artifacts/escape.png",
+          "/tmp/t3/dev/browser-artifacts/git-link.png",
+          "/tmp/t3/dev/browser-artifacts/.git/config",
+        ]) {
+          const revealExit = yield* Effect.exit(manager.revealArtifact(badPath));
+          expect(Exit.isFailure(revealExit)).toBe(true);
+          if (Exit.isFailure(revealExit)) {
+            expect(Option.getOrThrow(Cause.findErrorOption(revealExit.cause))).toMatchObject({
+              _tag: "PreviewArtifactPathOutsideDirectoryError",
+            });
+          }
+          const copyExit = yield* Effect.exit(manager.copyArtifactToClipboard(badPath));
+          expect(Exit.isFailure(copyExit)).toBe(true);
+          if (Exit.isFailure(copyExit)) {
+            expect(Option.getOrThrow(Cause.findErrorOption(copyExit.cause))).toMatchObject({
+              _tag: "PreviewArtifactPathOutsideDirectoryError",
+            });
+          }
+        }
+        const dirCopyExit = yield* Effect.exit(
+          manager.copyArtifactToClipboard("/tmp/t3/dev/browser-artifacts/subdir"),
+        );
+        expect(Exit.isFailure(dirCopyExit)).toBe(true);
+        if (Exit.isFailure(dirCopyExit)) {
+          expect(Option.getOrThrow(Cause.findErrorOption(dirCopyExit.cause))).toMatchObject({
+            _tag: "PreviewArtifactPathOutsideDirectoryError",
+          });
+        }
+      }).pipe(Effect.provide(symlinkLayer), Effect.scoped);
+    },
+  );
+
   for (const zoomFactor of [0.8, 1, 1.25, 1.5])
     effectIt.effect(
       `native user clicks claim the first key without preload IPC, while agent clicks do not at zoom ${zoomFactor}`,

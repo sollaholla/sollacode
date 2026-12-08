@@ -22,6 +22,9 @@ import {
 
 import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
 import { terminateChildProcessTree } from "../../processTree.ts";
+import { safeRealpathAsync } from "../lsp/executableDiscovery.ts";
+
+export { safeRealpathAsync };
 
 export const MAX_CONSOLE_ENTRIES = 400;
 export const CDP_REQUEST_TIMEOUT_MS = 5_000;
@@ -68,24 +71,6 @@ export async function findExecutable(
 
 export function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-export async function safeRealpathAsync(p: string): Promise<string> {
-  if (isUncPath(p)) return p;
-  const resolved = NodePath.resolve(p);
-  let probe = resolved;
-  const tail: string[] = [];
-  while (true) {
-    try {
-      const real = await NodeFSP.realpath(probe);
-      return tail.length === 0 ? real : NodePath.join(real, ...tail.toReversed());
-    } catch {
-      const parent = NodePath.dirname(probe);
-      if (parent === probe) return resolved;
-      tail.push(NodePath.basename(probe));
-      probe = parent;
-    }
-  }
 }
 
 export function toWorkspaceRelativePath(

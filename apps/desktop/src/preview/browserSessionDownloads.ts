@@ -5,6 +5,7 @@
 // directory and collision checks there have to be synchronous.
 import type { Session } from "electron";
 import { Notification } from "electron";
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
@@ -176,7 +177,57 @@ export const makeBrowserSessionDownloads = (options: {
       ) {
         throw new Error("Download directory cannot target a protected or forbidden host path.");
       }
+
+      // Ensure an existing `.pending-approval` entry inside the directory is
+      // never a symbolic link or non-directory that could redirect staging
+      // writes or abandoned-hold sweeps to an arbitrary host directory.
+      const stagingPath = NodePath.join(canonical, ".pending-approval");
+      const stagingStat = await NodeFSP.lstat(stagingPath).catch(() => null);
+      if (stagingStat !== null) {
+        if (stagingStat.isSymbolicLink() || !stagingStat.isDirectory()) {
+          throw new Error(
+            "Download staging directory (.pending-approval) cannot be a symbolic link or non-directory.",
+          );
+        }
+        const canonicalStaging = await NodeFSP.realpath(stagingPath).catch(() => null);
+        if (canonicalStaging !== stagingPath) {
+          throw new Error(
+            "Download staging directory (.pending-approval) must resolve directly inside the download directory.",
+          );
+        }
+      }
       return canonical;
+    };
+
+    /**
+     * Verifies `directory` and its `.pending-approval` child are real,
+     * non-symlink directories whose canonical paths match before any mkdir,
+     * readdir, recursive sweep, or file move runs.
+     */
+    const verifyStagingDirectoryAsync = async (directory: string): Promise<string | null> => {
+      const dirStat = await NodeFSP.lstat(directory).catch(() => null);
+      if (dirStat === null || dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+        return null;
+      }
+      const canonicalDir = await NodeFSP.realpath(directory).catch(() => null);
+      if (canonicalDir === null) return null;
+      const stagingDirectory = NodePath.join(canonicalDir, ".pending-approval");
+      const stagingStat = await NodeFSP.lstat(stagingDirectory).catch(() => null);
+      if (stagingStat === null || stagingStat.isSymbolicLink() || !stagingStat.isDirectory()) {
+        return null;
+      }
+      const canonicalStaging = await NodeFSP.realpath(stagingDirectory).catch(() => null);
+      return canonicalStaging === stagingDirectory ? canonicalStaging : null;
+    };
+
+    const isSafeNonSymlinkDirectorySync = (targetPath: string, allowMissing: boolean): boolean => {
+      try {
+        const stat = NodeFS.lstatSync(targetPath);
+        return !stat.isSymbolicLink() && stat.isDirectory();
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        return allowMissing && code === "ENOENT";
+      }
     };
     /**
      * Where a preview download lands.
@@ -314,7 +365,10 @@ export const makeBrowserSessionDownloads = (options: {
      * still in `heldDownloads`.
      */
     const sweepAbandonedHolds = async (directory: string): Promise<void> => {
-      const stagingDirectory = NodePath.join(directory, ".pending-approval");
+      const stagingDirectory = await verifyStagingDirectoryAsync(directory);
+      if (stagingDirectory === null) {
+        return;
+      }
       let staged: ReadonlyArray<string>;
       try {
         staged = await NodeFSP.readdir(stagingDirectory);
@@ -335,17 +389,55 @@ export const makeBrowserSessionDownloads = (options: {
     };
 
     const prepareDownloadDirectory = async (directory: string): Promise<void> => {
-      const stagingDirectory = NodePath.join(directory, ".pending-approval");
-      await NodeFSP.mkdir(stagingDirectory, { recursive: true }).catch((error) => {
-        runSync(
-          Effect.logWarning("failed to prepare download staging directory", {
-            stagingDirectory,
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        );
-      });
-      await sweepAbandonedHolds(directory);
-      for (const dir of [directory, stagingDirectory]) {
+      const existingDirStat = await NodeFSP.lstat(directory).catch(() => null);
+      if (existingDirStat !== null) {
+        if (existingDirStat.isSymbolicLink() || !existingDirStat.isDirectory()) {
+          runSync(
+            Effect.logWarning("refused symlink or non-directory download target", {
+              directory,
+            }),
+          );
+          return;
+        }
+      } else {
+        await NodeFSP.mkdir(directory, { recursive: true }).catch((error) => {
+          runSync(
+            Effect.logWarning("failed to prepare download directory", {
+              directory,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        });
+      }
+
+      const canonicalDir = await NodeFSP.realpath(directory).catch(() => null);
+      if (canonicalDir === null) return;
+      const stagingDirectory = NodePath.join(canonicalDir, ".pending-approval");
+      const existingStagingStat = await NodeFSP.lstat(stagingDirectory).catch(() => null);
+      if (existingStagingStat !== null) {
+        if (existingStagingStat.isSymbolicLink() || !existingStagingStat.isDirectory()) {
+          runSync(
+            Effect.logWarning("refused symlink or non-directory download staging path", {
+              stagingDirectory,
+            }),
+          );
+          return;
+        }
+      } else {
+        await NodeFSP.mkdir(stagingDirectory).catch((error) => {
+          runSync(
+            Effect.logWarning("failed to prepare download staging directory", {
+              stagingDirectory,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        });
+      }
+
+      const verifiedStaging = await verifyStagingDirectoryAsync(canonicalDir);
+      if (verifiedStaging === null) return;
+      await sweepAbandonedHolds(canonicalDir);
+      for (const dir of [canonicalDir, verifiedStaging]) {
         const entries = await NodeFSP.readdir(dir).catch(() => [] as Array<string>);
         for (const entry of entries) {
           knownDownloadPaths.add(NodePath.join(dir, entry));
@@ -399,7 +491,14 @@ export const makeBrowserSessionDownloads = (options: {
         return;
       }
       try {
-        await NodeFSP.mkdir(held.directory, { recursive: true });
+        const verifiedStaging = await verifyStagingDirectoryAsync(held.directory);
+        if (verifiedStaging === null) {
+          throw new Error("Download directory or staging directory is no longer a safe directory.");
+        }
+        const stagedStat = await NodeFSP.lstat(held.stagingPath);
+        if (stagedStat.isSymbolicLink() || !stagedStat.isFile()) {
+          throw new Error("Staged download entry is not a regular file.");
+        }
         const finalPath = await resolveUniqueDownloadPathAsync(held.directory, held.fileName);
         knownDownloadPaths.add(finalPath);
         await NodeFSP.rename(held.stagingPath, finalPath);
@@ -448,6 +547,10 @@ export const makeBrowserSessionDownloads = (options: {
           });
 
           if (approval === "allowed") {
+            if (!isSafeNonSymlinkDirectorySync(directory, true)) {
+              item.cancel();
+              return;
+            }
             const savePath = resolveUniqueDownloadPath({
               directory,
               fileName,
@@ -470,6 +573,14 @@ export const makeBrowserSessionDownloads = (options: {
           // Unapproved: the transfer runs, but into a staging directory
           // beside the real one, so the file only enters the workspace if
           // the user says so. Same filesystem, so approving is a rename.
+          const stagingDirectory = NodePath.join(directory, ".pending-approval");
+          if (
+            !isSafeNonSymlinkDirectorySync(directory, true) ||
+            !isSafeNonSymlinkDirectorySync(stagingDirectory, true)
+          ) {
+            item.cancel();
+            return;
+          }
           const admission = admitHeldDownload({
             heldCount: heldDownloads.size,
             lastNotifiedAtMs: heldDownloadNotifiedAtMs,
@@ -482,7 +593,6 @@ export const makeBrowserSessionDownloads = (options: {
           }
           heldDownloadSeq += 1;
           const id = `download-approval-${heldDownloadSeq}`;
-          const stagingDirectory = NodePath.join(directory, ".pending-approval");
           const stagingPath = resolveUniqueDownloadPath({
             directory: stagingDirectory,
             fileName,

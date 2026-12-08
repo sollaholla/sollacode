@@ -135,6 +135,31 @@ export async function safeRealpathAsync(p: string): Promise<string> {
   }
 }
 
+async function resolveCanonicalNoDanglingSymlinkAsync(targetPath: string): Promise<string | null> {
+  if (isUncPath(targetPath)) return null;
+  const resolved = NodePath.resolve(targetPath);
+  let probe = resolved;
+  const tail: string[] = [];
+  while (true) {
+    try {
+      const real = await NodeFSP.realpath(probe);
+      return tail.length === 0 ? real : NodePath.join(real, ...tail.toReversed());
+    } catch {
+      // Fail closed on any dangling leaf or intermediate directory symlink.
+      const probeStat = await NodeFSP.lstat(probe).catch(() => null);
+      if (probeStat?.isSymbolicLink()) {
+        return null;
+      }
+      const parent = NodePath.dirname(probe);
+      if (parent === probe) {
+        return resolved;
+      }
+      tail.push(NodePath.basename(probe));
+      probe = parent;
+    }
+  }
+}
+
 /**
  * Resolves `targetPath` to its canonical real path within `canonicalRoot`,
  * allowing non-existent leaves inside existing canonical parent directories
@@ -154,31 +179,9 @@ export async function resolveCanonicalPathWithinRootAsync(
   ) {
     return null;
   }
-  const resolved = NodePath.resolve(targetPath);
-  let canonicalTarget: string | null = null;
-  let probe = resolved;
-  const tail: string[] = [];
-  while (true) {
-    try {
-      const real = await NodeFSP.realpath(probe);
-      canonicalTarget = tail.length === 0 ? real : NodePath.join(real, ...tail.toReversed());
-      break;
-    } catch {
-      // Fail closed on any dangling leaf or intermediate directory symlink.
-      const probeStat = await NodeFSP.lstat(probe).catch(() => null);
-      if (probeStat?.isSymbolicLink()) {
-        return null;
-      }
-      const parent = NodePath.dirname(probe);
-      if (parent === probe) {
-        canonicalTarget = resolved;
-        break;
-      }
-      tail.push(NodePath.basename(probe));
-      probe = parent;
-    }
-  }
+  const canonicalTarget = await resolveCanonicalNoDanglingSymlinkAsync(targetPath);
   if (
+    canonicalTarget === null ||
     isUncPath(canonicalTarget) ||
     hasGitMetadataSegment(canonicalTarget) ||
     isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveHostOptions) ||
@@ -202,21 +205,21 @@ export async function toRelativeWithinRootAsync(
   ) {
     return null;
   }
-  const [realRoot, realTarget] = await Promise.all([
-    safeRealpathAsync(root),
-    safeRealpathAsync(targetPath),
-  ]);
+  const realRoot = await resolveCanonicalNoDanglingSymlinkAsync(root);
   if (
+    realRoot === null ||
     isUncPath(realRoot) ||
-    isUncPath(realTarget) ||
     hasGitMetadataSegment(realRoot) ||
-    hasGitMetadataSegment(realTarget) ||
-    isHardDeniedSensitiveHostPath(realRoot, sensitiveHostOptions) ||
-    isHardDeniedSensitiveHostPath(realTarget, sensitiveHostOptions)
+    isHardDeniedSensitiveHostPath(realRoot, sensitiveHostOptions)
   ) {
     return null;
   }
-  if (!isPathWithinCanonicalRoot(realTarget, realRoot)) return null;
+  const realTarget = await resolveCanonicalPathWithinRootAsync(
+    realRoot,
+    targetPath,
+    sensitiveHostOptions,
+  );
+  if (realTarget === null) return null;
   if (normalizeContainmentPath(realTarget) === normalizeContainmentPath(realRoot)) return null;
   const normRoot = normalizeContainmentPath(realRoot, { caseInsensitive: false });
   const normTarget = normalizeContainmentPath(realTarget, { caseInsensitive: false });

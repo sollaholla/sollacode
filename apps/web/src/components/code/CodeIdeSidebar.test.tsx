@@ -548,4 +548,110 @@ describe("CodeIdeSidebar", () => {
       container.remove();
     }
   });
+
+  it("gives CodeMobileDrawerSheet nested modal semantics, isolates outer Sheet siblings, and traps capture-phase Escape", async () => {
+    const outerPortal = document.createElement("div");
+    outerPortal.id = "_r_mobile_sheet_";
+    const outerSheet = document.createElement("div");
+    outerSheet.setAttribute("role", "dialog");
+    outerSheet.setAttribute("aria-modal", "true");
+    const outerToolbar = document.createElement("div");
+    const triggerBtn = document.createElement("button");
+    triggerBtn.textContent = "Open files and tools";
+    outerToolbar.append(triggerBtn);
+    const drawerHost = document.createElement("div");
+    outerSheet.append(outerToolbar, drawerHost);
+    outerPortal.append(outerSheet);
+    document.body.append(outerPortal);
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("role") === "dialog") {
+          return {
+            width: 390,
+            height: 700,
+            top: 0,
+            left: 0,
+            bottom: 700,
+            right: 390,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          };
+        }
+        return {
+          width: 0,
+          height: 0,
+          top: 0,
+          left: 0,
+          bottom: 0,
+          right: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        };
+      });
+
+    const root = createRoot(drawerHost);
+    const onClose = vi.fn();
+    const outerSheetEscapeSpy = vi.fn();
+    document.addEventListener("keydown", outerSheetEscapeSpy);
+
+    try {
+      triggerBtn.focus();
+      await act(async () =>
+        root.render(
+          <CodeMobileDrawerSheet
+            openTab="files"
+            environmentId={ENV_ID}
+            cwd="/Users/me/acme"
+            projectName="Acme Studio"
+            isExternalRoot={false}
+            threadRef={THREAD_REF}
+            theme="dark"
+            openTabs={["src/index.ts"]}
+            activeTabPath="src/index.ts"
+            dirtyPaths={new Set()}
+            symbols={[]}
+            vcsStatus={null}
+            diagnosticsItems={[]}
+            gitHistorySlot={null}
+            debugSlot={null}
+            debugConsoleSlot={null}
+            onSelectDrawerTab={() => {}}
+            onClose={onClose}
+            onOpenFile={() => {}}
+            onCloseTab={() => {}}
+            onOpenExternalFolder={() => {}}
+            onResetExternalFolder={() => {}}
+            onAskChatToFixDiagnostic={() => {}}
+          />,
+        ),
+      );
+
+      const drawer = drawerHost.querySelector<HTMLElement>('[data-code-mobile-drawer="files"]')!;
+      expect(drawer.getAttribute("role")).toBe("dialog");
+      expect(drawer.getAttribute("aria-modal")).toBe("true");
+      expect(drawer.getAttribute("aria-label")).toBe("Workspace files and tools");
+      expect(outerToolbar.inert).toBe(true);
+      expect(outerToolbar.getAttribute("aria-hidden")).toBe("true");
+      expect(drawer.contains(document.activeElement)).toBe(true);
+
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(outerSheetEscapeSpy).not.toHaveBeenCalled();
+
+      await act(async () => root.unmount());
+      expect(outerToolbar.inert).toBe(false);
+      expect(outerToolbar.getAttribute("aria-hidden")).toBeNull();
+      expect(document.activeElement).toBe(triggerBtn);
+    } finally {
+      document.removeEventListener("keydown", outerSheetEscapeSpy);
+      rectSpy.mockRestore();
+      outerPortal.remove();
+    }
+  });
 });

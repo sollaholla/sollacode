@@ -1,11 +1,16 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ScopedThreadRef, VcsStatusResult } from "@t3tools/contracts";
 import { AlertCircle, FolderOpen, GitBranch, RotateCcw, Sparkles, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
 
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import FileBrowserPanel from "~/components/files/FileBrowserPanel";
 import { Button } from "~/components/ui/button";
+import {
+  useModalEscapeDismiss,
+  useModalFocusTrap,
+  useModalInertBackground,
+} from "~/components/ui/modalInert";
 import { handleRovingTabListKeyDown } from "~/components/ui/rovingTablist";
 import { cn } from "~/lib/utils";
 
@@ -91,6 +96,11 @@ export function CodeMobileDrawerSheet({
   readonly onAfterRenamePaths?: (fromRelativePath: string, toRelativePath: string) => void;
   readonly onAfterDeletePath?: (relativePath: string) => void;
 }) {
+  const drawerRef = useRef<HTMLDivElement>(null);
+  useModalInertBackground();
+  useModalFocusTrap(drawerRef, true);
+  useModalEscapeDismiss(drawerRef, onClose, true);
+
   const changedFiles = vcsStatus?.workingTree.files ?? [];
 
   const handleOpenAndClose = (
@@ -103,7 +113,12 @@ export function CodeMobileDrawerSheet({
 
   return (
     <div
-      className="absolute inset-x-0 top-0 z-30 flex flex-col overflow-hidden bg-background"
+      ref={drawerRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Workspace files and tools"
+      tabIndex={-1}
+      className="absolute inset-x-0 top-0 z-30 flex flex-col overflow-hidden bg-background outline-none"
       style={{ bottom: keyboardInset > 0 ? `${keyboardInset}px` : "0px" }}
       data-code-mobile-drawer={openTab}
     >

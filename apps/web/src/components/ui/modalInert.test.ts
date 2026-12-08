@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, StrictMode, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { DIALOG_BACKDROP_CLASS } from "./dialog-styles";
-import { syncAriaHiddenInert, useModalInertBackground } from "./modalInert";
+import { syncAriaHiddenInert, useModalFocusTrap, useModalInertBackground } from "./modalInert";
 
 afterEach(() => {
   document.body.innerHTML = "";
@@ -321,6 +321,164 @@ describe("syncAriaHiddenInert", () => {
       expect(appRoot.inert).toBe(true);
       expect(appRoot.getAttribute("aria-hidden")).toBe("true");
     } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("synchronously un-inerts #root on data-closed transition so Base UI finalFocus microtask restores trigger focus", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    const accountsLink = document.createElement("button");
+    accountsLink.textContent = "Accounts";
+    appRoot.append(accountsLink);
+
+    const alertPortal = document.createElement("div");
+    const alertDialog = document.createElement("div");
+    alertDialog.setAttribute("role", "alertdialog");
+    alertDialog.setAttribute("aria-modal", "true");
+    alertDialog.setAttribute("data-open", "");
+    const cancelBtn = document.createElement("button");
+    cancelBtn.textContent = "Cancel";
+    alertDialog.append(cancelBtn);
+    alertPortal.append(alertDialog);
+    makeVisible(alertDialog);
+
+    const hookHost = document.createElement("div");
+    document.body.append(appRoot, alertPortal, hookHost);
+    const root = createRoot(hookHost);
+    function AmbientHookHost() {
+      useModalInertBackground();
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(AmbientHookHost));
+      });
+      expect(appRoot.inert).toBe(true);
+
+      // Simulate Base UI AlertDialog closing: sets `data-closed` / `data-ending-style`
+      // and queues a microtask (FloatingFocusManager returnFocus) to restore trigger focus.
+      alertDialog.removeAttribute("data-open");
+      alertDialog.setAttribute("data-closed", "");
+      alertDialog.setAttribute("data-ending-style", "");
+      let focusedAfterClose = false;
+      queueMicrotask(() => {
+        if (!appRoot.inert) {
+          accountsLink.focus();
+          focusedAfterClose = document.activeElement === accountsLink;
+        }
+      });
+
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(appRoot.inert).toBe(false);
+      expect(focusedAfterClose).toBe(true);
+      expect(document.activeElement).toBe(accountsLink);
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("preserves trigger focus across StrictMode and dynamic enabled toggles when background stays inert", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    document.body.append(appRoot);
+    const root = createRoot(appRoot);
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("role") === "dialog") {
+          return {
+            width: 400,
+            height: 300,
+            top: 0,
+            left: 0,
+            bottom: 300,
+            right: 400,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          };
+        }
+        return {
+          width: 0,
+          height: 0,
+          top: 0,
+          left: 0,
+          bottom: 0,
+          right: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        };
+      });
+
+    function InnerModal({ trapEnabled, onClose }: { trapEnabled: boolean; onClose: () => void }) {
+      const ref = useRef<HTMLDivElement>(null);
+      useModalInertBackground();
+      useModalFocusTrap(ref, trapEnabled);
+      return createElement(
+        "div",
+        { ref, role: "dialog", "aria-modal": "true" },
+        createElement("button", { type: "button", onClick: onClose }, "Close modal"),
+      );
+    }
+
+    function Harness() {
+      useModalInertBackground();
+      const [open, setOpen] = useState(false);
+      const [trapEnabled, setTrapEnabled] = useState(true);
+      return createElement(
+        "div",
+        null,
+        createElement(
+          "section",
+          null,
+          createElement(
+            "button",
+            { type: "button", "data-testid": "trigger", onClick: () => setOpen(true) },
+            "Open",
+          ),
+        ),
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": "toggle-trap",
+            onClick: () => setTrapEnabled((prev) => !prev),
+          },
+          "Toggle trap",
+        ),
+        open ? createElement(InnerModal, { trapEnabled, onClose: () => setOpen(false) }) : null,
+      );
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(StrictMode, null, createElement(Harness)));
+      });
+      const trigger = appRoot.querySelector<HTMLButtonElement>('[data-testid="trigger"]')!;
+      const toggleTrap = appRoot.querySelector<HTMLButtonElement>('[data-testid="toggle-trap"]')!;
+      trigger.focus();
+      await act(async () => trigger.click());
+
+      // Toggle enabled false -> true while dialog stays mounted & background stays inert.
+      await act(async () => toggleTrap.click());
+      await act(async () => toggleTrap.click());
+
+      const closeBtn = [...appRoot.querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.textContent === "Close modal",
+      )!;
+      await act(async () => closeBtn.click());
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      rectSpy.mockRestore();
       await act(async () => root.unmount());
       vi.unstubAllGlobals();
     }

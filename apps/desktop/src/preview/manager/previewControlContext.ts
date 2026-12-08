@@ -217,6 +217,7 @@ export const makePreviewControlContext = Effect.fn("PreviewManager.makeControlCo
   const currentMillis = Clock.currentTimeMillis;
 
   const primitives = makePreviewControlPrimitives({
+    fileSystem,
     path,
     resolvedArtifactDirectory,
     runFork,
