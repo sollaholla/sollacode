@@ -3,10 +3,11 @@ import { REDACTED_HOST, redactEndpointHost } from "./endpointRedaction.ts";
 const REDACTED_TEXT_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 const IPV4_HOSTNAME_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const PRIVATE_HOST_SUFFIX_RE = /\.(?:ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)$/i;
-const SCP_LIKE_AUTHORITY_RE = /^[^/\s]+@([^:/\s]+):/;
+const SCP_LIKE_AUTHORITY_RE = /^[^/\s@]+@(?:\[[0-9a-f:.]+\]|[^:/\s]+):/i;
 // Left-anchored and dot-disjoint domain labels keep scanning strictly O(n) on
 // arbitrarily long non-matching inputs (no quadratic backtracking).
-const INLINE_EMAIL_PATTERN = String.raw`(?<![^\s@<>()[\],;:"':])[^\s@<>()[\],;:"':]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+`;
+const EMAIL_LOCAL_EXCLUDED = String.raw`\s@<>()[\],;:"':/?=&#`;
+const INLINE_EMAIL_PATTERN = String.raw`(?<![^${EMAIL_LOCAL_EXCLUDED}])[^${EMAIL_LOCAL_EXCLUDED}]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+`;
 const INLINE_IPV4_PATTERN = String.raw`\b(?:\d{1,3}\.){3}\d{1,3}\b`;
 const INLINE_IPV6_ZONE_PATTERN = String.raw`(?:%[0-9a-z_-]+(?:\.[0-9a-z_-]+)*)?`;
 const IPV4_TAIL_PATTERN = String.raw`(?:\d{1,3}\.){3}\d{1,3}`;
@@ -25,10 +26,10 @@ const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
   `(?:${INLINE_EMAIL_PATTERN}|${INLINE_IPV6_PATTERN}|${INLINE_IPV4_PATTERN}|${INLINE_PRIVATE_HOST_PATTERN})`,
   "giu",
 );
-const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"':]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu;
-const SCHEME_URL_INLINE_RE = /\b[a-z][a-z0-9+.-]*:\/\/(?:[^\s<>()"'`[\]]|\[[^\s<>()"'`[\]]*\])+/giu;
+const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"':/?=&#]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu;
+const SCHEME_PREFIX_RE = /\b[a-z][a-z0-9+.-]*:\/\//giu;
 const SCP_AUTHORITY_INLINE_RE =
-  /(?<![^\s<>()"'`[\]:=])[^\s@:/<>()"'`[\]:=]+@[a-z0-9._-]+:[^\s<>()"'`[\]]+/giu;
+  /(?<![^\s<>()"'`[\]:=,;/])[^\s@:/<>()"'`[\]:=,;]+@(?:\[[0-9a-f:.]+\]|[a-z0-9._-]+):[^\s<>()"'`[\],;]+/giu;
 const SIGNED_ASSET_PATH_RE = /\/api\/assets\//iu;
 const SIGNED_ASSET_SEGMENT_INLINE_RE = /(\/api\/assets\/)[^/?#]+/giu;
 const HOST_RELATIVE_SIGNED_ASSET_RE =
@@ -40,8 +41,88 @@ export interface SensitiveEndpointSpan {
   readonly replacement: string;
 }
 
+function isUrlHardStop(code: number): boolean {
+  return (
+    code <= 32 ||
+    code === 60 || // <
+    code === 62 || // >
+    code === 34 || // "
+    code === 39 || // '
+    code === 96 || // `
+    code === 0x00a0 ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
+}
+
+/**
+ * Scans strictly O(n) from right after `scheme://` to find the end of a URL,
+ * preserving balanced `(...)` and `[...]` inside URLs as well as unbalanced
+ * brackets/parens inside userinfo before `@`, while stopping before enclosing
+ * prose/Markdown delimiters (`)`, `]`).
+ */
+function scanSchemeUrlEnd(text: string, afterScheme: number): number {
+  const len = text.length;
+  let lastAt = -1;
+  for (let a = afterScheme; a < len; a += 1) {
+    const code = text.charCodeAt(a);
+    if (isUrlHardStop(code) || code === 47 || code === 63 || code === 35) {
+      break;
+    }
+    if (code === 64) {
+      lastAt = a;
+    }
+  }
+
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let i = afterScheme;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    if (isUrlHardStop(code)) break;
+    if (i === lastAt) {
+      // Unbalanced `(` or `[` inside credentials must not swallow closing prose delimiters.
+      parenDepth = 0;
+      bracketDepth = 0;
+      i += 1;
+      continue;
+    }
+    if (code === 40) {
+      parenDepth += 1;
+    } else if (code === 41) {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+      } else if (lastAt === -1 || i > lastAt) {
+        break;
+      }
+    } else if (code === 91) {
+      bracketDepth += 1;
+    } else if (code === 93) {
+      if (bracketDepth > 0) {
+        bracketDepth -= 1;
+      } else if (lastAt === -1 || i > lastAt) {
+        break;
+      }
+    }
+    i += 1;
+  }
+  return i;
+}
+
 function redactScpAuthority(raw: string): string {
-  const colonIdx = raw.indexOf(":");
+  const atIdx = raw.indexOf("@");
+  if (atIdx === -1) return REDACTED_HOST;
+  let colonIdx = -1;
+  if (raw[atIdx + 1] === "[") {
+    const closeBracket = raw.indexOf("]", atIdx + 1);
+    if (closeBracket !== -1) {
+      colonIdx = raw.indexOf(":", closeBracket + 1);
+    }
+  } else {
+    colonIdx = raw.indexOf(":", atIdx + 1);
+  }
   if (colonIdx === -1) return REDACTED_HOST;
   const pathPart = (raw.slice(colonIdx + 1).split(/[?#]/u, 1)[0] ?? "").replace(
     SIGNED_ASSET_SEGMENT_INLINE_RE,
@@ -53,8 +134,8 @@ function redactScpAuthority(raw: string): string {
 /**
  * Finds all sensitive endpoint spans inside arbitrary prose or Markdown:
  * - any `scheme://...` URL (`http`, `https`, `ws`, `wss`, `ssh`, `postgres`, `redis`, etc.)
- *   carrying credentials, private/localhost/IP hosts, or signed `/api/assets/` segments;
- * - SCP-like SSH authorities (`user@host:path`);
+ *   carrying credentials, private/localhost/IP hosts, malformed authorities, or signed `/api/assets/` segments;
+ * - SCP-like SSH authorities (`user@host:path` and `user@[ipv6]:path`);
  * - host-relative signed asset paths (`/api/assets/<token>` or `/api/relay/<id>/api/assets/<token>`).
  */
 export function findSensitiveEndpointSpans(text: string): ReadonlyArray<SensitiveEndpointSpan> {
@@ -64,16 +145,20 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
     spans.some((span) => start < span.end && end > span.start);
 
   if (text.includes("://")) {
-    SCHEME_URL_INLINE_RE.lastIndex = 0;
+    SCHEME_PREFIX_RE.lastIndex = 0;
     for (
-      let match = SCHEME_URL_INLINE_RE.exec(text);
+      let match = SCHEME_PREFIX_RE.exec(text);
       match !== null;
-      match = SCHEME_URL_INLINE_RE.exec(text)
+      match = SCHEME_PREFIX_RE.exec(text)
     ) {
-      const trimmed = match[0].replace(/[.,;!?]+$/u, "");
-      if (trimmed.length === 0) continue;
+      const start = match.index;
+      const afterScheme = start + match[0].length;
+      const rawEnd = scanSchemeUrlEnd(text, afterScheme);
+      SCHEME_PREFIX_RE.lastIndex = Math.max(SCHEME_PREFIX_RE.lastIndex, rawEnd);
+      if (rawEnd <= afterScheme) continue;
+      const trimmed = text.slice(start, rawEnd).replace(/[.,;!?]+$/u, "");
+      if (trimmed.length <= match[0].length) continue;
       if (isSensitiveRemoteUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
-        const start = match.index;
         spans.push({
           start,
           end: start + trimmed.length,
@@ -129,16 +214,35 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
   return spans;
 }
 
-/** Replaces sensitive URLs, SCP authorities, and signed asset tokens inline. */
-export function redactSensitiveEndpoints(text: string): string {
+function redactInlineTokensOnly(
+  value: string,
+  replaceToken: (token: string) => string = formatRedactedSensitivePlaceholder,
+): string {
+  const segments = extractInlineSensitiveSegments(value);
+  if (segments.length === 0 || !segments.some((segment) => segment.sensitive)) {
+    return value;
+  }
+  return segments
+    .map((segment) => (segment.sensitive ? replaceToken(segment.text) : segment.text))
+    .join("");
+}
+
+/** Replaces sensitive URLs, SCP authorities, signed asset tokens, and path-embedded PII inline. */
+export function redactSensitiveEndpoints(
+  text: string,
+  options?: { readonly redactPathPii?: boolean },
+): string {
   const spans = findSensitiveEndpointSpans(text);
   if (spans.length === 0) return text;
+  const redactPathPii = options?.redactPathPii ?? true;
   let out = "";
   let cursor = 0;
   for (const span of spans) {
     if (span.start < cursor) continue;
     if (span.start > cursor) out += text.slice(cursor, span.start);
-    out += span.replacement;
+    out += redactPathPii
+      ? redactInlineTokensOnly(span.replacement, () => REDACTED_HOST)
+      : span.replacement;
     cursor = span.end;
   }
   if (cursor < text.length) out += text.slice(cursor);
@@ -189,17 +293,13 @@ export function containsInlineSensitiveText(value: string | null | undefined): b
   return extractInlineSensitiveSegments(value).some((segment) => segment.sensitive);
 }
 
-/** Replaces inline emails, IPs, and private hosts with deterministic redacted placeholders. */
+/**
+ * Replaces sensitive URLs (credentials, private hosts, query tokens, SCP remotes,
+ * signed asset tokens) and inline emails, IPs, and private hosts with redacted forms.
+ */
 export function redactSensitiveTextInline(value: string): string {
-  const segments = extractInlineSensitiveSegments(value);
-  if (segments.length === 0 || !segments.some((segment) => segment.sensitive)) {
-    return value;
-  }
-  return segments
-    .map((segment) =>
-      segment.sensitive ? formatRedactedSensitivePlaceholder(segment.text) : segment.text,
-    )
-    .join("");
+  const withEndpointsRedacted = redactSensitiveEndpoints(value, { redactPathPii: false });
+  return redactInlineTokensOnly(withEndpointsRedacted);
 }
 
 /**
@@ -234,6 +334,7 @@ export function isSensitiveRemoteUrl(value: string | null | undefined): boolean 
     return false;
   } catch {
     return (
+      /^[a-z][a-z0-9+.-]*:\/\/\S/iu.test(trimmed) ||
       trimmed.includes("@") ||
       /^localhost(?:[:/]|$)/i.test(trimmed) ||
       containsInlineSensitiveText(trimmed)

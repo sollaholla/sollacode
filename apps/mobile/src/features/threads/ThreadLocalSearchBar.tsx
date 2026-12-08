@@ -1,10 +1,14 @@
 import type { LegendListRef } from "@legendapp/list/react-native";
 import {
+  CHAT_LOCAL_SEARCH_PENDING_HISTORY_DISARM_MS,
+  createPendingChatSearchScrollState,
   MAX_CHAT_LOCAL_SEARCH_QUERY_LENGTH,
   pickInitialChatSearchMatchIndex,
+  resolvePendingChatSearchScroll,
   searchChatRows,
   stepChatSearchMatchIndex,
   type ChatLocalSearchMode,
+  type PendingChatSearchScrollState,
 } from "@t3tools/client-runtime/state/chat-local-search";
 import type { TurnId } from "@t3tools/contracts";
 import {
@@ -119,14 +123,8 @@ export function ThreadLocalSearchBar(props: {
 
   // Only scroll on explicit navigation (query/option/mode change, Next/Prev, or
   // explicit "Expand folded" / "Load earlier" uncovering matches). Strictly one-shot
-  // so a 0-match or failed load/expand disarms immediately and streaming never hijacks scroll.
-  const pendingScrollAfterLoadRef = useRef<{
-    readonly kind: "expand" | "history";
-    readonly baselineFeedLength: number;
-    readonly baselineMatchCount: number;
-    readonly baselineMatchIds: ReadonlySet<string>;
-    sawLoading: boolean;
-  } | null>(null);
+  // so a 0-match, manual step, or failed load/expand disarms immediately.
+  const pendingScrollAfterLoadRef = useRef<PendingChatSearchScrollState | null>(null);
   const pendingScrollDisarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const clearPendingScroll = useCallback(() => {
@@ -146,40 +144,25 @@ export function ThreadLocalSearchBar(props: {
   useEffect(() => {
     const pending = pendingScrollAfterLoadRef.current;
     if (!pending) return;
-    if (pending.kind === "history") {
-      if (olderHistoryLoading) {
-        pending.sawLoading = true;
-        if (pendingScrollDisarmTimerRef.current !== null) {
-          clearTimeout(pendingScrollDisarmTimerRef.current);
-          pendingScrollDisarmTimerRef.current = null;
-        }
-        return;
+    const outcome = resolvePendingChatSearchScroll(pending, {
+      rowCount: presentedFeed.length,
+      matches: matchesRef.current,
+      hasOlderHistory,
+      olderHistoryLoading,
+    });
+    if (outcome.action === "wait") {
+      pendingScrollAfterLoadRef.current = outcome.nextState;
+      if (outcome.clearTimer && pendingScrollDisarmTimerRef.current !== null) {
+        clearTimeout(pendingScrollDisarmTimerRef.current);
+        pendingScrollDisarmTimerRef.current = null;
       }
-      if (!pending.sawLoading && presentedFeed.length === pending.baselineFeedLength) {
-        if (!hasOlderHistory) clearPendingScroll();
-        return;
-      }
-    } else if (presentedFeed.length === pending.baselineFeedLength) {
       return;
     }
-
     clearPendingScroll();
-    const currentMatches = matchesRef.current;
-    if (currentMatches.length === 0) return;
-    const firstNewIndex = currentMatches.findIndex(
-      (match) => !pending.baselineMatchIds.has(match.id),
-    );
-    if (firstNewIndex === -1 && currentMatches.length <= pending.baselineMatchCount) {
-      return;
+    if (outcome.action === "select") {
+      setSelection({ key: queryKey, index: outcome.index });
+      setNavNonce((n) => n + 1);
     }
-    const nextIndex =
-      pending.baselineMatchCount === 0
-        ? pickInitialChatSearchMatchIndex(currentMatches)
-        : firstNewIndex !== -1
-          ? firstNewIndex
-          : 0;
-    setSelection({ key: queryKey, index: nextIndex });
-    setNavNonce((n) => n + 1);
   }, [
     clearPendingScroll,
     hasOlderHistory,
@@ -208,6 +191,7 @@ export function ThreadLocalSearchBar(props: {
 
   const step = useCallback(
     (delta: 1 | -1) => {
+      clearPendingScroll();
       const currentMatches = matchesRef.current;
       if (currentMatches.length === 0) return;
       setSelection((current) => {
@@ -222,19 +206,27 @@ export function ThreadLocalSearchBar(props: {
       });
       setNavNonce((n) => n + 1);
     },
-    [queryKey],
+    [clearPendingScroll, queryKey],
   );
 
   const effectiveQuery = deferredQuery.trim();
   const isDeferredPending = query.trim() !== effectiveQuery;
   const hasQuery = effectiveQuery.length > 0;
+  const showTimedOutNotice =
+    !isDeferredPending &&
+    hasQuery &&
+    result.invalidRegexMessage === null &&
+    result.truncated &&
+    matchCount === 0;
   const countLabel =
     !hasQuery || isDeferredPending
       ? ""
       : result.invalidRegexMessage !== null
         ? "Invalid"
         : matchCount === 0
-          ? "No matches"
+          ? result.truncated
+            ? "Timed out"
+            : "No matches"
           : `${Math.min(resolvedActiveIndex + 1, matchCount)}/${matchCount}${result.truncated ? "+" : ""}`;
 
   const placeholder =
@@ -279,6 +271,7 @@ export function ThreadLocalSearchBar(props: {
         <Pressable
           accessibilityLabel="Previous match"
           accessibilityRole="button"
+          hitSlop={4}
           disabled={matchCount === 0}
           onPress={() => step(-1)}
           className="min-h-9 min-w-9 items-center justify-center rounded-lg"
@@ -292,6 +285,7 @@ export function ThreadLocalSearchBar(props: {
         <Pressable
           accessibilityLabel="Next match"
           accessibilityRole="button"
+          hitSlop={4}
           disabled={matchCount === 0}
           onPress={() => step(1)}
           className="min-h-9 min-w-9 items-center justify-center rounded-lg"
@@ -305,6 +299,7 @@ export function ThreadLocalSearchBar(props: {
         <Pressable
           accessibilityLabel="Close chat search"
           accessibilityRole="button"
+          hitSlop={4}
           onPress={onClose}
           className="min-h-9 min-w-9 items-center justify-center rounded-lg"
         >
@@ -317,6 +312,7 @@ export function ThreadLocalSearchBar(props: {
           accessibilityLabel="Fuzzy search"
           accessibilityRole="button"
           accessibilityState={{ selected: mode === "fuzzy" }}
+          hitSlop={6}
           onPress={() => setMode((current) => (current === "fuzzy" ? "exact" : "fuzzy"))}
           className={
             mode === "fuzzy"
@@ -344,6 +340,7 @@ export function ThreadLocalSearchBar(props: {
           accessibilityLabel="Search Markdown source"
           accessibilityRole="button"
           accessibilityState={{ selected: markdownSource }}
+          hitSlop={6}
           onPress={() => setMarkdownSource((current) => !current)}
           className={
             markdownSource
@@ -371,6 +368,7 @@ export function ThreadLocalSearchBar(props: {
           accessibilityLabel="Match case"
           accessibilityRole="button"
           accessibilityState={{ selected: caseSensitive }}
+          hitSlop={6}
           onPress={() => setCaseSensitive((current) => !current)}
           className={
             caseSensitive
@@ -393,6 +391,7 @@ export function ThreadLocalSearchBar(props: {
           accessibilityLabel="Use regular expression"
           accessibilityRole="button"
           accessibilityState={{ selected: mode === "regex" }}
+          hitSlop={6}
           onPress={() => setMode((current) => (current === "regex" ? "fuzzy" : "regex"))}
           className={
             mode === "regex"
@@ -420,6 +419,7 @@ export function ThreadLocalSearchBar(props: {
           <Pressable
             accessibilityLabel="Switch to Markdown source search"
             accessibilityRole="button"
+            hitSlop={6}
             onPress={() => setMarkdownSource(true)}
             className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"
           >
@@ -433,15 +433,15 @@ export function ThreadLocalSearchBar(props: {
           <Pressable
             accessibilityLabel="Expand folded turns and tool calls to include in search"
             accessibilityRole="button"
+            hitSlop={6}
             onPress={() => {
               clearPendingScroll();
-              pendingScrollAfterLoadRef.current = {
+              pendingScrollAfterLoadRef.current = createPendingChatSearchScrollState({
                 kind: "expand",
-                baselineFeedLength: presentedFeed.length,
-                baselineMatchCount: matchesRef.current.length,
-                baselineMatchIds: new Set(matchesRef.current.map((match) => match.id)),
-                sawLoading: false,
-              };
+                rowCount: presentedFeed.length,
+                matches: matchesRef.current,
+                olderHistoryLoading: false,
+              });
               onExpandFoldedForSearch(collapsedFoldTurnIds, collapsedWorkGroupIds);
             }}
             className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"
@@ -454,16 +454,16 @@ export function ThreadLocalSearchBar(props: {
           <Pressable
             accessibilityLabel="Load earlier messages"
             accessibilityRole="button"
+            hitSlop={6}
             disabled={olderHistoryLoading}
             onPress={() => {
               clearPendingScroll();
-              pendingScrollAfterLoadRef.current = {
+              pendingScrollAfterLoadRef.current = createPendingChatSearchScrollState({
                 kind: "history",
-                baselineFeedLength: presentedFeed.length,
-                baselineMatchCount: matchesRef.current.length,
-                baselineMatchIds: new Set(matchesRef.current.map((match) => match.id)),
-                sawLoading: Boolean(olderHistoryLoading),
-              };
+                rowCount: presentedFeed.length,
+                matches: matchesRef.current,
+                olderHistoryLoading: Boolean(olderHistoryLoading),
+              });
               if (!olderHistoryLoading) {
                 pendingScrollDisarmTimerRef.current = setTimeout(() => {
                   pendingScrollDisarmTimerRef.current = null;
@@ -473,7 +473,7 @@ export function ThreadLocalSearchBar(props: {
                   ) {
                     pendingScrollAfterLoadRef.current = null;
                   }
-                }, 1_500);
+                }, CHAT_LOCAL_SEARCH_PENDING_HISTORY_DISARM_MS);
               }
               onLoadOlderHistory();
             }}
@@ -494,6 +494,12 @@ export function ThreadLocalSearchBar(props: {
             numberOfLines={1}
           >
             {result.invalidRegexMessage}
+          </Text>
+        </View>
+      ) : showTimedOutNotice ? (
+        <View className="mt-1.5 rounded-lg bg-subtle px-2 py-1">
+          <Text className="text-xs text-danger-foreground" numberOfLines={1}>
+            Search timed out — try a simpler pattern
           </Text>
         </View>
       ) : !isDeferredPending && markdownSource && activeMatch ? (

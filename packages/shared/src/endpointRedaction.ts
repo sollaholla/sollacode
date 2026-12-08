@@ -13,9 +13,16 @@ const BRACKETED_IPV6_PATTERN = /\[[0-9A-Fa-f:]+\]/gu;
 const SIGNED_ASSET_SEGMENT_PATTERN = /(\/api\/assets\/)[^/?#]+/giu;
 
 const SCHEME_AUTHORITY_PATTERN = /^[a-z][a-z0-9+.-]*:\/\//iu;
-const BARE_HOST_PORT_PATTERN = /^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(:\d+)(\/.*)?$/u;
+const VALID_UNPARSEABLE_HOST_PORT_PATTERN = /^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+):(\d+)$/u;
+const BARE_HOST_PORT_PATTERN = /^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):(\d+)(\/.*)?$/u;
 const BARE_HOST_WITH_PATH_PATTERN =
   /^(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(\/.*)?$/u;
+
+function formatValidPort(rawDigits: string | undefined): string {
+  if (!rawDigits) return "";
+  const parsed = Number(rawDigits);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65_535 ? `:${parsed}` : "";
+}
 
 /**
  * Replaces the host of an endpoint with {@link REDACTED_HOST}, strips query
@@ -48,8 +55,10 @@ export function redactEndpointHost(value: string): string {
         const slashIdx = rest.indexOf("/");
         const authority = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
         const rawPath = slashIdx === -1 ? "" : rest.slice(slashIdx);
-        const portMatch = /:(\d+)$/u.exec(authority);
-        const port = portMatch ? `:${portMatch[1]}` : "";
+        const lastAt = authority.lastIndexOf("@");
+        const hostSection = lastAt === -1 ? authority : authority.slice(lastAt + 1);
+        const portMatch = VALID_UNPARSEABLE_HOST_PORT_PATTERN.exec(hostSection);
+        const port = portMatch ? formatValidPort(portMatch[2]) : "";
         const pathname = rawPath.replace(SIGNED_ASSET_SEGMENT_PATTERN, `$1${REDACTED_HOST}`);
         return `${scheme}${REDACTED_HOST}${port}${pathname}`;
       }
@@ -60,7 +69,7 @@ export function redactEndpointHost(value: string): string {
   const withoutQueryOrHash = trimmed.split(/[?#]/u, 1)[0] ?? trimmed;
   const hostPortMatch = BARE_HOST_PORT_PATTERN.exec(withoutQueryOrHash);
   if (hostPortMatch) {
-    const port = hostPortMatch[2] ?? "";
+    const port = formatValidPort(hostPortMatch[2]);
     const pathname = (hostPortMatch[3] ?? "").replace(
       SIGNED_ASSET_SEGMENT_PATTERN,
       `$1${REDACTED_HOST}`,

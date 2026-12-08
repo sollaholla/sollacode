@@ -324,6 +324,27 @@ describe("chatLocalSearchRegistry", () => {
     expect(openActiveChatLocalSearch()).toBe(true);
     expect(openMain).toHaveBeenCalledTimes(1);
 
+    // 6. Native non-chat editable elements (e.g. sidebar `<input>`) must NOT have Cmd+F or Cmd+G stolen.
+    palette.remove();
+    const sidebar = document.createElement("aside");
+    const sidebarInput = document.createElement("input");
+    sidebar.append(sidebarInput);
+    document.body.append(sidebar);
+    sidebarInput.focus();
+    setChatLocalSearchPointerForTest({ x: 40, y: 120 });
+    mockElementsFromPoint([sidebarInput, sidebar, document.body]);
+    expect(resolveChatLocalSearchTarget({ allowFallback: true })).toBeNull();
+    expect(
+      handleChatLocalSearchKeyDown(modFEvent(sidebarInput), DEFAULT_RESOLVED_KEYBINDINGS),
+    ).toBe(false);
+    expect(handleChatLocalSearchKeyDown(cmdG, DEFAULT_RESOLVED_KEYBINDINGS)).toBe(false);
+    expect(openMain).toHaveBeenCalledTimes(1);
+    expect(stepMain).not.toHaveBeenCalled();
+
+    // Explicit Command Palette / menu invocation still works even if focus was in a sidebar input.
+    expect(openActiveChatLocalSearch()).toBe(true);
+    expect(openMain).toHaveBeenCalledTimes(2);
+
     mainOpen = false;
   });
 });

@@ -63,4 +63,19 @@ describe("redactEndpointHost", () => {
   it("leaves an empty value alone", () => {
     expect(redactEndpointHost("")).toBe("");
   });
+
+  it("redacts malformed/unparseable credentialed URLs and never echoes invalid >65535 ports", () => {
+    expect(redactEndpointHost("redis://:my[pass]@cache-node:6379/0")).toBe(
+      `redis://${REDACTED_HOST}:6379/0`,
+    );
+    expect(redactEndpointHost("https://user:p[w@[2001:db8::1]:8443/v1?tok=1")).toBe(
+      `https://${REDACTED_HOST}:8443/v1`,
+    );
+    expect(redactEndpointHost("postgres://admin:123456")).toBe(`postgres://${REDACTED_HOST}`);
+    expect(redactEndpointHost("postgres://admin:999999/db?token=abc")).toBe(
+      `postgres://${REDACTED_HOST}/db`,
+    );
+    expect(redactEndpointHost("postgres://admin:supersecret@")).toBe(`postgres://${REDACTED_HOST}`);
+    expect(redactEndpointHost("admin:999999")).toBe(REDACTED_HOST);
+  });
 });

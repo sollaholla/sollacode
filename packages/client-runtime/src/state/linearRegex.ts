@@ -97,8 +97,36 @@ function makeLiteralMatcher(literal: string, caseSensitive: boolean): CharMatche
   return (ch) => ch === lower || ch === upper || ch.toLowerCase() === lower;
 }
 
-function makeDotMatcher(): CharMatcher {
-  return (_ch, code) => code !== 10 && code !== 13 && code !== 0x2028 && code !== 0x2029;
+function isSurrogateCode(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdfff;
+}
+
+function makeSurrogatePairNode(): AstNode {
+  return {
+    kind: "concat",
+    parts: [
+      { kind: "char", match: (_ch, code) => code >= 0xd800 && code <= 0xdbff },
+      { kind: "char", match: (_ch, code) => code >= 0xdc00 && code <= 0xdfff },
+    ],
+  };
+}
+
+function makeDotNode(): AstNode {
+  return {
+    kind: "alt",
+    branches: [
+      {
+        kind: "char",
+        match: (_ch, code) =>
+          code !== 10 &&
+          code !== 13 &&
+          code !== 0x2028 &&
+          code !== 0x2029 &&
+          !isSurrogateCode(code),
+      },
+      makeSurrogatePairNode(),
+    ],
+  };
 }
 
 function makeShorthandMatcher(escapeChar: string): CharMatcher | null {
@@ -106,23 +134,60 @@ function makeShorthandMatcher(escapeChar: string): CharMatcher | null {
     case "d":
       return (_ch, code) => isDigitCode(code);
     case "D":
-      return (_ch, code) => !isDigitCode(code);
+      return (_ch, code) => !isDigitCode(code) && !isSurrogateCode(code);
     case "w":
       return (_ch, code) => isWordCode(code);
     case "W":
-      return (_ch, code) => !isWordCode(code);
+      return (_ch, code) => !isWordCode(code) && !isSurrogateCode(code);
     case "s":
       return (_ch, code) => isSpaceCode(code);
     case "S":
-      return (_ch, code) => !isSpaceCode(code);
+      return (_ch, code) => !isSpaceCode(code) && !isSurrogateCode(code);
     default:
       return null;
   }
 }
 
+function isNegatedShorthand(escapeChar: string): boolean {
+  return escapeChar === "D" || escapeChar === "W" || escapeChar === "S";
+}
+
 interface CharClassRange {
   readonly from: number;
   readonly to: number;
+}
+
+function makeCodeRangeMatcher(from: number, to: number): CharMatcher {
+  return from === to ? (_ch, code) => code === from : (_ch, code) => code >= from && code <= to;
+}
+
+/**
+ * Compiles a supplementary Unicode code-point range (`0x10000..0x10FFFF`) into
+ * at most three exact 2-code-unit UTF-16 surrogate-pair branches.
+ */
+function buildSupplementaryRangeNodes(fromCp: number, toCp: number): AstNode[] {
+  const hi1 = 0xd800 + ((fromCp - 0x10000) >> 10);
+  const lo1 = 0xdc00 + ((fromCp - 0x10000) & 0x3ff);
+  const hi2 = 0xd800 + ((toCp - 0x10000) >> 10);
+  const lo2 = 0xdc00 + ((toCp - 0x10000) & 0x3ff);
+
+  const makePair = (hFrom: number, hTo: number, lFrom: number, lTo: number): AstNode => ({
+    kind: "concat",
+    parts: [
+      { kind: "char", match: makeCodeRangeMatcher(hFrom, hTo) },
+      { kind: "char", match: makeCodeRangeMatcher(lFrom, lTo) },
+    ],
+  });
+
+  if (hi1 === hi2) {
+    return [makePair(hi1, hi1, lo1, lo2)];
+  }
+  const nodes: AstNode[] = [makePair(hi1, hi1, lo1, 0xdfff)];
+  if (hi1 + 1 <= hi2 - 1) {
+    nodes.push(makePair(hi1 + 1, hi2 - 1, 0xdc00, 0xdfff));
+  }
+  nodes.push(makePair(hi2, hi2, 0xdc00, lo2));
+  return nodes;
 }
 
 function makeCharClassMatcher(
@@ -302,7 +367,7 @@ class RegexParser {
     }
     if (ch === ".") {
       this.pos += 1;
-      return { kind: "char", match: makeDotMatcher() };
+      return makeDotNode();
     }
     if (ch === "[") {
       return this.parseCharClass();
@@ -312,6 +377,15 @@ class RegexParser {
     }
     if (ch === "\\") {
       return this.parseEscapeOutsideClass();
+    }
+    const code = ch.charCodeAt(0);
+    if (code >= 0xd800 && code <= 0xdbff && this.pos + 1 < this.pattern.length) {
+      const low = this.pattern.charCodeAt(this.pos + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const pair = this.pattern.slice(this.pos, this.pos + 2);
+        this.pos += 2;
+        return this.nodeFromDecodedString(pair);
+      }
     }
     this.pos += 1;
     return { kind: "char", match: makeLiteralMatcher(ch, this.caseSensitive) };
@@ -371,6 +445,14 @@ class RegexParser {
         return "\v";
       case "0":
         return "\0";
+      case "c": {
+        const ctrl = this.peek();
+        if (ctrl === undefined || !/[A-Za-z]/.test(ctrl)) {
+          throw new CompileError("Invalid control escape in regex pattern");
+        }
+        this.pos += 1;
+        return String.fromCharCode(ctrl.charCodeAt(0) % 32);
+      }
       case "x": {
         const hex = this.pattern.slice(this.pos, this.pos + 2);
         if (!/^[0-9a-fA-F]{2}$/.test(hex)) {
@@ -397,8 +479,18 @@ class RegexParser {
         this.pos += 4;
         return String.fromCharCode(Number.parseInt(hex, 16));
       }
-      default:
+      default: {
+        const code = ch.charCodeAt(0);
+        if (code >= 0xd800 && code <= 0xdbff && this.pos < this.pattern.length) {
+          const low = this.pattern.charCodeAt(this.pos);
+          if (low >= 0xdc00 && low <= 0xdfff) {
+            const pair = ch + this.pattern[this.pos]!;
+            this.pos += 1;
+            return pair;
+          }
+        }
         return ch;
+      }
     }
   }
 
@@ -422,7 +514,10 @@ class RegexParser {
     const shorthand = makeShorthandMatcher(next);
     if (shorthand !== null) {
       this.pos += 1;
-      return { kind: "char", match: shorthand };
+      const bmpNode: AstNode = { kind: "char", match: shorthand };
+      return isNegatedShorthand(next)
+        ? { kind: "alt", branches: [bmpNode, makeSurrogatePairNode()] }
+        : bmpNode;
     }
     const decoded = this.parseEscapeChar();
     return this.nodeFromDecodedString(decoded);
@@ -448,13 +543,33 @@ class RegexParser {
     }
     const ranges: CharClassRange[] = [];
     const predicates: CharMatcher[] = [];
-    const nonBmpLiterals: string[] = [];
+    const supplementaryNodes: AstNode[] = [];
+    let hasNegatedShorthand = false;
+
+    const addCodePointRange = (fromCp: number, toCp: number) => {
+      if (toCp < fromCp) {
+        throw new CompileError("Range out of order in character class");
+      }
+      if (toCp <= 0xffff) {
+        ranges.push({ from: fromCp, to: toCp });
+        return;
+      }
+      // Split BMP prefix around UTF-16 surrogates (`0xD800..0xDFFF`) so mixed
+      // ranges like `[a-😀]` never match lone high surrogates.
+      if (fromCp <= 0xd7ff) {
+        ranges.push({ from: fromCp, to: Math.min(toCp, 0xd7ff) });
+      }
+      if (fromCp <= 0xffff) {
+        ranges.push({ from: Math.max(fromCp, 0xe000), to: 0xffff });
+      }
+      supplementaryNodes.push(...buildSupplementaryRangeNodes(Math.max(fromCp, 0x10000), toCp));
+    };
 
     while (this.pos < this.pattern.length) {
       const ch = this.peek()!;
       if (ch === "]") {
         this.pos += 1;
-        if (nonBmpLiterals.length > 0) {
+        if (supplementaryNodes.length > 0) {
           if (negated) {
             throw new CompileError(
               "Negated character classes with supplementary Unicode characters are not supported",
@@ -467,24 +582,39 @@ class RegexParser {
               match: makeCharClassMatcher(ranges, predicates, false, this.caseSensitive),
             });
           }
-          for (const literal of nonBmpLiterals) {
-            branches.push(this.nodeFromDecodedString(literal));
+          if (hasNegatedShorthand) {
+            branches.push(makeSurrogatePairNode());
+          } else {
+            branches.push(...supplementaryNodes);
           }
           return branches.length === 1 ? branches[0]! : { kind: "alt", branches };
         }
+        const bmpMatcher = makeCharClassMatcher(ranges, predicates, negated, this.caseSensitive);
+        if (negated) {
+          const bmpNode: AstNode = {
+            kind: "char",
+            match: (ch, code) => !isSurrogateCode(code) && bmpMatcher(ch, code),
+          };
+          // If the negated class contains `\D`/`\W`/`\S`, supplementary chars are excluded too.
+          return hasNegatedShorthand
+            ? bmpNode
+            : { kind: "alt", branches: [bmpNode, makeSurrogatePairNode()] };
+        }
+        if (hasNegatedShorthand) {
+          return {
+            kind: "alt",
+            branches: [{ kind: "char", match: bmpMatcher }, makeSurrogatePairNode()],
+          };
+        }
         return {
           kind: "char",
-          match: makeCharClassMatcher(ranges, predicates, negated, this.caseSensitive),
+          match: bmpMatcher,
         };
       }
 
       const item = this.parseCharClassAtom();
-      if (item.kind === "non-bmp") {
-        nonBmpLiterals.push(item.value);
-        continue;
-      }
       if (
-        item.kind === "code" &&
+        item.kind === "cp" &&
         this.peek() === "-" &&
         this.pattern[this.pos + 1] !== undefined &&
         this.pattern[this.pos + 1] !== "]"
@@ -492,20 +622,20 @@ class RegexParser {
         const dashPos = this.pos;
         this.pos += 1; // consume '-'
         const endItem = this.parseCharClassAtom();
-        if (endItem.kind === "code") {
-          if (endItem.code < item.code) {
-            throw new CompileError("Range out of order in character class");
-          }
-          ranges.push({ from: item.code, to: endItem.code });
+        if (endItem.kind === "cp") {
+          addCodePointRange(item.codePoint, endItem.codePoint);
         } else {
-          // Treat '-' literally before a shorthand class or non-BMP atom like `[a-\d]`.
+          // Treat '-' literally before a shorthand class like `[a-\d]`.
           this.pos = dashPos;
-          ranges.push({ from: item.code, to: item.code });
+          addCodePointRange(item.codePoint, item.codePoint);
         }
-      } else if (item.kind === "code") {
-        ranges.push({ from: item.code, to: item.code });
+      } else if (item.kind === "cp") {
+        addCodePointRange(item.codePoint, item.codePoint);
       } else {
         predicates.push(item.matcher);
+        if (item.matchesSupplementary) {
+          hasNegatedShorthand = true;
+        }
       }
     }
 
@@ -513,9 +643,12 @@ class RegexParser {
   }
 
   private parseCharClassAtom():
-    | { readonly kind: "code"; readonly code: number }
-    | { readonly kind: "pred"; readonly matcher: CharMatcher }
-    | { readonly kind: "non-bmp"; readonly value: string } {
+    | { readonly kind: "cp"; readonly codePoint: number }
+    | {
+        readonly kind: "pred";
+        readonly matcher: CharMatcher;
+        readonly matchesSupplementary: boolean;
+      } {
     const ch = this.peek()!;
     if (ch === "\\") {
       this.pos += 1;
@@ -526,29 +659,26 @@ class RegexParser {
       const shorthand = makeShorthandMatcher(next);
       if (shorthand !== null) {
         this.pos += 1;
-        return { kind: "pred", matcher: shorthand };
+        return { kind: "pred", matcher: shorthand, matchesSupplementary: isNegatedShorthand(next) };
       }
       if (next === "b") {
         this.pos += 1;
-        return { kind: "code", code: 8 };
+        return { kind: "cp", codePoint: 8 };
       }
       const decoded = this.parseEscapeChar();
-      if (decoded.length > 1) {
-        return { kind: "non-bmp", value: decoded };
-      }
-      return { kind: "code", code: decoded.charCodeAt(0) };
+      return { kind: "cp", codePoint: decoded.codePointAt(0)! };
     }
     const code = ch.charCodeAt(0);
     if (code >= 0xd800 && code <= 0xdbff && this.pos + 1 < this.pattern.length) {
       const low = this.pattern.charCodeAt(this.pos + 1);
       if (low >= 0xdc00 && low <= 0xdfff) {
-        const pair = this.pattern.slice(this.pos, this.pos + 2);
+        const codePoint = this.pattern.codePointAt(this.pos)!;
         this.pos += 2;
-        return { kind: "non-bmp", value: pair };
+        return { kind: "cp", codePoint };
       }
     }
     this.pos += 1;
-    return { kind: "code", code };
+    return { kind: "cp", codePoint: code };
   }
 }
 
@@ -779,103 +909,110 @@ export function compileLinearRegex(
     const { start: startState, states } = compiler.compile(ast);
     const stateCount = states.length;
 
-    const findNext = (
-      text: string,
-      fromIndex: number,
-      deadlineMs: number,
-    ): { readonly match: LinearRegexMatch | null; readonly timedOut: boolean } => {
+    const findMatches: CompiledLinearRegex["findMatches"] = (text, maxHits, deadlineMs) => {
       const visitedGen = new Int32Array(stateCount);
       let gen = 0;
-      let curr: ActiveThread[] = [];
-      let next: ActiveThread[] = [];
-      let bestMatch: LinearRegexMatch | null = null;
-      let stopAddingAtThisPos = false;
 
-      const addThread = (list: ActiveThread[], stateId: number, start: number, pos: number) => {
-        if (stateId < 0 || stopAddingAtThisPos) return;
-        if (visitedGen[stateId] === gen) return;
-        visitedGen[stateId] = gen;
+      const findNextNonEmpty = (
+        fromIndex: number,
+      ): { readonly match: LinearRegexMatch | null; readonly timedOut: boolean } => {
+        let curr: ActiveThread[] = [];
+        let next: ActiveThread[] = [];
+        let bestMatch: LinearRegexMatch | null = null;
+        let stopAddingAtThisPos = false;
 
-        const state = states[stateId]!;
-        if (state.kind === "split") {
-          addThread(list, state.out1, start, pos);
-          if (state.out2 >= 0) {
-            addThread(list, state.out2, start, pos);
+        const addThread = (list: ActiveThread[], stateId: number, start: number, pos: number) => {
+          if (stateId < 0 || stopAddingAtThisPos) return;
+          if (visitedGen[stateId] === gen) return;
+          visitedGen[stateId] = gen;
+
+          const state = states[stateId]!;
+          if (state.kind === "split") {
+            addThread(list, state.out1, start, pos);
+            if (state.out2 >= 0) {
+              addThread(list, state.out2, start, pos);
+            }
+            return;
           }
-          return;
-        }
-        if (state.kind === "assert") {
-          if (checkAssertion(state.assertion, text, pos)) {
-            addThread(list, state.out, start, pos);
+          if (state.kind === "assert") {
+            if (checkAssertion(state.assertion, text, pos)) {
+              addThread(list, state.out, start, pos);
+            }
+            return;
           }
-          return;
-        }
-        if (state.kind === "match") {
-          if (bestMatch === null || start <= bestMatch.start) {
-            bestMatch = { start, end: pos };
+          if (state.kind === "match") {
+            if (pos > start) {
+              if (bestMatch === null || start <= bestMatch.start) {
+                bestMatch = { start, end: pos };
+              }
+            }
+            // Lower-priority threads at `pos` cannot outrank this match; skipping empty
+            // matches (`pos === start`) without locking `bestMatch` keeps nullable regexes
+            // such as `(?:b+x)?` strictly O(S * N) in a single forward pass.
+            stopAddingAtThisPos = true;
+            return;
           }
-          // Every subsequent thread in priority order cannot outrank this match at `pos`.
-          stopAddingAtThisPos = true;
-          return;
-        }
-        list.push({ state: stateId, start });
-      };
+          list.push({ state: stateId, start });
+        };
 
-      const len = text.length;
-      for (let pos = fromIndex; pos <= len; pos += 1) {
-        if (deadlineMs > 0 && ((pos - fromIndex) & 255) === 0 && performance.now() > deadlineMs) {
-          return { match: null, timedOut: true };
-        }
+        const len = text.length;
+        for (let pos = fromIndex; pos <= len; pos += 1) {
+          if (deadlineMs > 0 && ((pos - fromIndex) & 255) === 0 && performance.now() > deadlineMs) {
+            return { match: null, timedOut: true };
+          }
 
-        gen += 1;
-        stopAddingAtThisPos = false;
-        const expanded: ActiveThread[] = [];
+          if (gen >= 0x7fff_0000) {
+            visitedGen.fill(0);
+            gen = 0;
+          }
+          gen += 1;
+          stopAddingAtThisPos = false;
+          const expanded: ActiveThread[] = [];
 
-        for (let t = 0; t < curr.length; t += 1) {
-          const thread = curr[t]!;
-          const lockedMatch = bestMatch as LinearRegexMatch | null;
-          if (lockedMatch !== null && thread.start > lockedMatch.start) {
-            // Later-starting threads can never beat an already-found earlier leftmost match.
+          for (let t = 0; t < curr.length; t += 1) {
+            const thread = curr[t]!;
+            const lockedMatch = bestMatch as LinearRegexMatch | null;
+            if (lockedMatch !== null && thread.start > lockedMatch.start) {
+              // Later-starting threads can never beat an already-found earlier leftmost match.
+              break;
+            }
+            addThread(expanded, thread.state, thread.start, pos);
+            if (stopAddingAtThisPos) break;
+          }
+
+          // Inject a fresh start candidate at `pos` only while no leftmost match has been locked in.
+          if (bestMatch === null && !stopAddingAtThisPos) {
+            addThread(expanded, startState, pos, pos);
+          }
+
+          if (expanded.length === 0) {
+            if (bestMatch !== null) {
+              return { match: bestMatch, timedOut: false };
+            }
+            curr = [];
+            continue;
+          }
+
+          if (pos === len) {
             break;
           }
-          addThread(expanded, thread.state, thread.start, pos);
-          if (stopAddingAtThisPos) break;
-        }
 
-        // Inject a fresh start candidate at `pos` only while no leftmost match has been locked in.
-        if (bestMatch === null && !stopAddingAtThisPos) {
-          addThread(expanded, startState, pos, pos);
-        }
-
-        if (expanded.length === 0) {
-          if (bestMatch !== null) {
-            return { match: bestMatch, timedOut: false };
+          const ch = text[pos]!;
+          const code = text.charCodeAt(pos);
+          next = [];
+          for (let t = 0; t < expanded.length; t += 1) {
+            const thread = expanded[t]!;
+            const state = states[thread.state]!;
+            if (state.kind === "char" && state.match(ch, code)) {
+              next.push({ state: state.out, start: thread.start });
+            }
           }
-          curr = [];
-          continue;
+          curr = next;
         }
 
-        if (pos === len) {
-          break;
-        }
+        return { match: bestMatch, timedOut: false };
+      };
 
-        const ch = text[pos]!;
-        const code = text.charCodeAt(pos);
-        next = [];
-        for (let t = 0; t < expanded.length; t += 1) {
-          const thread = expanded[t]!;
-          const state = states[thread.state]!;
-          if (state.kind === "char" && state.match(ch, code)) {
-            next.push({ state: state.out, start: thread.start });
-          }
-        }
-        curr = next;
-      }
-
-      return { match: bestMatch, timedOut: false };
-    };
-
-    const findMatches: CompiledLinearRegex["findMatches"] = (text, maxHits, deadlineMs) => {
       const hits: LinearRegexMatch[] = [];
       let searchFrom = 0;
       let steps = 0;
@@ -885,12 +1022,12 @@ export function compileLinearRegex(
         if (deadlineMs > 0 && (steps & 127) === 0 && performance.now() > deadlineMs) {
           return { hits, timedOut: true };
         }
-        const { match, timedOut } = findNext(text, searchFrom, deadlineMs);
+        const { match, timedOut } = findNextNonEmpty(searchFrom);
         if (timedOut) {
           return { hits, timedOut: true };
         }
         if (match === null) break;
-        if (match.end === match.start) {
+        if (match.end <= match.start) {
           searchFrom = match.end + 1;
           continue;
         }

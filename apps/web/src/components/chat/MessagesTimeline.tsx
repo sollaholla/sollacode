@@ -24,6 +24,7 @@ import { timelineImagePreview } from "./timelineImageGallery";
 import { type ProposedPlanImplementTarget } from "./ProposedPlanCard";
 import type { ProposedPlanStatus } from "@t3tools/shared/proposedPlans";
 import {
+  collectExpandedWorkGroupIdsForSearch,
   deriveMessagesTimelineRows,
   deriveTimelineMinimapItems,
   resolveTimelineDrawDistance,
@@ -428,25 +429,14 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     }
     // Expand currently visible collapsed work groups AND any work groups hidden inside
     // newly unfolded turns so one click reveals all tool calls cleanly.
-    setExpandedWorkGroupIds((existing) => {
-      const next = new Set(existing);
-      let changed = false;
-      for (const groupId of collapsedWorkGroupIds) {
-        if (!next.has(groupId)) {
-          next.add(groupId);
-          changed = true;
-        }
-      }
-      if (collapsedFoldTurnIds.length > 0) {
-        for (const entry of timelineEntries) {
-          if (entry.kind === "work" && !next.has(entry.id)) {
-            next.add(entry.id);
-            changed = true;
-          }
-        }
-      }
-      return changed ? next : existing;
-    });
+    setExpandedWorkGroupIds((existing) =>
+      collectExpandedWorkGroupIdsForSearch(
+        existing,
+        collapsedWorkGroupIds,
+        collapsedFoldTurnIds.length > 0,
+        timelineEntries,
+      ),
+    );
   }, [
     collapsedFoldCount,
     collapsedFoldTurnIds,

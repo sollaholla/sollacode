@@ -236,7 +236,7 @@ export function deriveMessagesTimelineRows(input: {
       );
       if (visibleGroupedTimelineEntries.length > 0) {
         const visibleGroupedEntries = visibleGroupedTimelineEntries.map((item) => item.entry);
-        const groupId = `work-group:${timelineEntry.id}`;
+        const groupId = formatWorkGroupId(timelineEntry.id);
         const expanded = input.expandedWorkGroupIds?.has(groupId) ?? false;
         const partition = partitionWorkLogOverflow(visibleGroupedTimelineEntries, expanded);
         if (!partition.overflowed) {
@@ -365,4 +365,42 @@ export function deriveMessagesTimelineRows(input: {
   }
 
   return mergeAdjacentTurnFolds(nextRows, foldOwnersByRowId);
+}
+
+/** Builds the canonical work-group expansion key checked by `deriveMessagesTimelineRows`. */
+export function formatWorkGroupId(entryId: string): string {
+  return `work-group:${entryId}`;
+}
+
+/**
+ * Computes the next `expandedWorkGroupIds` set when search expands all collapsed
+ * turns and tool-call work groups in one atomic click.
+ */
+export function collectExpandedWorkGroupIdsForSearch(
+  existing: ReadonlySet<string>,
+  collapsedWorkGroupIds: ReadonlyArray<string>,
+  hasCollapsedTurns: boolean,
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+): ReadonlySet<string> {
+  let next: Set<string> | null = null;
+  const ensureMutable = () => {
+    if (next === null) next = new Set(existing);
+    return next;
+  };
+  for (const groupId of collapsedWorkGroupIds) {
+    if (!existing.has(groupId)) {
+      ensureMutable().add(groupId);
+    }
+  }
+  if (hasCollapsedTurns) {
+    for (const entry of timelineEntries) {
+      if (entry.kind === "work") {
+        const groupId = formatWorkGroupId(entry.id);
+        if (!existing.has(groupId)) {
+          ensureMutable().add(groupId);
+        }
+      }
+    }
+  }
+  return next ?? existing;
 }

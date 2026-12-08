@@ -215,7 +215,7 @@ export function getThreadNotifications(
 }
 
 export function notificationDisplayText(text: string): string {
-  const withRedactedUrls = redactSensitiveEndpoints(text);
+  const withRedactedUrls = redactSensitiveEndpoints(text, { redactPathPii: false });
   const segments = extractInlineSensitiveSegments(withRedactedUrls);
   if (segments.length === 0 || !segments.some((segment) => segment.sensitive)) {
     return withRedactedUrls;

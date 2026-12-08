@@ -1296,3 +1296,85 @@ export function stepChatSearchMatchIndex(
   }
   return (currentIndex + delta + matchCount) % matchCount;
 }
+
+export const CHAT_LOCAL_SEARCH_PENDING_HISTORY_DISARM_MS = 1_500;
+
+export interface PendingChatSearchScrollState {
+  readonly kind: "expand" | "history";
+  readonly baselineRowCount: number;
+  readonly baselineMatchCount: number;
+  readonly baselineMatchIds: ReadonlySet<string>;
+  readonly sawLoading: boolean;
+}
+
+export type ResolvePendingChatSearchScrollResult =
+  | {
+      readonly action: "wait";
+      readonly nextState: PendingChatSearchScrollState;
+      readonly clearTimer: boolean;
+    }
+  | { readonly action: "disarm" }
+  | { readonly action: "select"; readonly index: number };
+
+/** Captures the pre-expand/pre-history baseline for one-shot post-load match targeting. */
+export function createPendingChatSearchScrollState(input: {
+  readonly kind: "expand" | "history";
+  readonly rowCount: number;
+  readonly matches: ReadonlyArray<ChatLocalSearchMatch>;
+  readonly olderHistoryLoading: boolean;
+}): PendingChatSearchScrollState {
+  return {
+    kind: input.kind,
+    baselineRowCount: input.rowCount,
+    baselineMatchCount: input.matches.length,
+    baselineMatchIds: new Set(input.matches.map((match) => match.id)),
+    sawLoading: input.kind === "history" && input.olderHistoryLoading,
+  };
+}
+
+/**
+ * Advances the shared Web/Mobile one-shot post-load scroll state machine:
+ * waits while older history is still loading, disarms on failed/no-op/0-new-match
+ * outcomes, or selects the first newly uncovered match index.
+ */
+export function resolvePendingChatSearchScroll(
+  pending: PendingChatSearchScrollState,
+  input: {
+    readonly rowCount: number;
+    readonly matches: ReadonlyArray<ChatLocalSearchMatch>;
+    readonly hasOlderHistory: boolean;
+    readonly olderHistoryLoading: boolean;
+  },
+): ResolvePendingChatSearchScrollResult {
+  if (pending.kind === "history") {
+    if (input.olderHistoryLoading) {
+      return {
+        action: "wait",
+        nextState: pending.sawLoading ? pending : { ...pending, sawLoading: true },
+        clearTimer: true,
+      };
+    }
+    if (!pending.sawLoading && input.rowCount === pending.baselineRowCount) {
+      return input.hasOlderHistory
+        ? { action: "wait", nextState: pending, clearTimer: false }
+        : { action: "disarm" };
+    }
+  } else if (input.rowCount === pending.baselineRowCount) {
+    return { action: "wait", nextState: pending, clearTimer: false };
+  }
+
+  if (input.matches.length === 0) {
+    return { action: "disarm" };
+  }
+  const firstNewIndex = input.matches.findIndex((match) => !pending.baselineMatchIds.has(match.id));
+  if (firstNewIndex === -1 && input.matches.length <= pending.baselineMatchCount) {
+    return { action: "disarm" };
+  }
+  const nextIndex =
+    pending.baselineMatchCount === 0
+      ? pickInitialChatSearchMatchIndex(input.matches)
+      : firstNewIndex !== -1
+        ? firstNewIndex
+        : 0;
+  return { action: "select", index: nextIndex };
+}

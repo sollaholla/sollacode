@@ -237,4 +237,80 @@ describe("ChatLocalSearchBar and DOM highlight mapping", () => {
     });
     expect(onExpandFoldedTurns).toHaveBeenCalledTimes(1);
   });
+
+  it("shows Timed out instead of No matches when truncated with 0 hits, and skips leading fade mask on unclipped snippets", () => {
+    act(() =>
+      root.render(
+        <ChatLocalSearchBar
+          query="(?:a+b)?"
+          deferredQuery="(?:a+b)?"
+          mode="regex"
+          caseSensitive={false}
+          markdownSource={false}
+          activeIndex={-1}
+          matchCount={0}
+          truncated
+          invalidRegexMessage={null}
+          rawMarkdownFallbackCount={0}
+          activeMatch={null}
+          focusRequestId={1}
+          hasOlderHistory={false}
+          olderHistoryLoading={false}
+          onQueryChange={() => undefined}
+          onToggleFuzzy={() => undefined}
+          onToggleMarkdownSource={() => undefined}
+          onToggleCaseSensitive={() => undefined}
+          onToggleRegex={() => undefined}
+          onNext={() => undefined}
+          onPrevious={() => undefined}
+          onClose={() => undefined}
+        />,
+      ),
+    );
+    expect(container.querySelector("[data-chat-find-count]")?.textContent).toBe("Timed out");
+    expect(container.textContent).toContain("Search timed out");
+
+    const mdResult = searchChatRows(
+      [
+        {
+          rowIndex: 0,
+          rowId: "r-code",
+          kind: "message",
+          rawText: "export function computeTotalCents() {}",
+        },
+      ],
+      "computeTotalCents",
+      { mode: "exact", caseSensitive: false, markdownSource: true },
+    );
+    act(() =>
+      root.render(
+        <ChatLocalSearchBar
+          query="computeTotalCents"
+          deferredQuery="computeTotalCents"
+          mode="exact"
+          caseSensitive={false}
+          markdownSource
+          activeIndex={0}
+          matchCount={1}
+          truncated={false}
+          invalidRegexMessage={null}
+          rawMarkdownFallbackCount={0}
+          activeMatch={mdResult.matches[0] ?? null}
+          focusRequestId={1}
+          hasOlderHistory={false}
+          olderHistoryLoading={false}
+          onQueryChange={() => undefined}
+          onToggleFuzzy={() => undefined}
+          onToggleMarkdownSource={() => undefined}
+          onToggleCaseSensitive={() => undefined}
+          onToggleRegex={() => undefined}
+          onNext={() => undefined}
+          onPrevious={() => undefined}
+          onClose={() => undefined}
+        />,
+      ),
+    );
+    const snippetEl = container.querySelector("[data-chat-find-markdown-snippet]");
+    expect(snippetEl?.innerHTML).not.toContain("mask-image");
+  });
 });

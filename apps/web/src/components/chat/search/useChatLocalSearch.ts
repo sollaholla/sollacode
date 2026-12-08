@@ -1,12 +1,16 @@
 import type { LegendListRef } from "@legendapp/list/react";
 import {
+  CHAT_LOCAL_SEARCH_PENDING_HISTORY_DISARM_MS,
+  createPendingChatSearchScrollState,
   pickInitialChatSearchMatchIndex,
   projectMarkdownToSearchText,
+  resolvePendingChatSearchScroll,
   searchChatRows,
   stepChatSearchMatchIndex,
   type ChatLocalSearchMatch,
   type ChatLocalSearchMode,
   type ChatSearchableRow,
+  type PendingChatSearchScrollState,
 } from "@t3tools/client-runtime/state/chat-local-search";
 import { extractAgentStopSignoff } from "@t3tools/shared/agentMode";
 import {
@@ -312,6 +316,22 @@ export function useChatLocalSearch({
   const activeMatchId = activeMatch?.id ?? null;
   const activeRowId = isActive ? (activeMatch?.rowId ?? null) : null;
 
+  // Only scroll on explicit navigation (query/option/mode change, Next/Prev/Open,
+  // or user-initiated "Expand folded" / "Load earlier" uncovering matches). Strictly
+  // one-shot so a 0-match, manual step, or failed load/expand disarms immediately.
+  const pendingScrollAfterLoadRef = useRef<PendingChatSearchScrollState | null>(null);
+  const pendingScrollDisarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPendingScroll = useCallback(() => {
+    if (pendingScrollDisarmTimerRef.current !== null) {
+      clearTimeout(pendingScrollDisarmTimerRef.current);
+      pendingScrollDisarmTimerRef.current = null;
+    }
+    pendingScrollAfterLoadRef.current = null;
+  }, []);
+
+  useEffect(() => clearPendingScroll, [clearPendingScroll]);
+
   const openFind = useCallback((initialQuery?: string) => {
     if (!availableRef.current) return;
     if (!openRef.current && typeof document !== "undefined") {
@@ -333,11 +353,7 @@ export function useChatLocalSearch({
   }, []);
 
   const closeFind = useCallback(() => {
-    if (pendingScrollDisarmTimerRef.current !== null) {
-      clearTimeout(pendingScrollDisarmTimerRef.current);
-      pendingScrollDisarmTimerRef.current = null;
-    }
-    pendingScrollAfterLoadRef.current = null;
+    clearPendingScroll();
     setOpen(false);
     setSelection({ key: "", index: -1 });
     clearChatSearchHighlightsForPane(paneId);
@@ -349,10 +365,11 @@ export function useChatLocalSearch({
         restore.focus();
       });
     }
-  }, [paneId, viewportElement]);
+  }, [clearPendingScroll, paneId, viewportElement]);
 
   const stepMatch = useCallback(
     (delta: 1 | -1) => {
+      clearPendingScroll();
       const currentMatches = matchesRef.current;
       if (currentMatches.length === 0) return;
       setSelection((current) => {
@@ -369,7 +386,7 @@ export function useChatLocalSearch({
       });
       setNavNonce((n) => n + 1);
     },
-    [queryOptionsKey],
+    [clearPendingScroll, queryOptionsKey],
   );
 
   const nextMatch = useCallback(() => stepMatch(1), [stepMatch]);
@@ -391,38 +408,15 @@ export function useChatLocalSearch({
     });
   }, [embeddedSideChat, openFind, paneId]);
 
-  // Only scroll on explicit navigation (query/option/mode change, Next/Prev/Open,
-  // or user-initiated "Expand folded" / "Load earlier" uncovering matches). Strictly
-  // one-shot so a 0-match or failed load/expand disarms immediately and streaming never hijacks scroll.
-  const pendingScrollAfterLoadRef = useRef<{
-    readonly kind: "expand" | "history";
-    readonly baselineRowCount: number;
-    readonly baselineMatchCount: number;
-    readonly baselineMatchIds: ReadonlySet<string>;
-    sawLoading: boolean;
-  } | null>(null);
-  const pendingScrollDisarmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const clearPendingScroll = useCallback(() => {
-    if (pendingScrollDisarmTimerRef.current !== null) {
-      clearTimeout(pendingScrollDisarmTimerRef.current);
-      pendingScrollDisarmTimerRef.current = null;
-    }
-    pendingScrollAfterLoadRef.current = null;
-  }, []);
-
-  useEffect(() => clearPendingScroll, [clearPendingScroll]);
-
   const requestScrollOnNextMatch = useCallback(
     (kind: "expand" | "history") => {
       clearPendingScroll();
-      pendingScrollAfterLoadRef.current = {
+      pendingScrollAfterLoadRef.current = createPendingChatSearchScrollState({
         kind,
-        baselineRowCount: rows.length,
-        baselineMatchCount: matchesRef.current.length,
-        baselineMatchIds: new Set(matchesRef.current.map((match) => match.id)),
-        sawLoading: kind === "history" && olderHistoryLoading,
-      };
+        rowCount: rows.length,
+        matches: matchesRef.current,
+        olderHistoryLoading,
+      });
       // If a history request fails or no-ops before toggling `olderHistoryLoading`,
       // disarm automatically so a later streamed token can never hijack scroll.
       if (kind === "history" && !olderHistoryLoading) {
@@ -431,7 +425,7 @@ export function useChatLocalSearch({
           if (pendingScrollAfterLoadRef.current && !pendingScrollAfterLoadRef.current.sawLoading) {
             pendingScrollAfterLoadRef.current = null;
           }
-        }, 1_500);
+        }, CHAT_LOCAL_SEARCH_PENDING_HISTORY_DISARM_MS);
       }
     },
     [clearPendingScroll, olderHistoryLoading, rows.length],
@@ -448,40 +442,25 @@ export function useChatLocalSearch({
       clearPendingScroll();
       return;
     }
-    if (pending.kind === "history") {
-      if (olderHistoryLoading) {
-        pending.sawLoading = true;
-        if (pendingScrollDisarmTimerRef.current !== null) {
-          clearTimeout(pendingScrollDisarmTimerRef.current);
-          pendingScrollDisarmTimerRef.current = null;
-        }
-        return;
+    const outcome = resolvePendingChatSearchScroll(pending, {
+      rowCount: rows.length,
+      matches: matchesRef.current,
+      hasOlderHistory,
+      olderHistoryLoading,
+    });
+    if (outcome.action === "wait") {
+      pendingScrollAfterLoadRef.current = outcome.nextState;
+      if (outcome.clearTimer && pendingScrollDisarmTimerRef.current !== null) {
+        clearTimeout(pendingScrollDisarmTimerRef.current);
+        pendingScrollDisarmTimerRef.current = null;
       }
-      if (!pending.sawLoading && rows.length === pending.baselineRowCount) {
-        if (!hasOlderHistory) clearPendingScroll();
-        return;
-      }
-    } else if (rows.length === pending.baselineRowCount) {
       return;
     }
-
     clearPendingScroll();
-    const currentMatches = matchesRef.current;
-    if (currentMatches.length === 0) return;
-    const firstNewIndex = currentMatches.findIndex(
-      (match) => !pending.baselineMatchIds.has(match.id),
-    );
-    if (firstNewIndex === -1 && currentMatches.length <= pending.baselineMatchCount) {
-      return;
+    if (outcome.action === "select") {
+      setSelection({ key: queryOptionsKey, index: outcome.index });
+      setNavNonce((n) => n + 1);
     }
-    const nextIndex =
-      pending.baselineMatchCount === 0
-        ? pickInitialChatSearchMatchIndex(currentMatches)
-        : firstNewIndex !== -1
-          ? firstNewIndex
-          : 0;
-    setSelection({ key: queryOptionsKey, index: nextIndex });
-    setNavNonce((n) => n + 1);
   }, [
     clearPendingScroll,
     hasOlderHistory,

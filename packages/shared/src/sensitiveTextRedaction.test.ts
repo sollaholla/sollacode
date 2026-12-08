@@ -255,14 +255,57 @@ describe("sensitiveTextRedaction", () => {
       ["git@prod-box:/api/assets/secret-token-xyz ok", ["prod-box", "secret-token-xyz"]],
       ["ssh:git@prod-box:org/repo.git ok", ["git@prod-box", "prod-box"]],
       ["origin:git@prod-box:org/repo.git ok", ["git@prod-box", "prod-box"]],
+      ["https://user:p[w@10.0.0.1/secret?tok=1 ok", ["user", "p[w", "10.0.0.1", "tok=1"]],
+      ["https://user:p]w@10.0.0.1/secret?tok=1 ok", ["user", "p]w", "10.0.0.1", "tok=1"]],
+      ["https://user:p(w)@10.0.0.1/v1?token=abc ok", ["user", "p(w)", "10.0.0.1", "token=abc"]],
+      ["https://[2001:db8::1]:8443/v1(foo)?token=abc ok", ["2001:db8", "token=abc"]],
+      ["postgres://admin:999999/db?token=abc ok", ["admin", "999999", "token=abc"]],
+      ["git@[2001:db8::1]:org/repo.git ok", ["git@", "2001:db8"]],
+      ["path/git@prod-box:org/repo.git ok", ["git@prod-box", "prod-box"]],
+      [
+        "https://10.0.0.5/users/alice@example.com/profile ok",
+        ["10.0.0.5", "alice@example.com", "example.com"],
+      ],
+      ["git@prod-box:alice@example.com/repo.git ok", ["prod-box", "alice@example.com"]],
+      ["https://host.local/path/192.168.1.99/status ok", ["host.local", "192.168.1.99"]],
     ] as const) {
       const out = redactSensitiveEndpoints(input);
+      const inlineOut = redactSensitiveTextInline(input);
       for (const secret of forbidden) {
-        expect(out, `${input} leaked ${secret}`).not.toContain(secret);
+        expect(out, `redactSensitiveEndpoints(${input}) leaked ${secret}`).not.toContain(secret);
+        expect(inlineOut, `redactSensitiveTextInline(${input}) leaked ${secret}`).not.toContain(
+          secret,
+        );
       }
     }
 
-    const sentenceAsset = redactSensitiveEndpoints("See /api/assets/secret-token-123. Next");
-    expect(sentenceAsset).toBe("See /api/assets/•••••. Next");
+    // Preserve URL/delimiter boundaries while redacting embedded PII cleanly.
+    expect(redactSensitiveEndpoints("See /api/assets/secret-token-123. Next")).toBe(
+      "See /api/assets/•••••. Next",
+    );
+    expect(redactSensitiveEndpoints("foo,git@prod-box:org/repo.git")).toBe(
+      "foo,•••••:org/repo.git",
+    );
+    expect(redactSensitiveEndpoints("foo;git@prod-box:org/repo.git")).toBe(
+      "foo;•••••:org/repo.git",
+    );
+    expect(redactSensitiveEndpoints("path/git@prod-box:org/repo.git")).toBe(
+      "path/•••••:org/repo.git",
+    );
+    expect(redactSensitiveEndpoints("git@[2001:db8::1]:org/repo.git")).toBe("•••••:org/repo.git");
+    expect(redactSensitiveEndpoints("[label](https://admin:pw@[2001:db8::1]/path?k=1)")).toBe(
+      "[label](https://•••••/path)",
+    );
+    expect(redactSensitiveEndpoints("(see https://host.internal:8080/x?tok=1])")).toBe(
+      "(see https://•••••:8080/x])",
+    );
+    expect(redactSensitiveEndpoints("https://10.0.0.5/users/alice@example.com/profile")).toBe(
+      "https://•••••/users/•••••/profile",
+    );
+    const publicEmailUrl = redactSensitiveTextInline(
+      "https://public.example.org/path?email=alice@example.com",
+    );
+    expect(publicEmailUrl).toContain("https://public.example.org/path?email=");
+    expect(publicEmailUrl).not.toContain("alice@example.com");
   });
 });

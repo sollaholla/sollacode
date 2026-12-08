@@ -27,7 +27,11 @@ export {
   TIMELINE_MINIMAP_PERSISTENT_GUTTER,
   type TimelineMinimapItem,
 } from "./timeline/logic/timelineMinimap";
-export { deriveMessagesTimelineRows } from "./timeline/logic/timelineRowsDerivation";
+export {
+  collectExpandedWorkGroupIdsForSearch,
+  deriveMessagesTimelineRows,
+  formatWorkGroupId,
+} from "./timeline/logic/timelineRowsDerivation";
 export {
   applyWorkCardEdges,
   computeStableMessagesTimelineRows,

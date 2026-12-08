@@ -103,6 +103,14 @@ function isOccludingNonChatSurface(element: Element): boolean {
   );
 }
 
+function isNativeEditableElement(element: Element): boolean {
+  const tag = element.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  return element instanceof HTMLElement && element.isContentEditable;
+}
+
 function isInsideNonChatRightPanel(
   element: Element,
   targets: ReadonlyArray<ChatLocalSearchTarget>,
@@ -223,7 +231,8 @@ export function resolveChatLocalSearchTarget(options?: {
       if (
         activeElement &&
         (isOccludingNonChatSurface(activeElement) ||
-          isInsideNonChatRightPanel(activeElement, targets))
+          isInsideNonChatRightPanel(activeElement, targets) ||
+          isNativeEditableElement(activeElement))
       ) {
         return null;
       }
@@ -316,10 +325,13 @@ export function handleChatLocalSearchKeyDown(
 
   if (isFindNextShortcut) {
     const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
+    const targets = availableTargets();
     if (
       activeElement &&
       (isOccludingNonChatSurface(activeElement) ||
-        isInsideNonChatRightPanel(activeElement, availableTargets()))
+        isInsideNonChatRightPanel(activeElement, targets) ||
+        (isNativeEditableElement(activeElement) &&
+          findTargetOwningElement(activeElement, targets) === null))
     ) {
       return false;
     }

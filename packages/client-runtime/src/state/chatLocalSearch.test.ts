@@ -2,9 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildChatSearchSnippet,
+  createPendingChatSearchScrollState,
   damerauLevenshteinBounded,
   pickInitialChatSearchMatchIndex,
   projectMarkdownToSearchText,
+  resolvePendingChatSearchScroll,
   searchChatRows,
   stepChatSearchMatchIndex,
   type ChatSearchableRow,
@@ -374,6 +376,102 @@ describe("chatLocalSearch", () => {
     expect(emojiClassRes.matches[0]?.matchedText).toBe("😀");
     expect(emojiClassRes.matches[0]?.start).toBe(0);
     expect(emojiClassRes.matches[0]?.end).toBe(2);
+
+    // Quantified literal emojis must never split UTF-16 surrogate pairs.
+    const emojiRow: ChatSearchableRow = {
+      rowIndex: 0,
+      rowId: "em-quant",
+      kind: "message",
+      rawText: "hi 😄 🚀 🔥 bye",
+    };
+    for (const pat of ["😀?", "😀*"]) {
+      const r = searchChatRows([emojiRow], pat, {
+        mode: "regex",
+        caseSensitive: false,
+        markdownSource: false,
+      });
+      expect(r.invalidRegexMessage, pat).toBeNull();
+      expect(r.matches, pat).toHaveLength(0);
+    }
+    const doubleEmojiRow: ChatSearchableRow = {
+      rowIndex: 0,
+      rowId: "em-dup",
+      kind: "message",
+      rawText: "hi 😀😀 bye",
+    };
+    for (const pat of ["😀+", "😀{2}"]) {
+      const r = searchChatRows([doubleEmojiRow], pat, {
+        mode: "regex",
+        caseSensitive: false,
+        markdownSource: false,
+      });
+      expect(r.invalidRegexMessage, pat).toBeNull();
+      expect(
+        r.matches.map((m) => m.matchedText),
+        pat,
+      ).toEqual(["😀😀"]);
+    }
+
+    // Non-BMP character-class ranges (`[😀-😎]`, `[a-😀]`, out-of-order `[😎-😀]`) and `\cA`.
+    const emojiRangeRow: ChatSearchableRow = {
+      rowIndex: 0,
+      rowId: "em-range",
+      kind: "message",
+      rawText: "hi 😁 - 😎 bye",
+    };
+    for (const pat of ["[😀-😎]", "[\\u{1F600}-\\u{1F60E}]"]) {
+      const r = searchChatRows([emojiRangeRow], pat, {
+        mode: "regex",
+        caseSensitive: false,
+        markdownSource: false,
+      });
+      expect(r.invalidRegexMessage, pat).toBeNull();
+      expect(
+        r.matches.map((m) => m.matchedText),
+        pat,
+      ).toEqual(["😁", "😎"]);
+    }
+    const mixedRangeRes = searchChatRows(
+      [{ rowIndex: 0, rowId: "em-mix", kind: "message", rawText: "x-a😀b" }],
+      "[a-😀]",
+      { mode: "regex", caseSensitive: false, markdownSource: false },
+    );
+    expect(mixedRangeRes.invalidRegexMessage).toBeNull();
+    expect(mixedRangeRes.matches.map((m) => m.matchedText)).toEqual(["x", "a", "😀", "b"]);
+    expect(
+      searchChatRows([emojiRangeRow], "[😎-😀]", {
+        mode: "regex",
+        caseSensitive: false,
+        markdownSource: false,
+      }).invalidRegexMessage,
+    ).not.toBeNull();
+    expect(
+      searchChatRows(
+        [{ rowIndex: 0, rowId: "ctrl", kind: "message", rawText: "a\x01b cA" }],
+        "\\cA",
+        { mode: "regex", caseSensitive: false, markdownSource: false },
+      ).matches.map((m) => m.matchedText),
+    ).toEqual(["\x01"]);
+
+    // Nullable regexes with unbounded inner branches stay strictly O(S*N) and find trailing matches.
+    const nullableBranchStarted = performance.now();
+    const nullableBranchRes = searchChatRows(
+      [
+        {
+          rowIndex: 0,
+          rowId: "nullable-branch",
+          kind: "message",
+          rawText: `${"a".repeat(20_000)} x9`,
+          renderedText: `${"a".repeat(20_000)} x9`,
+        },
+      ],
+      "(?:[a-z]+9)?",
+      { mode: "regex", caseSensitive: false, markdownSource: false },
+    );
+    expect(nullableBranchRes.invalidRegexMessage).toBeNull();
+    expect(nullableBranchRes.truncated).toBe(false);
+    expect(nullableBranchRes.matches.map((m) => m.matchedText)).toEqual(["x9"]);
+    expect(performance.now() - nullableBranchStarted).toBeLessThan(60);
   });
 
   it("strips GFM table delimiters, stays strictly O(n), preserves Unicode İ offsets, and supports extra-letter prefix typos", () => {
@@ -523,5 +621,50 @@ describe("chatLocalSearch", () => {
     for (const part of [emojiSnippet.before, emojiSnippet.match, emojiSnippet.after]) {
       expect(part.isWellFormed()).toBe(true);
     }
+
+    // 6. URLs with path-embedded emails preserve `https://•••••/users/` while masking only the email.
+    const urlEmailLine = "https://10.0.0.5/users/alice@example.com/profile";
+    const urlEmailSnippet = buildChatSearchSnippet(urlEmailLine, 0, 5);
+    const urlEmailCombined = `${urlEmailSnippet.before}${urlEmailSnippet.match}${urlEmailSnippet.after}`;
+    expect(urlEmailCombined).toContain("https://•••••/users/");
+    expect(urlEmailCombined).toContain("/profile");
+    expect(urlEmailCombined).not.toContain("alice@example.com");
+
+    // 7. Shared pending post-load scroll controller selects newly uncovered matches or disarms cleanly.
+    const baseline = searchChatRows(
+      [{ rowIndex: 0, rowId: "r-old", kind: "message", rawText: "needle" }],
+      "needle",
+      { mode: "exact", caseSensitive: false, markdownSource: false },
+    ).matches;
+    const pending = createPendingChatSearchScrollState({
+      kind: "expand",
+      rowCount: 1,
+      matches: baseline,
+      olderHistoryLoading: false,
+    });
+    expect(
+      resolvePendingChatSearchScroll(pending, {
+        rowCount: 1,
+        matches: baseline,
+        hasOlderHistory: false,
+        olderHistoryLoading: false,
+      }).action,
+    ).toBe("wait");
+    const expanded = searchChatRows(
+      [
+        { rowIndex: 0, rowId: "r-old", kind: "message", rawText: "needle" },
+        { rowIndex: 1, rowId: "r-new", kind: "message", rawText: "needle" },
+      ],
+      "needle",
+      { mode: "exact", caseSensitive: false, markdownSource: false },
+    ).matches;
+    expect(
+      resolvePendingChatSearchScroll(pending, {
+        rowCount: 2,
+        matches: expanded,
+        hasOlderHistory: false,
+        olderHistoryLoading: false,
+      }),
+    ).toEqual({ action: "select", index: 1 });
   });
 });

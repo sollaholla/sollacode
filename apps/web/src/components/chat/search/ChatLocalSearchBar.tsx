@@ -14,7 +14,7 @@ import {
   SparklesIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
@@ -85,6 +85,9 @@ export function ChatLocalSearchBar({
   onLoadOlderHistory,
 }: ChatLocalSearchBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const beforeWrapRef = useRef<HTMLSpanElement>(null);
+  const beforeInnerRef = useRef<HTMLSpanElement>(null);
+  const [beforeClipped, setBeforeClipped] = useState(false);
 
   useEffect(() => {
     const input = inputRef.current;
@@ -96,13 +99,17 @@ export function ChatLocalSearchBar({
   const effectiveQuery = (deferredQuery ?? query).trim();
   const isDeferredPending = query.trim() !== effectiveQuery;
   const hasQuery = effectiveQuery.length > 0;
+  const showTimedOutNotice =
+    !isDeferredPending && hasQuery && invalidRegexMessage === null && truncated && matchCount === 0;
   const countLabel =
     !hasQuery || isDeferredPending
       ? ""
       : invalidRegexMessage !== null
         ? "Invalid"
         : matchCount === 0
-          ? "No matches"
+          ? truncated
+            ? "Timed out"
+            : "No matches"
           : `${Math.min(activeIndex + 1, matchCount)} / ${matchCount}${truncated ? "+" : ""}`;
 
   const placeholder =
@@ -123,6 +130,29 @@ export function ChatLocalSearchBar({
     markdownSource &&
     activeMatch !== null &&
     activeMatch.source === "markdown";
+  const beforeSnippetText = showMarkdownSnippet ? activeMatch.snippet.before : "";
+
+  useLayoutEffect(() => {
+    const wrap = beforeWrapRef.current;
+    const inner = beforeInnerRef.current;
+    if (!wrap || !inner || beforeSnippetText.length === 0) {
+      setBeforeClipped(false);
+      return;
+    }
+    const measure = () => {
+      const wrapWidth = wrap.getBoundingClientRect().width;
+      const innerWidth = inner.getBoundingClientRect().width;
+      setBeforeClipped(
+        wrapWidth > 0 ? innerWidth > wrapWidth + 1 : inner.scrollWidth > wrap.clientWidth + 1,
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, [beforeSnippetText, showMarkdownSnippet]);
+
   const showMarkdownFallbackHint =
     !isDeferredPending &&
     !markdownSource &&
@@ -132,6 +162,7 @@ export function ChatLocalSearchBar({
     rawMarkdownFallbackCount > 0;
   const showFooter =
     (!isDeferredPending && invalidRegexMessage !== null) ||
+    showTimedOutNotice ||
     showMarkdownSnippet ||
     showMarkdownFallbackHint ||
     (hasQuery &&
@@ -334,6 +365,10 @@ export function ChatLocalSearchBar({
             <span role="alert" className="min-w-0 flex-1 truncate text-destructive">
               {invalidRegexMessage}
             </span>
+          ) : showTimedOutNotice ? (
+            <span role="status" className="min-w-0 flex-1 truncate text-destructive">
+              Search timed out — try a simpler pattern
+            </span>
           ) : showMarkdownSnippet ? (
             <div
               className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px]"
@@ -345,14 +380,16 @@ export function ChatLocalSearchBar({
               <span className="flex min-w-0 flex-1 items-baseline overflow-hidden whitespace-pre text-muted-foreground">
                 {activeMatch.snippet.before.length > 0 ? (
                   <span
+                    ref={beforeWrapRef}
                     className={cn(
                       "inline-flex min-w-0 max-w-[42%] shrink justify-end overflow-hidden whitespace-pre",
-                      (activeMatch.snippet.before.startsWith("…") ||
-                        activeMatch.snippet.before.length > 14) &&
+                      beforeClipped &&
                         "[mask-image:linear-gradient(to_right,transparent_0%,black_12px)]",
                     )}
                   >
-                    <span className="shrink-0 whitespace-pre">{activeMatch.snippet.before}</span>
+                    <span ref={beforeInnerRef} className="shrink-0 whitespace-pre">
+                      {activeMatch.snippet.before}
+                    </span>
                   </span>
                 ) : null}
                 <mark className="shrink-0 whitespace-pre rounded-[2px] bg-[#d9a93a] px-0.5 text-[#111111]">

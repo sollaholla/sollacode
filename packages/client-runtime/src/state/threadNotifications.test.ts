@@ -493,5 +493,23 @@ describe("thread notifications", () => {
     const prefixedScpOut = notificationDisplayText("ssh:git@prod-box:org/repo.git ok");
     expect(prefixedScpOut).not.toContain("prod-box");
     expect(prefixedScpOut).not.toContain("git@");
+
+    // Path-embedded emails keep URL structure intact instead of wiping `//•••••/users/`.
+    expect(notificationDisplayText("https://10.0.0.5/users/alice@example.com/profile")).toBe(
+      "https://•••••/users/[email hidden]/profile",
+    );
+    expect(notificationDisplayText("http://10.0.0.1:8080/users/bob@corp.example/info")).toBe(
+      "http://•••••:8080/users/[email hidden]/info",
+    );
+    expect(notificationDisplayText("https://public.example.org/path?email=alice@example.com")).toBe(
+      "https://public.example.org/path?email=[email hidden]",
+    );
+    expect(notificationDisplayText("https://user:p[w@10.0.0.1/secret?tok=1")).toBe(
+      "https://•••••/secret",
+    );
+    expect(notificationDisplayText("postgres://admin:999999/db?token=abc")).toBe(
+      "postgres://•••••/db",
+    );
+    expect(notificationDisplayText("git@[2001:db8::1]:org/repo.git")).toBe("•••••:org/repo.git");
   });
 });

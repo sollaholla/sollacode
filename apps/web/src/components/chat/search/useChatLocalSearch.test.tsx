@@ -1,13 +1,18 @@
 // @vitest-environment happy-dom
 
 import type { LegendListRef } from "@legendapp/list/react";
-import { MessageId } from "@t3tools/contracts";
+import { MessageId, TurnId } from "@t3tools/contracts";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import type { TimelineEntry } from "../../../session-logic";
 import type { ChatMessage } from "../../../types";
-import type { MessagesTimelineRow } from "../MessagesTimeline.logic";
+import {
+  collectExpandedWorkGroupIdsForSearch,
+  deriveMessagesTimelineRows,
+  type MessagesTimelineRow,
+} from "../MessagesTimeline.logic";
 import { type ChatLocalSearchController, useChatLocalSearch } from "./useChatLocalSearch";
 
 function makeMessageRow(id: string, text: string, streaming = false): MessagesTimelineRow {
@@ -176,5 +181,122 @@ describe("useChatLocalSearch post-load scroll lifecycle", () => {
     } finally {
       vi.useRealTimers();
     }
+
+    // Manual Next/Prev step while "Load earlier" is in flight disarms pending scroll so
+    // arriving history does not hijack focus away from the match the user stepped to.
+    scrollToIndex.mockClear();
+    const preManualRows = [
+      ...expandedMidFoldRows,
+      makeMessageRow("m-late", "late streamed needle", true),
+    ];
+    act(() => {
+      controllerBox.current?.requestScrollOnNextMatch("history");
+      root.render(<Harness rows={preManualRows} olderHistoryLoading />);
+    });
+    act(() => {
+      controllerBox.current?.nextMatch();
+    });
+    expect(scrollToIndex).toHaveBeenCalledTimes(1);
+    scrollToIndex.mockClear();
+    const postManualRows = [makeMessageRow("m-even-older", "even older needle"), ...preManualRows];
+    act(() => {
+      root.render(<Harness rows={postManualRows} olderHistoryLoading={false} />);
+    });
+    expect(controllerBox.current?.matchCount).toBe(5);
+    expect(scrollToIndex).not.toHaveBeenCalled();
+  });
+
+  it("expands both folded turns and overflowing work-toggle groups inside them on a single click", () => {
+    const turnId = TurnId.make("turn-1");
+    const makeWorkEntry = (idx: number): TimelineEntry => ({
+      id: `act-${idx}`,
+      kind: "work",
+      createdAt: `2026-10-01T00:00:0${idx}.000Z`,
+      entry: {
+        id: `act-${idx}`,
+        createdAt: `2026-10-01T00:00:0${idx}.000Z`,
+        turnId,
+        label: `Tool call ${idx} with HIDDEN_NEEDLE_${idx}`,
+        tone: "tool",
+      },
+    });
+    const timelineEntries: TimelineEntry[] = [
+      {
+        id: "msg-user",
+        kind: "message",
+        createdAt: "2026-10-01T00:00:00.000Z",
+        message: {
+          id: MessageId.make("msg-user"),
+          role: "user",
+          text: "Run tools",
+          turnId,
+          createdAt: "2026-10-01T00:00:00.000Z",
+          updatedAt: "2026-10-01T00:00:00.000Z",
+          streaming: false,
+        },
+      },
+      makeWorkEntry(1),
+      makeWorkEntry(2),
+      makeWorkEntry(3),
+      makeWorkEntry(4),
+      makeWorkEntry(5),
+      makeWorkEntry(6),
+      makeWorkEntry(7),
+      {
+        id: "msg-asst",
+        kind: "message",
+        createdAt: "2026-10-01T00:00:10.000Z",
+        message: {
+          id: MessageId.make("msg-asst"),
+          role: "assistant",
+          text: "Finished running tools.",
+          turnId,
+          createdAt: "2026-10-01T00:00:10.000Z",
+          updatedAt: "2026-10-01T00:00:10.000Z",
+          streaming: false,
+        },
+      },
+    ];
+
+    const baseInput = {
+      timelineEntries,
+      isWorking: false,
+      activeTurnStartedAt: null,
+      turnDiffSummaryByAssistantMessageId: new Map(),
+      revertTurnCountByUserMessageId: new Map(),
+    };
+
+    // Before clicking "Expand folded", the completed turn's tool calls sit behind a collapsed turn-fold.
+    const beforeRows = deriveMessagesTimelineRows({
+      ...baseInput,
+      expandedTurnIds: new Set<TurnId>(),
+      expandedWorkGroupIds: new Set<string>(),
+    });
+    const collapsedTurns = beforeRows.flatMap((row) =>
+      row.kind === "turn-fold" && !row.expanded ? row.turnIds : [],
+    );
+    const collapsedWorkGroups = beforeRows.flatMap((row) =>
+      row.kind === "work-toggle" && !row.expanded ? [row.groupId] : [],
+    );
+    expect(collapsedTurns).toEqual([turnId]);
+
+    // Single click on "Expand folded" unfolds BOTH the turn AND every work-group inside it.
+    const nextExpandedTurns = new Set<TurnId>(collapsedTurns);
+    const nextExpandedWorkGroups = collectExpandedWorkGroupIdsForSearch(
+      new Set<string>(),
+      collapsedWorkGroups,
+      collapsedTurns.length > 0,
+      timelineEntries,
+    );
+    const afterRows = deriveMessagesTimelineRows({
+      ...baseInput,
+      expandedTurnIds: nextExpandedTurns,
+      expandedWorkGroupIds: nextExpandedWorkGroups,
+    });
+
+    // Zero collapsed turn-folds or collapsed work-toggles remain, and hidden `act-1` is visible!
+    expect(afterRows.some((row) => row.kind === "turn-fold" && !row.expanded)).toBe(false);
+    expect(afterRows.some((row) => row.kind === "work-toggle" && !row.expanded)).toBe(false);
+    expect(afterRows.some((row) => row.kind === "work" && row.id === "act-1")).toBe(true);
   });
 });
