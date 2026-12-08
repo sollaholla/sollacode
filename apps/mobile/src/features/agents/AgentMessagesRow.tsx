@@ -33,6 +33,8 @@ export function AgentMessagesRow(props: {
   const { agent, environmentId } = props;
   const colorScheme = useColorScheme();
   const iconSubtleColor = useThemeColor("--color-icon-subtle");
+  const switchActiveTrack = String(useThemeColor("--color-switch-active"));
+  const switchTrack = String(useThemeColor("--color-secondary-border"));
   const activeIconTint = colorScheme === "dark" ? "#34d399" : "#047857";
   const { environments } = useEnvironments();
   const overviewByMac = useSyncExternalStore(
@@ -202,11 +204,21 @@ export function AgentMessagesRow(props: {
         <Switch
           accessibilityLabel={copy.ariaLabel}
           disabled={busy || !canToggle}
+          ios_backgroundColor={switchTrack}
+          trackColor={{ false: switchTrack, true: switchActiveTrack }}
           value={enabled}
           onValueChange={(nextEnabled) => void handleToggle(nextEnabled)}
         />
       </View>
-      {error !== null ? <Text className="text-sm text-danger-foreground">{error}</Text> : null}
+      {error !== null ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          accessibilityRole="alert"
+          className="text-sm text-danger-foreground"
+        >
+          {error}
+        </Text>
+      ) : null}
     </View>
   );
 }

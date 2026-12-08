@@ -9,6 +9,7 @@ import { Button } from "../../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../../ui/select";
 import { Textarea } from "../../ui/textarea";
 import { SettingsRow, SettingsSection } from "../settingsLayout";
+import { RedactedInlineText } from "../RedactedSensitiveText";
 import { failureText, type MessagesCommands } from "./messagesSettingsTypes";
 
 /** Rules people reach for most, one tap each. Stored as lines of the rules text. */
@@ -111,7 +112,24 @@ export function ContactsSection(props: {
       {props.contactsAccess === "denied" ? (
         <SettingsRow
           title="Contacts permission"
-          description={`Allow Solla Code to access Contacts in System Settings${props.remote ? ` on ${props.where}` : ""} so agents can save approved contact changes and match group chat participants.`}
+          description={
+            <>
+              Allow Solla Code to access Contacts in System Settings
+              {props.remote ? (
+                <>
+                  {" "}
+                  on{" "}
+                  <RedactedInlineText
+                    text={props.where}
+                    ariaLabel="Reveal Mac address"
+                    revealTooltip="Reveal address"
+                    hideTooltip="Hide address"
+                  />
+                </>
+              ) : null}{" "}
+              so agents can save approved contact changes and match group chat participants.
+            </>
+          }
           control={
             <Button size="sm" variant="outline" onClick={props.onOpenContactsSettings}>
               {props.remote ? "Open on the Mac" : "Open Contacts settings"}

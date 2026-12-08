@@ -1,7 +1,12 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { RIGHT_PANEL_SHEET_CLASS_NAME } from "../rightPanelLayout";
-import { syncAriaHiddenInert } from "./ui/modalInert";
+import {
+  focusElementIfAvailable,
+  isActiveFocusInDocumentContent,
+  restoreFocusWhenBackgroundInteractive,
+  syncAriaHiddenInert,
+} from "./ui/modalInert";
 import { useOptionalSidebar } from "./ui/sidebar";
 import { Sheet, SheetPopup, SheetTitle } from "./ui/sheet";
 import { useLatestRef, useIsomorphicLayoutEffect } from "~/hooks/useLatestRef";
@@ -13,21 +18,6 @@ interface RecordedTrigger {
 }
 
 const KEYBOARD_OPEN_WINDOW_MS = 400;
-
-function focusElementIfAvailable(element: HTMLElement | null): boolean {
-  if (
-    element === null ||
-    !element.isConnected ||
-    element === document.body ||
-    element === document.documentElement ||
-    element.hasAttribute("disabled") ||
-    element.closest("[inert], [aria-hidden='true']") !== null
-  ) {
-    return false;
-  }
-  element.focus({ preventScroll: true });
-  return document.activeElement === element;
-}
 
 function findRemountedLayoutControlTrigger(recorded: RecordedTrigger): HTMLElement | null {
   if (!recorded.fromLayoutControls) return null;
@@ -44,6 +34,19 @@ function findRemountedLayoutControlTrigger(recorded: RecordedTrigger): HTMLEleme
   return buttons[0] ?? null;
 }
 
+function findVisibleRightPanelTrigger(): HTMLElement | null {
+  const candidates = document.querySelectorAll<HTMLElement>(
+    '[data-right-panel-layout-controls] button:not([disabled]), button[aria-label="Toggle right panel"]:not([disabled]), button[aria-label="Panel"]:not([disabled])',
+  );
+  for (const candidate of candidates) {
+    const rect = candidate.getBoundingClientRect();
+    if (rect.width > 0 || rect.height > 0) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 export function RightPanelSheet(props: {
   children: ReactNode;
   open: boolean;
@@ -56,6 +59,7 @@ export function RightPanelSheet(props: {
   const onCloseRef = useLatestRef(props.onClose);
   const wasOpenRef = useRef(props.open);
   const lastKeyboardAtRef = useRef(0);
+  const cleanupFocusRestoreRef = useRef<(() => void) | null>(null);
   const lastTriggerRef = useRef<RecordedTrigger>({
     element: null,
     fromLayoutControls: false,
@@ -117,47 +121,62 @@ export function RightPanelSheet(props: {
     }
   }, [openMobile, props.open]);
 
-  const restoreFocusRef = useRef<() => void>(() => {});
+  const restoreFocusRef = useRef<() => boolean>(() => false);
   useIsomorphicLayoutEffect(() => {
     restoreFocusRef.current = () => {
-      if (openMobile) return;
+      if (openMobile) return true;
       syncAriaHiddenInert();
+      if (isActiveFocusInDocumentContent()) return true;
+
       const otherOpenDialog = Array.from(
         document.querySelectorAll<HTMLElement>(
-          '[role="dialog"]:not([data-closed]):not([data-ending-style]), [role="alertdialog"]:not([data-closed]):not([data-ending-style])',
+          '[role="dialog"]:not([data-closed]):not([data-ending-style]):not([data-controlled-open="false"]), [role="alertdialog"]:not([data-closed]):not([data-ending-style]):not([data-controlled-open="false"])',
         ),
       ).some((dialog) => dialog !== popupRef.current);
       if (otherOpenDialog) {
-        return;
+        return true;
       }
+
+      const appRoot = document.getElementById("root");
+      if (appRoot && (appRoot.inert || appRoot.getAttribute("aria-hidden") === "true")) {
+        return false;
+      }
+
       const recorded = lastTriggerRef.current;
-      if (focusElementIfAvailable(recorded.element)) return;
-      focusElementIfAvailable(findRemountedLayoutControlTrigger(recorded));
+      if (focusElementIfAvailable(recorded.element)) return true;
+      if (focusElementIfAvailable(findRemountedLayoutControlTrigger(recorded))) return true;
+      if (focusElementIfAvailable(findVisibleRightPanelTrigger())) return true;
+
+      const fallbackCandidates = document.querySelectorAll<HTMLElement>(
+        "main button:not([disabled]), main a[href], button:not([disabled])",
+      );
+      for (const candidate of fallbackCandidates) {
+        if (focusElementIfAvailable(candidate)) return true;
+      }
+      return false;
     };
   });
 
-  // Restore focus deterministically after the sheet begins closing (and again
-  // on exit completion once `#root` is un-inerted and `panelLayoutControls`
-  // has remounted).
+  // Restore focus deterministically after the sheet begins closing (including
+  // when mounted initially open with no recorded trigger) once `#root` unlocks.
   useEffect(() => {
     const wasOpen = wasOpenRef.current;
     wasOpenRef.current = props.open;
-    if (!wasOpen || props.open || openMobile) return;
+    if (props.open) {
+      cleanupFocusRestoreRef.current?.();
+      cleanupFocusRestoreRef.current = null;
+      return;
+    }
+    if (!wasOpen || openMobile) return;
 
-    restoreFocusRef.current();
-    if (typeof requestAnimationFrame !== "function") return;
-    const rafId = requestAnimationFrame(() => {
-      const active = document.activeElement;
-      if (
-        !(active instanceof HTMLElement) ||
-        active === document.body ||
-        active === document.documentElement ||
-        popupRef.current?.contains(active)
-      ) {
-        restoreFocusRef.current();
-      }
-    });
-    return () => cancelAnimationFrame(rafId);
+    cleanupFocusRestoreRef.current?.();
+    cleanupFocusRestoreRef.current = restoreFocusWhenBackgroundInteractive(() =>
+      restoreFocusRef.current(),
+    );
+    return () => {
+      cleanupFocusRestoreRef.current?.();
+      cleanupFocusRestoreRef.current = null;
+    };
   }, [openMobile, props.open]);
 
   return (
@@ -176,6 +195,7 @@ export function RightPanelSheet(props: {
     >
       <SheetPopup
         ref={popupRef}
+        data-controlled-open={props.open ? "true" : "false"}
         aria-label="Workspace panel"
         // Keyboard opens focus the active tab (avoiding landing on a tab's
         // close button). Pointer/notification opens focus the sheet itself so

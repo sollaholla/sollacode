@@ -13,7 +13,7 @@ import { vmAgentEnvironment } from "../../../state/vmAgents";
 import { AgentGlyph } from "../../agents/AgentGlyph";
 import { Button } from "../../ui/button";
 import { Switch } from "../../ui/switch";
-import { RedactedSensitiveText } from "../RedactedSensitiveText";
+import { RedactedInlineText } from "../RedactedSensitiveText";
 import { SettingsRow, SettingsSection } from "../settingsLayout";
 import { ContactEditor, ContactRow, PeoplePicker } from "./MessagesContactControls";
 import { failureText, type MessagesCommands } from "./messagesSettingsTypes";
@@ -79,17 +79,12 @@ function ConnectedAgent(props: {
         title={agent.name}
         description={
           <>
-            {agent.environmentLabel.includes("@") ||
-            /(?:\d{1,3}\.){3}\d{1,3}|[:.]local\b|:.*:/i.test(agent.environmentLabel) ? (
-              <RedactedSensitiveText
-                value={agent.environmentLabel}
-                ariaLabel="Reveal computer address"
-                revealTooltip="Reveal address"
-                hideTooltip="Hide address"
-              />
-            ) : (
-              agent.environmentLabel
-            )}
+            <RedactedInlineText
+              text={agent.environmentLabel}
+              ariaLabel="Reveal computer address"
+              revealTooltip="Reveal address"
+              hideTooltip="Hide address"
+            />
             {agent.online ? null : " · Offline"}
             {agent.enabled && agent.address ? (
               <>

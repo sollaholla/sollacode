@@ -1,5 +1,8 @@
-import { formatRedactedSensitivePlaceholder } from "@t3tools/shared/sensitiveTextRedaction";
-import { useEffect, useRef, useState } from "react";
+import {
+  extractInlineSensitiveSegments,
+  formatRedactedSensitivePlaceholder,
+} from "@t3tools/shared/sensitiveTextRedaction";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -120,4 +123,39 @@ export function RedactedSensitiveText(props: {
       ) : null}
     </>
   );
+}
+
+/**
+ * Renders arbitrary prose while automatically wrapping inline email addresses,
+ * IPv4/IPv6 addresses, and private hostnames in `RedactedSensitiveText`.
+ */
+export function RedactedInlineText(props: {
+  readonly text: string;
+  readonly ariaLabel?: string;
+  readonly revealTooltip?: string;
+  readonly hideTooltip?: string;
+  readonly className?: string;
+}) {
+  const segments = extractInlineSensitiveSegments(props.text);
+  if (segments.length === 0 || !segments.some((segment) => segment.sensitive)) {
+    return props.text;
+  }
+  let offset = 0;
+  return segments.map((segment) => {
+    const start = offset;
+    offset += segment.text.length;
+    if (!segment.sensitive) {
+      return <Fragment key={`text:${start}`}>{segment.text}</Fragment>;
+    }
+    return (
+      <RedactedSensitiveText
+        key={`sensitive:${start}:${segment.text}`}
+        value={segment.text}
+        ariaLabel={props.ariaLabel ?? "Reveal sensitive address"}
+        revealTooltip={props.revealTooltip ?? "Reveal sensitive address"}
+        hideTooltip={props.hideTooltip ?? "Hide sensitive address"}
+        {...(props.className !== undefined ? { className: props.className } : {})}
+      />
+    );
+  });
 }

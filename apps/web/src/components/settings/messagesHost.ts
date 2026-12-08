@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import { useMemo } from "react";
 
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 
@@ -17,14 +18,18 @@ export interface MessagesMac {
 export function useMessagesMacs(): ReadonlyArray<MessagesMac> {
   const { environments } = useEnvironments();
   const primaryId = usePrimaryEnvironmentId();
-  return environments
-    .filter((environment) => environment.serverConfig?.environment.platform.os === "darwin")
-    .map((environment) => ({
-      environmentId: environment.environmentId,
-      label: environment.label,
-      primary: environment.environmentId === primaryId,
-    }))
-    .toSorted((left, right) => Number(right.primary) - Number(left.primary));
+  return useMemo(
+    () =>
+      environments
+        .filter((environment) => environment.serverConfig?.environment.platform.os === "darwin")
+        .map((environment) => ({
+          environmentId: environment.environmentId,
+          label: environment.label,
+          primary: environment.environmentId === primaryId,
+        }))
+        .toSorted((left, right) => Number(right.primary) - Number(left.primary)),
+    [environments, primaryId],
+  );
 }
 
 /** Whether Settings › Messages (Mac) applies: some connected computer is a Mac. */

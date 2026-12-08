@@ -119,6 +119,8 @@ export type VmAgentMessagesHostStatus = typeof VmAgentMessagesHostStatus.Type;
 
 /** One thing the bridge did lately, for the settings' live view. */
 export const MessagesActivity = Schema.Struct({
+  /** Monotonic per-server identifier so simultaneous texts have unique React keys. */
+  id: Schema.optional(Schema.String),
   at: Schema.String,
   /**
    * `heard`: a text reached an agent. `sent`: an agent texted someone.

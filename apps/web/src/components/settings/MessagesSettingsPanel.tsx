@@ -5,6 +5,7 @@ import type {
   VmAgent,
   VmAgentMessagesContact,
 } from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import type * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -23,6 +24,7 @@ import { SetupSteps } from "./messages/MessagesSetupSteps";
 import { ThreadPreview } from "./messages/MessagesThreadPreview";
 import { failureText, type MessagesCommands } from "./messages/messagesSettingsTypes";
 import { useMessagesMacs } from "./messagesHost";
+import { RedactedInlineText } from "./RedactedSensitiveText";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 
 /**
@@ -56,12 +58,12 @@ export function MessagesSettingsPanel() {
             onValueChange={(value) => setChosen(value as EnvironmentId)}
           >
             <SelectTrigger className="w-full sm:w-52" aria-label="Mac">
-              <SelectValue>{selected.label}</SelectValue>
+              <SelectValue>{redactSensitiveTextInline(selected.label)}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               {macs.map((mac) => (
                 <SelectItem hideIndicator key={mac.environmentId} value={mac.environmentId}>
-                  {mac.label}
+                  {redactSensitiveTextInline(mac.label)}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -207,7 +209,17 @@ function MacMessages(props: {
           <h2 className="text-2xl font-semibold tracking-[-0.03em] text-foreground">Messages</h2>
           <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-muted-foreground">
             Text your agents from your phone, and let them answer the people you choose, from{" "}
-            {props.remote ? props.macLabel : "this Mac's"} Messages.
+            {props.remote ? (
+              <RedactedInlineText
+                text={props.macLabel}
+                ariaLabel="Reveal Mac address"
+                revealTooltip="Reveal address"
+                hideTooltip="Hide address"
+              />
+            ) : (
+              "this Mac's"
+            )}{" "}
+            Messages.
           </p>
         </div>
         {props.picker}
@@ -303,7 +315,19 @@ function MacMessages(props: {
       <SettingsSection title="Privacy">
         <SettingsRow
           title="Messages connection"
-          description={`While this is on, agents you authorize hear new texts on ${where} the moment they arrive. Direct chats from anyone you haven't added, group chats without group access enabled, and reactions never reach an agent.`}
+          description={
+            <>
+              While this is on, agents you authorize hear new texts on{" "}
+              <RedactedInlineText
+                text={where}
+                ariaLabel="Reveal Mac address"
+                revealTooltip="Reveal address"
+                hideTooltip="Hide address"
+              />{" "}
+              the moment they arrive. Direct chats from anyone you haven't added, group chats
+              without group access enabled, and reactions never reach an agent.
+            </>
+          }
           control={
             <Switch
               aria-label="Messages connection"

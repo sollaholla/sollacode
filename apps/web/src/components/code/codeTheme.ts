@@ -11,23 +11,23 @@ export const DARK_CODE_HIGHLIGHT_COLORS = {
   number: "#f78c6c",
   property: "#89ddff",
   variable: "#e4e4e7",
-  comment: "#8f8f99",
+  comment: "#9898a2",
   operator: "#89ddff",
   heading: "#82aaff",
   link: "#89ddff",
-  invalid: "#ff5370",
+  invalid: "#ff6680",
 } as const;
 
 export const LIGHT_CODE_HIGHLIGHT_COLORS = {
   keyword: "#7c3aed",
-  function: "#2563eb",
-  type: "#b45309",
-  string: "#15803d",
-  number: "#c2410c",
+  function: "#1d4ed8",
+  type: "#9a4506",
+  string: "#116932",
+  number: "#a6360a",
   property: "#0369a1",
   variable: "#18181b",
   comment: "#5c5c66",
-  operator: "#0e7490",
+  operator: "#0b637a",
   heading: "#1d4ed8",
   link: "#0369a1",
   invalid: "#b91c1c",
@@ -165,7 +165,7 @@ function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extensi
       },
       "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
         {
-          backgroundColor: isDark ? "rgba(217, 165, 67, 0.24)" : "rgba(217, 165, 67, 0.28)",
+          backgroundColor: isDark ? "rgba(217, 165, 67, 0.24)" : "rgba(217, 165, 67, 0.18)",
         },
       ".cm-selectionMatch": {
         backgroundColor: isDark ? "rgba(255, 255, 255, 0.09)" : "rgba(0, 0, 0, 0.08)",
@@ -227,7 +227,7 @@ function createBaseEditorTheme(isDark: boolean, compactMobile: boolean): Extensi
         display: "inline-block",
       },
       ".cm-debug-active-line": {
-        backgroundColor: isDark ? "rgba(245, 158, 11, 0.22)" : "rgba(245, 158, 11, 0.25)",
+        backgroundColor: isDark ? "rgba(245, 158, 11, 0.22)" : "rgba(245, 158, 11, 0.16)",
       },
       ".cm-git-diff-gutter": {
         width: "4px",

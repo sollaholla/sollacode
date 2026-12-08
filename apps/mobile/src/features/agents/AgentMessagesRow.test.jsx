@@ -49,6 +49,9 @@ vi.mock("react-native", () => ({
       type="checkbox"
       role="switch"
       aria-label={props.accessibilityLabel}
+      data-ios-bg={props.ios_backgroundColor ?? ""}
+      data-track-false={props.trackColor?.false ?? ""}
+      data-track-true={props.trackColor?.true ?? ""}
       disabled={props.disabled}
       checked={Boolean(props.value)}
       onChange={() => props.onValueChange?.(!props.value)}
@@ -62,10 +65,18 @@ vi.mock("../../components/AppSymbol", () => ({
   SymbolView: (props) => <span data-symbol={props.name} data-tint={props.tintColor} />,
 }));
 vi.mock("../../components/AppText", () => ({
-  AppText: (props) => <span>{props.children}</span>,
+  AppText: (props) => (
+    <span role={props.accessibilityRole} data-live={props.accessibilityLiveRegion ?? ""}>
+      {props.children}
+    </span>
+  ),
 }));
 vi.mock("../../lib/useThemeColor", () => ({
-  useThemeColor: () => "#98989f",
+  useThemeColor: (token) => {
+    if (token === "--color-switch-active") return "#d9a93a";
+    if (token === "--color-secondary-border") return "rgba(255, 255, 255, 0.06)";
+    return "#98989f";
+  },
 }));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({ environments: mocks.environments }),
@@ -223,6 +234,8 @@ describe("AgentMessagesRow", () => {
     const switchEl = container.querySelector('input[role="switch"]');
     expect(switchEl).not.toBeNull();
     expect(switchEl?.getAttribute("aria-label")).toBe("Messages for Nova");
+    expect(switchEl?.getAttribute("data-track-true")).toBe("#d9a93a");
+    expect(switchEl?.getAttribute("data-ios-bg")).toBe("rgba(255, 255, 255, 0.06)");
     expect(switchEl?.checked).toBe(true);
     expect(mocks.loadOverview).toHaveBeenCalledTimes(1);
     expect(mocks.appStateListeners.size).toBe(1);
@@ -283,6 +296,9 @@ describe("AgentMessagesRow", () => {
     });
     await flushMicrotasks();
     expect(container.textContent).toContain("Contact conflict");
+    const alertEl = container.querySelector('[role="alert"]');
+    expect(alertEl?.textContent).toBe("Contact conflict");
+    expect(alertEl?.getAttribute("data-live")).toBe("polite");
 
     act(() => root.render(<AgentMessagesRow environmentId={macPrimary} agent={vesper} />));
     expect(container.textContent).not.toContain("Contact conflict");

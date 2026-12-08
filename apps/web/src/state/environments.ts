@@ -41,8 +41,12 @@ export function useEnvironments() {
   const networkStatus = useAtomValue(environmentCatalog.networkStatusValueAtom);
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
 
-  const environments = [...presentationById.entries()].map(([environmentId, presentation]) =>
-    projectEnvironmentPresentation(environmentId, presentation),
+  const environments = useMemo(
+    () =>
+      [...presentationById.entries()].map(([environmentId, presentation]) =>
+        projectEnvironmentPresentation(environmentId, presentation),
+      ),
+    [presentationById],
   );
 
   return {

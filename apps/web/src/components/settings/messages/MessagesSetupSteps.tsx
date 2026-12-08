@@ -9,6 +9,7 @@ import type { ReactNode } from "react";
 import { cn } from "../../../lib/utils";
 import { AgentGlyph } from "../../agents/AgentGlyph";
 import { Button } from "../../ui/button";
+import { RedactedInlineText } from "../RedactedSensitiveText";
 
 const ACCESS_TEXT: Record<VmAgentMessagesAccess, string> = {
   granted: "Allowed",
@@ -30,7 +31,18 @@ export function SetupSteps(props: {
 }) {
   const { host } = props.overview;
   const enabled = props.overview.agents.filter((settings) => settings.enabled);
-  const onMac = props.remote ? ` on ${props.where}` : "";
+  const onMac = props.remote ? (
+    <>
+      {" "}
+      on{" "}
+      <RedactedInlineText
+        text={props.where}
+        ariaLabel="Reveal Mac address"
+        revealTooltip="Reveal address"
+        hideTooltip="Hide address"
+      />
+    </>
+  ) : null;
   return (
     <section aria-labelledby="messages-setup" className="flex flex-col gap-3">
       <h3 id="messages-setup" className="px-3 text-lg font-semibold tracking-[-0.025em] sm:px-4">
@@ -42,9 +54,14 @@ export function SetupSteps(props: {
           done={host.read === "granted"}
           title="Let Solla read your texts"
           detail={
-            host.read === "granted"
-              ? "Full Disk Access is on."
-              : `Turn on Full Disk Access for Solla Code in System Settings${onMac}. Your Messages history is in a protected folder.`
+            host.read === "granted" ? (
+              "Full Disk Access is on."
+            ) : (
+              <>
+                Turn on Full Disk Access for Solla Code in System Settings{onMac}. Your Messages
+                history is in a protected folder.
+              </>
+            )
           }
           action={
             host.read === "granted" ? null : (
@@ -59,13 +76,18 @@ export function SetupSteps(props: {
           done={host.send === "granted"}
           title="Let Solla send texts"
           detail={
-            host.send === "granted"
-              ? "Solla Code may control Messages."
-              : host.send === "denied"
-                ? `Turn on Messages under Solla Code in Automation${onMac}.`
-                : props.connecting
-                  ? `Checking… If macOS asks${onMac} whether Solla Code may control Messages, choose Allow.`
-                  : `macOS asks once whether Solla Code may control Messages. ${ACCESS_TEXT[host.send]}.`
+            host.send === "granted" ? (
+              "Solla Code may control Messages."
+            ) : host.send === "denied" ? (
+              <>Turn on Messages under Solla Code in Automation{onMac}.</>
+            ) : props.connecting ? (
+              <>
+                Checking… If macOS asks{onMac} whether Solla Code may control Messages, choose
+                Allow.
+              </>
+            ) : (
+              `macOS asks once whether Solla Code may control Messages. ${ACCESS_TEXT[host.send]}.`
+            )
           }
           action={
             host.send === "granted" ? null : host.send === "denied" ? (
@@ -133,7 +155,7 @@ function Step(props: {
   readonly index: number;
   readonly done: boolean;
   readonly title: string;
-  readonly detail: string;
+  readonly detail: ReactNode;
   readonly action: ReactNode;
 }) {
   return (

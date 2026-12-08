@@ -11,43 +11,52 @@ describe("codeTheme WCAG 2.2 AA contrast", () => {
     dark: {
       base: "#050505",
       activeLine: compositeCssColors("#050505", ["rgba(255, 255, 255, 0.035)"]),
+      selection: compositeCssColors("#050505", ["rgba(217, 165, 67, 0.24)"]),
+      debugActiveLine: compositeCssColors("#050505", ["rgba(245, 158, 11, 0.22)"]),
       // `--muted-foreground` in dark mode (`oklch(0.705 0.015 286.067)` ≈ `#a0a0aa`).
       gutter: "#a0a0aa",
     },
     light: {
       base: "#fcfcfc",
       activeLine: compositeCssColors("#fcfcfc", ["rgba(0, 0, 0, 0.03)"]),
+      selection: compositeCssColors("#fcfcfc", ["rgba(217, 165, 67, 0.18)"]),
+      debugActiveLine: compositeCssColors("#fcfcfc", ["rgba(245, 158, 11, 0.16)"]),
       // `--muted-foreground` in light mode (`oklch(0.442 0.017 285.786)` ≈ `#52525c`).
       gutter: "#52525c",
     },
   } as const;
 
-  it("keeps every dark and light CodeMirror highlight token >= 4.5:1 on base and active lines", () => {
+  it("keeps every dark and light CodeMirror highlight token >= 4.5:1 across base, activeLine, selection, and debug lines", () => {
     for (const [scheme, tokens] of [
       ["dark", DARK_CODE_HIGHLIGHT_COLORS],
       ["light", LIGHT_CODE_HIGHLIGHT_COLORS],
     ] as const) {
       const palette = surfaces[scheme];
+      const editorSurfaces = [
+        ["base", palette.base],
+        ["activeLine", palette.activeLine],
+        ["selection", palette.selection],
+        ["debugActiveLine", palette.debugActiveLine],
+      ] as const;
+
       for (const [name, hex] of Object.entries(tokens)) {
         const fg = parseCssColor(hex)!;
-        for (const [surfaceName, bgHex] of [
-          ["base", palette.base],
-          ["activeLine", palette.activeLine],
-        ] as const) {
+        for (const [surfaceName, bgHex] of editorSurfaces) {
           expect(
             contrastRatioRgb(fg, parseCssColor(bgHex)!),
             `${scheme} CodeMirror ${name} (${hex}) on ${surfaceName} (${bgHex})`,
           ).toBeGreaterThanOrEqual(4.5);
         }
       }
-      expect(
-        contrastRatioRgb(parseCssColor(palette.gutter)!, parseCssColor(palette.base)!),
-        `${scheme} gutter on base`,
-      ).toBeGreaterThanOrEqual(4.5);
-      expect(
-        contrastRatioRgb(parseCssColor(palette.gutter)!, parseCssColor(palette.activeLine)!),
-        `${scheme} gutter on activeLine`,
-      ).toBeGreaterThanOrEqual(4.5);
+      for (const [surfaceName, bgHex] of [
+        ["base", palette.base],
+        ["activeLine", palette.activeLine],
+      ] as const) {
+        expect(
+          contrastRatioRgb(parseCssColor(palette.gutter)!, parseCssColor(bgHex)!),
+          `${scheme} gutter on ${surfaceName}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 

@@ -2,6 +2,59 @@ const REDACTED_TEXT_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 const IPV4_HOSTNAME_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const PRIVATE_HOST_SUFFIX_RE = /\.(?:ts\.net|local|lan|home|internal|corp|intranet)$/i;
 const SCP_LIKE_AUTHORITY_RE = /^[^/\s]+@([^:/\s]+):/;
+const INLINE_SENSITIVE_TOKEN_RE =
+  /(?:[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[^\s@<>()[\],;:"']+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\[?(?:(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}::(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{0,4}|::(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})\]?|\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:ts\.net|local|lan|home|internal|corp|intranet)\b)/giu;
+
+export interface InlineSensitiveSegment {
+  readonly text: string;
+  readonly sensitive: boolean;
+}
+
+/**
+ * Splits prose into plain and sensitive spans (emails, IPv4/IPv6 addresses, and
+ * private hostnames such as `.local` or `.ts.net`) so UI surfaces can redact
+ * sensitive tokens consistently.
+ */
+export function extractInlineSensitiveSegments(
+  value: string,
+): ReadonlyArray<InlineSensitiveSegment> {
+  if (value.length === 0) return [];
+  const segments: Array<InlineSensitiveSegment> = [];
+  let cursor = 0;
+  for (const match of value.matchAll(INLINE_SENSITIVE_TOKEN_RE)) {
+    const start = match.index;
+    const token = match[0];
+    if (start > cursor) {
+      segments.push({ text: value.slice(cursor, start), sensitive: false });
+    }
+    segments.push({ text: token, sensitive: true });
+    cursor = start + token.length;
+  }
+  if (cursor < value.length) {
+    segments.push({ text: value.slice(cursor), sensitive: false });
+  }
+  return segments;
+}
+
+/** Returns true if `value` contains any inline email, IP address, or private host. */
+export function containsInlineSensitiveText(value: string | null | undefined): boolean {
+  if (!value) return false;
+  INLINE_SENSITIVE_TOKEN_RE.lastIndex = 0;
+  return INLINE_SENSITIVE_TOKEN_RE.test(value);
+}
+
+/** Replaces inline emails, IPs, and private hosts with deterministic redacted placeholders. */
+export function redactSensitiveTextInline(value: string): string {
+  const segments = extractInlineSensitiveSegments(value);
+  if (segments.length === 0 || !segments.some((segment) => segment.sensitive)) {
+    return value;
+  }
+  return segments
+    .map((segment) =>
+      segment.sensitive ? formatRedactedSensitivePlaceholder(segment.text) : segment.text,
+    )
+    .join("");
+}
 
 /**
  * Returns true when a remote repository URL may expose a private host, IP

@@ -1,9 +1,9 @@
 import type { MessagesActivity, MessagesOverview } from "@t3tools/contracts";
-import { Fragment, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { cn } from "../../../lib/utils";
 import { formatRelativeTimeLabel } from "../../../timestampFormat";
 import { Button } from "../../ui/button";
-import { RedactedSensitiveText } from "../RedactedSensitiveText";
+import { RedactedInlineText } from "../RedactedSensitiveText";
 
 /**
  * The page's one bold element: what the bridge actually does, drawn as a
@@ -66,54 +66,58 @@ export function ThreadPreview(props: {
             </li>
           </>
         ) : (
-          activity.map((entry) => (
-            <ActivityBubble
-              // A burst of texts is recorded in the same millisecond; the same
-              // words from one chat within a second are passed on only once.
-              key={`${entry.at}-${entry.kind}-${entry.who}-${entry.preview}`}
-              entry={entry}
-              agent={props.agentName(entry.vmAgentId)}
-            />
-          ))
+          (() => {
+            const seenBaseKeys = new Map<string, number>();
+            return activity.map((entry) => {
+              const baseKey =
+                entry.id !== undefined
+                  ? `id:${entry.id}`
+                  : `${entry.at}-${entry.kind}-${entry.vmAgentId}-${entry.who}-${entry.preview}`;
+              const occurrence = (seenBaseKeys.get(baseKey) ?? 0) + 1;
+              seenBaseKeys.set(baseKey, occurrence);
+              return (
+                <ActivityBubble
+                  key={occurrence === 1 ? baseKey : `${baseKey}#${occurrence}`}
+                  entry={entry}
+                  agent={props.agentName(entry.vmAgentId)}
+                />
+              );
+            });
+          })()
         )}
       </ol>
     </section>
   );
 }
 
-const SENSITIVE_ACTIVITY_TOKEN = /\b(?:[^\s@]+@[^\s@]+\.[^\s@]+|(?:\d{1,3}\.){3}\d{1,3})\b/gu;
-
 function renderActivityWho(who: string, capitalizeYou: boolean): ReactNode {
   if (who === "you") return capitalizeYou ? "You" : "you";
-  const parts: Array<ReactNode> = [];
-  let cursor = 0;
-  for (const match of who.matchAll(SENSITIVE_ACTIVITY_TOKEN)) {
-    const start = match.index;
-    const token = match[0];
-    if (start > cursor) {
-      parts.push(<Fragment key={`text:${cursor}`}>{who.slice(cursor, start)}</Fragment>);
-    }
-    parts.push(
-      <RedactedSensitiveText
-        key={`sensitive:${start}:${token}`}
-        value={token}
-        ariaLabel="Reveal contact address"
-        revealTooltip="Reveal contact address"
-        hideTooltip="Hide contact address"
-      />,
-    );
-    cursor = start + token.length;
-  }
-  if (parts.length === 0) return who;
-  if (cursor < who.length) {
-    parts.push(<Fragment key={`text:${cursor}`}>{who.slice(cursor)}</Fragment>);
-  }
-  return parts;
+  return (
+    <RedactedInlineText
+      text={who}
+      ariaLabel="Reveal contact address"
+      revealTooltip="Reveal contact address"
+      hideTooltip="Hide contact address"
+    />
+  );
+}
+
+function renderActivityPreview(preview: string): ReactNode {
+  return (
+    <RedactedInlineText
+      text={preview}
+      ariaLabel="Reveal sensitive address in preview"
+      revealTooltip="Reveal sensitive address"
+      hideTooltip="Hide sensitive address"
+      className="text-[13px] text-current"
+    />
+  );
 }
 
 function ActivityBubble(props: { readonly entry: MessagesActivity; readonly agent: string }) {
   const { entry } = props;
   const when = formatRelativeTimeLabel(entry.at);
+  const body = renderActivityPreview(entry.preview);
   if (entry.kind === "held") {
     return (
       <Bubble
@@ -125,7 +129,7 @@ function ActivityBubble(props: { readonly entry: MessagesActivity; readonly agen
           </>
         }
       >
-        {entry.preview}
+        {body}
       </Bubble>
     );
   }
@@ -138,7 +142,7 @@ function ActivityBubble(props: { readonly entry: MessagesActivity; readonly agen
         </>
       }
     >
-      {entry.preview}
+      {body}
     </Bubble>
   ) : (
     <Bubble
@@ -149,7 +153,7 @@ function ActivityBubble(props: { readonly entry: MessagesActivity; readonly agen
         </>
       }
     >
-      {entry.preview}
+      {body}
     </Bubble>
   );
 }

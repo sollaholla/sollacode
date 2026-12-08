@@ -208,6 +208,7 @@ export function describeAgentMessagesToggle(input: {
 
 export interface AgentMessagesOverviewController {
   readonly getSnapshot: () => Readonly<Record<string, MessagesOverview | undefined>>;
+  readonly getEpoch: () => number;
   readonly subscribe: (listener: () => void) => () => void;
   /** Commits an authoritative overview (e.g. from a mutation), invalidating older in-flight reads. */
   readonly commitOverview: (macEnvironmentId: EnvironmentId, overview: MessagesOverview) => void;
@@ -315,6 +316,7 @@ export function createAgentMessagesController(): AgentMessagesOverviewController
 
   return {
     getSnapshot: () => snapshot,
+    getEpoch: () => epoch,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -375,6 +377,7 @@ export async function executeAgentMessagesToggle(input: {
     loadOverview,
   } = input;
   const nextEnabled = input.nextEnabled ?? !state.enabled;
+  const startEpoch = controller.getEpoch();
 
   const saved =
     state.kind === "local"
@@ -397,10 +400,20 @@ export async function executeAgentMessagesToggle(input: {
         );
 
   if (!saved.ok) {
-    void controller.refreshMac(state.macEnvironmentId, () => loadOverview(state.macEnvironmentId), {
-      force: true,
-    });
+    if (controller.getEpoch() === startEpoch) {
+      void controller.refreshMac(
+        state.macEnvironmentId,
+        () => loadOverview(state.macEnvironmentId),
+        {
+          force: true,
+        },
+      );
+    }
     return { outcome: "save-failed", nextEnabled, message: saved.errorMessage };
+  }
+
+  if (controller.getEpoch() !== startEpoch) {
+    return { outcome: "saved" };
   }
 
   controller.commitOverview(state.macEnvironmentId, saved.overview);
@@ -408,7 +421,9 @@ export async function executeAgentMessagesToggle(input: {
   if (nextEnabled && !saved.overview.bridge.connected) {
     const connected = await connectBridge(state.macEnvironmentId);
     if (connected.ok) {
-      controller.commitOverview(state.macEnvironmentId, connected.overview);
+      if (controller.getEpoch() === startEpoch) {
+        controller.commitOverview(state.macEnvironmentId, connected.overview);
+      }
     } else {
       return { outcome: "connect-failed", message: connected.errorMessage };
     }

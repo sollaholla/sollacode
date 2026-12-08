@@ -433,6 +433,29 @@ describe("agentMessages state helpers", () => {
       message: "Denied",
     });
     expect(loadOverview).toHaveBeenCalledWith(macEnvId);
+
+    // Resetting while a toggle mutation is in flight must discard the stale commit.
+    const pendingToggle = deferred<{ ok: true; overview: MessagesOverview }>();
+    const activeState = resolveAgentMessagesToggleState({
+      agentEnvironmentId: macEnvId,
+      vmAgentId: agentA,
+      macEnvironmentIds: [macEnvId],
+      overviewByMac: controller.getSnapshot(),
+    })!;
+    const togglePromise = executeAgentMessagesToggle({
+      agentEnvironmentId: macEnvId,
+      vmAgentId: agentA,
+      state: activeState,
+      controller,
+      saveLocal: () => pendingToggle.promise,
+      saveRemote: vi.fn(),
+      connectBridge,
+      loadOverview,
+    });
+    controller.reset();
+    pendingToggle.resolve({ ok: true, overview: connectedOverview });
+    await togglePromise;
+    expect(controller.getSnapshot()[macEnvId]).toBeUndefined();
   });
 
   it("describes active, paused, off, and offline toggle states clearly", () => {

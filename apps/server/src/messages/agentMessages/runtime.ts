@@ -126,11 +126,16 @@ export const makeAgentMessagesRuntime = Effect.fn("AgentMessages.makeRuntime")(f
 
   /** Newest first: what the settings' live view shows. */
   const activity: Array<MessagesActivity> = [];
-  const recordActivity = (entry: Omit<MessagesActivity, "at" | "preview"> & { text: string }) =>
+  let nextActivityId = 0;
+  const recordActivity = (
+    entry: Omit<MessagesActivity, "id" | "at" | "preview"> & { text: string },
+  ) =>
     DateTime.now.pipe(
       Effect.map((now) => {
         const words = entry.text.replace(/\s+/g, " ").trim();
+        nextActivityId += 1;
         activity.unshift({
+          id: String(nextActivityId),
           at: DateTime.formatIso(now),
           kind: entry.kind,
           vmAgentId: entry.vmAgentId,

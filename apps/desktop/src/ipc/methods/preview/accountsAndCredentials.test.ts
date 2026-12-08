@@ -10,7 +10,7 @@ import * as ElectronWindow from "../../../electron/ElectronWindow.ts";
 import * as BrowserCredentialVault from "../../../preview/BrowserCredentialVault.ts";
 import * as PreviewManager from "../../../preview/Manager.ts";
 import * as IpcChannels from "../../channels.ts";
-import { installAccountForwarding } from "./accountsAndCredentials.ts";
+import { accountsAnswerPrompt, installAccountForwarding } from "./accountsAndCredentials.ts";
 
 describe("installAccountForwarding", () => {
   it.effect(
@@ -32,6 +32,9 @@ describe("installAccountForwarding", () => {
           listeners.account = null;
         });
 
+        const setAccountPrompts = vi.fn();
+        const fillPasswordForPerson = vi.fn(() => Effect.void);
+
         const testLayer = Layer.mergeAll(
           Layer.succeed(ElectronWindow.ElectronWindow, {
             sendAll: (channel: string, payload: unknown) =>
@@ -45,8 +48,8 @@ describe("installAccountForwarding", () => {
               findLiveElsewhere: () => null,
               link: () => Promise.resolve(),
             },
-            setAccountPrompts: () => undefined,
-            fillPasswordForPerson: () => Effect.void,
+            setAccountPrompts,
+            fillPasswordForPerson,
             browserProfileKind: () => null,
             subscribeSignInSignals: (listener: (signal: unknown) => void) => {
               listeners.signIn = listener;
@@ -77,6 +80,13 @@ describe("installAccountForwarding", () => {
         assert.isNotNull(listeners.signIn);
         assert.isNotNull(listeners.account);
 
+        listeners.signIn?.({
+          kind: "username",
+          webContentsId: 42,
+          origin: "https://acme.example",
+          username: "user@example.com",
+          tabId: "tab-1",
+        });
         listeners.account?.({ kind: "signed-in", provider: "acme" });
         yield* Effect.promise(() => Promise.resolve());
         assert.equal(sentEvents.length, 1);
@@ -88,6 +98,14 @@ describe("installAccountForwarding", () => {
         assert.equal(unsubscribeAccounts.mock.calls.length, 1);
         assert.isNull(listeners.signIn);
         assert.isNull(listeners.account);
+
+        // Post-teardown prompt answer must safely no-op because signInPrompts was cleared.
+        const callsBefore = setAccountPrompts.mock.calls.length;
+        yield* accountsAnswerPrompt
+          .handler({ id: "prompt-after-close", answer: "dismiss" })
+          .pipe(Effect.provide(testLayer));
+        assert.equal(setAccountPrompts.mock.calls.length, callsBefore);
+        assert.equal(fillPasswordForPerson.mock.calls.length, 0);
       }),
   );
 });
