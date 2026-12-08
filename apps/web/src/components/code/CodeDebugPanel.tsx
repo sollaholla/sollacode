@@ -165,7 +165,7 @@ export function CodeDebugSidebar({
                   placeholder="9229"
                   aria-label="Node Inspector port"
                   className={cn(
-                    "min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-foreground outline-none focus:border-primary/60",
+                    "min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
                     compactMobile ? "h-9 text-base" : "h-7 text-xs",
                   )}
                 />
@@ -186,7 +186,7 @@ export function CodeDebugSidebar({
                     }}
                     aria-label="Debug launch configuration"
                     className={cn(
-                      "w-full rounded-md border border-border bg-card px-2 text-foreground outline-none focus:border-primary/60",
+                      "w-full rounded-md border border-border bg-card px-2 text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
                       compactMobile ? "h-9 text-base" : "h-7 text-xs",
                     )}
                   >
@@ -206,7 +206,7 @@ export function CodeDebugSidebar({
                     }}
                     aria-label="Debug runtime"
                     className={cn(
-                      "shrink-0 rounded-md border border-border bg-card px-1.5 text-foreground outline-none",
+                      "shrink-0 rounded-md border border-border bg-card px-1.5 text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
                       compactMobile ? "h-9 w-24 text-base" : "h-7 w-20 text-[11px]",
                     )}
                   >
@@ -220,7 +220,7 @@ export function CodeDebugSidebar({
                     placeholder={effectiveConfig?.program ?? activeTabPath ?? "path/to/script.ts"}
                     aria-label="Script path to debug"
                     className={cn(
-                      "min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-foreground outline-none focus:border-primary/60",
+                      "min-w-0 flex-1 rounded-md border border-border bg-card px-2 font-mono text-foreground outline-none focus:border-primary/60 focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
                       compactMobile ? "h-9 text-base" : "h-7 text-[11px]",
                     )}
                   />
@@ -646,7 +646,7 @@ export function CodeDebugConsole({
       </div>
       <form
         onSubmit={(event) => void submit(event)}
-        className="mt-1 flex shrink-0 items-center gap-1.5 border-t border-border pt-1.5"
+        className="mt-1 flex shrink-0 items-center gap-1.5 border-t border-border pt-1.5 focus-within:border-primary/60"
       >
         <span className="font-mono text-xs text-muted-foreground">&gt;</span>
         <input
@@ -661,7 +661,7 @@ export function CodeDebugConsole({
               : "Pause at a breakpoint to evaluate expressions…"
           }
           className={cn(
-            "min-w-0 flex-1 bg-transparent font-mono text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50",
+            "min-w-0 flex-1 rounded bg-transparent px-1 font-mono text-foreground outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring disabled:opacity-50",
             compactMobile ? "h-9 text-base" : "h-7 text-xs",
           )}
         />

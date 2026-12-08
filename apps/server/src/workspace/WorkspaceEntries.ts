@@ -23,6 +23,7 @@ import { isExplicitRelativePath, isWindowsAbsolutePath } from "@t3tools/shared/p
 import { normalizeSearchQuery } from "@t3tools/shared/searchRanking";
 import { expandHomePath } from "../pathExpansion.ts";
 
+import { hasGitMetadataSegment, isGitMetadataSegment } from "@t3tools/shared/fileView";
 import {
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
@@ -298,7 +299,12 @@ export const make = Effect.gen(function* () {
       const endsWithSeparator = /[\\/]$/.test(input.partialPath) || input.partialPath === "~";
       const parentPath = endsWithSeparator ? resolvedInputPath : path.dirname(resolvedInputPath);
       const prefix = endsWithSeparator ? "" : path.basename(resolvedInputPath);
-      if (isUncPath(resolvedInputPath) || isUncPath(parentPath)) {
+      if (
+        isUncPath(resolvedInputPath) ||
+        isUncPath(parentPath) ||
+        hasGitMetadataSegment(resolvedInputPath) ||
+        hasGitMetadataSegment(parentPath)
+      ) {
         return { parentPath, entries: [] };
       }
 
@@ -312,6 +318,7 @@ export const make = Effect.gen(function* () {
       }).pipe(Effect.orElseSucceed(() => parentPath));
       if (
         isUncPath(canonicalParent) ||
+        hasGitMetadataSegment(canonicalParent) ||
         isHardDeniedSensitiveHostPath(canonicalParent, sensitiveOptions)
       ) {
         return { parentPath, entries: [] };
@@ -354,7 +361,11 @@ export const make = Effect.gen(function* () {
         ) {
           const fullPath = path.join(parentPath, dirent.name);
           const candidatePath = path.join(canonicalParent, dirent.name);
-          if (isHardDeniedSensitiveHostPath(candidatePath, sensitiveOptions)) {
+          if (
+            isGitMetadataSegment(dirent.name) ||
+            hasGitMetadataSegment(candidatePath) ||
+            isHardDeniedSensitiveHostPath(candidatePath, sensitiveOptions)
+          ) {
             continue;
           }
           if (

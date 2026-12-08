@@ -829,6 +829,18 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           expect(uncIndexErr._tag).toBe("WorkspaceSearchIndexCreateFailed");
           expect(createSpy).not.toHaveBeenCalled();
           createSpy.mockRestore();
+
+          // Browse must exclude `.git` entries and refuse browsing inside `<repo>/.git/`.
+          const repoDir = yield* makeTempDir({ prefix: "t3code-workspace-browse-git-", git: true });
+          yield* writeTextFile(repoDir, "src/app.ts", "");
+          const listedRepo = yield* workspaceEntries.browse({
+            partialPath: yield* appendSeparator(repoDir),
+          });
+          expect(listedRepo.entries.map((entry) => entry.name)).toEqual(["src"]);
+
+          const gitDirPath = yield* appendSeparator(`${repoDir}/.git`);
+          const insideGit = yield* workspaceEntries.browse({ partialPath: gitDirPath });
+          expect(insideGit.entries).toEqual([]);
         }),
     );
   });

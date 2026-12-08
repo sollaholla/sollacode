@@ -179,8 +179,9 @@ export function CodeSelectionToolbar({
               autoFocus
               value={noteText}
               onChange={(event) => onNoteTextChange(event.target.value)}
+              aria-label="Note about selected code"
               placeholder={`Ask or request change on ${selectionRangeLabel}…`}
-              className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 text-base text-foreground outline-none focus:border-primary"
+              className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 text-base text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/60"
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
                   event.preventDefault();
@@ -309,8 +310,9 @@ export function CodeSelectionToolbar({
             autoFocus
             value={noteText}
             onChange={(event) => onNoteTextChange(event.target.value)}
+            aria-label="Note about selected code"
             placeholder={`Ask or request change on ${selectionRangeLabel}…`}
-            className="h-11 w-60 rounded border border-border bg-background px-2 text-base text-foreground outline-none focus:border-primary sm:h-6 sm:text-xs"
+            className="h-11 w-60 rounded border border-border bg-background px-2 text-base text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/60 sm:h-6 sm:text-xs"
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault();

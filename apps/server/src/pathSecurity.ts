@@ -1,4 +1,4 @@
-import { isUncPath } from "@t3tools/shared/fileView";
+import { hasGitMetadataSegment, isGitMetadataSegment, isUncPath } from "@t3tools/shared/fileView";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -8,22 +8,7 @@ import type * as PlatformError from "effect/PlatformError";
 import { isPathWithinCanonicalRoot } from "./fileView.ts";
 import { expandHomePath } from "./pathExpansion.ts";
 
-export { expandHomePath, isPathWithinCanonicalRoot };
-
-/**
- * Whether a single path segment targets Git repository metadata (`.git`),
- * including Windows/NTFS trailing dots/spaces (`.git.`, `.git `) and NTFS
- * Alternate Data Streams (`.git::$DATA`, `.git.:$DATA`).
- */
-export function isGitMetadataSegment(segment: string): boolean {
-  const withoutAds = segment.split(":")[0] ?? segment;
-  return withoutAds.replace(/[. ]+$/u, "").toLowerCase() === ".git";
-}
-
-/** Whether any segment of a slash-separated relative path targets `.git` metadata. */
-export function hasGitMetadataSegment(relativePath: string): boolean {
-  return relativePath.replaceAll("\\", "/").split("/").some(isGitMetadataSegment);
-}
+export { expandHomePath, hasGitMetadataSegment, isGitMetadataSegment, isPathWithinCanonicalRoot };
 
 const HIDDEN_ENV_SEGMENT_RE = /^\.env(?:\.|$)/iu;
 

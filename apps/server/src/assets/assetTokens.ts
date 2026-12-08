@@ -311,7 +311,13 @@ export const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanon
     readonly relativePath: string;
     readonly allowServerOwnedRoot?: boolean;
   }) {
-    if (isUncPath(input.workspaceRoot) || isUncPath(input.relativePath)) return null;
+    if (
+      isUncPath(input.workspaceRoot) ||
+      isUncPath(input.relativePath) ||
+      hasGitMetadataSegment(input.workspaceRoot)
+    ) {
+      return null;
+    }
     const fileSystem = yield* FileSystem.FileSystem;
     const workspacePaths = yield* WorkspacePaths.WorkspacePaths;
     const resolved = yield* workspacePaths.resolveRelativePathWithinRoot(input).pipe(
@@ -340,6 +346,8 @@ export const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanon
     if (
       relative === "" ||
       !isPathWithinCanonicalRoot(canonicalFile.value, canonicalRoot.value) ||
+      hasGitMetadataSegment(canonicalRoot.value) ||
+      hasGitMetadataSegment(canonicalFile.value) ||
       hasGitMetadataSegment(input.relativePath) ||
       hasGitMetadataSegment(relative)
     ) {

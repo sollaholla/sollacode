@@ -74,6 +74,18 @@ describe("makeWorkspaceAuthorizer", () => {
 
           const outsideCheck = yield* authorizer.verifyAuthorizedWorkspaceCwd(outside);
           assert.isFalse(outsideCheck.authorized);
+
+          // .git metadata directories (direct, nested, NTFS-aliased, or symlinked) inside an
+          // authorized workspace must never be authorized as a cwd.
+          const gitDir = path.join(rootA, ".git");
+          const gitHooks = path.join(gitDir, "hooks");
+          const symlinkToGit = path.join(rootA, "git-link");
+          yield* fs.makeDirectory(gitHooks, { recursive: true });
+          yield* fs.symlink(gitDir, symlinkToGit);
+          for (const gitCandidate of [gitDir, gitHooks, path.join(rootA, ".git."), symlinkToGit]) {
+            const gitCheck = yield* authorizer.verifyAuthorizedWorkspaceCwd(gitCandidate);
+            assert.isFalse(gitCheck.authorized);
+          }
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );

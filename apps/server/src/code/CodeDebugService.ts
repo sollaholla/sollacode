@@ -21,6 +21,7 @@ import {
   CodeIdeError,
 } from "@t3tools/contracts";
 
+import { hasGitMetadataSegment } from "@t3tools/shared/fileView";
 import {
   isHardDeniedSensitiveHostPath,
   isPathWithinCanonicalRoot,
@@ -162,6 +163,8 @@ export const make = Effect.gen(function* () {
     if (
       isUncPath(root) ||
       isUncPath(canonicalRoot) ||
+      hasGitMetadataSegment(root) ||
+      hasGitMetadataSegment(canonicalRoot) ||
       isHardDeniedSensitiveHostPath(canonicalRoot, sensitiveOptions)
     ) {
       return yield* new CodeIdeError({
@@ -201,6 +204,7 @@ export const make = Effect.gen(function* () {
       });
       if (
         isUncPath(canonicalProgram) ||
+        hasGitMetadataSegment(canonicalProgram) ||
         isHardDeniedSensitiveHostPath(canonicalProgram, sensitiveOptions) ||
         !isPathWithinCanonicalRoot(canonicalProgram, canonicalRoot) ||
         toWorkspaceRelativePath(canonicalRoot, canonicalProgram) === null

@@ -323,6 +323,12 @@ export const make = Effect.gen(function* () {
           resolvedPath,
         });
       }
+      if (hasGitMetadataSegment(workspaceRoot)) {
+        return yield* new WorkspaceProtectedPathError({
+          workspaceRoot,
+          relativePath,
+        });
+      }
       const realWorkspaceRoot = yield* Effect.tryPromise({
         try: () => NodeFSP.realpath(workspaceRoot),
         catch: (cause) =>
@@ -335,6 +341,12 @@ export const make = Effect.gen(function* () {
             cause,
           }),
       });
+      if (hasGitMetadataSegment(realWorkspaceRoot)) {
+        return yield* new WorkspaceProtectedPathError({
+          workspaceRoot,
+          relativePath,
+        });
+      }
       if (isHardDeniedSensitiveHostPath(realWorkspaceRoot, sensitiveHostOptions)) {
         return yield* new WorkspaceFilePathEscapeError({
           workspaceRoot,
@@ -370,7 +382,10 @@ export const make = Effect.gen(function* () {
         const resolvedRelativePosix = path
           .relative(realWorkspaceRoot, realCandidatePath)
           .replaceAll("\\", "/");
-        if (resolvedRelativePosix.length > 0 && isProtectedRelativePath(resolvedRelativePosix)) {
+        if (
+          hasGitMetadataSegment(realCandidatePath) ||
+          (resolvedRelativePosix.length > 0 && isProtectedRelativePath(resolvedRelativePosix))
+        ) {
           return yield* new WorkspaceProtectedPathError({
             workspaceRoot,
             relativePath,

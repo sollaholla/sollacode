@@ -28,6 +28,21 @@ export function isUncPath(filePath: string): boolean {
   return UNC_PATH_RE.test(filePath);
 }
 
+/**
+ * Whether a single path segment targets Git repository metadata (`.git`),
+ * including Windows/NTFS trailing dots/spaces (`.git.`, `.git `) and NTFS
+ * Alternate Data Streams (`.git::$DATA`, `.git.:$DATA`).
+ */
+export function isGitMetadataSegment(segment: string): boolean {
+  const withoutAds = segment.split(":")[0] ?? segment;
+  return withoutAds.replace(/[. ]+$/u, "").toLowerCase() === ".git";
+}
+
+/** Whether any segment of a slash-separated path targets `.git` metadata. */
+export function hasGitMetadataSegment(filePath: string): boolean {
+  return filePath.replaceAll("\\", "/").split("/").some(isGitMetadataSegment);
+}
+
 export function hasExecutableFileName(path: string): boolean {
   return /\.(?:exe|com|app|bat|cmd)[\\/]*$/iu.test(path);
 }
@@ -338,7 +353,11 @@ export function isForbiddenWorkspaceRootPath(
     readonly homeDir?: string | undefined;
   },
 ): boolean {
-  if (isUncPath(canonicalPath) || isHardDeniedSensitiveHostPath(canonicalPath, options)) {
+  if (
+    isUncPath(canonicalPath) ||
+    hasGitMetadataSegment(canonicalPath) ||
+    isHardDeniedSensitiveHostPath(canonicalPath, options)
+  ) {
     return true;
   }
   const normalizedTarget = normalizeContainmentPath(canonicalPath, CASE_INSENSITIVE);

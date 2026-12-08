@@ -123,7 +123,30 @@ describe("CodeQuickOpenDialog", () => {
       );
       expect(dialog?.getAttribute("aria-label")).toBe("Go to line");
       expect(input).not.toBeNull();
+      expect(input?.className).toContain("h-9");
+      expect(input?.className).toContain("focus:ring-2");
       expect(goBtn?.className).toContain("min-h-11");
+
+      await act(async () => {
+        root.render(
+          <CodeQuickOpenDialog
+            mode="line"
+            environmentId={EnvironmentId.make("env-1")}
+            cwd="/Users/me/acme"
+            theme="light"
+            symbols={[]}
+            totalLines={120}
+            onClose={vi.fn()}
+            onSelectFile={vi.fn()}
+            onJumpToLine={onJumpToLine}
+          />,
+        );
+      });
+      const desktopInput = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Go to line"]',
+      );
+      expect(desktopInput?.className).toContain("h-7");
+      expect(desktopInput?.className).toContain("focus:ring-2");
     } finally {
       await act(async () => root.unmount());
       container.remove();

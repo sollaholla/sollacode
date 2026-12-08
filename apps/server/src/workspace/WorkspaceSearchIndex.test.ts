@@ -425,10 +425,14 @@ it.effect(
         const customBaseDir = NodePath.join(sandbox, "solla-home");
         const secretsDir = NodePath.join(customBaseDir, "userdata", "secrets");
         const linkedSecrets = NodePath.join(sandbox, "linked-secrets");
+        const gitDir = NodePath.join(realWorkspace, ".git");
+        const linkedGit = NodePath.join(sandbox, "linked-git");
         yield* Effect.promise(() => NodeFSP.mkdir(realWorkspace, { recursive: true }));
         yield* Effect.promise(() => NodeFSP.mkdir(secretsDir, { recursive: true }));
+        yield* Effect.promise(() => NodeFSP.mkdir(gitDir, { recursive: true }));
         yield* Effect.promise(() => NodeFSP.symlink(realWorkspace, linkedWorkspace));
         yield* Effect.promise(() => NodeFSP.symlink(secretsDir, linkedSecrets));
+        yield* Effect.promise(() => NodeFSP.symlink(gitDir, linkedGit));
 
         const createSpy = vi.spyOn(FileFinder, "create");
         const configLayer = ServerConfig.layerTest(realWorkspace, customBaseDir).pipe(
@@ -440,6 +444,8 @@ it.effect(
           "//attacker.example/share/repo",
           secretsDir,
           linkedSecrets,
+          gitDir,
+          linkedGit,
         ]) {
           const error = yield* Effect.flip(
             WorkspaceSearchIndex.make(forbidden, "paths").pipe(Effect.provide(configLayer)),

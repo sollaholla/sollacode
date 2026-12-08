@@ -305,6 +305,7 @@ export function CodeExternalFolderDialog({
             <Input
               value={pathInput}
               disabled={busy}
+              aria-label="Workspace folder path"
               onChange={(event) => {
                 setPathInput(event.target.value);
                 setErrorMessage(null);
@@ -337,7 +338,7 @@ export function CodeExternalFolderDialog({
           {isExternalRoot ? (
             <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
               <div className="min-w-0 flex-1">
-                <div className="font-medium text-amber-700 dark:text-amber-300">
+                <div className="font-medium text-amber-800 dark:text-amber-300">
                   Using external folder
                 </div>
                 <div className="truncate font-mono text-[11px] text-muted-foreground">

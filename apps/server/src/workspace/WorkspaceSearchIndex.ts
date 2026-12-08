@@ -28,6 +28,7 @@ import type {
   ProjectSearchEntriesResult,
 } from "@t3tools/contracts";
 
+import { hasGitMetadataSegment } from "@t3tools/shared/fileView";
 import { isHardDeniedSensitiveHostPath, isUncPath } from "../fileView.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 
@@ -353,10 +354,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   cwd: string,
   variant: WorkspaceSearchIndexVariant = "paths",
 ) {
-  if (isUncPath(cwd)) {
+  if (isUncPath(cwd) || hasGitMetadataSegment(cwd)) {
     return yield* new WorkspaceSearchIndexCreateFailed({
       cwd,
-      reason: "Network share paths cannot be indexed.",
+      reason: "Network share or repository metadata paths cannot be indexed.",
     });
   }
   const sensitiveHostOptions = yield* resolveCanonicalSensitiveHostOptions();
@@ -366,11 +367,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   }).pipe(Effect.orElseSucceed(() => NodePath.resolve(cwd)));
   if (
     isUncPath(canonicalCwd) ||
+    hasGitMetadataSegment(canonicalCwd) ||
     isHardDeniedSensitiveHostPath(canonicalCwd, sensitiveHostOptions)
   ) {
     return yield* new WorkspaceSearchIndexCreateFailed({
       cwd,
-      reason: "Protected or network share paths cannot be indexed.",
+      reason: "Protected, repository metadata, or network share paths cannot be indexed.",
     });
   }
   const finder = yield* Effect.acquireRelease(createFinder(cwd, canonicalCwd, variant), (finder) =>
@@ -449,6 +451,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   });
 
   const isSensitiveRelativeEntry = (relativePath: string): boolean =>
+    hasGitMetadataSegment(relativePath) ||
     isHardDeniedSensitiveHostPath(
       NodePath.resolve(canonicalCwd, relativePath),
       sensitiveHostOptions,

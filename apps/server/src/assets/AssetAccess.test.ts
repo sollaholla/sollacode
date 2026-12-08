@@ -1366,6 +1366,17 @@ describe("AssetAccess", () => {
           _tag: "AssetThreadFileRefusedError",
           reason: "sensitive-path",
         });
+
+        // Passing `<repo>/.git` as workspaceRoot must never issue a workspace asset capability.
+        const gitRootAssetErr = yield* issueAssetUrl({
+          resource: {
+            _tag: "workspace-file",
+            threadId: ThreadId.make("thread-git-root"),
+            path: "hook.png",
+          },
+          workspaceRoot: externalGitDir,
+        }).pipe(Effect.flip);
+        expect(gitRootAssetErr._tag).toBe("AssetWorkspaceAssetNotFoundError");
       }).pipe(Effect.provide(testLayer)),
   );
 });

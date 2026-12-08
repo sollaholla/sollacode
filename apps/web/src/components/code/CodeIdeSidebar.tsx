@@ -148,7 +148,7 @@ export function WorkspaceSearchPane({
             spellCheck={false}
             aria-label="Search workspace contents"
             className={cn(
-              "min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
+              "min-w-0 flex-1 rounded bg-transparent px-0.5 text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring",
               compactMobile ? "h-10 text-base" : "h-7 text-xs",
             )}
           />
@@ -334,7 +334,7 @@ export function OutlinePane({
           autoCorrect="off"
           spellCheck={false}
           className={cn(
-            "w-full rounded-md border border-border bg-card px-2.5 text-foreground outline-none focus:border-primary/60",
+            "w-full rounded-md border border-border bg-card px-2.5 text-foreground outline-none focus:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring",
             compactMobile ? "h-10 text-base" : "h-7 text-xs",
           )}
         />
@@ -775,7 +775,7 @@ export function CodeIdeSidebar({
             aria-orientation="vertical"
             aria-label="Resize code sidebar"
             onPointerDown={startResize}
-            className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize hover:bg-primary/20"
+            className="absolute inset-y-0 -right-1.5 z-20 w-1.5 cursor-col-resize hover:bg-primary/20"
           />
         </div>
       ) : null}

@@ -178,8 +178,8 @@ function CodeQuickOpenFilesModal({
       >
         <div
           className={cn(
-            "flex items-center gap-2 border-b border-border px-3",
-            compactMobile ? "py-2.5" : "py-2",
+            "flex items-center gap-2 border-b border-border px-3 focus-within:border-primary/60",
+            compactMobile ? "py-2" : "py-1.5",
           )}
         >
           <Search className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -202,8 +202,8 @@ function CodeQuickOpenFilesModal({
             autoCorrect="off"
             spellCheck={false}
             className={cn(
-              "min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
-              compactMobile ? "text-base" : "text-xs",
+              "min-w-0 flex-1 rounded bg-transparent px-1 text-foreground outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
+              compactMobile ? "h-9 text-base" : "h-7 text-xs",
             )}
           />
           {compactMobile ? (
@@ -393,8 +393,8 @@ function CodeQuickOpenLocalModal({
       >
         <div
           className={cn(
-            "flex items-center gap-2 border-b border-border px-3",
-            compactMobile ? "py-2.5" : "py-2",
+            "flex items-center gap-2 border-b border-border px-3 focus-within:border-primary/60",
+            compactMobile ? "py-2" : "py-1.5",
           )}
         >
           {mode === "line" ? (
@@ -430,8 +430,8 @@ function CodeQuickOpenLocalModal({
             autoCorrect="off"
             spellCheck={false}
             className={cn(
-              "min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
-              compactMobile ? "text-base" : "text-xs",
+              "min-w-0 flex-1 rounded bg-transparent px-1 text-foreground outline-none placeholder:text-muted-foreground focus:ring-2 focus:ring-ring/60 focus-visible:ring-ring",
+              compactMobile ? "h-9 text-base" : "h-7 text-xs",
             )}
           />
           {mode === "line" && compactMobile ? (

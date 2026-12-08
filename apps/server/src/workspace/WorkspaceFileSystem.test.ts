@@ -744,6 +744,38 @@ it.layer(TestLayer, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
             .pipe(Effect.flip);
           expect(readErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
         }
+
+        // Passing `<repo>/.git` or `<repo>/.git/hooks` (or a symlink to `.git`) as cwd must also
+        // fail closed across all read and mutation operations.
+        const path = yield* Path.Path;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const gitDir = path.join(cwd, ".git");
+        const gitHooks = path.join(gitDir, "hooks");
+        const symlinkToGit = path.join(cwd, "git-alias");
+        yield* fileSystem.makeDirectory(gitHooks, { recursive: true });
+        yield* fileSystem.symlink(gitDir, symlinkToGit);
+
+        for (const gitCwd of [gitDir, gitHooks, symlinkToGit]) {
+          const readErr = yield* workspaceFileSystem
+            .readFile({ cwd: gitCwd, relativePath: "config" })
+            .pipe(Effect.flip);
+          expect(readErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+          const writeErr = yield* workspaceFileSystem
+            .writeFile({ cwd: gitCwd, relativePath: "post-checkout", contents: "#!/bin/sh\n" })
+            .pipe(Effect.flip);
+          expect(writeErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+          const mkdirErr = yield* workspaceFileSystem
+            .createDirectory({ cwd: gitCwd, relativePath: "sub" })
+            .pipe(Effect.flip);
+          expect(mkdirErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+
+          const deleteErr = yield* workspaceFileSystem
+            .deleteEntry({ cwd: gitCwd, relativePath: "config" })
+            .pipe(Effect.flip);
+          expect(deleteErr).toBeInstanceOf(WorkspaceFileSystem.WorkspaceProtectedPathError);
+        }
       }),
     );
   });

@@ -33,10 +33,13 @@ import { CodeGitHistorySidebar, CodeRevisionDiffViewer } from "./CodeGitHistoryP
 import { CodeIdeSidebar, OutlinePane, WorkspaceSearchPane } from "./CodeIdeSidebar";
 import { CodeMobileStatusBar } from "./CodeMobileChrome";
 import { CodeMobileDrawerSheet } from "./CodeMobileDrawerSheet";
+import { CodeSelectionToolbar } from "./CodeSelectionToolbar";
 import type { CodeSidebarView } from "./codeIdeStore";
 import { getCodeLanguageSpec } from "./languageRegistry";
 import {
+  CodeBreakpointConditionDialog,
   CodeSurfaceBottomPanel,
+  CodeSurfaceConflictBanner,
   CodeSurfaceDesktopStatusBar,
   SaveStatusBadge,
 } from "./surface/CodeSurfaceChrome";
@@ -362,6 +365,7 @@ describe("CodeIdeSidebar", () => {
       const debugInput = container.querySelector<HTMLInputElement>('input[type="text"]');
       expect(debugInput?.getAttribute("aria-label")).toBe("Evaluate debug expression");
       expect(debugInput?.className).toContain("h-7");
+      expect(debugInput?.className).toContain("focus:ring-2");
 
       await act(async () =>
         root.render(
@@ -492,6 +496,53 @@ describe("CodeIdeSidebar", () => {
       );
       expect(retryBtn?.className).toContain("min-h-6");
       expect(retryBtn?.className).toContain("focus-visible:ring-2");
+
+      await act(async () =>
+        root.render(
+          <>
+            <CodeSurfaceConflictBanner
+              activeSaveStatus={{ kind: "conflict", message: "Modified on disk" }}
+              onReloadFromDisk={() => {}}
+              onOverwriteDisk={() => {}}
+            />
+            <CodeBreakpointConditionDialog
+              dialog={{ relativePath: "src/index.ts", line: 12, value: "" }}
+              onClose={() => {}}
+              onChangeValue={() => {}}
+              onSubmit={() => {}}
+            />
+            <CodeSelectionToolbar
+              compactMobile={false}
+              floatingSelection={{
+                top: 20,
+                left: 20,
+                startLine: 1,
+                endLine: 3,
+                selectedText: "const x = 1;",
+              }}
+              relativePath="src/index.ts"
+              noteMode={true}
+              noteText=""
+              interactingWithSelectionBarRef={{ current: false }}
+              onNoteTextChange={() => {}}
+              onToggleNoteMode={() => {}}
+              onCloseNoteMode={() => {}}
+              onDismissMobileSelection={() => {}}
+              onClearSelection={() => {}}
+              onClearSelectionAndNote={() => {}}
+              onReferenceInChat={() => {}}
+              onInsertMentionInChat={() => {}}
+            />
+          </>,
+        ),
+      );
+      expect(container.querySelector(".text-amber-800")?.textContent).toContain("Modified on disk");
+      expect(
+        document.querySelector('input[aria-label="Breakpoint condition expression"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('input[aria-label="Note about selected code"]'),
+      ).not.toBeNull();
     } finally {
       await act(async () => root.unmount());
       container.remove();

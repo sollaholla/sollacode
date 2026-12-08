@@ -138,7 +138,7 @@ export function CodeSurfaceConflictBanner({
   if (activeSaveStatus.kind !== "conflict") return null;
   return (
     <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs">
-      <div className="flex min-w-0 items-center gap-1.5 text-amber-700 dark:text-amber-300">
+      <div className="flex min-w-0 items-center gap-1.5 text-amber-800 dark:text-amber-300">
         <AlertTriangle className="size-3.5 shrink-0" />
         <span>{activeSaveStatus.message}</span>
       </div>
@@ -192,6 +192,7 @@ export function CodeBreakpointConditionDialog({
             autoFocus
             value={dialog?.value ?? ""}
             onChange={(event) => onChangeValue(event.target.value)}
+            aria-label="Breakpoint condition expression"
             placeholder="e.g. count > 10"
             className="font-mono text-base sm:text-xs"
           />
@@ -655,7 +656,7 @@ export function CodeSurfaceBottomPanel({
         aria-orientation="horizontal"
         aria-label="Resize code bottom panel"
         onPointerDown={onStartResize}
-        className="absolute inset-x-0 -top-1 z-20 h-2 cursor-row-resize hover:bg-primary/20"
+        className="absolute inset-x-0 -top-1.5 z-20 h-1.5 cursor-row-resize hover:bg-primary/20"
       />
       <div className="flex h-8 shrink-0 items-center justify-between border-b border-border px-2 text-[11px]">
         <div
