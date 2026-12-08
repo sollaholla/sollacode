@@ -2,7 +2,6 @@ import {
   extractInlineSensitiveSegments,
   findSensitiveEndpointSpans,
   formatRedactedSensitivePlaceholder,
-  redactSensitiveTextInline,
 } from "@t3tools/shared/sensitiveTextRedaction";
 
 import { compileLinearRegex, type CompiledLinearRegex } from "./linearRegex.ts";
@@ -467,13 +466,22 @@ function prepareRedactedLine(
 
   // 1. Sensitive URLs (any scheme with credentials/private host/IP/localhost),
   //    SCP authorities, and host-relative `/api/assets/<token>` paths — also masking
-  //    any inline emails/IPs/private hosts embedded inside the preserved path.
+  //    any inline emails/IPs/private hosts embedded inside the preserved path without
+  //    re-parsing already-redacted endpoints (which would percent-encode `•••••`).
   const endpointSpans = findSensitiveEndpointSpans(rawLine);
   for (const span of endpointSpans) {
+    const inlineSegments = extractInlineSensitiveSegments(span.replacement);
+    const maskedReplacement = inlineSegments.some((segment) => segment.sensitive)
+      ? inlineSegments
+          .map((segment) =>
+            segment.sensitive ? formatRedactedSensitivePlaceholder(segment.text) : segment.text,
+          )
+          .join("")
+      : span.replacement;
     replacements.push({
       start: span.start,
       end: span.end,
-      replacement: redactSensitiveTextInline(span.replacement),
+      replacement: maskedReplacement,
     });
   }
 

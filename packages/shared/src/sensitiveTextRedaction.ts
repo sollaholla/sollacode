@@ -26,7 +26,7 @@ const INLINE_IPV6_WORD_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-
 const INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND = String.raw`(?<=(?:^|[^0-9a-z_:])[0-9a-z_-]{1,32}:)`;
 const INLINE_IPV6_TRAILING_BOUNDARY = String.raw`(?![0-9a-z_:]|\.\d)`;
 const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?:(?<![0-9a-z_])(?<!:)|${INLINE_IPV6_LABEL_LOOKBEHIND})(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADING_DOUBLE_COLON_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_WORD_LABEL_LOOKBEHIND}(?:${IPV6_FULL_EIGHT_GROUP_PATTERN}|${IPV6_FULL_IPV4_MAPPED_PATTERN})${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY}|${INLINE_IPV6_TRIPLE_COLON_LABEL_LOOKBEHIND}${IPV6_LEADING_DOUBLE_COLON_PATTERN}${INLINE_IPV6_ZONE_PATTERN}${INLINE_IPV6_TRAILING_BOUNDARY})`;
-const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9.-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9-]|\.[a-z0-9])`;
+const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9._-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:localhost|ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9_-]|\.[a-z0-9])`;
 const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
   `(?:${INLINE_EMAIL_PATTERN}|${INLINE_IPV6_PATTERN}|${INLINE_IPV4_PATTERN}|${INLINE_PRIVATE_HOST_PATTERN})`,
   "giu",
@@ -170,6 +170,103 @@ function findNextSchemePrefix(
 }
 
 /**
+ * Returns the index of the first `&` that precedes both `?` and `#` (an outer
+ * query separator), or `-1` if no such outer `&` exists. Ensures `?` queries AND
+ * `#` OAuth/SPA fragments carrying `&`-delimited tokens stay owned by the nested URL.
+ */
+function findOuterAmpCutoff(raw: string): number {
+  const ampIdx = raw.indexOf("&");
+  if (ampIdx === -1) return -1;
+  const qIdx = raw.indexOf("?");
+  const hashIdx = raw.indexOf("#");
+  const ownedStart = qIdx === -1 ? hashIdx : hashIdx === -1 ? qIdx : Math.min(qIdx, hashIdx);
+  return ownedStart === -1 || ampIdx < ownedStart ? ampIdx : -1;
+}
+
+/**
+ * Redacts a sensitive `scheme://...` URL's host/credentials/query/fragment AND
+ * iteratively redacts any sensitive `scheme://...` URLs or SCP authorities
+ * embedded inside its preserved pathname in strictly O(L) time.
+ */
+function redactSensitiveUrlWithNestedPaths(rawUrl: string): string {
+  const base = redactEndpointHost(rawUrl);
+  const schemeIdx = base.indexOf("://");
+  if (schemeIdx === -1) return base;
+  const pathStart = base.indexOf("/", schemeIdx + 3);
+  if (pathStart === -1) return base;
+  const pathname = base.slice(pathStart);
+  const hasNestedScheme = pathname.includes("://");
+  const hasNestedScp = pathname.includes("@") && pathname.includes(":");
+  if (!hasNestedScheme && !hasNestedScp) return base;
+
+  const pathSpans: SensitiveEndpointSpan[] = [];
+  if (hasNestedScheme) {
+    const prefixes: Array<{ readonly start: number; readonly afterScheme: number }> = [];
+    let cursor = 0;
+    while (cursor < pathname.length) {
+      const found = findNextSchemePrefix(pathname, cursor, pathname.length, false);
+      if (found === null) break;
+      prefixes.push(found);
+      cursor = found.afterScheme;
+    }
+    for (let i = 0; i < prefixes.length; i += 1) {
+      const current = prefixes[i]!;
+      const segLimit = i + 1 < prefixes.length ? prefixes[i + 1]!.start : pathname.length;
+      const segEnd = scanSchemeUrlEnd(pathname, current.afterScheme, segLimit);
+      const candidate = pathname.slice(current.start, segEnd);
+      if (candidate.length <= current.afterScheme - current.start) continue;
+      if (isSensitiveRemoteUrl(candidate) || SIGNED_ASSET_PATH_RE.test(candidate)) {
+        pathSpans.push({
+          start: current.start,
+          end: segEnd,
+          replacement: redactEndpointHost(candidate),
+        });
+      }
+    }
+  }
+
+  if (hasNestedScp) {
+    const priorCount = pathSpans.length;
+    let priorIdx = 0;
+    SCP_AUTHORITY_INLINE_RE.lastIndex = 0;
+    for (
+      let match = SCP_AUTHORITY_INLINE_RE.exec(pathname);
+      match !== null;
+      match = SCP_AUTHORITY_INLINE_RE.exec(pathname)
+    ) {
+      const trimmed = match[0].replace(/[.,;!?]+$/u, "");
+      if (trimmed.length === 0) continue;
+      const start = match.index;
+      const end = start + trimmed.length;
+      while (priorIdx < priorCount && pathSpans[priorIdx]!.end <= start) {
+        priorIdx += 1;
+      }
+      if (priorIdx < priorCount && pathSpans[priorIdx]!.start < end) continue;
+      pathSpans.push({
+        start,
+        end,
+        replacement: redactScpAuthority(trimmed),
+      });
+    }
+    if (pathSpans.length > priorCount && priorCount > 0) {
+      pathSpans.sort((a, b) => a.start - b.start);
+    }
+  }
+
+  if (pathSpans.length === 0) return base;
+  let redactedPath = "";
+  let pos = 0;
+  for (const span of pathSpans) {
+    if (span.start < pos) continue;
+    if (span.start > pos) redactedPath += pathname.slice(pos, span.start);
+    redactedPath += span.replacement;
+    pos = span.end;
+  }
+  if (pos < pathname.length) redactedPath += pathname.slice(pos);
+  return `${base.slice(0, pathStart)}${redactedPath}`;
+}
+
+/**
  * Scans disjoint nested `scheme://...` URLs inside a non-sensitive outer URL's
  * query or fragment in strictly O(rawEnd - afterScheme) time so embedded
  * credentialed/private/localhost redirect targets are redacted without quadratic blowup.
@@ -222,13 +319,12 @@ function collectNestedSensitiveSchemeSpans(
 
     const nestedAfterScheme = current.afterScheme;
     let nestedEnd = scanSchemeUrlEnd(text, nestedAfterScheme, segLimit);
-    // If the nested URL has no `?` of its own, stop at the outer query `&` separator so sibling params stay intact.
+    // If the nested URL has neither `?` nor `#` before `&`, stop at the outer query `&` separator.
     const candidateRaw = text.slice(current.start, nestedEnd);
-    const ampIdx = candidateRaw.indexOf("&");
-    const qIdx = candidateRaw.indexOf("?");
-    const trimmedAtOuterAmp = ampIdx !== -1 && (qIdx === -1 || ampIdx < qIdx);
+    const outerAmpOffset = findOuterAmpCutoff(candidateRaw);
+    const trimmedAtOuterAmp = outerAmpOffset !== -1;
     if (trimmedAtOuterAmp) {
-      nestedEnd = current.start + ampIdx;
+      nestedEnd = current.start + outerAmpOffset;
     }
 
     const trimmed = text.slice(current.start, nestedEnd).replace(/[.,;!?]+$/u, "");
@@ -236,7 +332,7 @@ function collectNestedSensitiveSchemeSpans(
     if (isSensitiveRemoteUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
       // If a sensitive nested URL carries its own `?`/`#`, or embeds another URL inside
       // its path/query/fragment (not separated by an outer `&`), extend to cover the full
-      // sensitive URL so trailing query secrets never leak, and advance past absorbed matches.
+      // sensitive URL so trailing query/fragment secrets never leak, and advance past absorbed matches.
       let finalEnd = current.start + trimmed.length;
       const reachedNextMatch =
         idx + 1 < nestedMatches.length && !trimmedAtOuterAmp && nestedEnd === segLimit;
@@ -244,12 +340,10 @@ function collectNestedSensitiveSchemeSpans(
       if (hasOwnQueryOrHash || (reachedNextMatch && sepChar !== "&")) {
         let fullEnd = scanSchemeUrlEnd(text, nestedAfterScheme, rawEnd);
         if (!hasOwnQueryOrHash && sepChar === "") {
-          // Path-embedded nested URL (e.g. `.../proxy/https://...`): preserve sibling outer `&` if no `?` precedes it.
-          const fullRaw = text.slice(current.start, fullEnd);
-          const fullAmpIdx = fullRaw.indexOf("&");
-          const fullQIdx = fullRaw.indexOf("?");
-          if (fullAmpIdx !== -1 && (fullQIdx === -1 || fullAmpIdx < fullQIdx)) {
-            fullEnd = current.start + fullAmpIdx;
+          // Path-embedded nested URL (e.g. `.../proxy/https://...`): preserve sibling outer `&` only if it precedes both `?` and `#`.
+          const fullAmpOffset = findOuterAmpCutoff(text.slice(current.start, fullEnd));
+          if (fullAmpOffset !== -1) {
+            fullEnd = current.start + fullAmpOffset;
           }
         }
         const fullTrimmed = text.slice(current.start, fullEnd).replace(/[.,;!?]+$/u, "");
@@ -263,7 +357,7 @@ function collectNestedSensitiveSchemeSpans(
       spans.push({
         start: current.start,
         end: finalEnd,
-        replacement: redactEndpointHost(text.slice(current.start, finalEnd)),
+        replacement: redactSensitiveUrlWithNestedPaths(text.slice(current.start, finalEnd)),
       });
     }
   }
@@ -316,7 +410,7 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
         spans.push({
           start,
           end: start + trimmed.length,
-          replacement: redactEndpointHost(trimmed),
+          replacement: redactSensitiveUrlWithNestedPaths(trimmed),
         });
       } else {
         collectNestedSensitiveSchemeSpans(text, afterScheme, rawEnd, spans);

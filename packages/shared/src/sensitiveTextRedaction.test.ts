@@ -367,31 +367,97 @@ describe("sensitiveTextRedaction", () => {
       "https://public.example.org/login?next=https://•••••/panel&a=1?b=https://public2.example.org/ok",
     );
 
-    // Public multi-label domains containing `.localhost.`, `.internal.`, or `.local.` must NOT be over-redacted.
-    for (const publicUrl of [
+    // Path-embedded nested URLs with `#...&secret=...` fragments never leak trailing `&` tokens,
+    // while `&ref=home#outer` preceding `#` stays intact.
+    expect(
+      redactSensitiveEndpoints(
+        "https://public.example.org/login?next=https://10.0.0.1/proxy/https://public2.example.org/ok#access_token=AAA&refresh_token=BBB",
+      ),
+    ).toBe(
+      "https://public.example.org/login?next=https://•••••/proxy/https://public2.example.org/ok",
+    );
+    expect(
+      redactSensitiveEndpoints(
+        "https://public.example.org/login?next=https://10.0.0.1/proxy/https://public2.example.org/ok#frag&secret=SUPERSECRET",
+      ),
+    ).toBe(
+      "https://public.example.org/login?next=https://•••••/proxy/https://public2.example.org/ok",
+    );
+    expect(
+      redactSensitiveEndpoints(
+        "https://public.example.org/login?next=https://10.0.0.1/panel#access_token=AAA&refresh_token=BBB",
+      ),
+    ).toBe("https://public.example.org/login?next=https://•••••/panel");
+    expect(
+      redactSensitiveEndpoints(
+        "https://public.example.org/login?next=https://10.0.0.1/proxy/https://public2.example.org/ok&ref=home#outer",
+      ),
+    ).toBe(
+      "https://public.example.org/login?next=https://•••••/proxy/https://public2.example.org/ok&ref=home#outer",
+    );
+
+    // Sensitive URLs and SCP authorities nested inside an already-sensitive URL pathname also redact cleanly.
+    for (const [nestedSensitive, forbidden] of [
+      [
+        "https://admin:SuperSecretPass@prod-box/proxy/https://user:TOPSECRET@prod-box-2/ok",
+        ["SuperSecretPass", "prod-box", "user", "TOPSECRET", "prod-box-2"],
+      ],
+      [
+        "https://public.example.org/login?next=https://admin:SuperSecretPass@prod-box/proxy/https://user:TOPSECRET@prod-box-2/ok",
+        ["SuperSecretPass", "prod-box", "user", "TOPSECRET", "prod-box-2"],
+      ],
+      ["https://10.0.0.1/proxy/http://localhost:5733/admin", ["10.0.0.1", "localhost"]],
+      [
+        "https://10.0.0.1/proxy/ssh://git@private-git/org/repo",
+        ["10.0.0.1", "git@", "private-git"],
+      ],
+      [
+        "https://10.0.0.1/proxy/https://admin:TOPSECRET@public.example.com/ok",
+        ["10.0.0.1", "admin", "TOPSECRET"],
+      ],
+      ["https://10.0.0.1/proxy/git@prod-box:org/repo", ["10.0.0.1", "git@", "prod-box"]],
+    ] as const) {
+      const ep = redactSensitiveEndpoints(nestedSensitive);
+      const inline = redactSensitiveTextInline(nestedSensitive);
+      for (const secret of forbidden) {
+        expect(ep, `ep(${nestedSensitive}) leaked ${secret}`).not.toContain(secret);
+        expect(inline, `inline(${nestedSensitive}) leaked ${secret}`).not.toContain(secret);
+      }
+    }
+
+    // Public multi-label domains and snake_case code identifiers must NOT be over-redacted.
+    for (const safeValue of [
       "https://app.localhost.example.com/docs",
       "https://api.internal.example.com/v1/status",
       "https://foo.local.example.com/page",
+      "config.internal_port",
+      "this.local_state",
+      "user.home_dir",
+      "app.localhost_env",
+      "my_app.local",
     ]) {
-      expect(redactSensitiveEndpoints(publicUrl), publicUrl).toBe(publicUrl);
-      expect(redactSensitiveTextInline(publicUrl), publicUrl).toBe(publicUrl);
+      expect(redactSensitiveEndpoints(safeValue), safeValue).toBe(safeValue);
+      expect(redactSensitiveTextInline(safeValue), safeValue).toBe(safeValue);
+      expect(containsInlineSensitiveText(safeValue), safeValue).toBe(false);
     }
 
-    // Scheme scanning AND multi-pass span deduplication stay strictly O(n) on 60–120 KB dense inputs.
+    // Scheme scanning, nested-path redaction, and multi-pass span dedup stay strictly O(n) on 60–120 KB inputs.
     const nestedStart = performance.now();
     const evilNested = `https://public.example.org/?${"a=https://public.example.org/".repeat(2_000)}`;
     const evilDashed = `${"a-".repeat(30_000)} https://public.example.org/docs`;
     const evilNestedAlpha = `https://public.example.org/?${"a".repeat(60_000)}=https://public.example.org/`;
+    const evilPathChain = `https://10.0.0.1${"/p/https://10.0.0.1".repeat(2_000)}`;
     const denseScp = "a@b:c ".repeat(10_000);
     const denseAssets = "/api/assets/x ".repeat(4_500);
     const denseMixed = `${"http://10.0.0.1/x ".repeat(2_000)}${"a@b:c ".repeat(5_000)}`;
     expect(redactSensitiveEndpoints(evilNested)).toBe(evilNested);
     expect(redactSensitiveEndpoints(evilDashed)).toBe(evilDashed);
     expect(redactSensitiveEndpoints(evilNestedAlpha)).toBe(evilNestedAlpha);
+    expect(redactSensitiveEndpoints(evilPathChain)).not.toContain("10.0.0.1");
     expect(redactSensitiveEndpoints(denseScp)).not.toContain("a@b");
     expect(redactSensitiveEndpoints(denseAssets)).not.toContain("/x ");
     expect(redactSensitiveEndpoints(denseMixed)).not.toContain("10.0.0.1");
-    expect(performance.now() - nestedStart).toBeLessThan(80);
+    expect(performance.now() - nestedStart).toBeLessThan(100);
 
     // Preserve URL/delimiter boundaries while redacting embedded PII cleanly.
     expect(redactSensitiveEndpoints("See /api/assets/secret-token-123. Next")).toBe(

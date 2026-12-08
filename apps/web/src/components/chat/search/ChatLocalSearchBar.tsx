@@ -209,21 +209,23 @@ export function ChatLocalSearchBar({
             className="h-7 min-w-0 flex-1 bg-transparent px-1 text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-[13px] [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
           />
 
-          {countLabel ? (
-            <span
-              role="status"
-              aria-live="polite"
-              data-chat-find-count
-              className={cn(
-                "shrink-0 px-1 text-[11px] font-medium tabular-nums",
-                invalidRegexMessage !== null || (hasQuery && matchCount === 0)
-                  ? "text-destructive"
-                  : "text-muted-foreground",
-              )}
-            >
-              {countLabel}
-            </span>
-          ) : null}
+          <span
+            role="status"
+            aria-live="polite"
+            data-chat-find-count={countLabel ? "" : undefined}
+            className={
+              countLabel
+                ? cn(
+                    "shrink-0 px-1 text-[11px] font-medium tabular-nums",
+                    invalidRegexMessage !== null || (hasQuery && matchCount === 0)
+                      ? "text-destructive"
+                      : "text-muted-foreground",
+                  )
+                : "sr-only"
+            }
+          >
+            {countLabel}
+          </span>
         </div>
 
         <div className="ml-auto flex shrink-0 items-center gap-1">

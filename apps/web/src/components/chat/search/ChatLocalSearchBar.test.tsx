@@ -120,6 +120,10 @@ describe("ChatLocalSearchBar and DOM highlight mapping", () => {
       ),
     );
     expect(container.querySelector("[data-chat-find-count]")).toBeNull();
+    // Live status region stays mounted continuously so screen readers announce updates reliably.
+    const liveStatus = container.querySelector('[role="status"][aria-live="polite"]');
+    expect(liveStatus).not.toBeNull();
+    expect(liveStatus?.textContent).toBe("");
 
     act(() => {
       input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
