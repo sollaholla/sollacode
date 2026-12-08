@@ -21,7 +21,7 @@ import { RenameAgentDialog } from "./RenameAgentDialog";
  * grows past the 28px button without moving the icon.
  */
 export const SECTION_ICON_BUTTON_CLASS_NAME =
-  "relative inline-flex size-7 max-md:size-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "relative inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /** The empty Agents section: three of the cast and a way into the intro. */
 export function MeetAgentsButton(props: { readonly onClick: () => void }) {

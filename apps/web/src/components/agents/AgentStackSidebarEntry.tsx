@@ -130,7 +130,7 @@ export function AgentStackSidebarEntry() {
         : null}
       <Collapsible
         open={expanded}
-        className="mt-1 flex min-w-0 flex-col gap-1"
+        className="mt-1 flex min-w-0 flex-col gap-0.5"
         data-agent-environment-list
       >
         {/* The add control belongs on this row, beside the section it adds to —
@@ -146,7 +146,7 @@ export function AgentStackSidebarEntry() {
             // aria-controls at an id that is not in the document is worse than omitting it.
             aria-controls={expanded ? AGENT_SECTION_BODY_ID : undefined}
             data-testid="agents-section-toggle"
-            className="relative flex min-h-6 max-md:min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="relative flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-sidebar-muted-foreground transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="min-w-0 truncate">Agents</span>
             <ChevronDownIcon
@@ -710,7 +710,7 @@ function AgentEnvironmentSection(props: {
             aria-controls={bodyId}
             data-testid="agent-environment-toggle"
             title={folded ? `Show ${props.environmentLabel}'s agents` : props.environmentLabel}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 pl-2 text-left text-[11px] text-sidebar-muted-foreground/65 transition-colors hover:text-sidebar-foreground"
+            className="flex min-h-6 min-w-0 flex-1 cursor-pointer items-center gap-1 pl-2 text-left text-[11px] text-sidebar-muted-foreground/65 transition-colors hover:text-sidebar-foreground"
           >
             <span className="min-w-0 truncate">{props.environmentLabel}</span>
             <ChevronDownIcon

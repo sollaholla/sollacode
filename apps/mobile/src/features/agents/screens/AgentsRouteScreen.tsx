@@ -102,12 +102,12 @@ function AgentEnvironmentSection(props: {
     });
 
   return (
-    <View className="min-w-0 gap-2">
+    <View className="min-w-0 gap-1.5">
       <Pressable
         accessibilityLabel={`${props.label} agents`}
         accessibilityRole="button"
         accessibilityState={{ expanded: !folded }}
-        className="min-h-11 min-w-0 flex-row items-center gap-1.5 px-1"
+        className="min-h-8 min-w-0 flex-row items-center gap-1.5 px-1"
         onPress={toggleFolded}
       >
         <Text
@@ -174,12 +174,12 @@ function AgentEnvironmentSection(props: {
           return (
             <View
               key={agent.vmAgentId}
-              className="min-h-14 min-w-0 flex-row items-center rounded-2xl border border-border bg-sheet"
+              className="min-h-12 min-w-0 flex-row items-center rounded-2xl border border-border bg-sheet"
             >
               <Pressable
                 accessibilityLabel={`Open ${agent.name} chat on ${props.label}`}
                 accessibilityRole="button"
-                className="min-w-0 flex-1 flex-row items-center gap-3 rounded-l-2xl px-4 py-3 active:bg-subtle"
+                className="min-w-0 flex-1 flex-row items-center gap-2.5 rounded-l-2xl px-3.5 py-2 active:bg-subtle"
                 onPress={() => {
                   if (!agent.threadId) {
                     openDetails();
@@ -196,7 +196,7 @@ function AgentEnvironmentSection(props: {
                   avatarColor={agent.avatarColor}
                   online={agentPresence(agent.status).online}
                   mood={agentMood}
-                  size={40}
+                  size={34}
                 />
                 <View className="min-w-0 flex-1">
                   <Text className="text-base font-t3-bold text-foreground" numberOfLines={1}>
@@ -215,7 +215,7 @@ function AgentEnvironmentSection(props: {
                   accessibilityLabel={`Call ${agent.name}`}
                   accessibilityRole="button"
                   accessibilityState={{ busy: agentCall.placing === agent.vmAgentId }}
-                  className="min-h-14 w-12 shrink-0 items-center justify-center active:bg-subtle disabled:opacity-50"
+                  className="min-h-12 w-10 shrink-0 items-center justify-center active:bg-subtle disabled:opacity-50"
                   disabled={agentCall.placing !== null}
                   onPress={() => void agentCall.place(props.environmentId, agent.vmAgentId)}
                 >
@@ -236,7 +236,7 @@ function AgentEnvironmentSection(props: {
                 <Pressable
                   accessibilityLabel={`Options for ${agent.name}`}
                   accessibilityRole="button"
-                  className="min-h-14 w-12 shrink-0 items-center justify-center rounded-r-2xl active:bg-subtle"
+                  className="min-h-12 w-10 shrink-0 items-center justify-center rounded-r-2xl active:bg-subtle"
                 >
                   <SymbolView name="ellipsis" size={20} tintColor="#737373" />
                 </Pressable>
@@ -269,7 +269,7 @@ export function AgentsRouteScreen() {
       className="flex-1 bg-screen"
       contentInsetAdjustmentBehavior="automatic"
       showsHorizontalScrollIndicator={false}
-      contentContainerClassName="min-w-0 gap-6 px-4 py-5"
+      contentContainerClassName="min-w-0 gap-4 px-4 py-4"
     >
       <View className="min-w-0 gap-1">
         <Text className="text-2xl font-t3-bold text-foreground">Agents</Text>

@@ -57,7 +57,7 @@ import type { SidebarThreadSummary } from "../../../types";
 import { useHeldDownloadThreadKeys } from "~/previewStateStore";
 
 export const SIDEBAR_ICON_ACTION_BUTTON_CLASS =
-  "relative inline-flex h-6 min-w-6 max-md:size-11 cursor-pointer items-center justify-center rounded-md px-[calc(--spacing(1)-1px)] text-muted-foreground/60 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring";
+  "relative inline-flex h-6 min-w-6 max-md:size-7 cursor-pointer items-center justify-center rounded-md px-[calc(--spacing(1)-1px)] text-muted-foreground/60 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring";
 
 function SidebarThreadDetailPrewarmer({ threadRef }: { readonly threadRef: ScopedThreadRef }) {
   useEnvironmentThread(threadRef.environmentId, threadRef.threadId);
@@ -522,7 +522,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   <button
                     type="button"
                     aria-label={prStatus.tooltip}
-                    className={`pointer-events-auto relative z-10 inline-flex size-6 max-md:size-11 shrink-0 items-center justify-center ${prStatus.colorClass} cursor-pointer rounded-sm outline-hidden pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-2 focus-visible:ring-ring`}
+                    className={`pointer-events-auto relative z-10 inline-flex size-6 max-md:size-7 shrink-0 items-center justify-center ${prStatus.colorClass} cursor-pointer rounded-sm outline-hidden pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 focus-visible:ring-2 focus-visible:ring-ring`}
                     onClick={handlePrClick}
                   >
                     <ChangeRequestStatusIcon className="size-3" />
@@ -577,7 +577,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   <button
                     type="button"
                     aria-label={`Open localhost:${discoveredPorts[0]?.port ?? ""}`}
-                    className="pointer-events-auto relative z-10 inline-flex size-6 max-md:size-11 shrink-0 cursor-pointer items-center justify-center rounded-sm text-emerald-600 outline-hidden pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-400"
+                    className="pointer-events-auto relative z-10 inline-flex size-6 max-md:size-7 shrink-0 cursor-pointer items-center justify-center rounded-sm text-emerald-600 outline-hidden pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 focus-visible:ring-2 focus-visible:ring-ring dark:text-emerald-400"
                     onClick={handleOpenDiscoveredPort}
                   />
                 }
@@ -628,7 +628,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 data-thread-selection-safe
                 data-testid={`thread-archive-confirm-${thread.id}`}
                 aria-label={`Confirm archive ${thread.title}`}
-                className="pointer-events-auto absolute top-1/2 right-1 z-20 inline-flex h-6 min-w-6 max-md:min-h-11 max-md:min-w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md bg-destructive/12 px-2 text-[10px] font-medium text-destructive transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-destructive/18 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-destructive/60"
+                className="pointer-events-auto absolute top-1/2 right-1 z-20 inline-flex h-6 min-w-6 max-md:min-h-7 max-md:min-w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md bg-destructive/12 px-2 text-[10px] font-medium text-destructive transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-8 pointer-coarse:after:min-w-8 hover:bg-destructive/18 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-destructive/60"
                 onPointerDown={stopPropagationOnPointerDown}
                 onClick={handleConfirmArchiveClick}
               >
@@ -871,7 +871,7 @@ export const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
             render={showMoreButtonRender}
             data-thread-selection-safe
             size="sm"
-            className="h-8 max-md:h-11 w-full translate-x-0 justify-start px-2 text-left text-xs text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            className="h-8 w-full translate-x-0 justify-start px-2 text-left text-xs text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             onClick={() => {
               expandThreadListForProject(projectKey);
             }}
@@ -889,7 +889,7 @@ export const SidebarProjectThreadList = memo(function SidebarProjectThreadList(
             render={showLessButtonRender}
             data-thread-selection-safe
             size="sm"
-            className="h-8 max-md:h-11 w-full translate-x-0 justify-start px-2 text-left text-xs text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+            className="h-8 w-full translate-x-0 justify-start px-2 text-left text-xs text-sidebar-muted-foreground/75 hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             onClick={() => {
               collapseThreadListForProject(projectKey);
             }}

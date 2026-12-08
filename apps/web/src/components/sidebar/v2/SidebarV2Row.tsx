@@ -304,7 +304,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
     return (
       <li
         data-thread-item
-        className="relative list-none overflow-hidden [content-visibility:auto] [contain-intrinsic-size:auto_36px] max-md:[contain-intrinsic-size:auto_44px] pointer-coarse:[contain-intrinsic-size:auto_44px]"
+        className="relative list-none overflow-hidden [content-visibility:auto] [contain-intrinsic-size:auto_36px]"
       >
         {swipeAffordance}
         <Tooltip>
@@ -435,7 +435,7 @@ export const SidebarV2Row = memo(function SidebarV2Row(props: SidebarV2RowProps)
                     type="button"
                     aria-label="Settle thread"
                     onClick={handleSettleClick}
-                    className="pointer-events-none absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:h-11 max-md:min-w-11 pointer-coarse:h-11 pointer-coarse:min-w-11 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:pointer-events-auto group-hover/v2-row:opacity-100"
+                    className="pointer-events-none absolute inset-y-0 right-0 z-10 inline-flex min-h-6 min-w-6 max-md:h-9 max-md:min-w-8 pointer-coarse:h-9 pointer-coarse:min-w-8 cursor-pointer items-center justify-center gap-1 rounded-md bg-transparent px-1.5 text-xs text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-hover/v2-row:pointer-events-auto group-hover/v2-row:opacity-100"
                   >
                     <CheckIcon className="size-3" />
                   </button>

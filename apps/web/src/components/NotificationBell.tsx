@@ -289,7 +289,7 @@ export function NotificationBell({ className }: { readonly className?: string })
         <PopoverTrigger
           aria-label={count === 1 ? "Notifications, 1 item" : `Notifications, ${count} items`}
           className={cn(
-            "no-drag relative z-10 inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted-foreground transition-colors max-md:min-h-11 max-md:min-w-11 max-md:justify-center pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring data-popup-open:bg-muted/80 data-popup-open:text-foreground motion-reduce:transition-none",
+            "no-drag relative z-10 inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-muted-foreground transition-colors max-md:min-h-8 max-md:min-w-8 max-md:justify-center pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9 hover:bg-muted/80 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring data-popup-open:bg-muted/80 data-popup-open:text-foreground motion-reduce:transition-none",
             className,
           )}
         >
