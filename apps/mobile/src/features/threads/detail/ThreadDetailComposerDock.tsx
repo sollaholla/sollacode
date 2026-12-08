@@ -250,7 +250,7 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
                   tintColor="#d97706"
                   type="monochrome"
                 />
-                <Text className="font-t3-semibold text-xs text-amber-700 dark:text-amber-200">
+                <Text className="font-t3-semibold text-xs text-amber-800 dark:text-amber-200">
                   {formatPreviewHandBackActionLabel(screenProps.takenOverPreviewTabs.length)}
                 </Text>
               </Pressable>

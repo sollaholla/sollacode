@@ -902,6 +902,49 @@ describe("BrowserSession", () => {
           dedupWillDownload(thirdDownload);
           assert.strictEqual(NodePath.basename(thirdDownload.savedTo()), "report.txt");
           thirdDownload.finish("completed");
+
+          // If `setSavePath` throws on an approved download, `inFlightDownloadPaths` must not
+          // retain the path and block subsequent downloads from using the un-suffixed name.
+          const throwingApproved = makeDownloadItem(
+            "clean.txt",
+            "https://trusted.example/clean.txt",
+          );
+          throwingApproved.setSavePath = () => {
+            throw new Error("simulated setSavePath failure");
+          };
+          dedupWillDownload(throwingApproved);
+          const cleanRetry = makeDownloadItem("clean.txt", "https://trusted.example/clean.txt");
+          dedupWillDownload(cleanRetry);
+          assert.strictEqual(NodePath.basename(cleanRetry.savedTo()), "clean.txt");
+          cleanRetry.finish("completed");
+
+          // If a held download fails pre-rename (e.g. staged file disappeared before approval),
+          // `settleHeldDownload`'s `finally` must release `stagingPath` from `inFlightDownloadPaths`.
+          const pendingApprovals: Array<string> = [];
+          browserSessions.onDownloadApproval((_wcId, event) => {
+            if (event.kind === "pending") pendingApprovals.push(event.approval.id);
+          });
+          const preRenameFailItem = makeDownloadItem(
+            "pre-rename.txt",
+            "https://untrusted.example/pre-rename.txt",
+          );
+          dedupWillDownload(preRenameFailItem);
+          const firstStagingPath = preRenameFailItem.savedTo();
+          assert.strictEqual(NodePath.basename(firstStagingPath), "pre-rename.txt");
+          // Finish without creating the staged file on disk so `lstat` fails before `rename`.
+          preRenameFailItem.finish("completed");
+          const failedId = pendingApprovals.at(-1);
+          assert.isDefined(failedId);
+          yield* browserSessions.answerDownloadApproval(failedId!, "allow-once");
+
+          const secondHeldItem = makeDownloadItem(
+            "pre-rename.txt",
+            "https://untrusted.example/pre-rename.txt",
+          );
+          dedupWillDownload(secondHeldItem);
+          assert.strictEqual(secondHeldItem.savedTo(), firstStagingPath);
+          secondHeldItem.finish("cancelled");
+          yield* browserSessions.flushPendingDownloadCleanups?.() ?? Effect.void;
         }).pipe(Effect.provide(customLayer));
 
         // Canonicalizing `fallbackDownloadsDir` keeps deduplication accurate even

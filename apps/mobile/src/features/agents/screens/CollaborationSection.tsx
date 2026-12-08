@@ -429,7 +429,7 @@ export function CollaborationSection(props: {
           </View>
           {selected.delegation.status === "pending-approval" ? (
             <View className="min-w-0 gap-2 rounded-xl bg-amber-500/10 p-3">
-              <Text className="text-xs font-t3-bold text-amber-700 dark:text-amber-300">
+              <Text className="text-xs font-t3-bold text-amber-800 dark:text-amber-300">
                 Human approval required
               </Text>
               <Text className="text-sm text-foreground">
@@ -448,7 +448,7 @@ export function CollaborationSection(props: {
           ) : null}
           {selected.delegation.status === "waiting-input" ? (
             <View className="rounded-xl bg-amber-500/10 p-3">
-              <Text className="text-xs font-t3-bold text-amber-700 dark:text-amber-300">
+              <Text className="text-xs font-t3-bold text-amber-800 dark:text-amber-300">
                 Waiting for your answer
               </Text>
               <View className="mt-1">

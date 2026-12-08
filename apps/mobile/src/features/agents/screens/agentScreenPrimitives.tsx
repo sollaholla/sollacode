@@ -32,7 +32,7 @@ function statusTone(status: string): string {
     return "bg-red-500/12 text-red-700 dark:text-red-300";
   }
   if (status === "waiting-input" || status === "pending-approval") {
-    return "bg-amber-500/12 text-amber-700 dark:text-amber-300";
+    return "bg-amber-500/12 text-amber-800 dark:text-amber-300";
   }
   return "bg-subtle text-foreground-muted";
 }

@@ -244,10 +244,11 @@ export const makeBrowserSessionDownloads = (options: {
 
     const removeStagedDownloadSafely = (directory: string, stagingPath: string): Promise<void> => {
       const task = (async () => {
+        let candidate: string | null = null;
         try {
           const verifiedStaging = await verifyStagingDirectoryAsync(directory);
           if (verifiedStaging === null) return;
-          const candidate = NodePath.join(verifiedStaging, NodePath.basename(stagingPath));
+          candidate = NodePath.join(verifiedStaging, NodePath.basename(stagingPath));
           const stat = await NodeFSP.lstat(candidate).catch(() => null);
           if (stat === null || stat.isSymbolicLink() || !stat.isFile()) return;
           await NodeFSP.unlink(candidate);
@@ -255,6 +256,7 @@ export const makeBrowserSessionDownloads = (options: {
           // A staged file we cannot remove is not worth failing the answer over.
         } finally {
           inFlightDownloadPaths.delete(stagingPath);
+          if (candidate !== null) inFlightDownloadPaths.delete(candidate);
         }
       })();
       pendingRemovals.add(task);
@@ -511,36 +513,30 @@ export const makeBrowserSessionDownloads = (options: {
       }
       notifyApproval(held.webContentsId, { kind: "settled", id });
       if (!keepFile) {
+        inFlightDownloadPaths.delete(held.stagingPath);
         await removeStagedDownloadSafely(held.directory, held.stagingPath);
         if (persistPromise !== null) await persistPromise;
         return;
       }
+      let verifiedStagingPath: string | null = null;
+      let finalPath: string | null = null;
       try {
         const verifiedStaging = await verifyStagingDirectoryAsync(held.directory);
         if (verifiedStaging === null) {
           throw new Error("Download directory or staging directory is no longer a safe directory.");
         }
         const canonicalDir = NodePath.dirname(verifiedStaging);
-        const verifiedStagingPath = NodePath.join(
-          verifiedStaging,
-          NodePath.basename(held.stagingPath),
-        );
+        verifiedStagingPath = NodePath.join(verifiedStaging, NodePath.basename(held.stagingPath));
         const stagedStat = await NodeFSP.lstat(verifiedStagingPath);
         if (stagedStat.isSymbolicLink() || !stagedStat.isFile()) {
           throw new Error("Staged download entry is not a regular file.");
         }
-        const finalPath = await resolveUniqueDownloadPathAsync(canonicalDir, held.fileName);
+        finalPath = await resolveUniqueDownloadPathAsync(canonicalDir, held.fileName);
         if (finalPath === null) {
           throw new Error("Could not allocate a unique download path.");
         }
         inFlightDownloadPaths.add(finalPath);
-        try {
-          await NodeFSP.rename(verifiedStagingPath, finalPath);
-        } finally {
-          inFlightDownloadPaths.delete(finalPath);
-          inFlightDownloadPaths.delete(held.stagingPath);
-          inFlightDownloadPaths.delete(verifiedStagingPath);
-        }
+        await NodeFSP.rename(verifiedStagingPath, finalPath);
         publishDownload(held.webContentsId, {
           fileName: NodePath.basename(finalPath),
           path: finalPath,
@@ -556,6 +552,10 @@ export const makeBrowserSessionDownloads = (options: {
           completedAt: new Date().toISOString(),
           succeeded: false,
         });
+      } finally {
+        inFlightDownloadPaths.delete(held.stagingPath);
+        if (verifiedStagingPath !== null) inFlightDownloadPaths.delete(verifiedStagingPath);
+        if (finalPath !== null) inFlightDownloadPaths.delete(finalPath);
       }
       if (persistPromise !== null) await persistPromise;
     };
@@ -600,17 +600,22 @@ export const makeBrowserSessionDownloads = (options: {
               item.cancel();
               return;
             }
-            inFlightDownloadPaths.add(savePath);
             item.setSavePath(savePath);
-            item.once("done", (_doneEvent, state) => {
-              inFlightDownloadPaths.delete(savePath);
-              publishDownload(webContentsId, {
-                fileName: NodePath.basename(savePath),
-                path: savePath,
-                completedAt: new Date().toISOString(),
-                succeeded: state === "completed",
+            inFlightDownloadPaths.add(savePath);
+            try {
+              item.once("done", (_doneEvent, state) => {
+                inFlightDownloadPaths.delete(savePath);
+                publishDownload(webContentsId, {
+                  fileName: NodePath.basename(savePath),
+                  path: savePath,
+                  completedAt: new Date().toISOString(),
+                  succeeded: state === "completed",
+                });
               });
-            });
+            } catch (error) {
+              inFlightDownloadPaths.delete(savePath);
+              throw error;
+            }
             return;
           }
 
@@ -648,8 +653,8 @@ export const makeBrowserSessionDownloads = (options: {
             item.cancel();
             return;
           }
-          inFlightDownloadPaths.add(stagingPath);
           item.setSavePath(stagingPath);
+          inFlightDownloadPaths.add(stagingPath);
           const held: HeldDownload = {
             webContentsId,
             domain,
@@ -661,29 +666,39 @@ export const makeBrowserSessionDownloads = (options: {
             decision: null,
           };
           heldDownloads.set(id, held);
-          notifyApproval(webContentsId, {
-            kind: "pending",
-            approval: { id, domain, fileName },
-          });
-          if (admission.notify && Notification.isSupported()) {
-            heldDownloadNotifiedAtMs = Date.now();
-            new Notification(
-              heldDownloadNotice({ heldCount: heldDownloads.size, domain, fileName }),
-            ).show();
-          }
-          item.once("done", (_doneEvent, state) => {
-            if (!heldDownloads.has(id)) return;
-            if (state !== "completed") {
-              // Cancelled or interrupted before any answer. There is
-              // nothing to approve, so drop the card and the staged bytes.
-              heldDownloads.delete(id);
-              notifyApproval(webContentsId, { kind: "settled", id });
-              void removeStagedDownloadSafely(directory, stagingPath);
-              return;
+          try {
+            notifyApproval(webContentsId, {
+              kind: "pending",
+              approval: { id, domain, fileName },
+            });
+            if (admission.notify && Notification.isSupported()) {
+              heldDownloadNotifiedAtMs = Date.now();
+              new Notification(
+                heldDownloadNotice({ heldCount: heldDownloads.size, domain, fileName }),
+              ).show();
             }
-            held.landed = true;
-            void settleHeldDownload(id, held);
-          });
+            item.once("done", (_doneEvent, state) => {
+              if (!heldDownloads.has(id)) {
+                inFlightDownloadPaths.delete(stagingPath);
+                return;
+              }
+              if (state !== "completed") {
+                // Cancelled or interrupted before any answer. There is
+                // nothing to approve, so drop the card and the staged bytes.
+                heldDownloads.delete(id);
+                inFlightDownloadPaths.delete(stagingPath);
+                notifyApproval(webContentsId, { kind: "settled", id });
+                void removeStagedDownloadSafely(directory, stagingPath);
+                return;
+              }
+              held.landed = true;
+              void settleHeldDownload(id, held);
+            });
+          } catch (error) {
+            heldDownloads.delete(id);
+            inFlightDownloadPaths.delete(stagingPath);
+            throw error;
+          }
         } catch {
           // Falling through to the save panel is the graceful failure here:
           // the user is asked where to put it rather than losing the file.

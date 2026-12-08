@@ -19,6 +19,7 @@ export interface CodeSurfaceViewportLayout {
   readonly containerRef: RefObject<HTMLDivElement | null>;
   readonly layoutMode: CodeSurfaceLayoutMode;
   readonly isMobilePortrait: boolean;
+  readonly isNarrowViewport: boolean;
   readonly keyboardInset: number;
   readonly hasTouchKeyboardFocus: boolean;
   readonly mobileDrawerTab: CodeMobileDrawerTab | null;
@@ -66,6 +67,7 @@ export function useCodeSurfaceViewportLayout(): CodeSurfaceViewportLayout {
     containerRef,
     layoutMode,
     isMobilePortrait,
+    isNarrowViewport,
     keyboardInset,
     hasTouchKeyboardFocus,
     mobileDrawerTab,

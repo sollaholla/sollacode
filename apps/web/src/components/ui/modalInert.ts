@@ -31,14 +31,27 @@ function isVisibleElement(el: HTMLElement): boolean {
   );
 }
 
+function isClosingTransitionElement(el: HTMLElement): boolean {
+  return (
+    el.hasAttribute("data-ending-style") &&
+    (!el.hasAttribute("data-open") || el.hasAttribute("data-closed"))
+  );
+}
+
 function isClosedOrClosingDialog(el: HTMLElement): boolean {
-  if (
-    el.hidden ||
-    el.hasAttribute("data-closed") ||
-    el.hasAttribute("data-ending-style") ||
-    el.closest("[data-closed], [data-ending-style], [hidden]") !== null
-  ) {
+  if (el.hidden || el.hasAttribute("data-closed") || isClosingTransitionElement(el)) {
     return true;
+  }
+  let ancestor = el.parentElement;
+  while (ancestor) {
+    if (
+      ancestor.hidden ||
+      ancestor.hasAttribute("data-closed") ||
+      isClosingTransitionElement(ancestor)
+    ) {
+      return true;
+    }
+    ancestor = ancestor.parentElement;
   }
   const style = getComputedStyle(el);
   if (style.pointerEvents === "none") {
@@ -266,6 +279,16 @@ export function syncAriaHiddenInert(): void {
     if (activeDialog.contains(el) || el.contains(activeDialog)) {
       continue;
     }
+    let coveredByTarget = false;
+    for (const target of nextTargets) {
+      if (target === el || target.contains(el)) {
+        coveredByTarget = true;
+        break;
+      }
+    }
+    if (coveredByTarget) {
+      continue;
+    }
     // Only mark the highest aria-hidden ancestor outside the active dialog.
     const hiddenParent = el.parentElement?.closest<HTMLElement>('[aria-hidden="true"]');
     if (
@@ -401,9 +424,7 @@ export function useModalInertBackground(): void {
             mutation.attributeName === "data-closed" ||
             mutation.attributeName === "data-ending-style" ||
             mutation.attributeName === "hidden" ||
-            (mutation.attributeName === "data-open" &&
-              mutation.target instanceof HTMLElement &&
-              !mutation.target.hasAttribute("data-open"))
+            mutation.attributeName === "data-open"
           ) {
             sawClosingTransition = true;
           } else {

@@ -13,6 +13,7 @@ import {
 import { confirmInApp } from "~/components/ui/appConfirm";
 import { toastManager } from "~/components/ui/toast";
 import type { DraftId } from "~/composerDraftStore";
+import { useOnScreenKeyboard } from "~/hooks/useOnScreenKeyboard";
 import { useTheme } from "~/hooks/useTheme";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
@@ -80,10 +81,12 @@ export default function CodeSurface({
   saveControlRef,
 }: CodeSurfaceProps) {
   const { resolvedTheme } = useTheme();
+  const usesOnScreenKeyboard = useOnScreenKeyboard();
   const {
     containerRef,
     layoutMode,
     isMobilePortrait,
+    isNarrowViewport,
     keyboardInset,
     hasTouchKeyboardFocus,
     mobileDrawerTab,
@@ -742,7 +745,9 @@ export default function CodeSurface({
           />
 
           {isMobilePortrait ? (
-            canEditActiveFile && !selectionNoteMode ? (
+            canEditActiveFile &&
+            !selectionNoteMode &&
+            (isNarrowViewport || usesOnScreenKeyboard) ? (
               <CodeMobileAccessoryBar
                 editorApiRef={editorApiRef}
                 showDismissKeyboard={keyboardInset > 0 || hasTouchKeyboardFocus}

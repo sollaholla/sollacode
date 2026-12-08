@@ -76,9 +76,17 @@ export function attachPopupSecurityGuards(
   const onWillAttachWebview = (event: Electron.Event) => {
     event.preventDefault();
   };
+  const onWillNavigate = (event: Electron.Event & { readonly url?: string }, url?: string) => {
+    const targetUrl = typeof url === "string" ? url : (event.url ?? "");
+    if (!isAllowedPopupNavigationUrl(targetUrl)) {
+      event.preventDefault();
+    }
+  };
   popupWebContents.on("will-attach-webview", onWillAttachWebview);
+  popupWebContents.on("will-navigate", onWillNavigate as never);
   return () => {
     popupWebContents.off("will-attach-webview", onWillAttachWebview);
+    popupWebContents.off("will-navigate", onWillNavigate as never);
   };
 }
 
@@ -603,7 +611,7 @@ export function makePreviewInputAndPopupOperations(
     const willNavigate = (
       event: Electron.Event & { readonly isMainFrame: boolean; readonly url: string },
     ): void => {
-      if (!isAllowedPopupNavigationUrl(event.url)) {
+      if (event.defaultPrevented || !isAllowedPopupNavigationUrl(event.url)) {
         event.preventDefault();
         return;
       }
@@ -725,7 +733,6 @@ export function makePreviewInputAndPopupOperations(
         popupWebContents.on("zoom-changed", videoSourceChanged);
         popupWebContents.on("did-navigate", videoSourceChanged);
         popupWebContents.on("destroyed", closed);
-        popupWebContents.on("will-navigate", willNavigate);
         detachPopupSecurityGuards = attachPopupSecurityGuards(popupWebContents, {
           onSafeNewTab: (url, background) => {
             runFork(
@@ -737,6 +744,7 @@ export function makePreviewInputAndPopupOperations(
             );
           },
         });
+        popupWebContents.on("will-navigate", willNavigate);
         popupWebContents.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
         detachSignInListeners = installSignInListeners(tabId, popupWebContents);
         installSelectMenus(popupWebContents);

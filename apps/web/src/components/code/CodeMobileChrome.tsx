@@ -515,20 +515,26 @@ export function CodeMobileAccessoryBar({
         </button>
       </div>
 
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        {CODE_MOBILE_ACCESSORY_KEYS.map((key) => (
-          <button
-            key={key.label}
-            type="button"
-            aria-label={key.ariaLabel}
-            onPointerDown={keepFocus}
-            onMouseDown={keepFocus}
-            onClick={() => editorApiRef.current?.insertText(key.insert)}
-            className="inline-flex h-8 min-w-8 shrink-0 touch-manipulation items-center justify-center rounded-md border border-border/70 bg-background px-2 font-mono text-xs font-medium text-foreground active:bg-accent"
-          >
-            {key.label}
-          </button>
-        ))}
+      <div className="relative min-w-0 flex-1">
+        <div className="flex items-center gap-1 overflow-x-auto pr-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {CODE_MOBILE_ACCESSORY_KEYS.map((key) => (
+            <button
+              key={key.label}
+              type="button"
+              aria-label={key.ariaLabel}
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
+              onClick={() => editorApiRef.current?.insertText(key.insert)}
+              className="inline-flex h-8 min-w-8 shrink-0 touch-manipulation items-center justify-center rounded-md border border-border/70 bg-background px-2 font-mono text-xs font-medium text-foreground active:bg-accent"
+            >
+              {key.label}
+            </button>
+          ))}
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-card/95 to-transparent"
+        />
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5 pl-1 border-l border-border/70">

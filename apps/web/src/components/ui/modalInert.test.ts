@@ -3,6 +3,7 @@ import { act, createElement, StrictMode, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { CommandDialog, CommandDialogPopup } from "./command";
 import { DIALOG_BACKDROP_CLASS } from "./dialog-styles";
 import { syncAriaHiddenInert, useModalFocusTrap, useModalInertBackground } from "./modalInert";
 
@@ -700,5 +701,160 @@ describe("syncAriaHiddenInert", () => {
   it("disables pointer events on closing and closed dialog backdrops", () => {
     expect(DIALOG_BACKDROP_CLASS).toContain("data-closed:pointer-events-none");
     expect(DIALOG_BACKDROP_CLASS).toContain("data-ending-style:pointer-events-none");
+  });
+
+  it("keeps open dialog interactive when data-open coexists with data-ending-style and skips descendants of inert #root", () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    const hiddenInner = document.createElement("div");
+    hiddenInner.setAttribute("aria-hidden", "true");
+    hiddenInner.append(document.createElement("button"));
+    appRoot.append(document.createElement("button"), hiddenInner);
+
+    const portal = document.createElement("div");
+    const popup = document.createElement("div");
+    popup.setAttribute("role", "dialog");
+    popup.setAttribute("aria-modal", "true");
+    popup.setAttribute("data-open", "");
+    popup.setAttribute("data-ending-style", "");
+    const input = document.createElement("input");
+    popup.append(input);
+    portal.append(popup);
+    makeVisible(popup);
+
+    document.body.append(appRoot, portal);
+    syncAriaHiddenInert();
+
+    expect(popup.inert).toBe(false);
+    expect(appRoot.inert).toBe(true);
+    expect(hiddenInner.inert).toBe(false);
+    expect(appRoot.querySelectorAll("[inert]").length).toBe(0);
+  });
+
+  it("keeps Base UI CommandDialogPopup interactive and focused across repeated open/close/reopen cycles under StrictMode", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    document.body.append(appRoot);
+    const root = createRoot(appRoot);
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("role") === "dialog") {
+          return {
+            width: 576,
+            height: 420,
+            top: 0,
+            left: 0,
+            bottom: 420,
+            right: 576,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          };
+        }
+        return {
+          width: 0,
+          height: 0,
+          top: 0,
+          left: 0,
+          bottom: 0,
+          right: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        };
+      });
+
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      const [session, setSession] = useState(0);
+      return createElement(
+        "div",
+        null,
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": "open-palette",
+            onClick: () => {
+              setSession((n) => n + 1);
+              setOpen(true);
+            },
+          },
+          "Open",
+        ),
+        createElement(
+          "button",
+          {
+            type: "button",
+            "data-testid": "close-palette",
+            onClick: () => setOpen(false),
+          },
+          "Close",
+        ),
+        createElement(
+          CommandDialog,
+          { open, onOpenChange: setOpen },
+          createElement(
+            CommandDialogPopup,
+            {
+              "aria-label": "Command palette",
+              finalFocus: () => false,
+            },
+            createElement("input", {
+              key: session,
+              autoFocus: true,
+              "data-testid": "palette-input",
+              type: "text",
+            }),
+          ),
+        ),
+      );
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(StrictMode, null, createElement(Harness)));
+      });
+      const openBtn = appRoot.querySelector<HTMLButtonElement>('[data-testid="open-palette"]')!;
+      const closeBtn = appRoot.querySelector<HTMLButtonElement>('[data-testid="close-palette"]')!;
+
+      for (let cycle = 1; cycle <= 3; cycle++) {
+        await act(async () => {
+          openBtn.click();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        syncAriaHiddenInert();
+
+        const dialog = document.body.querySelector<HTMLElement>(
+          '[data-slot="command-dialog-popup"]',
+        );
+        const input = document.body.querySelector<HTMLInputElement>(
+          '[data-testid="palette-input"]',
+        );
+        expect(dialog).not.toBeNull();
+        expect(input).not.toBeNull();
+        expect(dialog!.inert).toBe(false);
+        expect(dialog!.hasAttribute("data-ending-style")).toBe(false);
+        expect(appRoot.inert).toBe(true);
+        expect(appRoot.querySelectorAll("[inert]").length).toBe(0);
+        expect(document.activeElement).toBe(input);
+
+        await act(async () => {
+          closeBtn.click();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        syncAriaHiddenInert();
+        expect(appRoot.inert).toBe(false);
+      }
+    } finally {
+      rectSpy.mockRestore();
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

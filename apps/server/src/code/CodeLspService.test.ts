@@ -532,12 +532,13 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
     );
     expect(resolved).toBe(realBin);
 
-    // Windows platform parsing splits on `;`, strips surrounding quotes, and
-    // rejects UNC & relative PATH entries without attempting SMB access.
+    // Windows platform parsing splits on `;` (quote-aware), rejects UNC,
+    // relative, AND drive-relative root paths (`/tools`, `\tools`, and real
+    // POSIX paths lacking a drive letter like `dirWithRealBin`).
     const uncOnlyWin = await resolveTrustedLspExecutable(
       "demo-lsp",
       "win32",
-      '\\\\attacker.example\\share;"//attacker.example/share";.\\local-bin',
+      `\\\\attacker.example\\share;"//attacker.example/share";.\\local-bin;\\tools;/tools;${dirWithRealBin};"C:\\Tools;Quoted\\bin"`,
     );
     expect(uncOnlyWin).toBeNull();
   });

@@ -51,6 +51,11 @@ function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.V
   );
 }
 
+function CommandDialogPortalInertBridge() {
+  useModalInertBackground();
+  return null;
+}
+
 function CommandDialogPopup({
   className,
   children,
@@ -59,16 +64,16 @@ function CommandDialogPopup({
 }: CommandDialogPrimitive.Popup.Props & {
   onBackdropPointerDown?: React.PointerEventHandler<HTMLDivElement>;
 }) {
-  useModalInertBackground();
   return (
     <CommandDialogPortal>
+      <CommandDialogPortalInertBridge />
       <CommandDialogBackdrop onPointerDown={onBackdropPointerDown} />
       <CommandDialogViewport>
         <CommandDialogPrimitive.Popup
           aria-modal="true"
           className={cn(
             DIALOG_POPUP_CLASS,
-            "pointer-events-auto max-h-105 max-w-xl text-foreground",
+            "pointer-events-auto max-h-105 max-w-xl text-foreground data-closed:pointer-events-none",
             className,
           )}
           data-slot="command-dialog-popup"

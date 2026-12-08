@@ -431,10 +431,10 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       size="icon"
       aria-label="Annotate image"
       title="Annotate image"
-      className="pointer-events-auto z-20 size-9 shrink-0 rounded-full border border-white/20 bg-black/75 text-white hover:bg-neutral-800 hover:text-white"
+      className="pointer-events-auto z-20 size-9 shrink-0 rounded-full border border-white/20 bg-black/75 text-white hover:bg-neutral-800 hover:text-white [:hover,[data-pressed]]:bg-neutral-800"
       onClick={() => setEditing(true)}
     >
-      <SparklesIcon className="size-4" />
+      <SparklesIcon className="size-4 text-current opacity-100" />
     </Button>
   ) : null;
   // On full-screen mobile, preload only the next neighbour rather than both
@@ -466,7 +466,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     return (
       <div
         ref={dialogRef}
-        className="fixed inset-0 z-[9000] flex h-[100dvh] w-screen flex-col overflow-hidden bg-black text-white pt-safe pb-safe pl-safe pr-safe [-webkit-app-region:no-drag]"
+        className="dark fixed inset-0 z-[9000] flex h-[100dvh] w-screen flex-col overflow-hidden bg-black text-white pt-safe pb-safe pl-safe pr-safe [-webkit-app-region:no-drag]"
         data-mobile-fullscreen-image-viewer
         role="dialog"
         aria-modal="true"
@@ -480,11 +480,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
             type="button"
             size="icon"
             variant="ghost"
-            className="size-11 text-white/90 hover:bg-white/10 hover:text-white"
+            className="size-11 text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15"
             onClick={dismiss}
             aria-label="Back from image preview"
           >
-            <ArrowLeftIcon className="size-5" />
+            <ArrowLeftIcon className="size-5 text-current opacity-100" />
           </Button>
         </header>
 
@@ -494,11 +494,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               type="button"
               size="icon"
               variant="ghost"
-              className="absolute left-2 top-1/2 z-20 size-11 -translate-y-1/2 text-white/90 hover:bg-white/10 hover:text-white"
+              className="absolute left-2 top-1/2 z-20 size-11 -translate-y-1/2 text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15"
               aria-label="Previous image"
               onClick={() => navigateImage(-1)}
             >
-              <ChevronLeftIcon className="size-5" />
+              <ChevronLeftIcon className="size-5 text-current opacity-100" />
             </Button>
           )}
           <SwipeableImageArea
@@ -528,17 +528,17 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               type="button"
               size="icon"
               variant="ghost"
-              className="absolute right-2 top-1/2 z-20 size-11 -translate-y-1/2 text-white/90 hover:bg-white/10 hover:text-white"
+              className="absolute right-2 top-1/2 z-20 size-11 -translate-y-1/2 text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15"
               aria-label="Next image"
               onClick={() => navigateImage(1)}
             >
-              <ChevronRightIcon className="size-5" />
+              <ChevronRightIcon className="size-5 text-current opacity-100" />
             </Button>
           )}
         </div>
 
         <div className="mx-auto shrink-0">{markupButton}</div>
-        <p className="shrink-0 truncate px-4 py-3 text-center text-xs text-white/70">
+        <p className="shrink-0 truncate px-4 py-3 text-center text-xs text-white/80">
           {item.name}
           {count > 1 ? ` (${index + 1}/${count})` : ""}
         </p>
@@ -549,7 +549,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   return (
     <div
       ref={dialogRef}
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 px-4 py-6 [-webkit-app-region:no-drag]"
+      className="dark fixed inset-0 z-[60] flex items-center justify-center bg-black/75 px-4 py-6 [-webkit-app-region:no-drag]"
       role="dialog"
       aria-modal="true"
       aria-label="Expanded image preview"
@@ -564,11 +564,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         type="button"
         size="icon"
         variant="ghost"
-        className="absolute right-3 top-3 z-20 bg-black/40 text-white/90 hover:bg-black/60 hover:text-white sm:right-5 sm:top-5 wco:top-[calc(var(--workspace-topbar-height,2.5rem)+0.5rem)]"
+        className="absolute right-3 top-3 z-20 bg-black/40 text-white hover:bg-black/60 hover:text-white [:hover,[data-pressed]]:bg-black/60 sm:right-5 sm:top-5 wco:top-[calc(var(--workspace-topbar-height,2.5rem)+0.5rem)]"
         onClick={dismiss}
         aria-label="Close image preview"
       >
-        <XIcon className="size-5" />
+        <XIcon className="size-5 text-current opacity-100" />
       </Button>
       <div className="pointer-events-none relative isolate z-10 flex max-h-[92vh] max-w-[92vw] flex-col items-center">
         <div
@@ -580,11 +580,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               type="button"
               size="icon"
               variant="ghost"
-              className="pointer-events-auto relative z-20 shrink-0 rounded-full bg-black/45 text-white/90 ring-1 ring-white/12 hover:bg-black/70 hover:text-white"
+              className="pointer-events-auto relative z-20 shrink-0 rounded-full bg-black/45 text-white ring-1 ring-white/12 hover:bg-black/70 hover:text-white [:hover,[data-pressed]]:bg-black/70"
               aria-label="Previous image"
               onClick={() => navigateImage(-1)}
             >
-              <ChevronLeftIcon className="size-5" />
+              <ChevronLeftIcon className="size-5 text-current opacity-100" />
             </Button>
           )}
           <SwipeableImageArea
@@ -616,11 +616,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               type="button"
               size="icon"
               variant="ghost"
-              className="pointer-events-auto relative z-20 shrink-0 rounded-full bg-black/45 text-white/90 ring-1 ring-white/12 hover:bg-black/70 hover:text-white"
+              className="pointer-events-auto relative z-20 shrink-0 rounded-full bg-black/45 text-white ring-1 ring-white/12 hover:bg-black/70 hover:text-white [:hover,[data-pressed]]:bg-black/70"
               aria-label="Next image"
               onClick={() => navigateImage(1)}
             >
-              <ChevronRightIcon className="size-5" />
+              <ChevronRightIcon className="size-5 text-current opacity-100" />
             </Button>
           )}
         </div>

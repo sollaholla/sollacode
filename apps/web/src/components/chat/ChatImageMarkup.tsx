@@ -129,6 +129,9 @@ function encodeImage(canvas: HTMLCanvasElement, type: "image/png" | "image/jpeg"
   });
 }
 
+const DARKROOM_GHOST_BUTTON_CLASS =
+  "text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15";
+
 export function ChatImageMarkup({
   src,
   name,
@@ -311,7 +314,7 @@ export function ChatImageMarkup({
       role="dialog"
       aria-modal="true"
       aria-label="Annotate image"
-      className="fixed inset-x-0 top-0 z-[9000] flex h-[100dvh] flex-col overflow-hidden bg-black px-3 pt-safe pb-safe text-white [-webkit-app-region:no-drag]"
+      className="dark fixed inset-x-0 top-0 z-[9000] flex h-[100dvh] flex-col overflow-hidden bg-black px-3 pt-safe pb-safe text-white [-webkit-app-region:no-drag]"
     >
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden px-4 py-5">
         {review ? (
@@ -479,14 +482,20 @@ export function ChatImageMarkup({
             value={prompt}
             readOnly={sending}
             onChange={(event) => setPrompt(event.target.value)}
-            className="min-h-12 max-h-[25dvh] w-full resize-none rounded-lg border border-white/20 bg-black/45 px-3 py-2 text-base outline-none focus-visible:ring-2"
+            className="min-h-12 max-h-[25dvh] w-full resize-none rounded-lg border border-white/20 bg-black/45 px-3 py-2 text-base text-white placeholder:text-white/60 outline-none focus-visible:ring-2"
             rows={2}
           />
           <div className="flex items-center justify-between gap-2">
-            <Button type="button" variant="ghost" onClick={onCancel} disabled={sending}>
+            <Button
+              type="button"
+              variant="ghost"
+              className={DARKROOM_GHOST_BUTTON_CLASS}
+              onClick={onCancel}
+              disabled={sending}
+            >
               Cancel
             </Button>
-            <span className="hidden text-xs text-white/65 sm:block">
+            <span className="hidden text-xs text-white/75 sm:block">
               Alt + Enter or ⌘ + Enter to send
             </span>
             <Button type="submit" disabled={sending}>
@@ -504,10 +513,11 @@ export function ChatImageMarkup({
             type="button"
             size="icon"
             variant="ghost"
+            className={DARKROOM_GHOST_BUTTON_CLASS}
             aria-label="Cancel markup"
             onClick={onCancel}
           >
-            <XIcon />
+            <XIcon className="text-current opacity-100" />
           </Button>
           {TOOLS.map(({ tool: value, label, Icon }) => (
             <Button
@@ -515,7 +525,7 @@ export function ChatImageMarkup({
               type="button"
               size="icon"
               variant="ghost"
-              className={cn(tool === value && "bg-white/20")}
+              className={cn(DARKROOM_GHOST_BUTTON_CLASS, tool === value && "bg-white/25")}
               title={label}
               aria-label={label}
               aria-pressed={tool === value}
@@ -524,18 +534,19 @@ export function ChatImageMarkup({
                 setTool(value);
               }}
             >
-              <Icon />
+              <Icon className="text-current opacity-100" />
             </Button>
           ))}
           <Button
             type="button"
             size="icon"
             variant="ghost"
+            className={DARKROOM_GHOST_BUTTON_CLASS}
             aria-label="Confirm markup"
             disabled={!size || exporting}
             onClick={() => void confirm()}
           >
-            <CheckIcon />
+            <CheckIcon className="text-current opacity-100" />
           </Button>
         </div>
       )}

@@ -13,7 +13,7 @@ export function connectionTone(state: RemoteClientConnectionState): StatusTone {
       return {
         label: "Reconnecting",
         pillClassName: "bg-amber-500/12 dark:bg-amber-500/16",
-        textClassName: "text-amber-700 dark:text-amber-300",
+        textClassName: "text-amber-800 dark:text-amber-300",
       };
     case "connecting":
       return {

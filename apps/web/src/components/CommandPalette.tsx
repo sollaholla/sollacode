@@ -243,6 +243,14 @@ function CommandPaletteDialog(props: {
   const openRef = useRef(props.open);
   openRef.current = props.open;
   const wasOpenRef = useRef(props.open);
+  const [prevOpenForSession, setPrevOpenForSession] = useState(props.open);
+  const [openSession, setOpenSession] = useState(0);
+  if (props.open !== prevOpenForSession) {
+    setPrevOpenForSession(props.open);
+    if (props.open) {
+      setOpenSession((current) => current + 1);
+    }
+  }
 
   // Track the last focused control outside the palette while closed when not
   // already tracked by `CommandPaletteLoader`.
@@ -320,10 +328,9 @@ function CommandPaletteDialog(props: {
     return () => cancelAnimationFrame(rafId);
   }, [composerHandleRef, lastFocusedBeforeOpenRef, props.open, usesOnScreenKeyboard]);
 
-  if (!props.open) {
-    return null;
-  }
-
+  // Keep `<CommandDialogPopup>` mounted under Base UI's `<CommandDialog>` so
+  // `useTransitionStatus` / `useOpenChangeComplete` cleanly unmount the portal
+  // when closing finishes rather than stranding `data-ending-style` across reopens.
   return (
     <CommandDialogPopup
       aria-label={
@@ -337,19 +344,20 @@ function CommandPaletteDialog(props: {
       data-command-palette="true"
       data-palette-mode={props.mode}
       data-testid="command-palette"
-      // Handled deterministically in the post-unmount effect above once
-      // `useModalInertBackground` has un-inerted `#root`.
+      // Handled deterministically in the post-close effect above once
+      // `syncAriaHiddenInert` has un-inerted `#root`.
       finalFocus={() => false}
       onBackdropPointerDown={() => {
         props.setOpen(false);
       }}
     >
       {props.mode === "files" ? (
-        <ProjectFilePicker setOpen={props.setOpen} />
+        <ProjectFilePicker key={openSession} setOpen={props.setOpen} />
       ) : props.mode === "content" ? (
-        <ProjectContentSearchDialog onOpenChange={props.setOpen} />
+        <ProjectContentSearchDialog key={openSession} onOpenChange={props.setOpen} />
       ) : (
         <OpenCommandPaletteDialog
+          key={openSession}
           onRenameAgent={props.onRenameAgent}
           openIntent={props.openIntent}
           setOpen={props.setOpen}

@@ -72,6 +72,58 @@ export const TS_LANGUAGE_IDS = new Set([
   "javascriptreact",
 ]);
 
+const WINDOWS_DRIVE_ABSOLUTE_RE = /^[A-Za-z]:[\\/]/u;
+
+function splitPathEnv(pathEnv: string, isWin: boolean): ReadonlyArray<string> {
+  if (!isWin) {
+    return pathEnv
+      .split(":")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+  }
+  const entries: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (const ch of pathEnv) {
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (ch === ";" && !inQuotes) {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) entries.push(trimmed);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  const tail = current.trim();
+  if (tail.length > 0) entries.push(tail);
+  return entries;
+}
+
+function resolveExecutableExtensions(
+  isWin: boolean,
+  pathExtEnv: string | undefined,
+): ReadonlyArray<string> {
+  if (!isWin) return [""];
+  const parsed = (pathExtEnv ?? ".EXE;.CMD;.BAT")
+    .split(";")
+    .map((ext) => ext.trim())
+    .filter((ext) => ext.startsWith(".") && ext.length > 1 && !/[\\/]/u.test(ext));
+  const seen = new Set<string>();
+  const exts: string[] = [];
+  for (const ext of parsed.length > 0 ? parsed : [".exe", ".cmd", ".bat"]) {
+    const lower = ext.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      exts.push(lower);
+    }
+  }
+  exts.push("");
+  return exts;
+}
+
 /**
  * Executable resolution strictly on trusted host PATH (never untrusted
  * repository-controlled `<cwd>/node_modules/.bin`).
@@ -80,23 +132,16 @@ export async function resolveTrustedLspExecutable(
   bin: string,
   platform: string,
   pathEnv: string | undefined = process.env.PATH,
+  pathExtEnv: string | undefined = process.env.PATHEXT,
 ): Promise<string | null> {
   const isWin = platform === "win32";
   const pathMod = isWin ? NodePath.win32 : NodePath.posix;
-  const delimiter = isWin ? ";" : ":";
-  const exts = isWin ? [".exe", ".cmd", ".bat", ""] : [""];
-  const pathDirs = (pathEnv ?? "")
-    .split(delimiter)
-    .map((entry) => {
-      const trimmed = entry.trim();
-      return isWin && trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
-        ? trimmed.slice(1, -1).trim()
-        : trimmed;
-    })
-    .filter(Boolean);
+  const exts = resolveExecutableExtensions(isWin, pathExtEnv);
+  const pathDirs = splitPathEnv(pathEnv ?? "", isWin);
 
   for (const dir of pathDirs) {
-    if (isUncPath(dir) || !pathMod.isAbsolute(dir)) continue;
+    if (isUncPath(dir)) continue;
+    if (isWin ? !WINDOWS_DRIVE_ABSOLUTE_RE.test(dir) : !pathMod.isAbsolute(dir)) continue;
     for (const ext of exts) {
       const fullPath = pathMod.join(dir, `${bin}${ext}`);
       if (isUncPath(fullPath)) continue;
@@ -117,9 +162,10 @@ export async function findTrustedExecutable(
   names: ReadonlyArray<string>,
   platform: string,
   pathEnv: string | undefined = process.env.PATH,
+  pathExtEnv: string | undefined = process.env.PATHEXT,
 ): Promise<string | null> {
   for (const name of names) {
-    const resolved = await resolveTrustedLspExecutable(name, platform, pathEnv);
+    const resolved = await resolveTrustedLspExecutable(name, platform, pathEnv, pathExtEnv);
     if (resolved !== null) return resolved;
   }
   return null;

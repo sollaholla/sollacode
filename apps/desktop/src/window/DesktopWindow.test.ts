@@ -1639,7 +1639,15 @@ describe("DesktopWindow", () => {
     fake.webContentsListeners.get("will-attach-webview")?.(webviewEvent);
     assert.equal(webviewEvent.preventDefault.mock.calls.length, 1);
 
+    const blockedNavEvent = { url: "file:///etc/passwd", preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-navigate")?.(blockedNavEvent, blockedNavEvent.url);
+    assert.equal(blockedNavEvent.preventDefault.mock.calls.length, 1);
+
+    const allowedNavEvent = { url: "https://nested.example/ok", preventDefault: vi.fn() };
+    fake.webContentsListeners.get("will-navigate")?.(allowedNavEvent, allowedNavEvent.url);
+    assert.equal(allowedNavEvent.preventDefault.mock.calls.length, 0);
+
     detach();
-    assert.equal(offMock.mock.calls.length, 1);
+    assert.equal(offMock.mock.calls.length, 2);
   });
 });

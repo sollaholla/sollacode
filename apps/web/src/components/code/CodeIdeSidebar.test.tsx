@@ -721,14 +721,16 @@ describe("CodeIdeSidebar", () => {
       vi.advanceTimersByTime(200);
       expect(interactingRef.current).toBe(false);
 
-      // Unmounting while a timer is active cancels it so it never mutates after unmount.
+      // Unmounting while a timer is active cancels it and resets the shared ref to false
+      // so CodeEditorViewport never gets stranded unable to dismiss future selections.
       await act(async () => {
         bar.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       });
       expect(interactingRef.current).toBe(true);
       await act(async () => root.unmount());
+      expect(interactingRef.current).toBe(false);
       vi.advanceTimersByTime(500);
-      expect(interactingRef.current).toBe(true);
+      expect(interactingRef.current).toBe(false);
     } finally {
       vi.useRealTimers();
       container.remove();

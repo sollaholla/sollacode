@@ -46,6 +46,9 @@ describe("ExpandedImageDialog", () => {
     // to prevent iOS WebKit Jetsam across repeated lightbox opens.
     expect(html).toContain("thumbnail=1024");
     expect(html).not.toContain("thumbnail=2048");
+    // Darkroom overlay forces `.dark` and white/full-opacity SVG icons in light mode.
+    expect(html).toContain("dark fixed inset-0");
+    expect(html).toContain("text-current opacity-100");
   });
 
   it("retains the bounded desktop dialog presentation and centers small images above long captions", () => {
@@ -180,8 +183,36 @@ describe("ExpandedImageDialog", () => {
         'button[aria-label="Annotate image"]',
       )!;
       expect(annotateBtn).not.toBeNull();
+      // Light-mode contrast regression: darkroom overlay root forces `.dark` and
+      // ghost icon buttons explicitly opt out of `text-muted-foreground` / `opacity-80`.
+      const viewerDialog = appRoot.querySelector<HTMLElement>(
+        '[aria-label="Expanded image preview"]',
+      )!;
+      expect(viewerDialog.className).toContain("dark");
+      for (const btn of Array.from(viewerDialog.querySelectorAll<HTMLButtonElement>("button"))) {
+        const svg = btn.querySelector("svg");
+        if (svg) {
+          expect(btn.className).toContain("text-white");
+          expect(svg.getAttribute("class") ?? "").toContain("text-current");
+          expect(svg.getAttribute("class") ?? "").toContain("opacity-100");
+        }
+      }
+
       await act(async () => annotateBtn.click());
+      const markupDialog = appRoot.querySelector<HTMLElement>('[aria-label="Annotate image"]')!;
+      expect(markupDialog).not.toBeNull();
+      expect(markupDialog.className).toContain("dark");
       expect(appRoot.querySelector('button[aria-label="Confirm markup"]')).not.toBeNull();
+      for (const btn of Array.from(
+        markupDialog.querySelectorAll<HTMLButtonElement>(
+          '[aria-label="Image markup tools"] button',
+        ),
+      )) {
+        expect(btn.className).toContain("text-white");
+        const svg = btn.querySelector("svg")!;
+        expect(svg.getAttribute("class") ?? "").toContain("text-current");
+        expect(svg.getAttribute("class") ?? "").toContain("opacity-100");
+      }
 
       // First capture-phase Escape exits markup back to ExpandedImageDialog without bubbling.
       await act(async () => {

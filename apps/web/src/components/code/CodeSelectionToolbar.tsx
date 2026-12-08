@@ -72,8 +72,9 @@ export function CodeSelectionToolbar({
         window.clearTimeout(resetInteractionTimerRef.current);
         resetInteractionTimerRef.current = null;
       }
+      interactingWithSelectionBarRef.current = false;
     };
-  }, []);
+  }, [interactingWithSelectionBarRef]);
 
   const markInteractingWithSelectionBar = () => {
     interactingWithSelectionBarRef.current = true;
