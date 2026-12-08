@@ -7,11 +7,12 @@ import {
 } from "@t3tools/contracts";
 import { buildWorkspaceHtmlDocument } from "@t3tools/shared/workspaceHtmlArtifact";
 import { useMemo, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, ScrollView, useColorScheme, View } from "react-native";
 import { WebView } from "react-native-webview";
 
 import { AppText as Text } from "../../components/AppText";
 import { SymbolView } from "../../components/AppSymbol";
+import { useThemeColor } from "../../lib/useThemeColor";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
 
@@ -162,6 +163,8 @@ export function AgentDashboardSection(props: { readonly artifact: VmAgentArtifac
   const { artifact } = props;
   const { definition } = artifact;
   const [navBlocked, setNavBlocked] = useState(false);
+  const checkedTintColor = useColorScheme() === "dark" ? "#34d399" : "#047857";
+  const uncheckedTintColor = String(useThemeColor("--color-icon-muted"));
 
   const htmlDocument = useMemo(() => {
     if (definition.kind !== "html") return null;
@@ -232,7 +235,7 @@ export function AgentDashboardSection(props: { readonly artifact: VmAgentArtifac
               <SymbolView
                 name={item.checked ? "checkmark.circle.fill" : "circle"}
                 size={16}
-                tintColor={item.checked ? "#10b981" : "#737373"}
+                tintColor={item.checked ? checkedTintColor : uncheckedTintColor}
               />
               <Text className="min-w-0 flex-1 text-sm text-foreground">{item.label}</Text>
             </View>

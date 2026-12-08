@@ -745,10 +745,19 @@ describe("syncAriaHiddenInert", () => {
     expect(popup.inert).toBe(true);
     expect(appRoot.inert).toBe(false);
 
-    popup.setAttribute("data-palette-open", "true");
+    popup.setAttribute("data-controlled-open", "true");
     syncAriaHiddenInert();
     expect(popup.inert).toBe(false);
     expect(appRoot.inert).toBe(true);
+
+    // Controlled close (`data-controlled-open="false"`) must immediately mark
+    // the dialog closing and release `#root` even before Base UI flushes `data-closed`.
+    popup.removeAttribute("data-closed");
+    popup.setAttribute("data-open", "");
+    popup.setAttribute("data-controlled-open", "false");
+    syncAriaHiddenInert();
+    expect(popup.inert).toBe(true);
+    expect(appRoot.inert).toBe(false);
   });
 
   it("keeps Base UI CommandDialogPopup interactive and focused across repeated open/close/reopen cycles under StrictMode", async () => {
@@ -788,10 +797,13 @@ describe("syncAriaHiddenInert", () => {
         };
       });
 
+    const composerFocusAtEndSpy = vi.fn();
+
     function Harness() {
       const [open, setOpen] = useState(false);
       const [session, setSession] = useState(0);
       const triggerRef = useRef<HTMLButtonElement | null>(null);
+      const composerRef = useRef<HTMLDivElement | null>(null);
       const wasOpenRef = useRef(false);
 
       useEffect(() => {
@@ -801,7 +813,21 @@ describe("syncAriaHiddenInert", () => {
         return restoreFocusWhenBackgroundInteractive(() => {
           syncAriaHiddenInert();
           if (isActiveFocusInDocumentContent()) return true;
-          return focusElementIfAvailable(triggerRef.current);
+          const rootEl = document.getElementById("root");
+          if (rootEl && (rootEl.inert || rootEl.getAttribute("aria-hidden") === "true")) {
+            return false;
+          }
+          const prev = triggerRef.current;
+          if (prev) {
+            if (prev.isConnected && prev.closest('[inert], [aria-hidden="true"]') !== null) {
+              return false;
+            }
+            if (focusElementIfAvailable(prev)) return true;
+          }
+          // Mirrors Lexical's async `focusAtEnd()` fallback in `CommandPalette.tsx`.
+          composerFocusAtEndSpy();
+          setTimeout(() => composerRef.current?.focus(), 30);
+          return false;
         });
       }, [open]);
 
@@ -842,6 +868,12 @@ describe("syncAriaHiddenInert", () => {
           },
           "Close",
         ),
+        createElement("div", {
+          ref: composerRef,
+          contentEditable: true,
+          tabIndex: 0,
+          "data-testid": "composer-editor",
+        }),
         createElement(
           CommandDialog,
           { open, onOpenChange: setOpen },
@@ -850,7 +882,7 @@ describe("syncAriaHiddenInert", () => {
             {
               "aria-label": "Command palette",
               "data-command-palette": "true",
-              "data-palette-open": open ? "true" : undefined,
+              "data-controlled-open": open ? "true" : "false",
               finalFocus: () => false,
             } as React.ComponentProps<typeof CommandDialogPopup>,
             createElement("input", {
@@ -903,35 +935,42 @@ describe("syncAriaHiddenInert", () => {
         syncAriaHiddenInert();
         expect(appRoot.inert).toBe(false);
         expect(document.activeElement).toBe(openBtn);
+        expect(composerFocusAtEndSpy).not.toHaveBeenCalled();
         expect(isActiveFocusInDocumentContent()).toBe(true);
       }
 
-      // Rapid 0ms close -> immediate reopen before exit timers complete must
-      // never leave `dialog.inert = true` or strand focus on `document.body`.
-      await act(async () => {
-        openBtn.click();
-        await vi.advanceTimersByTimeAsync(50);
-      });
-      await act(async () => {
-        closeBtn.click();
-      });
-      // Reopen immediately with zero elapsed transition time.
-      await act(async () => {
-        openBtn.click();
-        await Promise.resolve();
-      });
-      syncAriaHiddenInert();
-      const rapidDialog = document.body.querySelector<HTMLElement>(
-        '[data-slot="command-dialog-popup"]',
-      );
-      const rapidInput = document.body.querySelector<HTMLInputElement>(
-        '[data-testid="palette-input"]',
-      );
-      expect(rapidDialog).not.toBeNull();
-      expect(rapidInput).not.toBeNull();
-      expect(rapidDialog!.inert).toBe(false);
-      expect(appRoot.inert).toBe(true);
-      expect(document.activeElement).toBe(rapidInput);
+      // 5 consecutive rapid 0ms close -> immediate reopen cycles before exit timers
+      // complete must keep focus on the trigger on close (never stolen by composer)
+      // and immediately focus the palette input on reopen.
+      for (let trial = 1; trial <= 5; trial++) {
+        await act(async () => {
+          openBtn.click();
+          await vi.advanceTimersByTimeAsync(50);
+        });
+        await act(async () => {
+          closeBtn.click();
+        });
+        expect(document.activeElement).toBe(openBtn);
+        expect(composerFocusAtEndSpy).not.toHaveBeenCalled();
+        // Reopen immediately with zero elapsed transition time via focused trigger.
+        await act(async () => {
+          (document.activeElement as HTMLElement).click();
+          await Promise.resolve();
+        });
+        syncAriaHiddenInert();
+        const rapidDialog = document.body.querySelector<HTMLElement>(
+          '[data-slot="command-dialog-popup"]',
+        );
+        const rapidInput = document.body.querySelector<HTMLInputElement>(
+          '[data-testid="palette-input"]',
+        );
+        expect(rapidDialog).not.toBeNull();
+        expect(rapidInput).not.toBeNull();
+        expect(rapidDialog!.inert).toBe(false);
+        expect(appRoot.inert).toBe(true);
+        expect(document.activeElement).toBe(rapidInput);
+      }
+      expect(composerFocusAtEndSpy).not.toHaveBeenCalled();
     } finally {
       rectSpy.mockRestore();
       await act(async () => root.unmount());

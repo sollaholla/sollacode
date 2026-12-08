@@ -26,6 +26,7 @@ import {
   type PreviewInputSignal,
 } from "./previewHelpers.ts";
 import {
+  attachPopupSecurityGuards,
   isAllowedPopupNavigationUrl,
   type PreviewInputAndPopupOperations,
 } from "./previewInputAndPopups.ts";
@@ -658,8 +659,17 @@ export function makePreviewGuestListenerOperations(
       }
       runFork(showGuestContextMenu(tabId, wc, params));
     };
-    const guardGuestNavigation = (
-      event: Electron.Event & { readonly url?: string },
+    const onGuestWillNavigate = (
+      event: Electron.Event<Electron.WebContentsWillNavigateEventParams>,
+      url?: string,
+    ): void => {
+      const targetUrl = typeof url === "string" ? url : (event.url ?? "");
+      if (!isAllowedPopupNavigationUrl(targetUrl)) {
+        event.preventDefault();
+      }
+    };
+    const onGuestWillRedirect = (
+      event: Electron.Event<Electron.WebContentsWillRedirectEventParams>,
       url?: string,
     ): void => {
       const targetUrl = typeof url === "string" ? url : (event.url ?? "");
@@ -671,9 +681,45 @@ export function makePreviewGuestListenerOperations(
       window: BrowserWindow,
       details?: { readonly options?: Electron.BrowserWindowConstructorOptions },
     ): void => {
+      // Attach popup security guards synchronously before handing the child
+      // window to async Effect fibers so there is zero unguarded window after
+      // `did-create-window`. If the guest has already detached, lock down and
+      // close the orphaned child window immediately.
+      if (!listenersActive) {
+        try {
+          if (!window.webContents.isDestroyed()) {
+            attachPopupSecurityGuards(window.webContents);
+          }
+          if (!window.isDestroyed()) {
+            window.close();
+          }
+        } catch {
+          // Best-effort orphan lockdown.
+        }
+        return;
+      }
+      let detachPopupGuards: (() => void) | undefined;
+      try {
+        if (!window.webContents.isDestroyed()) {
+          detachPopupGuards = attachPopupSecurityGuards(window.webContents, {
+            onSafeNewTab: (url, background) => {
+              if (!listenersActive) return;
+              runFork(
+                emitNewTabRequest({
+                  sourceTabId: tabId,
+                  url,
+                  ...(background ? { background: true } : {}),
+                }),
+              );
+            },
+          });
+        }
+      } catch {
+        // Minimal mock windows without popup webContents hooks fall back to attachPopupWindow.
+      }
       const blankHandoff = details?.options?.show === false;
       if (!blankHandoff) raisePopupWindow(window);
-      if (listenersActive) runFork(attachPopupWindow(tabId, wc.id, window, blankHandoff));
+      runFork(attachPopupWindow(tabId, wc.id, window, blankHandoff, detachPopupGuards));
     };
     let detachSignInListeners: (() => void) | null = null;
     yield* Scope.addFinalizer(scope, Deferred.succeed(unavailable, undefined).pipe(Effect.asVoid));
@@ -690,8 +736,8 @@ export function makePreviewGuestListenerOperations(
         wc.off("did-navigate", navigationCommitted);
         wc.off("did-navigate-in-page", inPageNavigationCommitted);
         wc.off("did-start-navigation", navigationStarted);
-        wc.off("will-navigate", guardGuestNavigation as never);
-        wc.off("will-redirect", guardGuestNavigation as never);
+        wc.off("will-navigate", onGuestWillNavigate);
+        wc.off("will-redirect", onGuestWillRedirect);
         wc.off("page-title-updated", sync);
         wc.off("audio-state-changed", audioStateChanged);
         wc.off("did-start-loading", sync);
@@ -714,8 +760,8 @@ export function makePreviewGuestListenerOperations(
     const install = Effect.fn("PreviewManager.installWebContentsListeners")(function* () {
       yield* attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
         wc.on("before-mouse-event", beforeMouse);
-        wc.on("will-navigate", guardGuestNavigation as never);
-        wc.on("will-redirect", guardGuestNavigation as never);
+        wc.on("will-navigate", onGuestWillNavigate);
+        wc.on("will-redirect", onGuestWillRedirect);
         wc.on("did-navigate", navigationCommitted);
         wc.on("did-navigate-in-page", inPageNavigationCommitted);
         wc.on("did-start-navigation", navigationStarted);

@@ -39,11 +39,15 @@ function isClosingTransitionElement(el: HTMLElement): boolean {
 }
 
 function isClosedOrClosingDialog(el: HTMLElement): boolean {
-  // Controlled dialogs (such as `CommandPalette`) set `data-palette-open="true"`
-  // synchronously on reopen before Base UI's `useControlledProp` flushes out
-  // stale `data-closed`/`data-ending-style` from an aborted close transition.
-  if (el.getAttribute("data-palette-open") === "true") {
+  // Controlled Base UI modals can declare `data-controlled-open="true"|"false"`
+  // so inert/background isolation updates synchronously on controlled open/close
+  // before Base UI's `useControlledProp` flushes `data-open`/`data-closed`.
+  const controlledOpen = el.getAttribute("data-controlled-open");
+  if (controlledOpen === "true") {
     return false;
+  }
+  if (controlledOpen === "false") {
+    return true;
   }
   if (el.hidden || el.hasAttribute("data-closed") || isClosingTransitionElement(el)) {
     return true;
@@ -431,7 +435,7 @@ export function useModalInertBackground(): void {
             mutation.attributeName === "data-ending-style" ||
             mutation.attributeName === "hidden" ||
             mutation.attributeName === "data-open" ||
-            mutation.attributeName === "data-palette-open"
+            mutation.attributeName === "data-controlled-open"
           ) {
             sawClosingTransition = true;
           } else {
@@ -457,7 +461,7 @@ export function useModalInertBackground(): void {
           "aria-modal",
           "hidden",
           "data-open",
-          "data-palette-open",
+          "data-controlled-open",
           "data-starting-style",
           "data-closed",
           "data-ending-style",

@@ -78,20 +78,32 @@ export function attachPopupSecurityGuards(
   const onWillAttachWebview = (event: Electron.Event) => {
     event.preventDefault();
   };
-  const onWillNavigate = (event: Electron.Event & { readonly url?: string }, url?: string) => {
+  const onWillNavigate = (
+    event: Electron.Event<Electron.WebContentsWillNavigateEventParams>,
+    url?: string,
+  ) => {
+    const targetUrl = typeof url === "string" ? url : (event.url ?? "");
+    if (!isAllowedPopupNavigationUrl(targetUrl)) {
+      event.preventDefault();
+    }
+  };
+  const onWillRedirect = (
+    event: Electron.Event<Electron.WebContentsWillRedirectEventParams>,
+    url?: string,
+  ) => {
     const targetUrl = typeof url === "string" ? url : (event.url ?? "");
     if (!isAllowedPopupNavigationUrl(targetUrl)) {
       event.preventDefault();
     }
   };
   popupWebContents.on("will-attach-webview", onWillAttachWebview);
-  popupWebContents.on("will-navigate", onWillNavigate as never);
-  popupWebContents.on("will-redirect", onWillNavigate as never);
+  popupWebContents.on("will-navigate", onWillNavigate);
+  popupWebContents.on("will-redirect", onWillRedirect);
   return () => {
     if (popupWebContents.isDestroyed?.()) return;
     popupWebContents.off("will-attach-webview", onWillAttachWebview);
-    popupWebContents.off("will-navigate", onWillNavigate as never);
-    popupWebContents.off("will-redirect", onWillNavigate as never);
+    popupWebContents.off("will-navigate", onWillNavigate);
+    popupWebContents.off("will-redirect", onWillRedirect);
   };
 }
 
@@ -469,6 +481,7 @@ export function makePreviewInputAndPopupOperations(
     sourceWebContentsId: number,
     window: BrowserWindow,
     blankHandoff = false,
+    preAttachedSecurityGuardsDetach?: () => void,
   ) {
     const popupWebContents = window.webContents;
     if (window.isDestroyed() || popupWebContents.isDestroyed()) return;
@@ -686,7 +699,7 @@ export function makePreviewInputAndPopupOperations(
       );
     };
     let detachSignInListeners = () => {};
-    let detachPopupSecurityGuards = () => {};
+    let detachPopupSecurityGuards = preAttachedSecurityGuardsDetach ?? (() => {});
     const onPopupDidNavigate = (_event: Electron.Event, url: string) => {
       if (!popupWebContents.isDestroyed()) {
         runFork(syncPasskeysForGuest(tabId, popupWebContents, url));
@@ -738,17 +751,19 @@ export function makePreviewInputAndPopupOperations(
         popupWebContents.on("zoom-changed", videoSourceChanged);
         popupWebContents.on("did-navigate", videoSourceChanged);
         popupWebContents.on("destroyed", closed);
-        detachPopupSecurityGuards = attachPopupSecurityGuards(popupWebContents, {
-          onSafeNewTab: (url, background) => {
-            runFork(
-              emitNewTabRequest({
-                sourceTabId: tabId,
-                url,
-                ...(background ? { background: true } : {}),
-              }),
-            );
-          },
-        });
+        if (!preAttachedSecurityGuardsDetach) {
+          detachPopupSecurityGuards = attachPopupSecurityGuards(popupWebContents, {
+            onSafeNewTab: (url, background) => {
+              runFork(
+                emitNewTabRequest({
+                  sourceTabId: tabId,
+                  url,
+                  ...(background ? { background: true } : {}),
+                }),
+              );
+            },
+          });
+        }
         popupWebContents.on("will-navigate", willNavigate);
         popupWebContents.ipc.on(HUMAN_INPUT_CHANNEL, humanInput);
         detachSignInListeners = installSignInListeners(tabId, popupWebContents);

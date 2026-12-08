@@ -8,7 +8,7 @@ import type { ShipItCtaItem } from "@t3tools/shared/shipIt";
 import { IconRocket } from "@tabler/icons-react-native";
 import * as Haptics from "expo-haptics";
 import type { RefObject } from "react";
-import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
+import { Pressable, Text, useColorScheme, View, type LayoutChangeEvent } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import Animated, { FadeInDown, FadeOut } from "react-native-reanimated";
 
@@ -42,6 +42,7 @@ export interface ThreadDetailComposerDockProps {
 
 export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
   const { screenProps } = props;
+  const amberIconTint = useColorScheme() === "dark" ? "#fbbf24" : "#b45309";
 
   return (
     <KeyboardStickyView
@@ -200,7 +201,12 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
         screenProps.onHandBackPreviewTabs ? (
           <View className="mb-2 items-center px-3">
             <View className="max-w-full flex-row items-center gap-2 rounded-full border border-border bg-card py-1 pl-3 pr-1">
-              <SymbolView name="hand.raised" size={13} tintColor="#f59e0b" type="monochrome" />
+              <SymbolView
+                name="hand.raised"
+                size={13}
+                tintColor={amberIconTint}
+                type="monochrome"
+              />
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={
@@ -247,7 +253,7 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
                 <SymbolView
                   name="arrow.uturn.backward"
                   size={11}
-                  tintColor="#d97706"
+                  tintColor={amberIconTint}
                   type="monochrome"
                 />
                 <Text className="font-t3-semibold text-xs text-amber-800 dark:text-amber-200">

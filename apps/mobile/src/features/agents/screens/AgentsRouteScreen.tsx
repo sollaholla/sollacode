@@ -5,7 +5,7 @@ import type { EnvironmentId, VmAgentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useMemo, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, ScrollView, useColorScheme, View } from "react-native";
 
 import { AgentAvatar } from "../../../components/AgentAvatar";
 import { SymbolView } from "../../../components/AppSymbol";
@@ -31,6 +31,7 @@ function AgentEnvironmentSection(props: {
   readonly label: string;
 }) {
   const navigation = useNavigation();
+  const callIconTint = useColorScheme() === "dark" ? "#34d399" : "#047857";
   const agentsAtom = useMemo(
     () => vmAgentEnvironment.agents({ environmentId: props.environmentId, input: {} }),
     [props.environmentId],
@@ -219,7 +220,7 @@ function AgentEnvironmentSection(props: {
                   disabled={agentCall.placing !== null}
                   onPress={() => void agentCall.place(props.environmentId, agent.vmAgentId)}
                 >
-                  <SymbolView name="phone.fill" size={19} tintColor="#16a34a" />
+                  <SymbolView name="phone.fill" size={19} tintColor={callIconTint} />
                 </Pressable>
               ) : null}
               <ControlPillMenu

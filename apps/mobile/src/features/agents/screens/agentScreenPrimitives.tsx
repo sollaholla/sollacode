@@ -3,7 +3,7 @@ import {
   type AgentAvatarMood,
 } from "@t3tools/client-runtime/state/agent-appearance";
 import type { VmAgent, VmAgentAttentionSummary } from "@t3tools/contracts";
-import { View } from "react-native";
+import { useColorScheme, View } from "react-native";
 
 import { SymbolView } from "../../../components/AppSymbol";
 import { AppText as Text } from "../../../components/AppText";
@@ -67,6 +67,7 @@ export function AgentPresenceChip(props: { readonly agent: VmAgent }) {
 export function AgentAttentionIndicators(props: {
   readonly attention: VmAgentAttentionSummary | null;
 }) {
+  const amberIconTint = useColorScheme() === "dark" ? "#fbbf24" : "#b45309";
   if (!props.attention) return null;
   return (
     <View className="shrink-0 flex-row items-center gap-1.5">
@@ -85,7 +86,7 @@ export function AgentAttentionIndicators(props: {
           accessibilityLabel={`${props.attention.openBlockerCount} waiting on you`}
           className="size-8 items-center justify-center rounded-full bg-amber-500/12"
         >
-          <SymbolView name="hand.raised.fill" size={17} tintColor="#d97706" />
+          <SymbolView name="hand.raised.fill" size={17} tintColor={amberIconTint} />
         </View>
       ) : null}
     </View>

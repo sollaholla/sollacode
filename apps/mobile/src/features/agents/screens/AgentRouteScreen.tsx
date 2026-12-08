@@ -6,7 +6,7 @@ import { stripAgentStopToken } from "@t3tools/shared/agentMode";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, ScrollView, useColorScheme, View } from "react-native";
 
 import { AgentAvatar } from "../../../components/AgentAvatar";
 import { SymbolView } from "../../../components/AppSymbol";
@@ -35,6 +35,7 @@ type AgentRouteProps = StaticScreenProps<{
 
 export function AgentRouteScreen({ route }: AgentRouteProps) {
   const navigation = useNavigation();
+  const amberIconTint = useColorScheme() === "dark" ? "#fbbf24" : "#b45309";
   const environmentId = EnvironmentId.make(route.params.environmentId);
   const vmAgentId = VmAgentId.make(route.params.agentId);
   const agentsAtom = useMemo(
@@ -298,7 +299,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
           }}
         >
           <View className="min-w-0 flex-row items-center gap-2 px-1">
-            <SymbolView name="hand.raised.fill" size={18} tintColor="#d97706" />
+            <SymbolView name="hand.raised.fill" size={18} tintColor={amberIconTint} />
             <Text className="text-base font-t3-bold text-foreground">Waiting on you</Text>
           </View>
           {openBlockers.map((blocker) => {

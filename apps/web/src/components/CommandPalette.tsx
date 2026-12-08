@@ -168,6 +168,14 @@ function CommandPaletteDialog(props: {
       // If executing a command already focused a new dialog or control, keep it.
       if (isActiveFocusInDocumentContent()) return true;
 
+      // Wait for `#root` to finish releasing `inert` / `aria-hidden` before
+      // attempting focus restoration so a momentarily inert trigger never falls
+      // through to Lexical's async `focusAtEnd()` and steals focus into the composer.
+      const appRoot = document.getElementById("root");
+      if (appRoot && (appRoot.inert || appRoot.getAttribute("aria-hidden") === "true")) {
+        return false;
+      }
+
       const previousFocus = lastFocusedBeforeOpenRef.current;
       // Restore the exact invoking control (WAI-ARIA APG Dialog pattern) when
       // closing the palette. Only route through Lexical's `focusAtEnd` first if
@@ -179,8 +187,16 @@ function CommandPaletteDialog(props: {
           composerHandleRef?.current?.focusAtEnd();
           if (isActiveFocusInDocumentContent()) return true;
         }
-      } else if (focusElementIfAvailable(previousFocus)) {
-        return true;
+      } else if (previousFocus) {
+        if (
+          previousFocus.isConnected &&
+          previousFocus.closest('[inert], [aria-hidden="true"]') !== null
+        ) {
+          return false;
+        }
+        if (focusElementIfAvailable(previousFocus)) {
+          return true;
+        }
       }
 
       if (
@@ -269,8 +285,8 @@ function CommandPaletteDialog(props: {
       }
       className={cn("overflow-hidden p-0", props.mode === "content" && "h-105")}
       data-command-palette="true"
+      data-controlled-open={props.open ? "true" : "false"}
       data-palette-mode={props.mode}
-      data-palette-open={props.open ? "true" : undefined}
       data-testid="command-palette"
       // Handled deterministically in the post-close effect above once
       // `syncAriaHiddenInert` has un-inerted `#root`.
