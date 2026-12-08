@@ -3,13 +3,17 @@ import { REDACTED_HOST, redactEndpointHost } from "./endpointRedaction.ts";
 const REDACTED_TEXT_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 const IPV4_HOSTNAME_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const PRIVATE_HOST_SUFFIX_RE = /\.(?:ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)$/i;
-const SCP_LIKE_AUTHORITY_RE = /^[^/\s@]+@(?:\[[0-9a-f:.]+\]|[^:/\s]+):/i;
 // Left-anchored and dot-disjoint domain labels keep scanning strictly O(n) on
 // arbitrarily long non-matching inputs (no quadratic backtracking).
 const EMAIL_LOCAL_EXCLUDED = String.raw`\s@<>()[\],;:"':/?=&#`;
 const INLINE_EMAIL_PATTERN = String.raw`(?<![^${EMAIL_LOCAL_EXCLUDED}])[^${EMAIL_LOCAL_EXCLUDED}]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+`;
 const INLINE_IPV4_PATTERN = String.raw`\b(?:\d{1,3}\.){3}\d{1,3}\b`;
 const INLINE_IPV6_ZONE_PATTERN = String.raw`(?:%[0-9a-z_-]+(?:\.[0-9a-z_-]+)*)?`;
+const SCP_BRACKETED_IPV6_PATTERN = String.raw`\[[0-9a-f:.]+${INLINE_IPV6_ZONE_PATTERN}\]`;
+const SCP_LIKE_AUTHORITY_RE = new RegExp(
+  String.raw`^[^/\s@]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[^:/\s]+):`,
+  "i",
+);
 const IPV4_TAIL_PATTERN = String.raw`(?:\d{1,3}\.){3}\d{1,3}`;
 const IPV6_FULL_EIGHT_GROUP_PATTERN = String.raw`(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}`;
 const IPV6_FULL_IPV4_MAPPED_PATTERN = String.raw`(?:[0-9a-f]{1,4}:){6}${IPV4_TAIL_PATTERN}`;
@@ -28,8 +32,11 @@ const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
 );
 const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"':/?=&#]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu;
 const SCHEME_PREFIX_RE = /\b[a-z][a-z0-9+.-]*:\/\//giu;
-const SCP_AUTHORITY_INLINE_RE =
-  /(?<![^\s<>()"'`[\]:=,;/])[^\s@:/<>()"'`[\]:=,;]+@(?:\[[0-9a-f:.]+\]|[a-z0-9._-]+):[^\s<>()"'`[\],;]+/giu;
+const NESTED_SCHEME_PREFIX_RE = /[a-z][a-z0-9+.-]*:\/\//giu;
+const SCP_AUTHORITY_INLINE_RE = new RegExp(
+  String.raw`(?<![^\s<>()"'\x60[\]:=,;/])[^\s@:/<>()"'\x60[\]:=,;]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[a-z0-9._-]+):[^\s<>()"'\x60[\],;]+`,
+  "giu",
+);
 const SIGNED_ASSET_PATH_RE = /\/api\/assets\//iu;
 const SIGNED_ASSET_SEGMENT_INLINE_RE = /(\/api\/assets\/)[^/?#]+/giu;
 const HOST_RELATIVE_SIGNED_ASSET_RE =
@@ -63,8 +70,8 @@ function isUrlHardStop(code: number): boolean {
  * brackets/parens inside userinfo before `@`, while stopping before enclosing
  * prose/Markdown delimiters (`)`, `]`).
  */
-function scanSchemeUrlEnd(text: string, afterScheme: number): number {
-  const len = text.length;
+function scanSchemeUrlEnd(text: string, afterScheme: number, limit: number = text.length): number {
+  const len = Math.min(text.length, limit);
   let lastAt = -1;
   for (let a = afterScheme; a < len; a += 1) {
     const code = text.charCodeAt(a);
@@ -109,6 +116,78 @@ function scanSchemeUrlEnd(text: string, afterScheme: number): number {
     i += 1;
   }
   return i;
+}
+
+/**
+ * Scans disjoint nested `scheme://...` URLs inside a non-sensitive outer URL's
+ * query or fragment in strictly O(rawEnd - afterScheme) time so embedded
+ * credentialed/private/localhost redirect targets are redacted without quadratic blowup.
+ */
+function collectNestedSensitiveSchemeSpans(
+  text: string,
+  afterScheme: number,
+  rawEnd: number,
+  spans: SensitiveEndpointSpan[],
+): void {
+  const nestedIdx = text.indexOf("://", afterScheme);
+  if (nestedIdx === -1 || nestedIdx >= rawEnd) return;
+
+  const slice = text.slice(afterScheme, rawEnd);
+  NESTED_SCHEME_PREFIX_RE.lastIndex = 0;
+  const nestedMatches: Array<{ readonly start: number; readonly prefixLen: number }> = [];
+  for (
+    let m = NESTED_SCHEME_PREFIX_RE.exec(slice);
+    m !== null;
+    m = NESTED_SCHEME_PREFIX_RE.exec(slice)
+  ) {
+    // Only start a nested scheme at a non-alphanumeric boundary (e.g. `=`, `?`, `&`, `#`, `/`, `,`).
+    if (m.index > 0 && /[a-z0-9]/iu.test(slice[m.index - 1]!)) continue;
+    nestedMatches.push({ start: afterScheme + m.index, prefixLen: m[0].length });
+  }
+  if (nestedMatches.length === 0) return;
+
+  for (let idx = 0; idx < nestedMatches.length; idx += 1) {
+    const current = nestedMatches[idx]!;
+    let segLimit = idx + 1 < nestedMatches.length ? nestedMatches[idx + 1]!.start : rawEnd;
+    if (idx + 1 < nestedMatches.length && text[segLimit - 1] === "=") {
+      // Trim the next outer query parameter key (e.g. `&next2=`) before the next nested scheme.
+      let back = segLimit - 2;
+      while (
+        back > current.start &&
+        text[back] !== "&" &&
+        text[back] !== "#" &&
+        text[back] !== "?"
+      ) {
+        back -= 1;
+      }
+      if (
+        back > current.start &&
+        (text[back] === "&" || text[back] === "#" || text[back] === "?")
+      ) {
+        segLimit = back;
+      }
+    }
+
+    const nestedAfterScheme = current.start + current.prefixLen;
+    let nestedEnd = scanSchemeUrlEnd(text, nestedAfterScheme, segLimit);
+    // If the nested URL has no `?` of its own, stop at the outer query `&` separator so sibling params stay intact.
+    const candidateRaw = text.slice(current.start, nestedEnd);
+    const ampIdx = candidateRaw.indexOf("&");
+    const qIdx = candidateRaw.indexOf("?");
+    if (ampIdx !== -1 && (qIdx === -1 || ampIdx < qIdx)) {
+      nestedEnd = current.start + ampIdx;
+    }
+
+    const trimmed = text.slice(current.start, nestedEnd).replace(/[.,;!?]+$/u, "");
+    if (trimmed.length <= current.prefixLen) continue;
+    if (isSensitiveRemoteUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
+      spans.push({
+        start: current.start,
+        end: current.start + trimmed.length,
+        replacement: redactEndpointHost(trimmed),
+      });
+    }
+  }
 }
 
 function redactScpAuthority(raw: string): string {
@@ -164,6 +243,8 @@ export function findSensitiveEndpointSpans(text: string): ReadonlyArray<Sensitiv
           end: start + trimmed.length,
           replacement: redactEndpointHost(trimmed),
         });
+      } else {
+        collectNestedSensitiveSchemeSpans(text, afterScheme, rawEnd, spans);
       }
     }
   }
@@ -321,7 +402,10 @@ export function isSensitiveRemoteUrl(value: string | null | undefined): boolean 
     if (parsed.protocol === "ssh:") {
       return true;
     }
-    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const host = parsed.hostname
+      .replace(/^\[|\]$/g, "")
+      .replace(/\.+$/u, "")
+      .toLowerCase();
     if (
       host === "localhost" ||
       !host.includes(".") ||

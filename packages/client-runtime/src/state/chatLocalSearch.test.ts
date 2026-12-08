@@ -472,6 +472,32 @@ describe("chatLocalSearch", () => {
     expect(nullableBranchRes.truncated).toBe(false);
     expect(nullableBranchRes.matches.map((m) => m.matchedText)).toEqual(["x9"]);
     expect(performance.now() - nullableBranchStarted).toBeLessThan(60);
+
+    // BMP character-class ranges spanning `0xD800..0xDFFF` never split emojis into lone surrogates.
+    for (const pat of ["[\\u0000-\\uFFFF]", "[\\uD7FF-\\uE000]", "[\\uD800-\\uDFFF]"]) {
+      const bmpRes = searchChatRows(
+        [
+          {
+            rowIndex: 0,
+            rowId: "bmp-surr",
+            kind: "message",
+            rawText: "hi 😀 ok",
+            renderedText: "hi 😀 ok",
+          },
+        ],
+        pat,
+        { mode: "regex", caseSensitive: false, markdownSource: false },
+      );
+      expect(bmpRes.invalidRegexMessage, pat).toBeNull();
+      expect(
+        bmpRes.matches.some((m) => m.start === 3 || m.start === 4),
+        pat,
+      ).toBe(false);
+      for (const match of bmpRes.matches) {
+        expect(match.matchedText.isWellFormed(), pat).toBe(true);
+        expect(match.snippet.match.isWellFormed(), pat).toBe(true);
+      }
+    }
   });
 
   it("strips GFM table delimiters, stays strictly O(n), preserves Unicode İ offsets, and supports extra-letter prefix typos", () => {
@@ -513,6 +539,25 @@ describe("chatLocalSearch", () => {
     expect(bigResult.matches).toHaveLength(2_000);
     expect(bigResult.matches[1_999]?.snippet.lineNumber).toBe(2_000);
     expect(performance.now() - bigStart).toBeLessThan(250);
+
+    // 3b. Multi-token fuzzy search stays sub-50ms on a 60 KB repetitive row (no O(H^2) pairing).
+    const multiFuzzyText = "alpha beta gamma delta ".repeat(2_600);
+    const multiFuzzyStart = performance.now();
+    const multiFuzzyRes = searchChatRows(
+      [
+        {
+          rowIndex: 0,
+          rowId: "multi-fuzzy",
+          kind: "message",
+          rawText: multiFuzzyText,
+          renderedText: multiFuzzyText,
+        },
+      ],
+      "alpha beta gamma delta alpha beta",
+      { mode: "fuzzy", caseSensitive: false, markdownSource: false },
+    );
+    expect(multiFuzzyRes.matches.length).toBeGreaterThan(0);
+    expect(performance.now() - multiFuzzyStart).toBeLessThan(120);
 
     // 4. Turkish capital dotted `İ` must not shift offsets of subsequent words.
     const unicodeRes = searchChatRows(

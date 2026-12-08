@@ -268,6 +268,22 @@ describe("sensitiveTextRedaction", () => {
       ],
       ["git@prod-box:alice@example.com/repo.git ok", ["prod-box", "alice@example.com"]],
       ["https://host.local/path/192.168.1.99/status ok", ["host.local", "192.168.1.99"]],
+      ["http://localhost.:5733/secret?tok=supersecret ok", ["localhost", "supersecret"]],
+      ["http://prod-box./api?token=supersecret ok", ["prod-box", "supersecret"]],
+      ["http://mybox.ts.net.:3000/api?key=supersecret ok", ["mybox", "ts.net", "supersecret"]],
+      ["http://mybox.local./api?token=supersecret ok", ["mybox", "local", "supersecret"]],
+      [
+        "https://public.example.org/login?next=https://admin:SuperSecretPass@prod-box/panel?token=xyz ok",
+        ["admin:", "SuperSecretPass", "prod-box", "token=xyz"],
+      ],
+      [
+        "https://public.example.org/login?next=https://admin:SuperSecretPass@public.example.com/secret?token=xyz ok",
+        ["admin:", "SuperSecretPass", "token=xyz"],
+      ],
+      [
+        "git@[fe80::1%eth0]:org/repo.git?token=secret ok",
+        ["git@", "fe80::1", "eth0", "token=secret"],
+      ],
     ] as const) {
       const out = redactSensitiveEndpoints(input);
       const inlineOut = redactSensitiveTextInline(input);
@@ -278,6 +294,27 @@ describe("sensitiveTextRedaction", () => {
         );
       }
     }
+
+    // Trailing-dot public FQDNs stay non-sensitive while trailing-dot local/private FQDNs are sensitive.
+    expect(isSensitiveRemoteUrl("https://example.com./docs")).toBe(false);
+    expect(isSensitiveRemoteUrl("http://localhost.:5733/secret")).toBe(true);
+    expect(isSensitiveRemoteUrl("http://mybox.ts.net.:3000/api")).toBe(true);
+    expect(redactSensitiveEndpoints("git@[fe80::1%eth0]:org/repo.git?token=secret")).toBe(
+      "•••••:org/repo.git",
+    );
+    expect(
+      redactSensitiveEndpoints(
+        "https://public.example.org/login?a=https://public1.example.org/ok&b=https://admin:pw@prod-box/panel?tok=1",
+      ),
+    ).toBe(
+      "https://public.example.org/login?a=https://public1.example.org/ok&b=https://•••••/panel",
+    );
+
+    // Nested public URLs stay strictly O(n) on 60 KB adversarial input.
+    const nestedStart = performance.now();
+    const evilNested = `https://public.example.org/?${"a=https://public.example.org/".repeat(2_000)}`;
+    expect(redactSensitiveEndpoints(evilNested)).toBe(evilNested);
+    expect(performance.now() - nestedStart).toBeLessThan(50);
 
     // Preserve URL/delimiter boundaries while redacting embedded PII cleanly.
     expect(redactSensitiveEndpoints("See /api/assets/secret-token-123. Next")).toBe(

@@ -424,17 +424,31 @@ function stripInlineMarkdown(line: string, depth: number, stripTablePipes: boole
   return result;
 }
 
+interface LineRedactionSegment {
+  readonly rawStart: number;
+  readonly rawEnd: number;
+  readonly outStart: number;
+  readonly outEnd: number;
+}
+
+interface PreparedRedactedLine {
+  readonly lineStart: number;
+  readonly lineEnd: number;
+  readonly safeLine: string;
+  readonly segments: ReadonlyArray<LineRedactionSegment>;
+}
+
 /**
  * Redacts all sensitive URLs (credentials, private hosts, IPs, localhost, signed
  * asset paths) and inline PII (emails, IPv4, IPv6, private hostnames) across an
- * entire line BEFORE truncation, while preserving exact `[relStart, relEnd]`
- * highlight offsets even when Unicode surrogate pairs or URLs change string length.
+ * entire line ONCE, returning offset-mapping metadata so multiple hits on a long
+ * line reuse the same redacted line in O(log R) instead of rescanning the line.
  */
-function redactLinePreservingOffsets(
+function prepareRedactedLine(
   rawLine: string,
-  relStart: number,
-  relEnd: number,
-): { readonly line: string; readonly start: number; readonly end: number } {
+  lineStart: number,
+  lineEnd: number,
+): PreparedRedactedLine {
   // Fast path: emails require `@`, IPv6/URLs require `:`, IPv4/private hosts require `.`,
   // and host-relative signed asset links contain `/api/assets/`.
   if (
@@ -443,7 +457,7 @@ function redactLinePreservingOffsets(
     !rawLine.includes(".") &&
     !SIGNED_ASSET_PATH_RE.test(rawLine)
   ) {
-    return { line: rawLine, start: relStart, end: relEnd };
+    return { lineStart, lineEnd, safeLine: rawLine, segments: [] };
   }
   const replacements: Array<{
     readonly start: number;
@@ -491,57 +505,70 @@ function redactLinePreservingOffsets(
   scanGap(scanCursor, rawLine.length);
 
   if (replacements.length === 0) {
-    return { line: rawLine, start: relStart, end: relEnd };
+    return { lineStart, lineEnd, safeLine: rawLine, segments: [] };
   }
 
   replacements.sort((a, b) => a.start - b.start);
 
   let out = "";
   let rawCursor = 0;
-  let mappedStart: number | null = null;
-  let mappedEnd: number | null = null;
+  const segments: LineRedactionSegment[] = [];
 
   for (const rep of replacements) {
     if (rep.start < rawCursor) continue;
-    const gapStartOut = out.length;
     if (rep.start > rawCursor) {
-      if (mappedStart === null && relStart >= rawCursor && relStart <= rep.start) {
-        mappedStart = gapStartOut + (relStart - rawCursor);
-      }
-      if (mappedEnd === null && relEnd >= rawCursor && relEnd <= rep.start) {
-        mappedEnd = gapStartOut + (relEnd - rawCursor);
-      }
       out += rawLine.slice(rawCursor, rep.start);
     }
-
-    const repStartOut = out.length;
-    const repEndOut = repStartOut + rep.replacement.length;
-    if (mappedStart === null && relStart >= rep.start && relStart < rep.end) {
-      mappedStart = repStartOut;
-    }
-    if (mappedEnd === null && relEnd > rep.start && relEnd <= rep.end) {
-      mappedEnd = repEndOut;
-    } else if (mappedEnd === null && relEnd === rep.start) {
-      mappedEnd = repStartOut;
-    }
+    const outStart = out.length;
+    const outEnd = outStart + rep.replacement.length;
+    segments.push({ rawStart: rep.start, rawEnd: rep.end, outStart, outEnd });
     out += rep.replacement;
     rawCursor = rep.end;
   }
 
-  const tailStartOut = out.length;
   if (rawCursor < rawLine.length) {
-    if (mappedStart === null && relStart >= rawCursor) {
-      mappedStart = tailStartOut + (relStart - rawCursor);
-    }
-    if (mappedEnd === null && relEnd >= rawCursor) {
-      mappedEnd = tailStartOut + (relEnd - rawCursor);
-    }
     out += rawLine.slice(rawCursor);
   }
 
-  const finalStart = Math.max(0, Math.min(mappedStart ?? out.length, out.length));
-  const finalEnd = Math.max(finalStart, Math.min(mappedEnd ?? finalStart, out.length));
-  return { line: out, start: finalStart, end: finalEnd };
+  return { lineStart, lineEnd, safeLine: out, segments };
+}
+
+function mapRawOffsetThroughLineRedaction(
+  rawOffset: number,
+  segments: ReadonlyArray<LineRedactionSegment>,
+  safeLineLength: number,
+  isEnd: boolean,
+): number {
+  if (segments.length === 0) {
+    return Math.max(0, Math.min(rawOffset, safeLineLength));
+  }
+  // Find the rightmost segment with `rawStart <= rawOffset`.
+  let lo = 0;
+  let hi = segments.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (segments[mid]!.rawStart <= rawOffset) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  const idx = lo - 1;
+  if (idx < 0) {
+    return Math.max(0, Math.min(rawOffset, safeLineLength));
+  }
+  const seg = segments[idx]!;
+  let mapped: number;
+  if (!isEnd) {
+    mapped = rawOffset < seg.rawEnd ? seg.outStart : seg.outEnd + (rawOffset - seg.rawEnd);
+  } else if (rawOffset === seg.rawStart) {
+    mapped = seg.outStart;
+  } else if (rawOffset <= seg.rawEnd) {
+    mapped = seg.outEnd;
+  } else {
+    mapped = seg.outEnd + (rawOffset - seg.rawEnd);
+  }
+  return Math.max(0, Math.min(mapped, safeLineLength));
 }
 
 function adjustStartOffLowSurrogate(text: string, index: number, maxIndex: number): number {
@@ -564,33 +591,26 @@ function adjustEndOffHighSurrogate(text: string, index: number, minIndex: number
   return index;
 }
 
-/** Builds a bounded, PII-redacted single-line preview snippet with 1-based line number. */
-export function buildChatSearchSnippet(
-  text: string,
-  start: number,
-  end: number,
-  precomputedLineNumber?: number,
+function buildSnippetFromPreparedLine(
+  prepared: PreparedRedactedLine,
+  safeStart: number,
+  safeEnd: number,
+  lineNumber: number,
 ): ChatLocalSearchSnippet {
-  const safeStart = Math.max(0, Math.min(start, text.length));
-  const safeEnd = Math.max(safeStart, Math.min(end, text.length));
-  let lineNumber = precomputedLineNumber ?? 1;
-  if (precomputedLineNumber === undefined) {
-    for (let i = 0; i < safeStart; i += 1) {
-      if (text.charCodeAt(i) === 10) lineNumber += 1;
-    }
-  }
-  const lineStart = text.lastIndexOf("\n", Math.max(0, safeStart - 1)) + 1;
-  const nextNewline = text.indexOf("\n", safeStart);
-  const lineEnd = nextNewline === -1 ? text.length : nextNewline;
-  const clampedMatchEnd = Math.min(safeEnd, lineEnd);
-
-  const rawLine = text.slice(lineStart, lineEnd);
-  const rawRelStart = safeStart - lineStart;
-  const rawRelEnd = Math.max(rawRelStart, clampedMatchEnd - lineStart);
-  const redacted = redactLinePreservingOffsets(rawLine, rawRelStart, rawRelEnd);
-  const safeLine = redacted.line;
-  const relStart = redacted.start;
-  const relEnd = redacted.end;
+  const clampedMatchEnd = Math.min(safeEnd, prepared.lineEnd);
+  const rawRelStart = safeStart - prepared.lineStart;
+  const rawRelEnd = Math.max(rawRelStart, clampedMatchEnd - prepared.lineStart);
+  const safeLine = prepared.safeLine;
+  const relStart = mapRawOffsetThroughLineRedaction(
+    rawRelStart,
+    prepared.segments,
+    safeLine.length,
+    false,
+  );
+  const relEnd = Math.max(
+    relStart,
+    mapRawOffsetThroughLineRedaction(rawRelEnd, prepared.segments, safeLine.length, true),
+  );
 
   if (safeLine.length <= SNIPPET_MAX_CHARS && relStart <= SNIPPET_MAX_LEAD_CHARS) {
     return {
@@ -618,6 +638,28 @@ export function buildChatSearchSnippet(
     match: safeLine.slice(relStart, matchSliceEnd),
     after: `${safeLine.slice(matchSliceEnd, winEnd)}${suffix}`,
   };
+}
+
+/** Builds a bounded, PII-redacted single-line preview snippet with 1-based line number. */
+export function buildChatSearchSnippet(
+  text: string,
+  start: number,
+  end: number,
+  precomputedLineNumber?: number,
+): ChatLocalSearchSnippet {
+  const safeStart = Math.max(0, Math.min(start, text.length));
+  const safeEnd = Math.max(safeStart, Math.min(end, text.length));
+  let lineNumber = precomputedLineNumber ?? 1;
+  if (precomputedLineNumber === undefined) {
+    for (let i = 0; i < safeStart; i += 1) {
+      if (text.charCodeAt(i) === 10) lineNumber += 1;
+    }
+  }
+  const lineStart = text.lastIndexOf("\n", Math.max(0, safeStart - 1)) + 1;
+  const nextNewline = text.indexOf("\n", safeStart);
+  const lineEnd = nextNewline === -1 ? text.length : nextNewline;
+  const prepared = prepareRedactedLine(text.slice(lineStart, lineEnd), lineStart, lineEnd);
+  return buildSnippetFromPreparedLine(prepared, safeStart, safeEnd, lineNumber);
 }
 
 function isWordChar(code: number): boolean {
@@ -785,13 +827,36 @@ function findExactSubstringHits(
   return hits;
 }
 
-function overlapsAny(
+function lowerBoundByStart(
+  sortedHits: ReadonlyArray<{ readonly start: number }>,
+  targetStart: number,
+): number {
+  let lo = 0;
+  let hi = sortedHits.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (sortedHits[mid]!.start < targetStart) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/** O(log n) overlap test against strictly sorted, non-overlapping spans. */
+function overlapsAnySorted(
   start: number,
   end: number,
-  existing: ReadonlyArray<{ readonly start: number; readonly end: number }>,
+  sortedSpans: ReadonlyArray<{ readonly start: number; readonly end: number }>,
 ): boolean {
-  for (const item of existing) {
-    if (start < item.end && end > item.start) return true;
+  if (sortedSpans.length === 0) return false;
+  const idx = lowerBoundByStart(sortedSpans, start);
+  if (idx < sortedSpans.length && sortedSpans[idx]!.start < end) {
+    return true;
+  }
+  if (idx > 0 && sortedSpans[idx - 1]!.end > start) {
+    return true;
   }
   return false;
 }
@@ -805,69 +870,97 @@ function overlapsAny(
 function findFuzzyTokenHits(
   text: string,
   foldedText: string,
-  wordTokens: ReadonlyArray<WordToken>,
+  getWordTokens: () => ReadonlyArray<WordToken>,
   token: string,
   caseSensitive: boolean,
   maxHits: number,
 ): InternalSpanHit[] {
   const foldedToken = caseSensitive ? token : foldTextPreservingLength(token);
-  const hits = findExactSubstringHits(text, foldedText, foldedToken, maxHits);
+  const exactHits = findExactSubstringHits(text, foldedText, foldedToken, maxHits);
+  const hits: InternalSpanHit[] = [...exactHits];
   const maxEdits = maxFuzzyEditsForLength(foldedToken.length);
 
   if (maxEdits > 0 && hits.length < maxHits) {
+    const wordTokens = getWordTokens();
+    const wordScoreCache = new Map<
+      string,
+      { readonly score: number; readonly matchLen: number } | null
+    >();
+    let lastWordHitEnd = -1;
     for (const word of wordTokens) {
       if (hits.length >= maxHits) break;
-      if (overlapsAny(word.start, word.end, hits)) continue;
+      if (word.start < lastWordHitEnd) continue;
+      if (overlapsAnySorted(word.start, word.end, exactHits)) continue;
 
-      const wLen = word.folded.length;
-      const qLen = foldedToken.length;
-      let distance = maxEdits + 1;
-      let matchEnd = word.end;
+      let cached = wordScoreCache.get(word.folded);
+      if (cached === undefined) {
+        const wLen = word.folded.length;
+        const qLen = foldedToken.length;
+        let distance = maxEdits + 1;
+        let matchLen = wLen;
 
-      if (Math.abs(wLen - qLen) <= maxEdits) {
-        distance = damerauLevenshteinBounded(foldedToken, word.folded, maxEdits);
-      } else if (qLen >= 4 && wLen > qLen) {
-        // Typo-tolerant prefix match covering substituted, missing, AND extra letters
-        // (e.g. `mispell` -> `misspelling`, `auuthent` -> `authentication`).
-        const prefixBudget = Math.max(1, maxEdits - 1);
-        const prefixLengths = [qLen - 1, qLen, Math.min(wLen, qLen + 1)];
-        for (const pLen of prefixLengths) {
-          if (pLen < 3 || pLen > wLen) continue;
-          const d = damerauLevenshteinBounded(
-            foldedToken,
-            word.folded.slice(0, pLen),
-            prefixBudget,
-          );
-          if (d < distance && d <= prefixBudget) {
-            distance = d;
-            matchEnd = word.start + pLen;
+        if (Math.abs(wLen - qLen) <= maxEdits) {
+          distance = damerauLevenshteinBounded(foldedToken, word.folded, maxEdits);
+        } else if (qLen >= 4 && wLen > qLen) {
+          // Typo-tolerant prefix match covering substituted, missing, AND extra letters
+          // (e.g. `mispell` -> `misspelling`, `auuthent` -> `authentication`).
+          const prefixBudget = Math.max(1, maxEdits - 1);
+          const prefixLengths = [qLen - 1, qLen, Math.min(wLen, qLen + 1)];
+          for (const pLen of prefixLengths) {
+            if (pLen < 3 || pLen > wLen) continue;
+            const d = damerauLevenshteinBounded(
+              foldedToken,
+              word.folded.slice(0, pLen),
+              prefixBudget,
+            );
+            if (d < distance && d <= prefixBudget) {
+              distance = d;
+              matchLen = pLen;
+            }
           }
         }
+
+        if (distance > maxEdits) {
+          cached = null;
+        } else if (
+          // For short 3-4 character tokens, require the first character to match or
+          // be transposed with the second character so common short words don't noise-match.
+          qLen <= 4 &&
+          distance === 1 &&
+          word.folded[0] !== foldedToken[0] &&
+          !(word.folded[0] === foldedToken[1] && word.folded[1] === foldedToken[0])
+        ) {
+          cached = null;
+        } else {
+          const denom = Math.max(qLen, matchLen);
+          cached = {
+            score: Math.max(0.45, 0.9 - (distance / denom) * 0.55),
+            matchLen,
+          };
+        }
+        wordScoreCache.set(word.folded, cached);
       }
 
-      if (distance > maxEdits) continue;
-
-      // For short 3-4 character tokens, require the first character to match or
-      // be transposed with the second character so common short words don't noise-match.
-      if (qLen <= 4 && distance === 1) {
-        const sameStart = word.folded[0] === foldedToken[0];
-        const transposedStart =
-          word.folded[0] === foldedToken[1] && word.folded[1] === foldedToken[0];
-        if (!sameStart && !transposedStart) continue;
+      if (cached === null) continue;
+      const matchEnd = word.start + cached.matchLen;
+      hits.push({ start: word.start, end: matchEnd, score: cached.score });
+      if (matchEnd > lastWordHitEnd) {
+        lastWordHitEnd = matchEnd;
       }
-
-      const denom = Math.max(qLen, matchEnd - word.start);
-      const score = Math.max(0.45, 0.9 - (distance / denom) * 0.55);
-      hits.push({ start: word.start, end: matchEnd, score });
     }
   }
 
+  // Sort & dedupe before subsequence pass so overlap checks stay O(log H).
+  hits.sort((left, right) => left.start - right.start || right.score - left.score);
+  const preSubseqHits = dedupeOverlappingHits(hits);
+
   // VS Code-style camelCase / path / acronym subsequence match inside single identifier tokens.
-  if (foldedToken.length >= 3 && hits.length < maxHits) {
+  if (foldedToken.length >= 3 && preSubseqHits.length < maxHits) {
+    const subseqHits: InternalSpanHit[] = [];
     IDENTIFIER_SEGMENT_RE.lastIndex = 0;
     for (
       let match = IDENTIFIER_SEGMENT_RE.exec(text);
-      match !== null && hits.length < maxHits;
+      match !== null && preSubseqHits.length + subseqHits.length < maxHits;
       match = IDENTIFIER_SEGMENT_RE.exec(text)
     ) {
       const ident = match[0];
@@ -876,7 +969,7 @@ function findFuzzyTokenHits(
       }
       const identStart = match.index;
       const identEnd = identStart + ident.length;
-      if (overlapsAny(identStart, identEnd, hits)) continue;
+      if (overlapsAnySorted(identStart, identEnd, preSubseqHits)) continue;
 
       const foldedIdent = caseSensitive ? ident : foldTextPreservingLength(ident);
       let qi = 0;
@@ -911,7 +1004,7 @@ function findFuzzyTokenHits(
         // Require either tight density or strong camelCase/separator acronym hits.
         if (boundaryHits >= 2 && (boundaryRatio >= 0.45 || density >= 0.4)) {
           const score = Math.min(0.84, 0.55 + boundaryRatio * 0.2 + density * 0.15);
-          hits.push({
+          subseqHits.push({
             start: identStart + firstPos,
             end: identStart + lastPos + 1,
             score,
@@ -919,10 +1012,14 @@ function findFuzzyTokenHits(
         }
       }
     }
+    if (subseqHits.length > 0) {
+      const merged = [...preSubseqHits, ...subseqHits];
+      merged.sort((left, right) => left.start - right.start || right.score - left.score);
+      return dedupeOverlappingHits(merged);
+    }
   }
 
-  hits.sort((left, right) => left.start - right.start || right.score - left.score);
-  return dedupeOverlappingHits(hits);
+  return preSubseqHits;
 }
 
 function dedupeOverlappingHits(sortedHits: ReadonlyArray<InternalSpanHit>): InternalSpanHit[] {
@@ -973,10 +1070,16 @@ function findFuzzyRowHits(
     .slice(0, MAX_MULTI_TOKEN_QUERY_TOKENS);
   if (tokens.length === 0) return [];
 
-  const wordTokens = extractWordTokens(text, caseSensitive);
+  let cachedWordTokens: WordToken[] | null = null;
+  const getWordTokens = (): ReadonlyArray<WordToken> => {
+    if (cachedWordTokens === null) {
+      cachedWordTokens = extractWordTokens(text, caseSensitive);
+    }
+    return cachedWordTokens;
+  };
 
   if (tokens.length === 1) {
-    return findFuzzyTokenHits(text, foldedText, wordTokens, tokens[0]!, caseSensitive, maxHits);
+    return findFuzzyTokenHits(text, foldedText, getWordTokens, tokens[0]!, caseSensitive, maxHits);
   }
 
   // First capture exact full-phrase hits so exact phrases always score highest.
@@ -986,18 +1089,24 @@ function findFuzzyRowHits(
     score: 1.0,
   }));
 
-  // Find candidate hits for each query token.
+  // Find candidate hits for each query token (deduplicating repeated query tokens).
   const perTokenHits: InternalSpanHit[][] = [];
+  const tokenHitsCache = new Map<string, InternalSpanHit[]>();
   const perTokenBudget = Math.max(maxHits * 2, 128);
   for (const tok of tokens) {
-    const tokHits = findFuzzyTokenHits(
-      text,
-      foldedText,
-      wordTokens,
-      tok,
-      caseSensitive,
-      perTokenBudget,
-    );
+    const cacheKey = caseSensitive ? tok : foldTextPreservingLength(tok);
+    let tokHits = tokenHitsCache.get(cacheKey);
+    if (tokHits === undefined) {
+      tokHits = findFuzzyTokenHits(
+        text,
+        foldedText,
+        getWordTokens,
+        tok,
+        caseSensitive,
+        perTokenBudget,
+      );
+      tokenHitsCache.set(cacheKey, tokHits);
+    }
     if (tokHits.length === 0) {
       return phraseHits;
     }
@@ -1024,9 +1133,18 @@ function findFuzzyRowHits(
 
     for (let ti = 0; ti < perTokenHits.length; ti += 1) {
       if (ti === anchorIdx) continue;
+      const candidates = perTokenHits[ti]!;
+      const minCandidateStart = maxEnd - MAX_MULTI_TOKEN_WINDOW_CHARS;
+      const maxCandidateStart = minStart + MAX_MULTI_TOKEN_WINDOW_CHARS;
       let bestHit: InternalSpanHit | null = null;
       let bestCost = Number.POSITIVE_INFINITY;
-      for (const candidate of perTokenHits[ti]!) {
+      for (
+        let ci = lowerBoundByStart(candidates, minCandidateStart);
+        ci < candidates.length;
+        ci += 1
+      ) {
+        const candidate = candidates[ci]!;
+        if (candidate.start > maxCandidateStart) break;
         const nextMin = Math.min(minStart, candidate.start);
         const nextMax = Math.max(maxEnd, candidate.end);
         if (nextMax - nextMin > MAX_MULTI_TOKEN_WINDOW_CHARS) continue;
@@ -1048,7 +1166,7 @@ function findFuzzyRowHits(
     }
 
     if (failed) continue;
-    if (overlapsAny(minStart, maxEnd, phraseHits)) continue;
+    if (overlapsAnySorted(minStart, maxEnd, phraseHits)) continue;
 
     chosen.sort((a, b) => a.tokenIdx - b.tokenIdx);
     let inOrderPairs = 0;
@@ -1148,12 +1266,15 @@ function executeRowSearch(
       truncated = true;
     }
 
-    // Track 1-based line numbers incrementally across sorted hits in O(N) total per row.
+    // Track 1-based line numbers incrementally and cache full-line redaction per line
+    // so dense hits on a huge single-line blob (e.g. minified JSON/JS) redact once.
     let lineCursor = 0;
     let lineNumber = 1;
+    let cachedLine: PreparedRedactedLine | null = null;
     for (let i = 0; i < hits.length; i += 1) {
       const hit = hits[i]!;
       const hitStart = Math.max(0, Math.min(hit.start, text.length));
+      const hitEnd = Math.max(hitStart, Math.min(hit.end, text.length));
       if (hitStart < lineCursor) {
         lineCursor = 0;
         lineNumber = 1;
@@ -1161,6 +1282,13 @@ function executeRowSearch(
       while (lineCursor < hitStart) {
         if (text.charCodeAt(lineCursor) === 10) lineNumber += 1;
         lineCursor += 1;
+      }
+
+      if (cachedLine === null || hitStart < cachedLine.lineStart || hitStart > cachedLine.lineEnd) {
+        const lineStart = text.lastIndexOf("\n", Math.max(0, hitStart - 1)) + 1;
+        const nextNewline = text.indexOf("\n", hitStart);
+        const lineEnd = nextNewline === -1 ? text.length : nextNewline;
+        cachedLine = prepareRedactedLine(text.slice(lineStart, lineEnd), lineStart, lineEnd);
       }
 
       const spanEntries = (hit.spans ?? [{ start: hit.start, end: hit.end }]).map((span) => ({
@@ -1180,7 +1308,7 @@ function executeRowSearch(
         matchedText: text.slice(hit.start, hit.end),
         spans: spanEntries,
         score: hit.score,
-        snippet: buildChatSearchSnippet(text, hit.start, hit.end, lineNumber),
+        snippet: buildSnippetFromPreparedLine(cachedLine, hitStart, hitEnd, lineNumber),
       });
     }
   }

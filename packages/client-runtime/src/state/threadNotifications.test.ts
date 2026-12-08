@@ -511,5 +511,19 @@ describe("thread notifications", () => {
       "postgres://•••••/db",
     );
     expect(notificationDisplayText("git@[2001:db8::1]:org/repo.git")).toBe("•••••:org/repo.git");
+    expect(notificationDisplayText("git@[fe80::1%eth0]:org/repo.git?token=secret")).toBe(
+      "•••••:org/repo.git",
+    );
+    expect(notificationDisplayText("http://localhost.:5733/secret?tok=supersecret")).toBe(
+      "http://•••••:5733/secret",
+    );
+    expect(notificationDisplayText("http://mybox.ts.net.:3000/api?key=supersecret")).toBe(
+      "http://•••••:3000/api",
+    );
+    expect(
+      notificationDisplayText(
+        "https://public.example.org/login?next=https://admin:SuperSecretPass@prod-box/panel?token=xyz",
+      ),
+    ).toBe("https://public.example.org/login?next=https://•••••/panel");
   });
 });

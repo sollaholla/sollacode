@@ -550,19 +550,17 @@ class RegexParser {
       if (toCp < fromCp) {
         throw new CompileError("Range out of order in character class");
       }
-      if (toCp <= 0xffff) {
-        ranges.push({ from: fromCp, to: toCp });
-        return;
-      }
-      // Split BMP prefix around UTF-16 surrogates (`0xD800..0xDFFF`) so mixed
-      // ranges like `[a-😀]` never match lone high surrogates.
+      // Always exclude UTF-16 surrogates (`0xD800..0xDFFF`) so BMP or mixed ranges
+      // like `[\u0000-\uFFFF]`, `[\uD7FF-\uE000]`, or `[a-😀]` never split emojis.
       if (fromCp <= 0xd7ff) {
         ranges.push({ from: fromCp, to: Math.min(toCp, 0xd7ff) });
       }
-      if (fromCp <= 0xffff) {
-        ranges.push({ from: Math.max(fromCp, 0xe000), to: 0xffff });
+      if (fromCp <= 0xffff && toCp >= 0xe000) {
+        ranges.push({ from: Math.max(fromCp, 0xe000), to: Math.min(toCp, 0xffff) });
       }
-      supplementaryNodes.push(...buildSupplementaryRangeNodes(Math.max(fromCp, 0x10000), toCp));
+      if (toCp >= 0x10000) {
+        supplementaryNodes.push(...buildSupplementaryRangeNodes(Math.max(fromCp, 0x10000), toCp));
+      }
     };
 
     while (this.pos < this.pattern.length) {
