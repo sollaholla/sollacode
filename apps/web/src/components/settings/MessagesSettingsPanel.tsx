@@ -8,6 +8,7 @@ import type {
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useAgentMessagesStore } from "../../state/agentMessagesStore";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -95,7 +96,14 @@ function MacMessages(props: {
     reportFailure: false,
   });
   const agents = useAgents(environmentId);
-  const [overview, setOverview] = useState<MessagesOverview | null>(null);
+  const overview = useAgentMessagesStore((store) => store.overviewByMac[environmentId] ?? null);
+  const setStoredOverview = useAgentMessagesStore((store) => store.setOverview);
+  const setOverview = useCallback(
+    (next: MessagesOverview) => {
+      setStoredOverview(environmentId, next);
+    },
+    [environmentId, setStoredOverview],
+  );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);

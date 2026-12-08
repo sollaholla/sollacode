@@ -52,6 +52,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { AgentCallButton } from "../agentCall/AgentCallButton";
 import { AgentChatSurface } from "./AgentChatSurface";
 import { AgentGlyph } from "./AgentGlyph";
+import { AgentMessagesToggle } from "./AgentMessagesToggle";
 import { AgentPowerToggle } from "./AgentPowerToggle";
 import { RenameAgentDialog } from "./RenameAgentDialog";
 import { AgentVoiceMenu } from "./AgentVoiceMenu";
@@ -451,6 +452,7 @@ function AgentWorkspaceResolved(props: {
               {/* Power leads: it governs everything after it. */}
               <AgentPowerToggle agent={agent} environmentId={environmentId} />
               <AgentCallButton environmentId={environmentId} agent={agent} />
+              <AgentMessagesToggle agent={agent} environmentId={environmentId} />
               {/* Collapsed while the project has no actions to portal in, so an
                   empty slot never adds a second gap to the row. */}
               {view === "chat" && agentThreadId ? (

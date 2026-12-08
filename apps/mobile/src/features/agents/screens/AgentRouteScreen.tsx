@@ -21,6 +21,7 @@ import { transformComposerDraftText } from "../../../state/use-composer-drafts";
 import { vmAgentEnvironment } from "../../../state/vmAgents";
 import { useAgentCallBlockedReason, usePlaceAgentCall } from "../../agentCalls/usePlaceAgentCall";
 import { resolveThreadListV2Status } from "../../threads/threadListV2";
+import { AgentMessagesRow } from "../AgentMessagesRow";
 import { AgentVoiceRow } from "../AgentVoiceRow";
 import { AgentDashboardSection, AgentTasksSection } from "../AgentWorkspaceSections";
 import { RenameAgentModal } from "../RenameAgentModal";
@@ -287,6 +288,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
           />
         ) : null}
         <AgentVoiceRow environmentId={environmentId} agent={agent} />
+        <AgentMessagesRow environmentId={environmentId} agent={agent} />
       </View>
       {openBlockers.length > 0 ? (
         <View

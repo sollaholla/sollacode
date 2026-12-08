@@ -697,7 +697,10 @@ The page walks you through setup and checks each step for you:
 **Send test** texts your note-to-self chat from the agent, to see the whole loop
 work. **Rules** has common rules to switch on with a tap, plus your own, one per
 line. The panel at the top shows the latest texts your agents heard and sent.
-Changes save as you make them.
+Changes save as you make them. You can also turn Messages on or off for an
+agent directly from the message-bubble toggle beside the Call button in the
+agent header (and in the mobile agent screen) without losing its contacts or
+Note to self setting.
 
 Agents can also look back: they search everything they may read (your
 note-to-self chat, their people, and any authorized group chats, on iMessage, SMS and RCS) by

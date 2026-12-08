@@ -91,6 +91,10 @@
       "types": "./src/state/agentModeAutoAnswers.ts",
       "default": "./src/state/agentModeAutoAnswers.ts"
     },
+    "./state/agent-messages": {
+      "types": "./src/state/agentMessages.ts",
+      "default": "./src/state/agentMessages.ts"
+    },
     "./state/client-bindings": {
       "types": "./src/state/clientBindings.ts",
       "default": "./src/state/clientBindings.ts"
