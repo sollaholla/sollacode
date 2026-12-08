@@ -30,6 +30,7 @@ import { type ParsedTerminalContextEntry } from "~/lib/terminalContext";
 import { type ParsedElementContextEntry } from "~/lib/elementContext";
 import { type ParsedPreviewAnnotation } from "~/lib/previewAnnotation";
 import { cn } from "~/lib/utils";
+import { useReleaseImageOnUnmount } from "~/lib/useReleaseImageOnUnmount";
 import { withLoadAttempt } from "@t3tools/client-runtime/state/assets";
 import { displayAssetThumbnailUrl } from "../../../assets/assetUrls";
 import { assetEnvironment } from "../../../state/assets";
@@ -213,6 +214,8 @@ function UserMessageImage(props: {
   const loaded = src !== null && loadedSrc === src;
   const failed = failedKey === loadKey;
   const retriesExhausted = attempt >= USER_MESSAGE_IMAGE_RETRY_DELAYS_MS.length;
+  const imgRef = useRef<HTMLImageElement>(null);
+  useReleaseImageOnUnmount(imgRef, failed && retriesExhausted ? null : src);
 
   const handleError = useCallback(() => {
     // A thumbnail the host could not make falls back to the whole image at once.
@@ -280,10 +283,12 @@ function UserMessageImage(props: {
           defer drawing the tile again when a virtualized row is moved. */}
       {src !== null ? (
         <img
+          ref={imgRef}
           key={src}
           src={src}
           alt={props.name}
           draggable={loaded}
+          decoding="async"
           data-composer-image-source={previewUrl}
           className={cn("relative block size-full object-contain", !loaded && "opacity-0")}
           onLoad={(event) => {
@@ -334,6 +339,12 @@ export function UserMessagePreviewAnnotationCard(props: {
     !(props.image.type === "image" && props.image.previewUnavailable) &&
     (cropImageId === null || !ctx.unavailableImageIds.has(cropImageId)) &&
     failedSrc !== cropPreviewUrl;
+  const cropImgRef = useRef<HTMLImageElement>(null);
+  const cropThumbSrc =
+    showCropImage && cropPreviewUrl !== null
+      ? displayAssetThumbnailUrl(cropPreviewUrl, "bubble")
+      : null;
+  useReleaseImageOnUnmount(cropImgRef, cropThumbSrc);
   return (
     <div className="mb-2 flex max-w-full items-center overflow-hidden rounded-lg border border-border bg-background/70">
       {showCropImage && props.image ? (
@@ -348,7 +359,8 @@ export function UserMessagePreviewAnnotationCard(props: {
           }}
         >
           <img
-            src={displayAssetThumbnailUrl(cropPreviewUrl, "bubble")}
+            ref={cropImgRef}
+            src={cropThumbSrc!}
             onLoad={rememberDrawnImage}
             onError={() => {
               setFailedSrc(cropPreviewUrl);

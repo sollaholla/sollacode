@@ -15,6 +15,7 @@ import {
   withAssetRevision,
 } from "../../assets/assetUrls";
 import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
+import { useReleaseImageOnUnmount } from "../../lib/useReleaseImageOnUnmount";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import {
@@ -219,16 +220,7 @@ function ExpandedAssetImage({
 
 function HiddenPreloadImg(props: { readonly src: string; readonly onError: () => void }) {
   const imgRef = useRef<HTMLImageElement>(null);
-  useEffect(() => {
-    const image = imgRef.current;
-    if (image && image.getAttribute("src") !== props.src) {
-      image.setAttribute("src", props.src);
-    }
-    return () => {
-      if (!image || image.isConnected) return;
-      image.removeAttribute("src");
-    };
-  }, [props.src]);
+  useReleaseImageOnUnmount(imgRef, props.src);
   return (
     <img
       ref={imgRef}

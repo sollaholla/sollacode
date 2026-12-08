@@ -1415,6 +1415,27 @@ body {
   --surface-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.035'/%3E%3C/svg%3E");
 }
 
+/* iOS WebKit WebContent processes face tight Jetsam GPU memory limits.
+   Avoid full-viewport CABackdropLayer blur targets on modal/sheet overlays
+   (especially when sliding the mobile sidebar over an image-heavy thread) and
+   skip SVG feTurbulence filter rasterization on Retina composited surfaces. */
+.ios-webkit {
+  --surface-grain: none;
+}
+
+.ios-webkit [data-slot="sheet-backdrop"],
+.ios-webkit .dialog-backdrop {
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.ios-webkit .dialog-glass {
+  background: var(--popover);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
 body {
   background-image: var(--surface-grain);
   background-repeat: repeat;

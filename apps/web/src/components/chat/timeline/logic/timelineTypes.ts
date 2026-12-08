@@ -18,9 +18,16 @@ export const LOCAL_TIMELINE_DRAW_DISTANCE = 6_000;
 // measurements; still under the desktop distance for the original reason —
 // remote threads fetch history over the network.
 export const REMOTE_TIMELINE_DRAW_DISTANCE = 4_000;
+// iOS WebKit WebContent processes face tight Jetsam limits on image-heavy
+// threads (~28+ simultaneous decoded thumbnails at 4_000px). Keeping ~2.7
+// phone viewports above and below stays well above the old 250px buffer that
+// caused mid-gesture jumps while cutting simultaneously mounted rows & images
+// nearly in half.
+export const IOS_TIMELINE_DRAW_DISTANCE = 2_200;
 
-export function resolveTimelineDrawDistance(hasDesktopBridge: boolean): number {
-  return hasDesktopBridge ? LOCAL_TIMELINE_DRAW_DISTANCE : REMOTE_TIMELINE_DRAW_DISTANCE;
+export function resolveTimelineDrawDistance(hasDesktopBridge: boolean, isIos = false): number {
+  if (hasDesktopBridge) return LOCAL_TIMELINE_DRAW_DISTANCE;
+  return isIos ? IOS_TIMELINE_DRAW_DISTANCE : REMOTE_TIMELINE_DRAW_DISTANCE;
 }
 
 export interface TimelineEndState {

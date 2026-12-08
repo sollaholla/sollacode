@@ -5,6 +5,7 @@ import type { ContactChangeRequest } from "@t3tools/shared/contactChangeRequest"
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { isIosWebKit } from "../../browser/isIosWebKit";
 import { derivePendingUserInputs } from "../../session-logic";
 import { useThreadDetail, useThreadShells } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
@@ -25,6 +26,7 @@ interface PendingContactPrompt {
 }
 
 const MAX_WATCHED_PENDING_THREADS = 6;
+const IOS_MAX_WATCHED_PENDING_THREADS = 2;
 
 function ThreadPendingContactWatcher(props: {
   readonly thread: EnvironmentThreadShell;
@@ -83,13 +85,16 @@ export function PendingContactChangeDialogHost() {
     reportFailure: false,
   });
 
+  const maxWatchedPendingThreads = isIosWebKit()
+    ? IOS_MAX_WATCHED_PENDING_THREADS
+    : MAX_WATCHED_PENDING_THREADS;
   const candidateThreads = useMemo(
     () =>
       threads
         .filter((thread) => thread.hasPendingUserInput && thread.archivedAt === null)
         .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-        .slice(0, MAX_WATCHED_PENDING_THREADS),
-    [threads],
+        .slice(0, maxWatchedPendingThreads),
+    [maxWatchedPendingThreads, threads],
   );
 
   const [promptsByThread, setPromptsByThread] = useState<

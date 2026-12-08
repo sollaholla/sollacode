@@ -58,6 +58,41 @@ function noisyPng(width: number, height: number): Buffer {
   ]);
 }
 
+/** A flat RGB PNG, so even high-resolution images compress well below 96 KB. */
+function solidPng(width: number, height: number): Buffer {
+  const row = Buffer.alloc(1 + width * 3);
+  row.fill(0x28, 1);
+  const rows = Array.from({ length: height }, () => row);
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc32 = (bytes: Buffer) => {
+    let c = 0xffffffff;
+    for (const byte of bytes) c = crcTable[(c ^ byte) & 0xff]! ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type: string, data: Buffer) => {
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const tail = Buffer.alloc(4);
+    tail.writeUInt32BE(crc32(body));
+    return Buffer.concat([head, body, tail]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", header),
+    chunk("IDAT", NodeZlib.deflateSync(Buffer.concat(rows))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
 describe("image thumbnails", () => {
   it("reads a picture's size from its first bytes", () => {
     expect(imagePixelSize(noisyPng(30, 20))).toEqual({ width: 30, height: 20 });
@@ -248,6 +283,53 @@ describe("image thumbnails", () => {
           const thumbDir = NodePath.join(baseDir, "thumbnails");
           const entries = yield* Effect.promise(() => NodeFSP.readdir(thumbDir).catch(() => []));
           expect(entries.filter((name) => name.includes(".tmp."))).toEqual([]);
+        } finally {
+          yield* Effect.promise(() => NodeFSP.rm(baseDir, { recursive: true, force: true }));
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "downscales high-resolution images under THUMBNAIL_MIN_SOURCE_BYTES when pixels exceed maxPx",
+    () =>
+      Effect.gen(function* () {
+        const baseDir = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-thumbnails-small-highres-")),
+        );
+        const wideFlat = NodePath.join(baseDir, "wide-flat.png");
+        const bytes = solidPng(1200, 600);
+        expect(bytes.byteLength).toBeLessThan(96 * 1024);
+        yield* Effect.promise(() => NodeFSP.writeFile(wideFlat, bytes));
+
+        try {
+          const workerThumbnails = yield* ImageThumbnails.pipe(
+            Effect.provide(
+              layer.pipe(
+                Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
+                Layer.provide(NodeServices.layer),
+              ),
+            ),
+            Effect.provideService(HostProcessPlatform, "win32"),
+          );
+          const tile = yield* workerThumbnails.thumbnail(wideFlat, 320);
+          expect(tile).not.toBeNull();
+          expect(jpegSize(tile!)).toEqual({ width: 320, height: 160 });
+          // Already fits within 2048px and is under 96 KB -> skip resizing.
+          expect(yield* workerThumbnails.thumbnail(wideFlat, 2048)).toBeNull();
+
+          if ((yield* HostProcessPlatform) === "darwin") {
+            const darwinThumbnails = yield* ImageThumbnails.pipe(
+              Effect.provide(
+                layer.pipe(
+                  Layer.provide(ServerConfig.layerTest(baseDir, baseDir)),
+                  Layer.provide(NodeServices.layer),
+                ),
+              ),
+            );
+            const bubble = yield* darwinThumbnails.thumbnail(wideFlat, 640);
+            expect(bubble).not.toBeNull();
+            expect(jpegSize(bubble!)).toEqual({ width: 640, height: 320 });
+          }
         } finally {
           yield* Effect.promise(() => NodeFSP.rm(baseDir, { recursive: true, force: true }));
         }

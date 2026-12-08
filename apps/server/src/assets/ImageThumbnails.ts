@@ -375,21 +375,19 @@ export const layer = Layer.effect(
     // `sips -Z` enlarges a picture smaller than the size asked for; this keeps
     // a copy at the picture's own size instead. EXIF rotation can swap the
     // sides, which the longest side doesn't care about.
-    const longestSide = (source: string) =>
+    const readSourcePixelSize = (source: string) =>
       Effect.scoped(
         Effect.gen(function* () {
           const file = yield* fileSystem.open(source, { flag: "r" });
           const head = yield* file.readAlloc(PIXEL_SIZE_HEAD_BYTES);
           if (Option.isNone(head)) return null;
-          const size = imagePixelSize(head.value);
-          return size === null ? null : Math.max(size.width, size.height);
+          return imagePixelSize(head.value);
         }),
       ).pipe(Effect.orElseSucceed(() => null));
 
-    const resizeWithSips = (source: string, target: string, maxPx: number) =>
+    const resizeWithSips = (source: string, target: string, maxPx: number, side: number | null) =>
       permits.withPermits(1)(
         Effect.gen(function* () {
-          const side = yield* longestSide(source);
           const fitPx = side !== null && side > 0 ? Math.min(maxPx, side) : maxPx;
           const temp = path.join(directory, `${NodeCrypto.randomUUID()}.tmp.jpg`);
           let renamed = false;
@@ -431,8 +429,6 @@ export const layer = Layer.effect(
         }),
       );
 
-    const resize = platform === "darwin" ? resizeWithSips : resizeWithWorker;
-
     const thumbnail = (
       source: string,
       maxPx: ThumbnailSize = THUMBNAIL_MAX_PX,
@@ -441,27 +437,43 @@ export const layer = Layer.effect(
         if (!isThumbnailSourcePath(source)) return null;
         const info = yield* fileSystem.stat(source);
         const bytes = Number(info.size);
+        if (info.type !== "File" || bytes > THUMBNAIL_MAX_SOURCE_BYTES) {
+          return null;
+        }
+        // Small compressed images (e.g. a 70 KB 1200x600 JPEG/PNG) still decode
+        // into multi-megabyte GPU bitmaps on iOS WebKit when rendered into 44px
+        // tiles. Only bypass resizing when the file is both small on disk and
+        // already fits within `maxPx`.
+        const sourceSize = yield* readSourcePixelSize(source);
         if (
-          info.type !== "File" ||
-          bytes <= THUMBNAIL_MIN_SOURCE_BYTES ||
-          bytes > THUMBNAIL_MAX_SOURCE_BYTES
+          sourceSize !== null &&
+          sourceSize.width * sourceSize.height > THUMBNAIL_MAX_SOURCE_PIXELS
         ) {
+          return null;
+        }
+        const side = sourceSize === null ? null : Math.max(sourceSize.width, sourceSize.height);
+        const downscalesPixels = side !== null && side > maxPx;
+        if (bytes <= THUMBNAIL_MIN_SOURCE_BYTES && !downscalesPixels) {
           return null;
         }
         const modifiedMs = Option.getOrUndefined(info.mtime)?.getTime() ?? 0;
         // Not a template with `\0${…}`: the bundler inlines the constant, and
         // `\0` followed by its digits is an octal escape that fails to load.
         const key = NodeCrypto.createHash("sha256")
-          .update([source, bytes, modifiedMs, maxPx].join("\0"))
+          .update(["v2", source, bytes, modifiedMs, maxPx].join("\0"))
           .digest("hex");
         const target = path.join(directory, `${key}.jpg`);
         const cached = yield* fileSystem.readFile(target).pipe(Effect.option);
         // An empty copy records that resizing did not make the file smaller.
         if (Option.isSome(cached)) return cached.value.length === 0 ? null : cached.value;
-        const resized = yield* resize(source, target, maxPx);
+        const resized =
+          platform === "darwin"
+            ? yield* resizeWithSips(source, target, maxPx, side)
+            : yield* resizeWithWorker(source, target, maxPx);
         // A large size of an already small image, or of a JPEG, can come out
-        // bigger than the file itself; the original is the better answer then.
-        if (resized !== null && resized.length >= bytes) {
+        // bigger than the file itself; the original is the better answer then,
+        // unless resizing actually reduced the decoded pixel dimensions.
+        if (resized !== null && resized.length >= bytes && !downscalesPixels) {
           yield* fileSystem.writeFile(target, new Uint8Array(0));
           return null;
         }

@@ -5,7 +5,11 @@ import { Atom } from "effect/unstable/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import type { EnvironmentCacheStore } from "../platform/persistence.ts";
-import { THREAD_STATE_IDLE_TTL_MS } from "./threadRetention.ts";
+import {
+  IOS_WEBKIT_THREAD_STATE_IDLE_TTL_MS,
+  THREAD_STATE_IDLE_TTL_MS,
+  resolveThreadStateIdleTtlMs,
+} from "./threadRetention.ts";
 import { createEnvironmentThreadStateAtoms, type ThreadSnapshotLoader } from "./threads.ts";
 
 describe("createEnvironmentThreadStateAtoms", () => {
@@ -22,5 +26,28 @@ describe("createEnvironmentThreadStateAtoms", () => {
     expect(atom.idleTTL).toBe(THREAD_STATE_IDLE_TTL_MS);
     expect(threads.stateAtom(environmentId, threadId)).toBe(atom);
     expect(threads.stateAtom(environmentId, ThreadId.make("thread-2"))).not.toBe(atom);
+  });
+
+  it("shortens thread idle retention on iOS WebKit while keeping desktop retention intact", () => {
+    expect(
+      resolveThreadStateIdleTtlMs({
+        userAgent:
+          "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1",
+      }),
+    ).toBe(IOS_WEBKIT_THREAD_STATE_IDLE_TTL_MS);
+    expect(
+      resolveThreadStateIdleTtlMs({
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        platform: "MacIntel",
+        maxTouchPoints: 5,
+      }),
+    ).toBe(IOS_WEBKIT_THREAD_STATE_IDLE_TTL_MS);
+    expect(
+      resolveThreadStateIdleTtlMs({
+        userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+        platform: "MacIntel",
+        maxTouchPoints: 0,
+      }),
+    ).toBe(THREAD_STATE_IDLE_TTL_MS);
   });
 });

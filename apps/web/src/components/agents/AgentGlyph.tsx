@@ -10,6 +10,7 @@ import {
 import { memo, useEffect, useRef } from "react";
 
 import { isIosWebKit } from "../../browser/isIosWebKit";
+import { useReleaseImageOnUnmount } from "../../lib/useReleaseImageOnUnmount";
 import { cn } from "../../lib/utils";
 import { orbClipUrl, orbLayerUrl } from "./agentOrbAssets";
 
@@ -78,11 +79,19 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
   const rootRef = useRef<HTMLSpanElement>(null);
   const deepRef = useRef<HTMLImageElement>(null);
   const dustRef = useRef<HTMLImageElement>(null);
+  const glassRef = useRef<HTMLImageElement>(null);
   const clipRef = useRef<HTMLVideoElement>(null);
   const playing = useRef<ReadonlyArray<Animation>>([]);
   const angles = useRef({ deep: 0, dust: 0 });
   const moodRef = useRef(mood);
   const orb = agentOrb(agentId, avatarColor).name;
+  const deepSrc = orbLayerUrl(orb, "deep");
+  const dustSrc = orbLayerUrl(orb, "dust");
+  const glassSrc = orbLayerUrl(orb, "glass");
+
+  useReleaseImageOnUnmount(deepRef, deepSrc);
+  useReleaseImageOnUnmount(dustRef, dustSrc);
+  useReleaseImageOnUnmount(glassRef, glassSrc);
 
   const play = useRef((gesture: AgentAvatarGesture) => {
     const root = rootRef.current;
@@ -206,8 +215,9 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
       >
         <img
           ref={deepRef}
-          src={orbLayerUrl(orb, "deep")}
+          src={deepSrc}
           fetchPriority="low"
+          decoding="async"
           alt=""
           draggable={false}
           width={80}
@@ -216,8 +226,9 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
         />
         <img
           ref={dustRef}
-          src={orbLayerUrl(orb, "dust")}
+          src={dustSrc}
           fetchPriority="low"
+          decoding="async"
           alt=""
           draggable={false}
           width={80}
@@ -237,8 +248,10 @@ export const AgentGlyph = memo(function AgentGlyph(props: {
         ) : null}
       </span>
       <img
-        src={orbLayerUrl(orb, "glass")}
+        ref={glassRef}
+        src={glassSrc}
         fetchPriority="low"
+        decoding="async"
         alt=""
         draggable={false}
         width={80}

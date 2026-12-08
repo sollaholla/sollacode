@@ -20,7 +20,9 @@ import {
   ExternalLinkIcon,
   LoaderCircleIcon,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isIosWebKit } from "../../browser/isIosWebKit";
+import { useReleaseImageOnUnmount } from "../../lib/useReleaseImageOnUnmount";
 import { createHostPathExistenceStore, useHostPathExistence } from "../../hostPathExistence";
 import { assetEnvironment } from "../../state/assets";
 import { filesystemEnvironment } from "../../state/filesystem";
@@ -391,6 +393,8 @@ function ReferenceImageTile({
     refreshAssetUrl();
     setAttempt((current) => current + 1);
   }, [refreshAssetUrl]);
+  const imgRef = useRef<HTMLImageElement>(null);
+  useReleaseImageOnUnmount(imgRef, gone || failed ? null : src);
   if (gone) return null;
   if (failed) {
     return (
@@ -420,6 +424,7 @@ function ReferenceImageTile({
       {loaded ? null : <ImageThumbnailLoading />}
       {src ? (
         <img
+          ref={imgRef}
           key={src}
           src={src}
           alt={reference.name}
@@ -591,6 +596,14 @@ function MediaContents({
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const failed = failedUrl === url;
+  const imgRef = useRef<HTMLImageElement>(null);
+  const modalImageSrc =
+    reference.kind === "image"
+      ? isIosWebKit()
+        ? displayAssetThumbnailUrl(url, "wide")
+        : url
+      : null;
+  useReleaseImageOnUnmount(imgRef, failed ? null : modalImageSrc);
   const retry = () => {
     setFailedUrl(null);
     onRetryAssetUrl?.();
@@ -633,8 +646,10 @@ function MediaContents({
           </InlinePdfObject>
         ) : reference.kind === "image" ? (
           <img
-            src={url}
+            ref={imgRef}
+            src={modalImageSrc ?? url}
             alt={reference.name}
+            decoding="async"
             className="h-full max-h-full w-full object-contain"
             onError={() => setFailedUrl(url)}
           />

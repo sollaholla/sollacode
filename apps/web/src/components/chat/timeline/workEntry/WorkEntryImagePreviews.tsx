@@ -7,7 +7,7 @@ import {
 import { workLogImageId } from "@t3tools/client-runtime/state/work-log-images";
 import { EventId, type ScopedThreadRef } from "@t3tools/contracts";
 import { LoaderCircleIcon } from "lucide-react";
-import { type MouseEvent, use, useCallback, useEffect, useMemo, useState } from "react";
+import { type MouseEvent, use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   displayAssetThumbnailUrl,
   useAssetUrlState,
@@ -20,6 +20,8 @@ import { readLocalApi } from "../../../../localApi";
 import { useRightPanelOwnerRef } from "../../../../rightPanelOwner";
 import { useRightPanelStore } from "../../../../rightPanelStore";
 import { useEnvironment } from "../../../../state/environments";
+import { isIosWebKit } from "../../../../browser/isIosWebKit";
+import { useReleaseImageOnUnmount } from "../../../../lib/useReleaseImageOnUnmount";
 import { serverEnvironment } from "../../../../state/server";
 import { revealInFileExplorerLabel } from "../../../preview/fileExplorerLabel";
 import { stackedThreadToast, toastManager } from "../../../ui/toast";
@@ -52,6 +54,9 @@ function TokenOptimizerPage(props: {
   const previewUrl = asset._tag === "Success" ? withAssetRevision(asset.url, props.revision) : null;
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const failed = asset._tag === "Failure" || (previewUrl !== null && failedUrl === previewUrl);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const thumbSrc = previewUrl === null ? null : displayAssetThumbnailUrl(previewUrl, "bubble");
+  useReleaseImageOnUnmount(imgRef, thumbSrc);
 
   useEffect(() => setFailedUrl(null), [previewUrl]);
 
@@ -75,9 +80,10 @@ function TokenOptimizerPage(props: {
       disabled={!canOpen}
     >
       <span className="flex h-32 w-full items-center justify-center text-muted-foreground">
-        {canOpen && previewUrl !== null ? (
+        {canOpen && thumbSrc !== null ? (
           <img
-            src={displayAssetThumbnailUrl(previewUrl, "bubble")}
+            ref={imgRef}
+            src={thumbSrc}
             onLoad={rememberDrawnImage}
             alt={props.attachment.name}
             className="block size-full object-contain"
@@ -157,7 +163,10 @@ export function ToolSnapshotImagePreview(props: {
 }) {
   const ctx = use(TimelineRowCtx);
   const [failed, setFailed] = useState(false);
+  const imgRef = useRef<HTMLImageElement>(null);
   const name = props.name ?? "Browser snapshot";
+  const thumbSrc = displayAssetThumbnailUrl(props.src, isIosWebKit() ? "bubble" : "wide");
+  useReleaseImageOnUnmount(imgRef, failed ? null : thumbSrc);
   // A stored picture that can't be decoded shows nothing.
   if (failed) return null;
   return (
@@ -181,7 +190,8 @@ export function ToolSnapshotImagePreview(props: {
         onPointerDown={stopRowToggle}
       >
         <img
-          src={displayAssetThumbnailUrl(props.src, "wide")}
+          ref={imgRef}
+          src={thumbSrc}
           onLoad={rememberDrawnImage}
           alt={name}
           className="block size-full object-contain"
@@ -456,6 +466,12 @@ function ToolReadImagePreviewWithThread(props: {
 
   // Nothing readable at the path and no copy kept: show nothing rather than
   // a frame announcing an image that isn't there.
+  const imgRef = useRef<HTMLImageElement>(null);
+  const thumbSrc =
+    previewSrc === null
+      ? null
+      : displayAssetThumbnailUrl(previewSrc, isIosWebKit() ? "bubble" : "wide");
+  useReleaseImageOnUnmount(imgRef, failed ? null : thumbSrc);
   if (failed) return null;
 
   return (
@@ -480,7 +496,8 @@ function ToolReadImagePreviewWithThread(props: {
           onPointerDown={stopRowToggle}
         >
           <img
-            src={displayAssetThumbnailUrl(previewSrc, "wide")}
+            ref={imgRef}
+            src={thumbSrc!}
             onLoad={rememberDrawnImage}
             alt={displayPath}
             className="block size-full object-contain"

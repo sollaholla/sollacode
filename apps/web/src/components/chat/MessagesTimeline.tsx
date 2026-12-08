@@ -35,6 +35,7 @@ import {
 import { shouldMaintainTimelineVisibleContentPosition } from "./timelineScrollAnchoring";
 import { type UnsentMessage } from "../../messageDelivery";
 import { cn } from "~/lib/utils";
+import { isIosWebKit } from "../../browser/isIosWebKit";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
@@ -224,6 +225,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
 }: MessagesTimelineProps) {
   const drawDistance = resolveTimelineDrawDistance(
     typeof window !== "undefined" && window.desktopBridge !== undefined,
+    isIosWebKit(),
   );
   const [expandedTurnIds, setExpandedTurnIds] = useState<ReadonlySet<TurnId>>(new Set());
   const [expandedWorkGroupIds, setExpandedWorkGroupIds] = useState<ReadonlySet<string>>(new Set());

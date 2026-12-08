@@ -1040,7 +1040,9 @@ describe("MessagesTimeline", () => {
     expect(resolveTimelineIsExactlyAtEnd({ isNearEnd: false, isAtEnd: true })).toBe(true);
     expect(resolveTimelineIsExactlyAtEnd({ isNearEnd: true })).toBe(true);
     expect(resolveTimelineDrawDistance(false)).toBe(4_000);
+    expect(resolveTimelineDrawDistance(false, true)).toBe(2_200);
     expect(resolveTimelineDrawDistance(true)).toBe(6_000);
+    expect(resolveTimelineDrawDistance(true, true)).toBe(6_000);
 
     expect(resolveTimelineMinimapHeightStyle(500)).toContain("240px");
     expect(resolveTimelineMinimapHeightStyle(5)).toBe(

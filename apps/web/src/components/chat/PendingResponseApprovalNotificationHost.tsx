@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { isIosWebKit } from "../../browser/isIosWebKit";
 import { isBrowserPushEnabled } from "../../browser/webPush";
 import { derivePendingUserInputs } from "../../session-logic";
 import {
@@ -31,6 +32,9 @@ import {
 } from "../useResponseApprovalNotice";
 
 const MAX_WATCHED_PENDING_THREADS = 8;
+// Each watched thread keeps a full `useThreadDetail` subscription and message
+// snapshot alive in JS memory; cap tightly on iOS WebKit to avoid Jetsam kills.
+const IOS_MAX_WATCHED_PENDING_THREADS = 2;
 
 export function showResponseApprovalToast(
   notice: ResponseApprovalNotice,
@@ -207,13 +211,16 @@ export function PendingResponseApprovalNotificationHost() {
 
   const [seenRequestIds] = useState<Set<string>>(() => new Set());
 
+  const maxWatchedPendingThreads = isIosWebKit()
+    ? IOS_MAX_WATCHED_PENDING_THREADS
+    : MAX_WATCHED_PENDING_THREADS;
   const candidateThreads = useMemo(
     () =>
       threads
         .filter((thread) => thread.hasPendingUserInput && thread.archivedAt === null)
         .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
-        .slice(0, MAX_WATCHED_PENDING_THREADS),
-    [threads],
+        .slice(0, maxWatchedPendingThreads),
+    [maxWatchedPendingThreads, threads],
   );
 
   // Any thread already waiting at initial bootstrap is seeded silently so page
