@@ -25,11 +25,11 @@ export function resolveMobileMessagesMacIds(
     } | null;
   }>,
 ): ReadonlyArray<EnvironmentId> {
-  const candidates: Array<MessagesMacCandidate> = environments.map((env, index) => ({
+  const candidates: Array<MessagesMacCandidate> = environments.map((env) => ({
     environmentId: env.environmentId,
     isMac: env.serverConfig?.environment.platform.os === "darwin",
     connected: env.connection.phase === "connected",
-    primary: env.sharedThrough === null && index === 0,
+    primary: env.sharedThrough === null,
   }));
   return sortMessagesMacEnvironmentIds(candidates);
 }

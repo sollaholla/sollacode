@@ -60,6 +60,29 @@ function Sidebar({
   const lastFocusedBeforeMobileOpenRef = React.useRef<HTMLElement | null>(null);
   const cleanupMobileFocusRestoreRef = React.useRef<(() => void) | null>(null);
 
+  // Continuously track the last focused element outside the mobile drawer while
+  // closed so opening from any control (not just SidebarTrigger) restores to it
+  // even when Base UI moves focus inside the Sheet before effects run.
+  React.useEffect(() => {
+    if (!isMobile || openMobile) return;
+    const recordFocus = (target: EventTarget | null) => {
+      if (
+        target instanceof HTMLElement &&
+        target !== document.body &&
+        target !== document.documentElement &&
+        target.closest('[data-sidebar="sidebar"]') === null
+      ) {
+        lastFocusedBeforeMobileOpenRef.current = target;
+      }
+    };
+    recordFocus(document.activeElement);
+    const onFocusIn = (event: FocusEvent) => recordFocus(event.target);
+    document.addEventListener("focusin", onFocusIn, true);
+    return () => {
+      document.removeEventListener("focusin", onFocusIn, true);
+    };
+  }, [isMobile, openMobile]);
+
   React.useEffect(() => {
     if (!isMobile) {
       wasMobileOpenRef.current = false;
@@ -75,13 +98,14 @@ function Sidebar({
       cleanupMobileFocusRestoreRef.current?.();
       cleanupMobileFocusRestoreRef.current = null;
       const active = document.activeElement;
-      lastFocusedBeforeMobileOpenRef.current =
+      if (
         active instanceof HTMLElement &&
         active !== document.body &&
         active !== document.documentElement &&
         active.closest('[data-sidebar="sidebar"]') === null
-          ? active
-          : null;
+      ) {
+        lastFocusedBeforeMobileOpenRef.current = active;
+      }
       return;
     }
 

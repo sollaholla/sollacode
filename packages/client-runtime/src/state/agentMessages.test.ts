@@ -345,6 +345,15 @@ describe("agentMessages state helpers", () => {
     await stalePromise;
     expect(controller.getSnapshot()[macEnvId]).toBe(toggledOff);
 
+    // Resetting while a revision-0 GET is in flight must prevent that GET from resurrecting stale data.
+    controller.reset();
+    const preResetGet = deferred<MessagesOverview | null>();
+    const preResetPromise = controller.refreshMac(macEnvId, () => preResetGet.promise);
+    controller.reset();
+    preResetGet.resolve(initial);
+    await preResetPromise;
+    expect(controller.getSnapshot()[macEnvId]).toBeUndefined();
+
     // Forced refresh starts a new load even when an earlier GET is still pending.
     const slowGet = deferred<MessagesOverview | null>();
     const fastForcedGet = deferred<MessagesOverview | null>();

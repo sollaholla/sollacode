@@ -1,8 +1,9 @@
 import type { MessagesActivity, MessagesOverview } from "@t3tools/contracts";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { cn } from "../../../lib/utils";
 import { formatRelativeTimeLabel } from "../../../timestampFormat";
 import { Button } from "../../ui/button";
+import { RedactedSensitiveText } from "../RedactedSensitiveText";
 
 /**
  * The page's one bold element: what the bridge actually does, drawn as a
@@ -80,6 +81,36 @@ export function ThreadPreview(props: {
   );
 }
 
+const SENSITIVE_ACTIVITY_TOKEN = /\b(?:[^\s@]+@[^\s@]+\.[^\s@]+|(?:\d{1,3}\.){3}\d{1,3})\b/gu;
+
+function renderActivityWho(who: string, capitalizeYou: boolean): ReactNode {
+  if (who === "you") return capitalizeYou ? "You" : "you";
+  const parts: Array<ReactNode> = [];
+  let cursor = 0;
+  for (const match of who.matchAll(SENSITIVE_ACTIVITY_TOKEN)) {
+    const start = match.index;
+    const token = match[0];
+    if (start > cursor) {
+      parts.push(<Fragment key={`text:${cursor}`}>{who.slice(cursor, start)}</Fragment>);
+    }
+    parts.push(
+      <RedactedSensitiveText
+        key={`sensitive:${start}:${token}`}
+        value={token}
+        ariaLabel="Reveal contact address"
+        revealTooltip="Reveal contact address"
+        hideTooltip="Hide contact address"
+      />,
+    );
+    cursor = start + token.length;
+  }
+  if (parts.length === 0) return who;
+  if (cursor < who.length) {
+    parts.push(<Fragment key={`text:${cursor}`}>{who.slice(cursor)}</Fragment>);
+  }
+  return parts;
+}
+
 function ActivityBubble(props: { readonly entry: MessagesActivity; readonly agent: string }) {
   const { entry } = props;
   const when = formatRelativeTimeLabel(entry.at);
@@ -88,7 +119,11 @@ function ActivityBubble(props: { readonly entry: MessagesActivity; readonly agen
       <Bubble
         side="in"
         muted
-        meta={`${entry.who === "you" ? "You" : entry.who} to ${props.agent}, held back, ${when}`}
+        meta={
+          <>
+            {renderActivityWho(entry.who, true)} to {props.agent}, held back, {when}
+          </>
+        }
       >
         {entry.preview}
       </Bubble>
@@ -97,12 +132,23 @@ function ActivityBubble(props: { readonly entry: MessagesActivity; readonly agen
   return entry.kind === "heard" ? (
     <Bubble
       side="in"
-      meta={`${entry.who === "you" ? "You" : entry.who} to ${props.agent}, ${when}`}
+      meta={
+        <>
+          {renderActivityWho(entry.who, true)} to {props.agent}, {when}
+        </>
+      }
     >
       {entry.preview}
     </Bubble>
   ) : (
-    <Bubble side="out" meta={`${props.agent} to ${entry.who}, ${when}`}>
+    <Bubble
+      side="out"
+      meta={
+        <>
+          {props.agent} to {renderActivityWho(entry.who, false)}, {when}
+        </>
+      }
+    >
       {entry.preview}
     </Bubble>
   );
@@ -110,7 +156,7 @@ function ActivityBubble(props: { readonly entry: MessagesActivity; readonly agen
 
 function Bubble(props: {
   readonly side: "in" | "out";
-  readonly meta: string;
+  readonly meta: ReactNode;
   readonly muted?: boolean;
   readonly children: ReactNode;
 }) {

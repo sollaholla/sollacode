@@ -231,11 +231,16 @@ export interface AgentMessagesOverviewController {
  */
 export function createAgentMessagesController(): AgentMessagesOverviewController {
   let snapshot: Readonly<Record<string, MessagesOverview | undefined>> = {};
+  let epoch = 0;
   const listeners = new Set<() => void>();
   const revisionByMac = new Map<string, number>();
   const inFlightByMac = new Map<
     string,
-    { readonly revision: number; readonly promise: Promise<MessagesOverview | null> }
+    {
+      readonly epoch: number;
+      readonly revision: number;
+      readonly promise: Promise<MessagesOverview | null>;
+    }
   >();
 
   const notify = () => {
@@ -265,17 +270,27 @@ export function createAgentMessagesController(): AgentMessagesOverviewController
     options?: { readonly force?: boolean },
   ): Promise<MessagesOverview | null> => {
     const force = options?.force === true;
+    const currentEpoch = epoch;
     const currentRevision = force
       ? nextRevision(macEnvironmentId)
       : (revisionByMac.get(macEnvironmentId) ?? 0);
     const existing = inFlightByMac.get(macEnvironmentId);
-    if (!force && existing && existing.revision === currentRevision) {
+    if (
+      !force &&
+      existing &&
+      existing.epoch === currentEpoch &&
+      existing.revision === currentRevision
+    ) {
       return existing.promise;
     }
 
     const request = load()
       .then((overview) => {
-        if (overview !== null && (revisionByMac.get(macEnvironmentId) ?? 0) === currentRevision) {
+        if (
+          overview !== null &&
+          epoch === currentEpoch &&
+          (revisionByMac.get(macEnvironmentId) ?? 0) === currentRevision
+        ) {
           snapshot = {
             ...snapshot,
             [macEnvironmentId]: overview,
@@ -285,12 +300,16 @@ export function createAgentMessagesController(): AgentMessagesOverviewController
         return overview;
       })
       .finally(() => {
-        if (inFlightByMac.get(macEnvironmentId)?.promise === request) {
+        if (epoch === currentEpoch && inFlightByMac.get(macEnvironmentId)?.promise === request) {
           inFlightByMac.delete(macEnvironmentId);
         }
       });
 
-    inFlightByMac.set(macEnvironmentId, { revision: currentRevision, promise: request });
+    inFlightByMac.set(macEnvironmentId, {
+      epoch: currentEpoch,
+      revision: currentRevision,
+      promise: request,
+    });
     return request;
   };
 
@@ -305,6 +324,7 @@ export function createAgentMessagesController(): AgentMessagesOverviewController
     commitOverview,
     refreshMac,
     reset: () => {
+      epoch += 1;
       snapshot = {};
       revisionByMac.clear();
       inFlightByMac.clear();

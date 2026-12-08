@@ -5,6 +5,7 @@ import type {
   VmAgent,
   VmAgentMessagesContact,
 } from "@t3tools/contracts";
+import type * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
@@ -111,7 +112,7 @@ function MacMessages(props: {
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    let failedCause: unknown = null;
+    let failedCause: Cause.Cause<unknown> | null = null;
     await webAgentMessagesController.refreshMac(
       environmentId,
       async () => {
@@ -126,7 +127,7 @@ function MacMessages(props: {
       { force: true },
     );
     if (failedCause !== null) {
-      setLoadError(failureText(failedCause as never, "Couldn't load Messages."));
+      setLoadError(failureText(failedCause, "Couldn't load Messages."));
     }
   }, [environmentId, load]);
 
