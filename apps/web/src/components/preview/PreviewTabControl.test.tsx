@@ -126,6 +126,11 @@ describe("PreviewControlChip", () => {
     expect(user).toContain("bottom-4");
     expect(user).toContain("You&#x27;re in control");
     expect(user).toContain("Give back");
+
+    const waiting = renderToStaticMarkup(
+      <PreviewControlChip state={{ kind: "waiting" }} onGiveBack={() => {}} />,
+    );
+    expect(waiting).toContain("text-amber-800");
   });
 });
 

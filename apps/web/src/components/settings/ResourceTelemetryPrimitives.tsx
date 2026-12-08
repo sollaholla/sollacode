@@ -152,7 +152,7 @@ export function SourceStatusBadge({
         tone === "default" &&
           "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
         tone === "warning" &&
-          "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+          "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300",
         tone === "danger" && "border-destructive/30 bg-destructive/10 text-destructive",
       )}
     >

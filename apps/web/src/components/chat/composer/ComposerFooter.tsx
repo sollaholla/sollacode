@@ -534,7 +534,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
               "shrink-0 gap-1.5 text-muted-foreground hover:text-foreground",
               props.composerFooterLayoutMode === "full"
                 ? "px-2 sm:px-3"
-                : "max-sm:h-8 max-sm:gap-1 max-sm:rounded-full max-sm:border max-sm:border-amber-500/40 max-sm:bg-amber-500/10 max-sm:px-2.5 max-sm:text-amber-700 dark:max-sm:text-amber-300 px-2",
+                : "max-sm:h-8 max-sm:gap-1 max-sm:rounded-full max-sm:border max-sm:border-amber-500/40 max-sm:bg-amber-500/10 max-sm:px-2.5 max-sm:text-amber-800 dark:max-sm:text-amber-300 px-2",
             )}
           >
             <CircleAlertIcon className="size-3.5 shrink-0 sm:size-4" />

@@ -382,8 +382,26 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   }, [count, dismiss, editing, navigateImage]);
 
   const dialogRef = useRef<HTMLDivElement>(null);
+  const [initialInvokingControl] = useState<HTMLElement | null>(() =>
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
   useModalInertBackground();
   useModalFocusTrap(dialogRef, !editing);
+  useEffect(() => {
+    return () => {
+      if (
+        initialInvokingControl &&
+        initialInvokingControl.isConnected &&
+        !initialInvokingControl.inert &&
+        initialInvokingControl.closest("[inert]") === null &&
+        document.activeElement !== initialInvokingControl
+      ) {
+        initialInvokingControl.focus();
+      }
+    };
+  }, [initialInvokingControl]);
 
   // Nothing left that can be shown.
   useEffect(() => {

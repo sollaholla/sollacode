@@ -465,6 +465,8 @@ const makeTestPictureInPictureWindow = (loadURL: () => Promise<void> = async () 
     }),
     webContents: {
       send,
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
     },
   };
   return { pictureInPictureWindow, send };
@@ -4038,6 +4040,7 @@ describe("PreviewManager", () => {
           executeJavaScript: vi.fn(async () => ({ width: 500, height: 600 })),
           loadURL: popupLoadURL,
           session: { clearCodeCaches: popupClearCodeCaches },
+          setWindowOpenHandler: vi.fn(),
           on: vi.fn((event: string, listener: typeof popupWillNavigate) => {
             if (event === "will-navigate") popupWillNavigate = listener;
           }),
@@ -4211,6 +4214,7 @@ describe("PreviewManager", () => {
             isLoading: () => false,
             isDevToolsOpened: () => false,
             executeJavaScript: vi.fn(async () => ({ width: 500, height: 600 })),
+            setWindowOpenHandler: vi.fn(),
             on: vi.fn(),
             off: vi.fn(),
             ipc: { on: vi.fn(), off: vi.fn() },
@@ -4342,6 +4346,7 @@ describe("PreviewManager", () => {
               isLoading: () => false,
               isDevToolsOpened: () => false,
               stop: vi.fn(),
+              setWindowOpenHandler: vi.fn(),
               on: vi.fn((event: string, listener: (...args: never[]) => void) => {
                 listeners.set(event, listener);
               }),
@@ -7314,6 +7319,8 @@ describe("PreviewManager", () => {
           }),
           webContents: {
             send: pictureInPictureSend,
+            setWindowOpenHandler: vi.fn(),
+            on: vi.fn(),
           },
         };
         browserWindowConstructor.mockImplementation(function () {

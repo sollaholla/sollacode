@@ -130,7 +130,7 @@ export function ProviderUsageDetails({
                 <span
                   className={`inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-full px-2 font-medium text-[11px] ${
                     state === "stale"
-                      ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                      ? "bg-amber-500/12 text-amber-800 dark:text-amber-300"
                       : "bg-foreground/6 text-muted-foreground"
                   }`}
                 >

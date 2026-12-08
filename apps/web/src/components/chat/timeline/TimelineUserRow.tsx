@@ -250,7 +250,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
           <div className="flex flex-col items-end gap-1">
             <button
               type="button"
-              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
               aria-expanded={interruptedExpanded}
               data-scroll-anchor-ignore
               onClick={() => setInterruptedExpanded((expanded) => !expanded)}
@@ -756,7 +756,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
           <div className="mt-2 flex flex-col items-start gap-1">
             <button
               type="button"
-              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-400"
               aria-expanded={interruptedExpanded}
               data-scroll-anchor-ignore
               onClick={() => setInterruptedExpanded((expanded) => !expanded)}

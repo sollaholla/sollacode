@@ -82,7 +82,7 @@ export function PreviewHandBackBar({
           disabled={disabled}
           data-preview-hand-back-button="true"
           onClick={onHandBackAll}
-          className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/12 px-3 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-500/20 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-400/25 dark:bg-amber-400/12 dark:text-amber-200 dark:hover:bg-amber-400/20"
+          className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/12 px-3 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-500/20 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-400/25 dark:bg-amber-400/12 dark:text-amber-200 dark:hover:bg-amber-400/20"
         >
           <Undo2Icon className="size-3 shrink-0" aria-hidden />
           <span>{actionLabel}</span>

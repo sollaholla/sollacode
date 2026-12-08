@@ -86,15 +86,30 @@ export async function resolveTrustedLspExecutable(
   const pathDirs = (pathEnv ?? "").split(NodePath.delimiter).filter(Boolean);
 
   for (const dir of pathDirs) {
+    if (!NodePath.isAbsolute(dir)) continue;
     for (const ext of exts) {
       const fullPath = NodePath.join(dir, `${bin}${ext}`);
       try {
+        const stat = await NodeFSP.stat(fullPath);
+        if (!stat.isFile()) continue;
         await NodeFSP.access(fullPath, NodeFS.constants.X_OK);
         return fullPath;
       } catch {
         // continue searching
       }
     }
+  }
+  return null;
+}
+
+export async function findTrustedExecutable(
+  names: ReadonlyArray<string>,
+  platform: string,
+  pathEnv: string | undefined = process.env.PATH,
+): Promise<string | null> {
+  for (const name of names) {
+    const resolved = await resolveTrustedLspExecutable(name, platform, pathEnv);
+    if (resolved !== null) return resolved;
   }
   return null;
 }

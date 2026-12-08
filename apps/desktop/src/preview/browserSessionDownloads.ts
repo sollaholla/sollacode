@@ -229,6 +229,34 @@ export const makeBrowserSessionDownloads = (options: {
         return allowMissing && code === "ENOENT";
       }
     };
+
+    const pathExistsSync = (candidate: string): boolean => {
+      try {
+        NodeFS.lstatSync(candidate);
+        return true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        return code !== "ENOENT";
+      }
+    };
+
+    const removeStagedDownloadSafely = async (
+      directory: string,
+      stagingPath: string,
+    ): Promise<void> => {
+      try {
+        const verifiedStaging = await verifyStagingDirectoryAsync(directory);
+        if (verifiedStaging === null) return;
+        const candidate = NodePath.join(verifiedStaging, NodePath.basename(stagingPath));
+        const stat = await NodeFSP.lstat(candidate).catch(() => null);
+        if (stat === null || stat.isSymbolicLink() || !stat.isFile()) return;
+        await NodeFSP.unlink(candidate);
+        knownDownloadPaths.delete(stagingPath);
+        knownDownloadPaths.delete(candidate);
+      } catch {
+        // A staged file we cannot remove is not worth failing the answer over.
+      }
+    };
     /**
      * Where a preview download lands.
      *
@@ -238,7 +266,7 @@ export const makeBrowserSessionDownloads = (options: {
      * panel, so this sits beside the other browser artifacts, where the app
      * already keeps things it produced on the user's behalf.
      */
-    const fallbackDownloadsDir = NodePath.join(browserArtifactsDir, "downloads");
+    let fallbackDownloadsDir = NodePath.join(browserArtifactsDir, "downloads");
     /** Partition -> the workspace directory last nominated for it. */
     const downloadDirectories = new Map<string, string>();
     /** Partition + thread -> that thread's own workspace, which can be a worktree. */
@@ -481,12 +509,7 @@ export const makeBrowserSessionDownloads = (options: {
       }
       notifyApproval(held.webContentsId, { kind: "settled", id });
       if (!keepFile) {
-        try {
-          await NodeFSP.rm(held.stagingPath, { force: true });
-          knownDownloadPaths.delete(held.stagingPath);
-        } catch {
-          // A staged file we cannot remove is not worth failing the answer over.
-        }
+        await removeStagedDownloadSafely(held.directory, held.stagingPath);
         if (persistPromise !== null) await persistPromise;
         return;
       }
@@ -495,14 +518,20 @@ export const makeBrowserSessionDownloads = (options: {
         if (verifiedStaging === null) {
           throw new Error("Download directory or staging directory is no longer a safe directory.");
         }
-        const stagedStat = await NodeFSP.lstat(held.stagingPath);
+        const canonicalDir = NodePath.dirname(verifiedStaging);
+        const verifiedStagingPath = NodePath.join(
+          verifiedStaging,
+          NodePath.basename(held.stagingPath),
+        );
+        const stagedStat = await NodeFSP.lstat(verifiedStagingPath);
         if (stagedStat.isSymbolicLink() || !stagedStat.isFile()) {
           throw new Error("Staged download entry is not a regular file.");
         }
-        const finalPath = await resolveUniqueDownloadPathAsync(held.directory, held.fileName);
+        const finalPath = await resolveUniqueDownloadPathAsync(canonicalDir, held.fileName);
         knownDownloadPaths.add(finalPath);
-        await NodeFSP.rename(held.stagingPath, finalPath);
+        await NodeFSP.rename(verifiedStagingPath, finalPath);
         knownDownloadPaths.delete(held.stagingPath);
+        knownDownloadPaths.delete(verifiedStagingPath);
         publishDownload(held.webContentsId, {
           fileName: NodePath.basename(finalPath),
           path: finalPath,
@@ -555,7 +584,7 @@ export const makeBrowserSessionDownloads = (options: {
               directory,
               fileName,
               join: NodePath.join,
-              exists: (candidate) => knownDownloadPaths.has(candidate),
+              exists: (candidate) => knownDownloadPaths.has(candidate) || pathExistsSync(candidate),
             });
             knownDownloadPaths.add(savePath);
             item.setSavePath(savePath);
@@ -597,7 +626,7 @@ export const makeBrowserSessionDownloads = (options: {
             directory: stagingDirectory,
             fileName,
             join: NodePath.join,
-            exists: (candidate) => knownDownloadPaths.has(candidate),
+            exists: (candidate) => knownDownloadPaths.has(candidate) || pathExistsSync(candidate),
           });
           knownDownloadPaths.add(stagingPath);
           item.setSavePath(stagingPath);
@@ -629,7 +658,7 @@ export const makeBrowserSessionDownloads = (options: {
               // nothing to approve, so drop the card and the staged bytes.
               heldDownloads.delete(id);
               notifyApproval(webContentsId, { kind: "settled", id });
-              void NodeFSP.rm(stagingPath, { force: true }).catch(() => undefined);
+              void removeStagedDownloadSafely(directory, stagingPath);
               return;
             }
             held.landed = true;
@@ -684,10 +713,7 @@ export const makeBrowserSessionDownloads = (options: {
         // An item that already finished cannot be cancelled; the staged
         // file below is removed either way.
         yield* Effect.try(() => held.item.cancel()).pipe(Effect.ignore);
-        yield* Effect.promise(() =>
-          NodeFSP.rm(held.stagingPath, { force: true }).catch(() => undefined),
-        );
-        knownDownloadPaths.delete(held.stagingPath);
+        yield* Effect.promise(() => removeStagedDownloadSafely(held.directory, held.stagingPath));
         return;
       }
       yield* Effect.promise(() => settleHeldDownload(id, held));
@@ -696,7 +722,12 @@ export const makeBrowserSessionDownloads = (options: {
     return {
       attachWillDownload,
       prepareFallbackDirectory: () =>
-        Effect.promise(() => prepareDownloadDirectory(fallbackDownloadsDir)),
+        Effect.promise(async () => {
+          await prepareDownloadDirectory(fallbackDownloadsDir);
+          fallbackDownloadsDir = await NodeFSP.realpath(fallbackDownloadsDir).catch(
+            () => fallbackDownloadsDir,
+          );
+        }),
       setDownloadDirectoryForPartition,
       recentDownloads: () => [...recentDownloads],
       onDownload: (listener: (webContentsId: number, download: PreviewDownload) => void) => {

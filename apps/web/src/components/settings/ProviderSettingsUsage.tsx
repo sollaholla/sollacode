@@ -397,7 +397,7 @@ export function ProviderSettingsUsage(props: {
                 className={cn(
                   "rounded-full px-2 py-0.5 text-[11px] font-medium",
                   summary?.state === "stale"
-                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                     : "bg-surface-hover text-muted-foreground",
                 )}
               >

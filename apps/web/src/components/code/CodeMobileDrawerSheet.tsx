@@ -124,62 +124,70 @@ export function CodeMobileDrawerSheet({
     >
       {/* Top tab strip + close */}
       <div className="flex h-11 shrink-0 items-center gap-1 border-b border-border bg-card/50 px-2">
-        <div
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-          role="tablist"
-          aria-label="Mobile code workspace tools"
-        >
-          {MOBILE_DRAWER_TABS.map((tab) => {
-            const active = openTab === tab.id;
-            const badge =
-              tab.id === "problems" && diagnosticsItems.length > 0
-                ? diagnosticsItems.length
-                : tab.id === "git" && changedFiles.length > 0
-                  ? changedFiles.length
-                  : null;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                tabIndex={active ? 0 : -1}
-                aria-selected={active}
-                onKeyDown={(event) =>
-                  handleRovingTabListKeyDown({
-                    event,
-                    tabs: MOBILE_DRAWER_TABS.map((entry) => entry.id),
-                    currentTab: openTab,
-                    onSelect: onSelectDrawerTab,
-                  })
-                }
-                onClick={() => onSelectDrawerTab(tab.id)}
-                className={cn(
-                  "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  active
-                    ? "bg-[var(--gold-tint)] text-foreground"
-                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-                )}
-              >
-                <span>{tab.label}</span>
-                {badge !== null ? (
-                  <span className="rounded-full bg-muted px-1.5 font-mono text-[10px]">
-                    {badge > 99 ? "99+" : badge}
-                  </span>
-                ) : null}
-              </button>
-            );
-          })}
+        <div className="relative min-w-0 flex-1">
+          <div
+            className="flex items-center gap-0.5 overflow-x-auto pr-5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="tablist"
+            aria-label="Mobile code workspace tools"
+          >
+            {MOBILE_DRAWER_TABS.map((tab) => {
+              const active = openTab === tab.id;
+              const badge =
+                tab.id === "problems" && diagnosticsItems.length > 0
+                  ? diagnosticsItems.length
+                  : tab.id === "git" && changedFiles.length > 0
+                    ? changedFiles.length
+                    : null;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  tabIndex={active ? 0 : -1}
+                  aria-selected={active}
+                  onKeyDown={(event) =>
+                    handleRovingTabListKeyDown({
+                      event,
+                      tabs: MOBILE_DRAWER_TABS.map((entry) => entry.id),
+                      currentTab: openTab,
+                      onSelect: onSelectDrawerTab,
+                    })
+                  }
+                  onClick={() => onSelectDrawerTab(tab.id)}
+                  className={cn(
+                    "inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    active
+                      ? "bg-[var(--gold-tint)] text-foreground"
+                      : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                  )}
+                >
+                  <span>{tab.label}</span>
+                  {badge !== null ? (
+                    <span className="rounded-full bg-muted px-1.5 font-mono text-[10px]">
+                      {badge > 99 ? "99+" : badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-card to-transparent"
+          />
         </div>
-        <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          aria-label="Close workspace drawer"
-          onClick={onClose}
-          className="size-9 shrink-0"
-        >
-          <X className="size-4.5" />
-        </Button>
+        <div className="flex shrink-0 items-center border-l border-border/60 pl-1">
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            aria-label="Close workspace drawer"
+            onClick={onClose}
+            className="size-9 shrink-0"
+          >
+            <X className="size-4.5" />
+          </Button>
+        </div>
       </div>
 
       {/* Drawer body */}

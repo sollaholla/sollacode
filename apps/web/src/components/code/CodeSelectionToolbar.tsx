@@ -1,5 +1,5 @@
 import { AtSign, Copy, MessageCircle, MessageSquarePlus, Send, X } from "lucide-react";
-import type { MutableRefObject } from "react";
+import { useEffect, useRef, type MutableRefObject } from "react";
 
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
@@ -65,6 +65,27 @@ export function CodeSelectionToolbar({
     });
   };
 
+  const resetInteractionTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (resetInteractionTimerRef.current !== null) {
+        window.clearTimeout(resetInteractionTimerRef.current);
+        resetInteractionTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const markInteractingWithSelectionBar = () => {
+    interactingWithSelectionBarRef.current = true;
+    if (resetInteractionTimerRef.current !== null) {
+      window.clearTimeout(resetInteractionTimerRef.current);
+    }
+    resetInteractionTimerRef.current = window.setTimeout(() => {
+      resetInteractionTimerRef.current = null;
+      interactingWithSelectionBarRef.current = false;
+    }, 350);
+  };
+
   if (compactMobile) {
     return (
       <div
@@ -72,16 +93,10 @@ export function CodeSelectionToolbar({
         className="z-20 flex shrink-0 flex-col gap-1.5 border-t border-border bg-popover/95 px-2 py-2 shadow-sm backdrop-blur-sm"
         onTouchStart={() => {
           // React attaches onTouchStart passively; flag interaction without preventDefault.
-          interactingWithSelectionBarRef.current = true;
-          window.setTimeout(() => {
-            interactingWithSelectionBarRef.current = false;
-          }, 350);
+          markInteractingWithSelectionBar();
         }}
         onPointerDown={(event) => {
-          interactingWithSelectionBarRef.current = true;
-          window.setTimeout(() => {
-            interactingWithSelectionBarRef.current = false;
-          }, 350);
+          markInteractingWithSelectionBar();
           if (
             !(
               event.target instanceof HTMLInputElement ||

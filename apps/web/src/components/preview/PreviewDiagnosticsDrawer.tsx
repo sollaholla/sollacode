@@ -398,7 +398,7 @@ export function PreviewDiagnosticsDrawer({
                       className={cn(
                         "group flex items-start gap-2 px-2.5 py-1",
                         isError && "bg-destructive/6 text-destructive",
-                        isWarn && "bg-amber-500/8 text-amber-700 dark:text-amber-300",
+                        isWarn && "bg-amber-500/8 text-amber-800 dark:text-amber-300",
                       )}
                     >
                       <span className="mt-0.5 shrink-0">

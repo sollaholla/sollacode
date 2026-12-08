@@ -44,6 +44,7 @@ vi.mock("electron", () => ({
 }));
 
 import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -821,7 +822,114 @@ describe("BrowserSession", () => {
             .setDownloadDirectory("scope-policy", fileStagingDownloads)
             .pipe(Effect.flip);
           assert.strictEqual(fileStagingErr._tag, "BrowserSessionDownloadDirectoryError");
+
+          // Swapping `.pending-approval` for a symlink after a held download starts must
+          // never unlink files inside the symlink target on Deny or transfer cancellation.
+          const swapVictim = NodePath.join(tempRoot, "swap-victim");
+          NodeFS.mkdirSync(swapVictim, { recursive: true });
+          const victimPayload = NodePath.join(swapVictim, "payload.bin");
+          NodeFS.writeFileSync(victimPayload, "do-not-delete");
+
+          const swapWorkspace = NodePath.join(workspace, "swap-downloads");
+          yield* browserSessions.setDownloadDirectory("scope-swap", swapWorkspace);
+          const swapApprovals: Array<BrowserSession.DownloadApprovalEvent> = [];
+          browserSessions.onDownloadApproval((_webContentsId, event) => {
+            swapApprovals.push(event);
+          });
+          const swapWillDownload = yield* registerWillDownload(browserSessions, "scope-swap");
+
+          const deniedHeld = makeDownloadItem("payload.bin", "https://untrusted.test/payload.bin");
+          swapWillDownload(deniedHeld);
+          const swapStaging = NodePath.join(swapWorkspace, ".pending-approval");
+          NodeFS.rmSync(swapStaging, { recursive: true, force: true });
+          NodeFS.symlinkSync(swapVictim, swapStaging);
+          const pendingSwap = swapApprovals.find((e) => e.kind === "pending");
+          if (pendingSwap?.kind !== "pending") throw new Error("Expected pending approval");
+          yield* browserSessions.answerDownloadApproval(pendingSwap.approval.id, "deny");
+          assert.isTrue(NodeFS.existsSync(victimPayload));
+
+          // Re-create a real staging dir, start another held download, swap again, and cancel.
+          NodeFS.unlinkSync(swapStaging);
+          NodeFS.mkdirSync(swapStaging, { recursive: true });
+          const cancelledHeld = makeDownloadItem(
+            "payload.bin",
+            "https://untrusted.test/payload.bin",
+          );
+          swapWillDownload(cancelledHeld);
+          NodeFS.rmSync(swapStaging, { recursive: true, force: true });
+          NodeFS.symlinkSync(swapVictim, swapStaging);
+          cancelledHeld.finish("cancelled");
+          // Drain async removal callbacks without relying on a wall-clock sleep.
+          yield* Effect.promise(() => NodeFSP.lstat(swapStaging).catch(() => null));
+          yield* Effect.promise(() => NodeFSP.lstat(victimPayload).catch(() => null));
+          assert.isTrue(NodeFS.existsSync(victimPayload));
+
+          // Files created in a workspace AFTER `setDownloadDirectory` must not be overwritten
+          // by subsequent allowlisted downloads of the same filename.
+          const dedupWorkspace = NodePath.join(workspace, "dedup-downloads");
+          yield* browserSessions.setDownloadDirectory("scope-dedup", dedupWorkspace);
+          const dedupApprovals: Array<BrowserSession.DownloadApprovalEvent> = [];
+          browserSessions.onDownloadApproval((_webContentsId, event) => {
+            dedupApprovals.push(event);
+          });
+          const dedupWillDownload = yield* registerWillDownload(browserSessions, "scope-dedup");
+          const firstAllow = makeDownloadItem("seed.txt", "https://trusted.example/seed.txt");
+          dedupWillDownload(firstAllow);
+          NodeFS.writeFileSync(firstAllow.savedTo(), "seed");
+          firstAllow.finish("completed");
+          const allowPending = dedupApprovals.find((e) => e.kind === "pending");
+          if (allowPending?.kind !== "pending") throw new Error("Expected pending approval");
+          yield* browserSessions.answerDownloadApproval(allowPending.approval.id, "allow-domain");
+
+          const postNominationFile = NodePath.join(dedupWorkspace, "report.txt");
+          NodeFS.writeFileSync(postNominationFile, "keep-existing-content");
+          const secondDownload = makeDownloadItem(
+            "report.txt",
+            "https://trusted.example/report.txt",
+          );
+          dedupWillDownload(secondDownload);
+          assert.strictEqual(NodePath.basename(secondDownload.savedTo()), "report (1).txt");
+          assert.strictEqual(
+            NodeFS.readFileSync(postNominationFile, "utf8"),
+            "keep-existing-content",
+          );
         }).pipe(Effect.provide(customLayer));
+
+        // Canonicalizing `fallbackDownloadsDir` keeps deduplication accurate even
+        // when `browserArtifactsDir` sits behind a symlink.
+        const realArtifactsDir = NodePath.join(tempRoot, "real-artifacts");
+        const symlinkArtifactsDir = NodePath.join(tempRoot, "symlink-artifacts");
+        NodeFS.mkdirSync(NodePath.join(realArtifactsDir, "downloads"), { recursive: true });
+        NodeFS.writeFileSync(
+          NodePath.join(realArtifactsDir, "downloads", "invoice.pdf"),
+          "existing-fallback",
+        );
+        NodeFS.symlinkSync(realArtifactsDir, symlinkArtifactsDir);
+        const fallbackEnv = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+          homeDirectory,
+          baseDir,
+          stateDir,
+          logDir: NodePath.join(stateDir, "logs"),
+          serverSettingsPath: NodePath.join(stateDir, "settings.json"),
+          browserArtifactsDir: symlinkArtifactsDir,
+        } as DesktopEnvironment.DesktopEnvironment["Service"]);
+        const fallbackLayer = BrowserSession.layer.pipe(
+          Layer.provide(fallbackEnv),
+          Layer.provide(NodeServices.layer),
+        );
+        yield* Effect.gen(function* () {
+          const browserSessions = yield* BrowserSession.BrowserSession;
+          const fallbackWillDownload = yield* registerWillDownload(
+            browserSessions,
+            "scope-fallback-dedup",
+          );
+          const item = makeDownloadItem("invoice.pdf", "https://trusted.example/invoice.pdf");
+          fallbackWillDownload(item);
+          assert.strictEqual(
+            item.savedTo(),
+            NodePath.join(NodeFS.realpathSync(realArtifactsDir), "downloads", "invoice (1).pdf"),
+          );
+        }).pipe(Effect.provide(fallbackLayer));
       }),
   );
 });

@@ -77,12 +77,12 @@ export const ComposerPendingApprovalPanel = memo(function ComposerPendingApprova
         <div className="flex min-w-0 items-start gap-3">
           <div
             aria-hidden
-            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/10 text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-300"
+            className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/10 text-amber-800 dark:border-amber-400/25 dark:bg-amber-400/10 dark:text-amber-300"
           >
             <Icon className="size-4" />
           </div>
           <div className="min-w-0">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-amber-700 dark:text-amber-300">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-amber-800 dark:text-amber-300">
               Permission needed
             </p>
             <p className="mt-0.5 text-sm font-semibold leading-snug text-foreground">{title}</p>

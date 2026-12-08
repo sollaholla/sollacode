@@ -511,4 +511,25 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
         expect(def.locations.some((loc) => loc.relativePath.includes(".git"))).toBe(false);
       }),
   );
+
+  it("ignores relative PATH entries and executable directories in resolveTrustedLspExecutable", async () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-lsp-path-"));
+    tempDir = root;
+    const dirWithSubdirBin = NodePath.join(root, "dir-first");
+    const dirWithRealBin = NodePath.join(root, "dir-second");
+    NodeFS.mkdirSync(NodePath.join(dirWithSubdirBin, "demo-lsp"), { recursive: true, mode: 0o755 });
+    NodeFS.mkdirSync(dirWithRealBin, { recursive: true });
+    const realBin = NodePath.join(dirWithRealBin, "demo-lsp");
+    NodeFS.writeFileSync(realBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+    const relativeOnly = await resolveTrustedLspExecutable("demo-lsp", "darwin", ".");
+    expect(relativeOnly).toBeNull();
+
+    const resolved = await resolveTrustedLspExecutable(
+      "demo-lsp",
+      "darwin",
+      `.${NodePath.delimiter}${dirWithSubdirBin}${NodePath.delimiter}${dirWithRealBin}`,
+    );
+    expect(resolved).toBe(realBin);
+  });
 });

@@ -1,7 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Debug launch discovery and process termination use Node fs/path/url/child_process APIs directly.
 // @effect-diagnostics globalTimers:off - SIGKILL escalation grace timer runs outside Effect.
 import type * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
@@ -22,7 +21,7 @@ import {
 
 import { scrubServerProcessEnv } from "../../process/scrubServerEnv.ts";
 import { terminateChildProcessTree } from "../../processTree.ts";
-import { safeRealpathAsync } from "../lsp/executableDiscovery.ts";
+import { findTrustedExecutable, safeRealpathAsync } from "../lsp/executableDiscovery.ts";
 
 export { safeRealpathAsync };
 
@@ -50,23 +49,7 @@ export async function findExecutable(
   names: ReadonlyArray<string>,
   platform: string,
 ): Promise<string | null> {
-  const isWin = platform === "win32";
-  const exts = isWin ? [".exe", ".cmd", ""] : [""];
-  const dirs = (process.env.PATH ?? "").split(NodePath.delimiter).filter(Boolean);
-  for (const name of names) {
-    for (const dir of dirs) {
-      for (const ext of exts) {
-        const candidate = NodePath.join(dir, `${name}${ext}`);
-        try {
-          await NodeFSP.access(candidate, NodeFS.constants.X_OK);
-          return candidate;
-        } catch {
-          // continue
-        }
-      }
-    }
-  }
-  return null;
+  return findTrustedExecutable(names, platform);
 }
 
 export function escapeRegExp(value: string): string {

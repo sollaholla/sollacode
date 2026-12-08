@@ -335,7 +335,7 @@ export function SidebarRowSwipeAffordance(props: {
         offset > 0 ? "left-0" : "right-0",
         tone === "settle"
           ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-          : "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+          : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
       )}
       style={{ width: `${Math.abs(offset)}px`, opacity: armed ? 1 : 0.45 + progress * 0.4 }}
     >

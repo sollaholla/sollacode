@@ -86,7 +86,7 @@ export const ModelListRow = memo(function ModelListRow(props: {
         ) : null}
         {props.showNewBadge ? (
           <span
-            className="shrink-0 self-center rounded-full bg-amber-500/15 px-1.5 py-px font-semibold text-[10px] text-amber-700 uppercase leading-none tracking-wide dark:bg-amber-400/15 dark:text-amber-300"
+            className="shrink-0 self-center rounded-full bg-amber-500/15 px-1.5 py-px font-semibold text-[10px] text-amber-800 uppercase leading-none tracking-wide dark:bg-amber-400/15 dark:text-amber-300"
             aria-label="New model"
           >
             New

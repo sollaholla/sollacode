@@ -410,7 +410,7 @@ const WorkEntrySingleFileDiff = memo(function WorkEntrySingleFileDiff(props: {
             </span>
           ) : null}
           {file.truncated ? (
-            <span className="shrink-0 rounded bg-amber-500/12 px-1 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+            <span className="shrink-0 rounded bg-amber-500/12 px-1 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
               Preview
             </span>
           ) : null}
