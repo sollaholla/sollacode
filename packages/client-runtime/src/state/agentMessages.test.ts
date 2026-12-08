@@ -434,7 +434,7 @@ describe("agentMessages state helpers", () => {
     });
     expect(loadOverview).toHaveBeenCalledWith(macEnvId);
 
-    // Resetting while a toggle mutation is in flight must discard the stale commit.
+    // Resetting while a toggle mutation is in flight must discard the stale commit and report "stale".
     const pendingToggle = deferred<{ ok: true; overview: MessagesOverview }>();
     const activeState = resolveAgentMessagesToggleState({
       agentEnvironmentId: macEnvId,
@@ -454,7 +454,57 @@ describe("agentMessages state helpers", () => {
     });
     controller.reset();
     pendingToggle.resolve({ ok: true, overview: connectedOverview });
-    await togglePromise;
+    await expect(togglePromise).resolves.toEqual({ outcome: "stale" });
+    expect(controller.getSnapshot()[macEnvId]).toBeUndefined();
+
+    // Resetting while a save failure or bridge-connect failure is in flight returns "stale"
+    // without surfacing stale error banners or re-triggering loadOverview.
+    controller.commitOverview(macEnvId, pausedOverview);
+    const pausedState = resolveAgentMessagesToggleState({
+      agentEnvironmentId: macEnvId,
+      vmAgentId: agentA,
+      macEnvironmentIds: [macEnvId],
+      overviewByMac: controller.getSnapshot(),
+    })!;
+    const loadAfterReset = vi.fn().mockResolvedValue(pausedOverview);
+    const pendingSaveFailure = deferred<{ ok: false; errorMessage: string }>();
+    const saveFailurePromise = executeAgentMessagesToggle({
+      agentEnvironmentId: macEnvId,
+      vmAgentId: agentA,
+      state: pausedState,
+      controller,
+      saveLocal: () => pendingSaveFailure.promise,
+      saveRemote: vi.fn(),
+      connectBridge,
+      loadOverview: loadAfterReset,
+    });
+    controller.reset();
+    pendingSaveFailure.resolve({ ok: false, errorMessage: "Stale save failure" });
+    await expect(saveFailurePromise).resolves.toEqual({ outcome: "stale" });
+    expect(loadAfterReset).not.toHaveBeenCalled();
+
+    controller.commitOverview(macEnvId, pausedOverview);
+    const pausedStateForConnect = resolveAgentMessagesToggleState({
+      agentEnvironmentId: macEnvId,
+      vmAgentId: agentA,
+      macEnvironmentIds: [macEnvId],
+      overviewByMac: controller.getSnapshot(),
+    })!;
+    const pendingConnectFailure = deferred<{ ok: false; errorMessage: string }>();
+    const connectFailurePromise = executeAgentMessagesToggle({
+      agentEnvironmentId: macEnvId,
+      vmAgentId: agentA,
+      state: pausedStateForConnect,
+      controller,
+      saveLocal: vi.fn().mockResolvedValue({ ok: true as const, overview: savedOverview }),
+      saveRemote: vi.fn(),
+      connectBridge: () => pendingConnectFailure.promise,
+      loadOverview: loadAfterReset,
+    });
+    await Promise.resolve();
+    controller.reset();
+    pendingConnectFailure.resolve({ ok: false, errorMessage: "Stale connect failure" });
+    await expect(connectFailurePromise).resolves.toEqual({ outcome: "stale" });
     expect(controller.getSnapshot()[macEnvId]).toBeUndefined();
   });
 

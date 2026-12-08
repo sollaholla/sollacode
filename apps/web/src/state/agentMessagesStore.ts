@@ -6,6 +6,7 @@ import {
   type AgentMessagesToggleState,
 } from "@t3tools/client-runtime/state/agent-messages";
 import type { EnvironmentId, MessagesOverview, VmAgent } from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { useMessagesMacs } from "../components/settings/messagesHost";
@@ -182,7 +183,7 @@ export function useAgentMessagesToggle(
           stackedThreadToast({
             type: "error",
             title: `Could not ${outcome.nextEnabled ? "enable" : "disable"} Messages for ${agent.name}`,
-            description: outcome.message,
+            description: redactSensitiveTextInline(outcome.message),
           }),
         );
       } else if (outcome.outcome === "connect-failed") {
@@ -190,7 +191,7 @@ export function useAgentMessagesToggle(
           stackedThreadToast({
             type: "error",
             title: "Messages bridge did not connect",
-            description: outcome.message,
+            description: redactSensitiveTextInline(outcome.message),
           }),
         );
       }

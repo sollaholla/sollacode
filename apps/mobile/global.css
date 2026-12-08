@@ -42,6 +42,7 @@
       --color-secondary-foreground: #262626;
       --color-secondary-border: rgba(0, 0, 0, 0.08);
       --color-switch-active: #966b15;
+      --color-switch-track: #71717a;
 
       /* Danger */
       --color-danger: #fef2f2;
@@ -136,6 +137,7 @@
       --color-secondary-foreground: #f5f5f5;
       --color-secondary-border: rgba(255, 255, 255, 0.06);
       --color-switch-active: #d9a93a;
+      --color-switch-track: #6b6b74;
 
       /* Danger */
       --color-danger: rgba(239, 68, 68, 0.14);

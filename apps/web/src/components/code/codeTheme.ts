@@ -11,25 +11,25 @@ export const DARK_CODE_HIGHLIGHT_COLORS = {
   number: "#f78c6c",
   property: "#89ddff",
   variable: "#e4e4e7",
-  comment: "#9898a2",
+  comment: "#9c9ca6",
   operator: "#89ddff",
   heading: "#82aaff",
   link: "#89ddff",
-  invalid: "#ff6680",
+  invalid: "#ff6b85",
 } as const;
 
 export const LIGHT_CODE_HIGHLIGHT_COLORS = {
-  keyword: "#7c3aed",
+  keyword: "#6d28d9",
   function: "#1d4ed8",
   type: "#9a4506",
   string: "#116932",
   number: "#a6360a",
-  property: "#0369a1",
+  property: "#075985",
   variable: "#18181b",
-  comment: "#5c5c66",
+  comment: "#55555f",
   operator: "#0b637a",
   heading: "#1d4ed8",
-  link: "#0369a1",
+  link: "#075985",
   invalid: "#b91c1c",
 } as const;
 

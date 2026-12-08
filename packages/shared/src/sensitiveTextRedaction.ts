@@ -2,8 +2,17 @@ const REDACTED_TEXT_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 const IPV4_HOSTNAME_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const PRIVATE_HOST_SUFFIX_RE = /\.(?:ts\.net|local|lan|home|internal|corp|intranet)$/i;
 const SCP_LIKE_AUTHORITY_RE = /^[^/\s]+@([^:/\s]+):/;
-const INLINE_SENSITIVE_TOKEN_RE =
-  /(?:[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[^\s@<>()[\],;:"']+|\b(?:\d{1,3}\.){3}\d{1,3}\b|\[?(?:(?:[0-9a-f]{1,4}:){2,7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}::(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{0,4}|::(?:[0-9a-f]{1,4}:){0,5}[0-9a-f]{1,4})\]?|\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:ts\.net|local|lan|home|internal|corp|intranet)\b)/giu;
+const INLINE_EMAIL_PATTERN = String.raw`[^\s@<>()[\],;:"']+@[a-z0-9.-]+\.[a-z0-9.-]+`;
+const INLINE_IPV4_PATTERN = String.raw`\b(?:\d{1,3}\.){3}\d{1,3}\b`;
+const INLINE_IPV6_ZONE_PATTERN = String.raw`(?:%[0-9a-z_-]+(?:\.[0-9a-z_-]+)*)?`;
+const INLINE_IPV6_CORE_PATTERN = String.raw`(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})|(?:[0-9a-f]{1,4}:){1,7}:|::(?:ffff(?::0{1,4})?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})|::)${INLINE_IPV6_ZONE_PATTERN}`;
+const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?<![0-9a-z_:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})|(?:[0-9a-f]{1,4}:){1,7}:|::(?:ffff(?::0{1,4})?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}))${INLINE_IPV6_ZONE_PATTERN}(?![0-9a-z_:]))`;
+const INLINE_PRIVATE_HOST_PATTERN = String.raw`\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:ts\.net|local|lan|home|internal|corp|intranet)\b`;
+const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
+  `(?:${INLINE_EMAIL_PATTERN}|${INLINE_IPV6_PATTERN}|${INLINE_IPV4_PATTERN}|${INLINE_PRIVATE_HOST_PATTERN})`,
+  "giu",
+);
+const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[^\s@<>()[\],;:"']+$/u;
 
 export interface InlineSensitiveSegment {
   readonly text: string;
@@ -23,7 +32,14 @@ export function extractInlineSensitiveSegments(
   let cursor = 0;
   for (const match of value.matchAll(INLINE_SENSITIVE_TOKEN_RE)) {
     const start = match.index;
-    const token = match[0];
+    let token = match[0];
+    if (token.includes("@") && !token.startsWith("[")) {
+      const trimmed = token.replace(/[.,;!?]+$/u, "");
+      if (!STRICT_EMAIL_RE.test(trimmed)) {
+        continue;
+      }
+      token = trimmed;
+    }
     if (start > cursor) {
       segments.push({ text: value.slice(cursor, start), sensitive: false });
     }
@@ -39,8 +55,7 @@ export function extractInlineSensitiveSegments(
 /** Returns true if `value` contains any inline email, IP address, or private host. */
 export function containsInlineSensitiveText(value: string | null | undefined): boolean {
   if (!value) return false;
-  INLINE_SENSITIVE_TOKEN_RE.lastIndex = 0;
-  return INLINE_SENSITIVE_TOKEN_RE.test(value);
+  return extractInlineSensitiveSegments(value).some((segment) => segment.sensitive);
 }
 
 /** Replaces inline emails, IPs, and private hosts with deterministic redacted placeholders. */

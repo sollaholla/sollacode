@@ -5,6 +5,7 @@ import {
   resolveAgentMessagesToggleState,
 } from "@t3tools/client-runtime/state/agent-messages";
 import type { EnvironmentId, MessagesOverview, VmAgent } from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import * as Cause from "effect/Cause";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AppState, Switch, useColorScheme, View } from "react-native";
@@ -34,7 +35,7 @@ export function AgentMessagesRow(props: {
   const colorScheme = useColorScheme();
   const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const switchActiveTrack = String(useThemeColor("--color-switch-active"));
-  const switchTrack = String(useThemeColor("--color-secondary-border"));
+  const switchTrack = String(useThemeColor("--color-switch-track"));
   const activeIconTint = colorScheme === "dark" ? "#34d399" : "#047857";
   const { environments } = useEnvironments();
   const overviewByMac = useSyncExternalStore(
@@ -177,7 +178,10 @@ export function AgentMessagesRow(props: {
 
       if (!mountedRef.current) return;
       if (outcome.outcome === "save-failed" || outcome.outcome === "connect-failed") {
-        setErrorByAgent((current) => ({ ...current, [agentKey]: outcome.message }));
+        setErrorByAgent((current) => ({
+          ...current,
+          [agentKey]: redactSensitiveTextInline(outcome.message),
+        }));
       }
     } finally {
       busyAgentKeysRef.current.delete(agentKey);

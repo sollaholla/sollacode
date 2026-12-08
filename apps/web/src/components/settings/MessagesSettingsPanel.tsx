@@ -5,11 +5,11 @@ import type {
   VmAgent,
   VmAgentMessagesContact,
 } from "@t3tools/contracts";
-import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
+import { containsInlineSensitiveText } from "@t3tools/shared/sensitiveTextRedaction";
 import type * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   useAgentMessagesOverview,
   webAgentMessagesController,
@@ -36,6 +36,27 @@ export function MessagesSettingsPanel() {
   const macs = useMessagesMacs();
   const [chosen, setChosen] = useState<EnvironmentId | null>(null);
   const selected = macs.find((mac) => mac.environmentId === chosen) ?? macs[0] ?? null;
+  const macPickerLabels = useMemo(() => {
+    const remoteSensitiveIds = macs
+      .filter((mac) => !mac.primary && containsInlineSensitiveText(mac.label))
+      .map((mac) => mac.environmentId);
+    const labels = new Map<EnvironmentId, string>();
+    for (const mac of macs) {
+      if (!containsInlineSensitiveText(mac.label)) {
+        labels.set(mac.environmentId, mac.label);
+      } else if (mac.primary) {
+        labels.set(mac.environmentId, "This Mac");
+      } else if (remoteSensitiveIds.length <= 1) {
+        labels.set(mac.environmentId, "Remote Mac");
+      } else {
+        labels.set(
+          mac.environmentId,
+          `Remote Mac ${remoteSensitiveIds.indexOf(mac.environmentId) + 1}`,
+        );
+      }
+    }
+    return labels;
+  }, [macs]);
   if (selected === null) {
     return (
       <SettingsPageContainer>
@@ -58,12 +79,12 @@ export function MessagesSettingsPanel() {
             onValueChange={(value) => setChosen(value as EnvironmentId)}
           >
             <SelectTrigger className="w-full sm:w-52" aria-label="Mac">
-              <SelectValue>{redactSensitiveTextInline(selected.label)}</SelectValue>
+              <SelectValue>{macPickerLabels.get(selected.environmentId) ?? "This Mac"}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
               {macs.map((mac) => (
                 <SelectItem hideIndicator key={mac.environmentId} value={mac.environmentId}>
-                  {redactSensitiveTextInline(mac.label)}
+                  {macPickerLabels.get(mac.environmentId) ?? "This Mac"}
                 </SelectItem>
               ))}
             </SelectPopup>
@@ -112,15 +133,26 @@ function MacMessages(props: {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    const startEpoch = webAgentMessagesController.getEpoch();
     let failedCause: Cause.Cause<unknown> | null = null;
     await webAgentMessagesController.refreshMac(
       environmentId,
       async () => {
         const result = await load({ environmentId, input: {} });
         if (result._tag === "Success") {
-          setLoadError(null);
+          if (mountedRef.current && webAgentMessagesController.getEpoch() === startEpoch) {
+            setLoadError(null);
+          }
           return result.value;
         }
         failedCause = result.cause;
@@ -128,7 +160,11 @@ function MacMessages(props: {
       },
       { force: true },
     );
-    if (failedCause !== null) {
+    if (
+      failedCause !== null &&
+      mountedRef.current &&
+      webAgentMessagesController.getEpoch() === startEpoch
+    ) {
       setLoadError(failureText(failedCause, "Couldn't load Messages."));
     }
   }, [environmentId, load]);
@@ -150,9 +186,11 @@ function MacMessages(props: {
 
   const connect = useCallback(
     async (connected: boolean) => {
+      const startEpoch = webAgentMessagesController.getEpoch();
       setConnecting(true);
       setError(null);
       const result = await connectCommand({ environmentId, input: { connected } });
+      if (!mountedRef.current || webAgentMessagesController.getEpoch() !== startEpoch) return;
       setConnecting(false);
       if (result._tag === "Success") setOverview(result.value);
       else setError(failureText(result.cause, "Couldn't connect Messages."));
@@ -168,8 +206,10 @@ function MacMessages(props: {
       noteToSelf: boolean;
       contacts: ReadonlyArray<VmAgentMessagesContact>;
     }) => {
+      const startEpoch = webAgentMessagesController.getEpoch();
       setError(null);
       const result = await saveAgent({ environmentId, input });
+      if (!mountedRef.current || webAgentMessagesController.getEpoch() !== startEpoch) return false;
       if (result._tag !== "Success") {
         setError(failureText(result.cause, "Couldn't save."));
         return false;
@@ -185,7 +225,7 @@ function MacMessages(props: {
     return (
       <SettingsPageContainer>
         <p className="text-sm text-muted-foreground" role="status">
-          {loadError ?? "Loading Messages…"}
+          {loadError ? <RedactedInlineText text={loadError} /> : "Loading Messages…"}
         </p>
       </SettingsPageContainer>
     );
@@ -216,6 +256,17 @@ function MacMessages(props: {
                 revealTooltip="Reveal address"
                 hideTooltip="Hide address"
               />
+            ) : props.picker !== null && containsInlineSensitiveText(props.macLabel) ? (
+              <>
+                this Mac (
+                <RedactedInlineText
+                  text={props.macLabel}
+                  ariaLabel="Reveal Mac address"
+                  revealTooltip="Reveal address"
+                  hideTooltip="Hide address"
+                />
+                )&apos;s
+              </>
             ) : (
               "this Mac's"
             )}{" "}
@@ -235,7 +286,7 @@ function MacMessages(props: {
 
       {error ? (
         <p role="alert" className="-mt-6 px-3 text-xs text-destructive sm:px-4">
-          {error}
+          <RedactedInlineText text={error} />
         </p>
       ) : null}
 
@@ -277,6 +328,7 @@ function MacMessages(props: {
           agents={overview.remoteAgents}
           commands={commands}
           onChange={async (agent, enabled, contacts) => {
+            const startEpoch = webAgentMessagesController.getEpoch();
             setError(null);
             const result = await saveRemoteAgent({
               environmentId,
@@ -287,6 +339,7 @@ function MacMessages(props: {
                 ...(contacts === undefined ? {} : { contacts }),
               },
             });
+            if (!mountedRef.current || webAgentMessagesController.getEpoch() !== startEpoch) return;
             if (result._tag === "Success") {
               setOverview(result.value);
               if (enabled && !result.value.bridge.connected) await connect(true);

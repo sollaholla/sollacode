@@ -9,7 +9,14 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { cn } from "../../../lib/utils";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../../state/vmAgents";
@@ -27,7 +34,7 @@ import {
 import { Input } from "../../ui/input";
 import { Switch } from "../../ui/switch";
 import { Textarea } from "../../ui/textarea";
-import { RedactedSensitiveText } from "../RedactedSensitiveText";
+import { RedactedInlineText, RedactedSensitiveText } from "../RedactedSensitiveText";
 import {
   displayHandle,
   failureText,
@@ -46,6 +53,23 @@ export function ContactRow(props: {
   const name = contact.name ?? contact.resolvedName;
   const label = name ?? displayHandle(contact.handle);
   const groupsEnabled = contact.allowGroupChats === true;
+  const replyButtonRef = useRef<HTMLButtonElement>(null);
+  const listenButtonRef = useRef<HTMLButtonElement>(null);
+
+  const handleModeKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowRight" &&
+      event.key !== "ArrowUp" &&
+      event.key !== "ArrowDown"
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const nextMode = contact.mode === "reply" ? "listen" : "reply";
+    props.onMode(nextMode);
+    (nextMode === "reply" ? replyButtonRef : listenButtonRef).current?.focus();
+  };
   return (
     <li className="flex items-center gap-2.5 border-t border-[var(--line)] py-2.5 first:border-t-0">
       <span
@@ -106,18 +130,22 @@ export function ContactRow(props: {
         className="flex shrink-0 rounded-lg bg-foreground/[0.06] p-0.5"
       >
         <ModeButton
+          buttonRef={replyButtonRef}
           active={contact.mode === "reply"}
           label="Reply"
           title="The agent hears them and texts back as you"
           icon={<MessageSquareReplyIcon className="size-3.5" />}
           onClick={() => props.onMode("reply")}
+          onKeyDown={handleModeKeyDown}
         />
         <ModeButton
+          buttonRef={listenButtonRef}
           active={contact.mode === "listen"}
           label="Listen"
           title="The agent hears them but never texts them; it tells you instead"
           icon={<EarIcon className="size-3.5" />}
           onClick={() => props.onMode("listen")}
+          onKeyDown={handleModeKeyDown}
         />
       </div>
       <Button
@@ -133,19 +161,24 @@ export function ContactRow(props: {
 }
 
 function ModeButton(props: {
+  readonly buttonRef: RefObject<HTMLButtonElement | null>;
   readonly active: boolean;
   readonly label: string;
   readonly title: string;
   readonly icon: ReactNode;
   readonly onClick: () => void;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
 }) {
   return (
     <button
+      ref={props.buttonRef}
       type="button"
       role="radio"
       aria-checked={props.active}
+      tabIndex={props.active ? 0 : -1}
       title={props.title}
       onClick={props.onClick}
+      onKeyDown={props.onKeyDown}
       className={cn(
         "flex items-center gap-1 rounded-md px-2 py-1 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
         props.active
@@ -287,7 +320,11 @@ export function PeoplePicker(props: {
             ) : null}
             {result === null || result.error !== null ? (
               <li className="px-2 py-3 text-sm text-muted-foreground">
-                {result?.error ?? "Looking up contacts…"}
+                {result?.error ? (
+                  <RedactedInlineText text={result.error} />
+                ) : (
+                  "Looking up contacts…"
+                )}
               </li>
             ) : visible.length === 0 && !typed ? (
               <li className="px-2 py-3 text-sm text-muted-foreground">

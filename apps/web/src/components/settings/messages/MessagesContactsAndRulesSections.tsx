@@ -1,7 +1,7 @@
 import type { ContactsChangeApprovalMode, VmAgentMessagesAccess } from "@t3tools/contracts";
 import { MESSAGES_RULES_MAX_LENGTH } from "@t3tools/contracts";
 import { CheckIcon, PlusIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "../../../lib/utils";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../../state/vmAgents";
@@ -64,6 +64,14 @@ export function ContactsSection(props: {
     reportFailure: false,
   });
   const [saving, setSaving] = useState(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const selectMode = async (mode: ContactsChangeApprovalMode) => {
     if (mode === props.mode || saving) return;
@@ -73,6 +81,7 @@ export function ContactsSection(props: {
       environmentId: props.commands.environmentId,
       input: { mode },
     });
+    if (!mountedRef.current) return;
     setSaving(false);
     if (result._tag === "Success") {
       props.commands.setOverview(result.value);
@@ -152,7 +161,19 @@ export function RulesSection(props: {
   const [draft, setDraft] = useState(custom);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const mountedRef = useRef(true);
+  const savedTimerRef = useRef<number | null>(null);
   useEffect(() => setDraft(custom), [custom]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+        savedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const persist = async (presets: ReadonlySet<string>, customText: string) => {
     const rules = [
@@ -162,10 +183,19 @@ export function RulesSection(props: {
     if (rules === lines.join("\n")) return;
     setError(null);
     const result = await save({ environmentId: props.commands.environmentId, input: { rules } });
+    if (!mountedRef.current) return;
     if (result._tag === "Success") {
       props.commands.setOverview(result.value);
       setSaved(true);
-      window.setTimeout(() => setSaved(false), 1_500);
+      if (savedTimerRef.current !== null) {
+        window.clearTimeout(savedTimerRef.current);
+      }
+      savedTimerRef.current = window.setTimeout(() => {
+        savedTimerRef.current = null;
+        if (mountedRef.current) {
+          setSaved(false);
+        }
+      }, 1_500);
     } else {
       setError(failureText(result.cause, "Couldn't save the rules."));
     }
@@ -227,7 +257,7 @@ export function RulesSection(props: {
         />
         {error ? (
           <p role="alert" className="mt-1.5 text-xs text-destructive">
-            {error}
+            <RedactedInlineText text={error} />
           </p>
         ) : null}
       </div>

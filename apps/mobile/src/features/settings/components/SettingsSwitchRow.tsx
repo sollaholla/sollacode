@@ -16,7 +16,7 @@ export function SettingsSwitchRow(props: {
 }) {
   const icon = useThemeColor("--color-icon");
   const activeTrack = String(useThemeColor("--color-switch-active"));
-  const track = String(useThemeColor("--color-secondary-border"));
+  const track = String(useThemeColor("--color-switch-track"));
 
   return (
     <View

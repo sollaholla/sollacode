@@ -1048,6 +1048,33 @@ it.layer(NodeSqliteClient.layerMemory())("agent messages", (it) => {
         );
         assert.include(contactTaken.message, "already texts Assistant");
 
+        // An unnamed email contact conflict must not echo the raw email address in errors.
+        const emailHandle = "teammate@example.com";
+        yield* messages.setAgent({
+          vmAgentId: assistant.vmAgentId,
+          enabled: true,
+          noteToSelf: true,
+          contacts: [
+            { handle: FRIEND, name: "Friend", mode: "reply", instructions: null },
+            { handle: emailHandle, name: null, mode: "reply", instructions: null },
+          ],
+        });
+        const emailTaken = yield* Effect.flip(
+          messages.setAgent({
+            vmAgentId: helper.vmAgentId,
+            enabled: true,
+            noteToSelf: false,
+            contacts: [{ handle: emailHandle, name: null, mode: "reply", instructions: null }],
+          }),
+        );
+        assert.equal(emailTaken._tag, "VmAgentMessagesError");
+        if (emailTaken._tag !== "VmAgentMessagesError") {
+          assert.fail("Expected VmAgentMessagesError");
+        }
+        assert.include(emailTaken.message, "already texts Assistant");
+        assert.notInclude(emailTaken.message, emailHandle);
+        assert.notInclude(emailTaken.detail, emailHandle);
+
         // Disconnected: it stops listening and refuses to send.
         yield* messages.connect(false);
         assert.isFalse(fake.listening());

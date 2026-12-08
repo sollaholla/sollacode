@@ -74,7 +74,7 @@ vi.mock("../../components/AppText", () => ({
 vi.mock("../../lib/useThemeColor", () => ({
   useThemeColor: (token) => {
     if (token === "--color-switch-active") return "#d9a93a";
-    if (token === "--color-secondary-border") return "rgba(255, 255, 255, 0.06)";
+    if (token === "--color-switch-track") return "#6b6b74";
     return "#98989f";
   },
 }));
@@ -235,7 +235,7 @@ describe("AgentMessagesRow", () => {
     expect(switchEl).not.toBeNull();
     expect(switchEl?.getAttribute("aria-label")).toBe("Messages for Nova");
     expect(switchEl?.getAttribute("data-track-true")).toBe("#d9a93a");
-    expect(switchEl?.getAttribute("data-ios-bg")).toBe("rgba(255, 255, 255, 0.06)");
+    expect(switchEl?.getAttribute("data-ios-bg")).toBe("#6b6b74");
     expect(switchEl?.checked).toBe(true);
     expect(mocks.loadOverview).toHaveBeenCalledTimes(1);
     expect(mocks.appStateListeners.size).toBe(1);
@@ -283,10 +283,10 @@ describe("AgentMessagesRow", () => {
     pendingSave.resolve({ _tag: "Failure", cause: Cause.fail(new Error("Bridge denied")) });
     await flushMicrotasks();
 
-    // Remount and trigger an error directly on Nova -> error text displays only for Nova.
+    // Remount and trigger an error containing a raw email -> redacted in [role="alert"] and isolated to Nova.
     mocks.saveLocalAgent.mockResolvedValueOnce({
       _tag: "Failure",
-      cause: Cause.fail(new Error("Contact conflict")),
+      cause: Cause.fail(new Error("teammate@example.com is already assigned to Nova.")),
     });
     root = createRoot(container);
     act(() => root.render(<AgentMessagesRow environmentId={macPrimary} agent={nova} />));
@@ -295,12 +295,12 @@ describe("AgentMessagesRow", () => {
       container.querySelector('input[role="switch"]').click();
     });
     await flushMicrotasks();
-    expect(container.textContent).toContain("Contact conflict");
     const alertEl = container.querySelector('[role="alert"]');
-    expect(alertEl?.textContent).toBe("Contact conflict");
+    expect(alertEl?.textContent).toContain("is already assigned to Nova.");
+    expect(alertEl?.textContent).not.toContain("teammate@example.com");
     expect(alertEl?.getAttribute("data-live")).toBe("polite");
 
     act(() => root.render(<AgentMessagesRow environmentId={macPrimary} agent={vesper} />));
-    expect(container.textContent).not.toContain("Contact conflict");
+    expect(container.textContent).not.toContain("is already assigned to Nova.");
   });
 });

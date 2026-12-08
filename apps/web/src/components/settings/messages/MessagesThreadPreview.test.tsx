@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { ContactRow } from "./MessagesContactControls";
 import { ThreadPreview } from "./MessagesThreadPreview";
 
 const agentId = VmAgentId.make("agent-1");
@@ -91,6 +92,10 @@ describe("MessagesThreadPreview privacy redaction and unique keys", () => {
       'button[aria-label^="Reveal "]',
     );
     expect(revealButtons.length).toBe(8);
+    for (const button of revealButtons) {
+      expect(button.className).not.toContain("max-md:min-h-11");
+      expect(button.className).toContain("min-h-6");
+    }
 
     const clone = container.cloneNode(true) as HTMLDivElement;
     for (const button of clone.querySelectorAll('button[aria-label^="Reveal "]')) {
@@ -103,6 +108,7 @@ describe("MessagesThreadPreview privacy redaction and unique keys", () => {
       "studio-mac.ts.net",
       "bob@example.com",
       "2001:db8::1",
+      "2001:db8",
       "mac-mini.local",
       "198.51.100.42",
       "192.0.2.15",
@@ -154,5 +160,50 @@ describe("MessagesThreadPreview privacy redaction and unique keys", () => {
     );
     expect(duplicateKeyWarnings).toHaveLength(0);
     expect(container.querySelectorAll("li")).toHaveLength(2);
+  });
+
+  it("supports roving tabIndex and arrow-key navigation in ContactRow mode radiogroup", () => {
+    const onMode = vi.fn();
+    const renderRow = (mode: "reply" | "listen") =>
+      act(() =>
+        root.render(
+          <ul>
+            <ContactRow
+              contact={{
+                handle: "+15550101234",
+                name: "Alex",
+                mode,
+                instructions: null,
+              }}
+              onMode={onMode}
+              onEdit={() => undefined}
+              onRemove={() => undefined}
+            />
+          </ul>,
+        ),
+      );
+
+    renderRow("reply");
+    const radios = container.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    expect(radios).toHaveLength(2);
+    expect(radios[0]?.tabIndex).toBe(0);
+    expect(radios[1]?.tabIndex).toBe(-1);
+
+    radios[0]?.focus();
+    act(() => {
+      radios[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    });
+    expect(onMode).toHaveBeenLastCalledWith("listen");
+    expect(document.activeElement).toBe(radios[1]);
+
+    renderRow("listen");
+    expect(radios[0]?.tabIndex).toBe(-1);
+    expect(radios[1]?.tabIndex).toBe(0);
+
+    act(() => {
+      radios[1]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    });
+    expect(onMode).toHaveBeenLastCalledWith("reply");
+    expect(document.activeElement).toBe(radios[0]);
   });
 });

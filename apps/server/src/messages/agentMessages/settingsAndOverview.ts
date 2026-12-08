@@ -234,8 +234,10 @@ export function makeSettingsAndOverview(
               );
             });
             if (taken !== undefined) {
+              const label =
+                taken.name ?? (taken.handle.includes("@") ? "This person" : taken.handle);
               return yield* fail(
-                `${taken.name ?? taken.handle} already texts ${otherAgent.value.value.name}. One person can text one agent.`,
+                `${label} already texts ${otherAgent.value.value.name}. One person can text one agent.`,
               );
             }
           }

@@ -341,6 +341,7 @@ export type AgentMessagesCommandOutcome =
 
 export type AgentMessagesToggleResult =
   | { readonly outcome: "saved" }
+  | { readonly outcome: "stale" }
   | { readonly outcome: "save-failed"; readonly nextEnabled: boolean; readonly message: string }
   | { readonly outcome: "connect-failed"; readonly message: string };
 
@@ -400,30 +401,28 @@ export async function executeAgentMessagesToggle(input: {
         );
 
   if (!saved.ok) {
-    if (controller.getEpoch() === startEpoch) {
-      void controller.refreshMac(
-        state.macEnvironmentId,
-        () => loadOverview(state.macEnvironmentId),
-        {
-          force: true,
-        },
-      );
+    if (controller.getEpoch() !== startEpoch) {
+      return { outcome: "stale" };
     }
+    void controller.refreshMac(state.macEnvironmentId, () => loadOverview(state.macEnvironmentId), {
+      force: true,
+    });
     return { outcome: "save-failed", nextEnabled, message: saved.errorMessage };
   }
 
   if (controller.getEpoch() !== startEpoch) {
-    return { outcome: "saved" };
+    return { outcome: "stale" };
   }
 
   controller.commitOverview(state.macEnvironmentId, saved.overview);
 
   if (nextEnabled && !saved.overview.bridge.connected) {
     const connected = await connectBridge(state.macEnvironmentId);
+    if (controller.getEpoch() !== startEpoch) {
+      return { outcome: "stale" };
+    }
     if (connected.ok) {
-      if (controller.getEpoch() === startEpoch) {
-        controller.commitOverview(state.macEnvironmentId, connected.overview);
-      }
+      controller.commitOverview(state.macEnvironmentId, connected.overview);
     } else {
       return { outcome: "connect-failed", message: connected.errorMessage };
     }

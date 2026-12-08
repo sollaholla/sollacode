@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  containsInlineSensitiveText,
+  extractInlineSensitiveSegments,
   formatRedactedSensitivePlaceholder,
   isSensitiveRemoteUrl,
+  redactSensitiveTextInline,
   resolveRemoteProjectDisplayPresentation,
 } from "./sensitiveTextRedaction.ts";
 
@@ -82,5 +85,77 @@ describe("sensitiveTextRedaction", () => {
     expect(masked).toContain("@");
     expect(masked).toContain(".");
     expect(formatRedactedSensitivePlaceholder("work@example.com")).toBe(masked);
+  });
+
+  it("extracts full RFC 4291 IPv6 addresses, IPv4, emails, and private hosts without leaking prefixes or mangling timestamps", () => {
+    expect(extractInlineSensitiveSegments("Connected to 2001:db8::1 and mac-mini.local")).toEqual([
+      { text: "Connected to ", sensitive: false },
+      { text: "2001:db8::1", sensitive: true },
+      { text: " and ", sensitive: false },
+      { text: "mac-mini.local", sensitive: true },
+    ]);
+
+    expect(extractInlineSensitiveSegments("Host fe80::1 or [2001:db8::1] or [::1]")).toEqual([
+      { text: "Host ", sensitive: false },
+      { text: "fe80::1", sensitive: true },
+      { text: " or ", sensitive: false },
+      { text: "[2001:db8::1]", sensitive: true },
+      { text: " or ", sensitive: false },
+      { text: "[::1]", sensitive: true },
+    ]);
+
+    expect(
+      extractInlineSensitiveSegments(
+        "Prefix 2001:db8:: and mapped ::ffff:192.0.2.1 and fe80::1%en0",
+      ),
+    ).toEqual([
+      { text: "Prefix ", sensitive: false },
+      { text: "2001:db8::", sensitive: true },
+      { text: " and mapped ", sensitive: false },
+      { text: "::ffff:192.0.2.1", sensitive: true },
+      { text: " and ", sensitive: false },
+      { text: "fe80::1%en0", sensitive: true },
+    ]);
+
+    expect(
+      extractInlineSensitiveSegments(
+        "Full 2001:db8:85a3::8a2e:370:7334 and 2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+      ),
+    ).toEqual([
+      { text: "Full ", sensitive: false },
+      { text: "2001:db8:85a3::8a2e:370:7334", sensitive: true },
+      { text: " and ", sensitive: false },
+      { text: "2001:0db8:85a3:0000:0000:8a2e:0370:7334", sensitive: true },
+    ]);
+
+    expect(extractInlineSensitiveSegments("Email alice@example.com.")).toEqual([
+      { text: "Email ", sensitive: false },
+      { text: "alice@example.com", sensitive: true },
+      { text: ".", sensitive: false },
+    ]);
+    expect(extractInlineSensitiveSegments("Link-local fe80::1%en0.")).toEqual([
+      { text: "Link-local ", sensitive: false },
+      { text: "fe80::1%en0", sensitive: true },
+      { text: ".", sensitive: false },
+    ]);
+
+    // Timestamps and C++/Rust scopes must never false-positive as IPv6 addresses.
+    for (const benign of [
+      "Meeting at 12:30:45 or 09:05:00",
+      "2026-10-01T12:00:00Z",
+      "a:b:c and foo::bar and std::bad",
+      "Studio Mac",
+    ]) {
+      expect(containsInlineSensitiveText(benign), benign).toBe(false);
+      expect(redactSensitiveTextInline(benign), benign).toBe(benign);
+    }
+
+    const redacted = redactSensitiveTextInline(
+      "Alert from alice@example.com via 2001:db8::1 (studio.ts.net).",
+    );
+    expect(redacted).not.toContain("alice@example.com");
+    expect(redacted).not.toContain("2001:db8");
+    expect(redacted).not.toContain("studio.ts.net");
+    expect(redacted.endsWith(").")).toBe(true);
   });
 });

@@ -124,6 +124,10 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
           `${variant} --color-switch-active on ${surface}`,
         ).toBeGreaterThanOrEqual(3.0);
         expect(
+          contrastRatio(t["--color-switch-track"]!, surface),
+          `${variant} --color-switch-track on ${surface}`,
+        ).toBeGreaterThanOrEqual(3.0);
+        expect(
           contrastRatio(t["--color-icon-subtle"]!, surface),
           `${variant} --color-icon-subtle on ${surface}`,
         ).toBeGreaterThanOrEqual(3.0);
