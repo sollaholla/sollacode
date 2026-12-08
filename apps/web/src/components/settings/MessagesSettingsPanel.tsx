@@ -8,7 +8,10 @@ import type {
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { useAgentMessagesStore } from "../../state/agentMessagesStore";
+import {
+  useAgentMessagesOverview,
+  webAgentMessagesController,
+} from "../../state/agentMessagesStore";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -96,25 +99,34 @@ function MacMessages(props: {
     reportFailure: false,
   });
   const agents = useAgents(environmentId);
-  const overview = useAgentMessagesStore((store) => store.overviewByMac[environmentId] ?? null);
-  const setStoredOverview = useAgentMessagesStore((store) => store.setOverview);
+  const overview = useAgentMessagesOverview(environmentId);
   const setOverview = useCallback(
     (next: MessagesOverview) => {
-      setStoredOverview(environmentId, next);
+      webAgentMessagesController.commitOverview(environmentId, next);
     },
-    [environmentId, setStoredOverview],
+    [environmentId],
   );
   const [loadError, setLoadError] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const result = await load({ environmentId, input: {} });
-    if (result._tag === "Success") {
-      setOverview(result.value);
-      setLoadError(null);
-    } else {
-      setLoadError(failureText(result.cause, "Couldn't load Messages."));
+    let failedCause: unknown = null;
+    await webAgentMessagesController.refreshMac(
+      environmentId,
+      async () => {
+        const result = await load({ environmentId, input: {} });
+        if (result._tag === "Success") {
+          setLoadError(null);
+          return result.value;
+        }
+        failedCause = result.cause;
+        return null;
+      },
+      { force: true },
+    );
+    if (failedCause !== null) {
+      setLoadError(failureText(failedCause as never, "Couldn't load Messages."));
     }
   }, [environmentId, load]);
 
@@ -142,7 +154,7 @@ function MacMessages(props: {
       if (result._tag === "Success") setOverview(result.value);
       else setError(failureText(result.cause, "Couldn't connect Messages."));
     },
-    [connectCommand, environmentId],
+    [connectCommand, environmentId, setOverview],
   );
 
   /** Saves one agent's part; turning the first agent on also connects Messages. */
@@ -163,7 +175,7 @@ function MacMessages(props: {
       if (input.enabled && !result.value.bridge.connected) await connect(true);
       return true;
     },
-    [connect, environmentId, saveAgent],
+    [connect, environmentId, saveAgent, setOverview],
   );
 
   if (overview === null) {

@@ -86,7 +86,7 @@ export const installAccountForwarding = Effect.fn("desktop.ipc.preview.installAc
       },
     });
     signInPrompts = prompts;
-    manager.subscribeSignInSignals((signal) => {
+    const unsubscribeSignInSignals = manager.subscribeSignInSignals((signal) => {
       switch (signal.kind) {
         case "username":
           prompts.noteUsername(signal.webContentsId, signal.origin, signal.username, signal.tabId);
@@ -106,13 +106,22 @@ export const installAccountForwarding = Effect.fn("desktop.ipc.preview.installAc
           prompts.forgetTab(signal.tabId);
       }
     });
-    manager.subscribeAccountEvents((event) => {
+    const unsubscribeAccountEvents = manager.subscribeAccountEvents((event) => {
       void runPromise(
         electronWindow
           .sendAll(IpcChannels.PREVIEW_ACCOUNTS_EVENT_CHANNEL, event)
           .pipe(Effect.ignore),
       );
     });
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        unsubscribeSignInSignals();
+        unsubscribeAccountEvents();
+        if (signInPrompts === prompts) {
+          signInPrompts = null;
+        }
+      }),
+    );
   },
 );
 

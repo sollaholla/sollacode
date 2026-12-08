@@ -693,7 +693,7 @@ export function isActiveFocusInDocumentContent(): boolean {
     active !== document.documentElement &&
     !active.inert &&
     active.closest(
-      '[inert], [aria-hidden="true"], [data-command-palette="true"], [data-closed], [data-ending-style]',
+      '[inert], [aria-hidden="true"], [data-command-palette="true"], [data-controlled-open="false"], [data-closed], [data-ending-style]',
     ) === null
   );
 }
@@ -770,7 +770,7 @@ export function restoreFocusWhenBackgroundInteractive(restore: () => boolean): (
       nextTarget !== document.body &&
       nextTarget !== document.documentElement &&
       nextTarget.closest(
-        '[inert], [aria-hidden="true"], [data-command-palette="true"], [data-closed], [data-ending-style]',
+        '[inert], [aria-hidden="true"], [data-command-palette="true"], [data-controlled-open="false"], [data-closed], [data-ending-style]',
       ) === null
     ) {
       return;
@@ -823,9 +823,9 @@ export function restoreFocusWhenBackgroundInteractive(restore: () => boolean): (
     });
   }
 
-  // Bound the guard to the dialog exit transition window so listeners always
-  // self-clean even if the caller stays mounted indefinitely.
-  timeoutId = setTimeout(cleanup, 400);
+  // Bound the guard to the dialog/sheet exit transition window (up to 300ms
+  // CSS transition + portal teardown) so listeners always self-clean.
+  timeoutId = setTimeout(cleanup, 500);
 
   return cleanup;
 }

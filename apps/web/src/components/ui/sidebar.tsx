@@ -33,6 +33,12 @@ import {
   type SidebarResizableOptions,
   type SidebarResolvedResizableOptions,
 } from "./sidebarContext";
+import {
+  focusElementIfAvailable,
+  isActiveFocusInDocumentContent,
+  restoreFocusWhenBackgroundInteractive,
+  syncAriaHiddenInert,
+} from "./modalInert";
 import { SidebarRail } from "./sidebarRail";
 
 function Sidebar({
@@ -50,6 +56,78 @@ function Sidebar({
   resizable?: boolean | SidebarResizableOptions;
 }) {
   const { isMobile, state, openMobile, onMobileSheetOpenChange, setOpenMobile } = useSidebar();
+  const wasMobileOpenRef = React.useRef(false);
+  const lastFocusedBeforeMobileOpenRef = React.useRef<HTMLElement | null>(null);
+  const cleanupMobileFocusRestoreRef = React.useRef<(() => void) | null>(null);
+
+  React.useEffect(() => {
+    if (!isMobile) {
+      wasMobileOpenRef.current = false;
+      cleanupMobileFocusRestoreRef.current?.();
+      cleanupMobileFocusRestoreRef.current = null;
+      return;
+    }
+
+    const wasOpen = wasMobileOpenRef.current;
+    wasMobileOpenRef.current = openMobile;
+
+    if (!wasOpen && openMobile) {
+      cleanupMobileFocusRestoreRef.current?.();
+      cleanupMobileFocusRestoreRef.current = null;
+      const active = document.activeElement;
+      lastFocusedBeforeMobileOpenRef.current =
+        active instanceof HTMLElement &&
+        active !== document.body &&
+        active !== document.documentElement &&
+        active.closest('[data-sidebar="sidebar"]') === null
+          ? active
+          : null;
+      return;
+    }
+
+    if (!wasOpen || openMobile) return;
+
+    // Wait for `#root` to release `inert`/`aria-hidden` after the mobile drawer
+    // closes (including on Escape, where Base UI has no `<SheetTrigger>` ref),
+    // then restore focus to the invoking control or visible SidebarTrigger.
+    cleanupMobileFocusRestoreRef.current?.();
+    cleanupMobileFocusRestoreRef.current = restoreFocusWhenBackgroundInteractive(() => {
+      syncAriaHiddenInert();
+      if (isActiveFocusInDocumentContent()) return true;
+
+      const appRoot = document.getElementById("root");
+      if (appRoot && (appRoot.inert || appRoot.getAttribute("aria-hidden") === "true")) {
+        return false;
+      }
+
+      if (focusElementIfAvailable(lastFocusedBeforeMobileOpenRef.current)) {
+        return true;
+      }
+
+      const triggers = document.querySelectorAll<HTMLElement>(
+        '[data-sidebar="trigger"]:not([disabled])',
+      );
+      for (const trigger of triggers) {
+        const rect = trigger.getBoundingClientRect();
+        if ((rect.width > 0 || rect.height > 0) && focusElementIfAvailable(trigger)) {
+          return true;
+        }
+      }
+
+      const fallbackCandidates = document.querySelectorAll<HTMLElement>(
+        "main button:not([disabled]), main a[href], button:not([disabled])",
+      );
+      for (const candidate of fallbackCandidates) {
+        if (focusElementIfAvailable(candidate)) return true;
+      }
+      return false;
+    });
+
+    return () => {
+      cleanupMobileFocusRestoreRef.current?.();
+      cleanupMobileFocusRestoreRef.current = null;
+    };
+  }, [isMobile, openMobile]);
   const resolvedResizable = React.useMemo<SidebarResolvedResizableOptions | null>(() => {
     if (isMobile || collapsible === "none" || !resizable) {
       return null;
@@ -96,6 +174,7 @@ function Sidebar({
               "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground transition-[translate] duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] data-starting-style:opacity-100 data-ending-style:opacity-100",
               className,
             )}
+            data-controlled-open={openMobile ? "true" : "false"}
             data-mobile="true"
             data-sidebar="sidebar"
             data-slot="sidebar"

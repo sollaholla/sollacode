@@ -121,7 +121,9 @@ export function createNativeReviewDiffTheme(
       // Match the app surface (--color-sheet) so code views blend with the rest of
       // the app instead of using a distinct code-editor background.
       background: "#0e0e0e",
-      text: terminalTheme.foreground,
+      // `#d4d4d8` preserves >= 4.5:1 contrast even on plain/unhighlighted rows over
+      // dark word-diff highlights (`#095a4e` addWord = 5.65:1, `#701b21` deleteWord = 7.82:1).
+      text: "#d4d4d8",
       mutedText: "#98989f",
       headerBackground: "#0e0e0e",
       border: terminalTheme.border,

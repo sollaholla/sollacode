@@ -171,7 +171,7 @@ export function makePreviewControlDiagnostics(deps: PreviewControlDiagnosticsDep
     yield* scheduleTabDiagnosticsPublish(tabId, webContentsId);
   });
 
-  browserSession.onNetworkEvent?.((event) => {
+  const unsubscribeNetworkEvent = browserSession.onNetworkEvent?.((event) => {
     if (cdpDiagnosticsWebContentsIds.has(event.webContentsId)) return;
     runFork(
       Effect.gen(function* () {
@@ -392,6 +392,9 @@ export function makePreviewControlDiagnostics(deps: PreviewControlDiagnosticsDep
     appendLiveConsoleEntry,
     captureDiagnosticMessage,
     clearWebContentsDiagnostics,
+    dispose: () => {
+      unsubscribeNetworkEvent?.();
+    },
   };
 }
 

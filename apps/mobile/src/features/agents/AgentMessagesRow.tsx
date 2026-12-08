@@ -1,13 +1,13 @@
+import { useFocusEffect } from "@react-navigation/native";
 import {
-  buildLocalAgentMessagesSetInput,
-  buildRemoteAgentMessagesSetInput,
   describeAgentMessagesToggle,
+  executeAgentMessagesToggle,
   resolveAgentMessagesToggleState,
 } from "@t3tools/client-runtime/state/agent-messages";
 import type { EnvironmentId, MessagesOverview, VmAgent } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Switch, useColorScheme, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AppState, Switch, useColorScheme, View } from "react-native";
 
 import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text } from "../../components/AppText";
@@ -15,6 +15,12 @@ import { useThemeColor } from "../../lib/useThemeColor";
 import { useEnvironments } from "../../state/environments";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
+import { mobileAgentMessagesController, resolveMobileMessagesMacIds } from "./mobileAgentMessages";
+
+function formatFailure(cause: Cause.Cause<unknown>, fallback: string): string {
+  const failure = Cause.squash(cause);
+  return failure instanceof Error && failure.message.trim().length > 0 ? failure.message : fallback;
+}
 
 /**
  * The agent screen's **Messages** row: lets the user quickly flip the Messages
@@ -29,6 +35,11 @@ export function AgentMessagesRow(props: {
   const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const activeIconTint = colorScheme === "dark" ? "#34d399" : "#047857";
   const { environments } = useEnvironments();
+  const overviewByMac = useSyncExternalStore(
+    mobileAgentMessagesController.subscribe,
+    mobileAgentMessagesController.getSnapshot,
+    mobileAgentMessagesController.getSnapshot,
+  );
 
   const loadOverview = useAtomCommand(vmAgentEnvironment.messagesOverview, {
     reportFailure: false,
@@ -43,24 +54,20 @@ export function AgentMessagesRow(props: {
     reportFailure: false,
   });
 
-  const [overviewByMac, setOverviewByMac] = useState<
-    Readonly<Record<string, MessagesOverview | undefined>>
-  >({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const busyRef = useRef(false);
+  const agentKey = `${environmentId}:${agent.vmAgentId}`;
+  const [busyAgentKeys, setBusyAgentKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const busyAgentKeysRef = useRef<Set<string>>(new Set());
+  const [errorByAgent, setErrorByAgent] = useState<Readonly<Record<string, string | null>>>({});
+  const mountedRef = useRef(true);
 
-  const connectedMacIds = useMemo(
-    () =>
-      environments
-        .filter(
-          (env) =>
-            env.connection.phase === "connected" &&
-            env.serverConfig?.environment.platform.os === "darwin",
-        )
-        .map((env) => env.environmentId),
-    [environments],
-  );
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const connectedMacIds = useMemo(() => resolveMobileMessagesMacIds(environments), [environments]);
 
   const targetMacIds = useMemo(
     () => (connectedMacIds.includes(environmentId) ? ([environmentId] as const) : connectedMacIds),
@@ -69,31 +76,35 @@ export function AgentMessagesRow(props: {
 
   const targetMacKey = targetMacIds.join("\u001f");
 
-  const refreshMac = useCallback(
-    async (macEnvironmentId: EnvironmentId) => {
+  const fetchMacOverview = useCallback(
+    async (macEnvironmentId: EnvironmentId): Promise<MessagesOverview | null> => {
       const result = await loadOverview({ environmentId: macEnvironmentId, input: {} });
-      if (result._tag === "Success") {
-        setOverviewByMac((current) => ({ ...current, [macEnvironmentId]: result.value }));
-      }
+      return result._tag === "Success" ? result.value : null;
     },
     [loadOverview],
   );
 
-  useEffect(() => {
+  const refreshTargets = useCallback(() => {
     if (!targetMacKey) return;
     const macIds = targetMacKey.split("\u001f") as Array<EnvironmentId>;
-    let cancelled = false;
     for (const macId of macIds) {
-      void loadOverview({ environmentId: macId, input: {} }).then((result) => {
-        if (!cancelled && result._tag === "Success") {
-          setOverviewByMac((current) => ({ ...current, [macId]: result.value }));
+      void mobileAgentMessagesController.refreshMac(macId, () => fetchMacOverview(macId));
+    }
+  }, [fetchMacOverview, targetMacKey]);
+
+  useFocusEffect(
+    useCallback(() => {
+      refreshTargets();
+      const subscription = AppState.addEventListener("change", (nextState) => {
+        if (nextState === "active") {
+          refreshTargets();
         }
       });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [loadOverview, targetMacKey]);
+      return () => {
+        subscription.remove();
+      };
+    }, [refreshTargets]),
+  );
 
   const state = useMemo(
     () =>
@@ -109,6 +120,8 @@ export function AgentMessagesRow(props: {
   if (state === null) return null;
 
   const { enabled, bridgeConnected, canToggle } = state;
+  const busy = busyAgentKeys.has(agentKey);
+  const error = errorByAgent[agentKey] ?? null;
   const copy = describeAgentMessagesToggle({
     agentName: agent.name,
     enabled,
@@ -117,61 +130,58 @@ export function AgentMessagesRow(props: {
   });
 
   const handleToggle = async (nextEnabled: boolean) => {
-    if (busyRef.current || !canToggle) return;
-    busyRef.current = true;
-    setBusy(true);
-    setError(null);
+    if (busyAgentKeysRef.current.has(agentKey) || !canToggle) return;
+    busyAgentKeysRef.current.add(agentKey);
+    if (mountedRef.current) {
+      setBusyAgentKeys(new Set(busyAgentKeysRef.current));
+      setErrorByAgent((current) => ({ ...current, [agentKey]: null }));
+    }
     try {
-      const result =
-        state.kind === "local"
-          ? await saveLocalAgent({
-              environmentId: state.macEnvironmentId,
-              input: buildLocalAgentMessagesSetInput({
-                vmAgentId: agent.vmAgentId,
-                nextEnabled,
-                settings: state.settings,
-                overview: state.overview,
-              }),
-            })
-          : await saveRemoteAgent({
-              environmentId: state.macEnvironmentId,
-              input: buildRemoteAgentMessagesSetInput({
-                agentEnvironmentId: environmentId,
-                vmAgentId: agent.vmAgentId,
-                nextEnabled,
-              }),
-            });
+      const outcome = await executeAgentMessagesToggle({
+        agentEnvironmentId: environmentId,
+        vmAgentId: agent.vmAgentId,
+        state,
+        nextEnabled,
+        controller: mobileAgentMessagesController,
+        saveLocal: async (macId, payload) => {
+          const res = await saveLocalAgent({ environmentId: macId, input: payload });
+          return res._tag === "Success"
+            ? { ok: true, overview: res.value }
+            : {
+                ok: false,
+                errorMessage: formatFailure(res.cause, "Messages could not be updated."),
+              };
+        },
+        saveRemote: async (macId, payload) => {
+          const res = await saveRemoteAgent({ environmentId: macId, input: payload });
+          return res._tag === "Success"
+            ? { ok: true, overview: res.value }
+            : {
+                ok: false,
+                errorMessage: formatFailure(res.cause, "Messages could not be updated."),
+              };
+        },
+        connectBridge: async (macId) => {
+          const res = await connectBridge({ environmentId: macId, input: { connected: true } });
+          return res._tag === "Success"
+            ? { ok: true, overview: res.value }
+            : {
+                ok: false,
+                errorMessage: formatFailure(res.cause, "Check Messages permissions on your Mac."),
+              };
+        },
+        loadOverview: fetchMacOverview,
+      });
 
-      if (result._tag !== "Success") {
-        const failure = Cause.squash(result.cause);
-        setError(
-          failure instanceof Error && failure.message.trim().length > 0
-            ? failure.message
-            : "Messages could not be updated.",
-        );
-        void refreshMac(state.macEnvironmentId);
-        return;
-      }
-
-      setOverviewByMac((current) => ({ ...current, [state.macEnvironmentId]: result.value }));
-
-      if (nextEnabled && !result.value.bridge.connected) {
-        const connectedResult = await connectBridge({
-          environmentId: state.macEnvironmentId,
-          input: { connected: true },
-        });
-        if (connectedResult._tag === "Success") {
-          setOverviewByMac((current) => ({
-            ...current,
-            [state.macEnvironmentId]: connectedResult.value,
-          }));
-        } else {
-          setError("Check Messages permissions on your Mac.");
-        }
+      if (!mountedRef.current) return;
+      if (outcome.outcome === "save-failed" || outcome.outcome === "connect-failed") {
+        setErrorByAgent((current) => ({ ...current, [agentKey]: outcome.message }));
       }
     } finally {
-      busyRef.current = false;
-      setBusy(false);
+      busyAgentKeysRef.current.delete(agentKey);
+      if (mountedRef.current) {
+        setBusyAgentKeys(new Set(busyAgentKeysRef.current));
+      }
     }
   };
 

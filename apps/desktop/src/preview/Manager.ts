@@ -163,6 +163,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     cancelPickElement,
     mutable,
     answerDownloadApproval,
+    disposeSessionListeners,
   } = ctx;
 
   const media = makePreviewMediaOperations(ctx, pictureInPicturePreloadPath);
@@ -268,6 +269,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     diagnosticsPublishFibers.clear();
     lastDiagnosticsPublishMs.clear();
     cdpDiagnosticsWebContentsIds.clear();
+    disposeSessionListeners();
+    signInListeners.clear();
     yield* Effect.forEach(remainingDiagnosticsFibers, Fiber.interrupt, { discard: true });
     yield* Effect.all(
       [
@@ -305,6 +308,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
       runFork(update(tabId, { accountPrompts: prompts }).pipe(Effect.ignore)),
     subscribeSignInSignals: (listener: (signal: SignInSignal) => void) => {
       signInListeners.add(listener);
+      return () => {
+        signInListeners.delete(listener);
+      };
     },
     automationUpload,
     automationSelectOption,
@@ -485,7 +491,7 @@ export class PreviewManager extends Context.Service<
       tabId: string,
       prompts: ReadonlyArray<PreviewAccountPrompt>,
     ) => void;
-    readonly subscribeSignInSignals: (listener: (signal: SignInSignal) => void) => void;
+    readonly subscribeSignInSignals: (listener: (signal: SignInSignal) => void) => () => void;
     readonly browserAccounts: BrowserAccountTracker;
     readonly browserProfileKind: (directory: string) => "project" | "agent" | null;
     readonly browserProfileCounts: () => Effect.Effect<{

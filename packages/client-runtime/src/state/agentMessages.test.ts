@@ -4,16 +4,20 @@ import {
   type MessagesOverview,
   type VmAgentMessagesSettings,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildLocalAgentMessagesSetInput,
   buildRemoteAgentMessagesSetInput,
+  createAgentMessagesController,
   describeAgentMessagesToggle,
+  executeAgentMessagesToggle,
   resolveAgentMessagesToggleState,
+  sortMessagesMacEnvironmentIds,
 } from "./agentMessages.ts";
 
 const macEnvId = EnvironmentId.make("mac-1");
+const macEnvId2 = EnvironmentId.make("mac-2");
 const pcEnvId = EnvironmentId.make("pc-1");
 const agentA = VmAgentId.make("agent-a");
 const agentB = VmAgentId.make("agent-b");
@@ -37,7 +41,31 @@ function makeOverview(overrides: Partial<MessagesOverview> = {}): MessagesOvervi
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 describe("agentMessages state helpers", () => {
+  it("sorts connected Mac hosts with the primary Mac first", () => {
+    expect(
+      sortMessagesMacEnvironmentIds([
+        { environmentId: pcEnvId, isMac: false, connected: true, primary: false },
+        { environmentId: macEnvId2, isMac: true, connected: true, primary: false },
+        {
+          environmentId: EnvironmentId.make("mac-offline"),
+          isMac: true,
+          connected: false,
+          primary: true,
+        },
+        { environmentId: macEnvId, isMac: true, connected: true, primary: true },
+      ]),
+    ).toEqual([macEnvId, macEnvId2]);
+  });
+
   it("resolves a Mac-local agent whether currently enabled, disabled, or unconfigured", () => {
     const configured: VmAgentMessagesSettings = {
       vmAgentId: agentA,
@@ -113,8 +141,8 @@ describe("agentMessages state helpers", () => {
     ).toBeNull();
   });
 
-  it("resolves remote non-Mac agents bridged through a connected Mac", () => {
-    const overview = makeOverview({
+  it("resolves remote non-Mac agents and prefers a Mac where the remote agent is enabled", () => {
+    const primaryMacOverview = makeOverview({
       remoteAgents: [
         {
           environmentId: pcEnvId,
@@ -125,6 +153,19 @@ describe("agentMessages state helpers", () => {
           enabled: false,
           online: false,
         },
+        {
+          environmentId: pcEnvId,
+          environmentLabel: "Studio PC",
+          vmAgentId: agentB,
+          name: "Vesper",
+          handle: "vesper",
+          enabled: false,
+          online: true,
+        },
+      ],
+    });
+    const secondaryMacOverview = makeOverview({
+      remoteAgents: [
         {
           environmentId: pcEnvId,
           environmentLabel: "Studio PC",
@@ -142,8 +183,8 @@ describe("agentMessages state helpers", () => {
       resolveAgentMessagesToggleState({
         agentEnvironmentId: pcEnvId,
         vmAgentId: agentA,
-        macEnvironmentIds: [macEnvId],
-        overviewByMac: { [macEnvId]: overview },
+        macEnvironmentIds: [macEnvId, macEnvId2],
+        overviewByMac: { [macEnvId]: primaryMacOverview, [macEnvId2]: secondaryMacOverview },
       }),
     ).toMatchObject({
       kind: "remote",
@@ -152,26 +193,26 @@ describe("agentMessages state helpers", () => {
       canToggle: false,
     });
 
-    // Offline but enabled can still be turned off.
+    // Across multiple Macs, the Mac with the remote agent enabled wins even if secondary.
     expect(
       resolveAgentMessagesToggleState({
         agentEnvironmentId: pcEnvId,
         vmAgentId: agentB,
-        macEnvironmentIds: [macEnvId],
-        overviewByMac: { [macEnvId]: overview },
+        macEnvironmentIds: [macEnvId, macEnvId2],
+        overviewByMac: { [macEnvId]: primaryMacOverview, [macEnvId2]: secondaryMacOverview },
       }),
     ).toMatchObject({
       kind: "remote",
-      macEnvironmentId: macEnvId,
+      macEnvironmentId: macEnvId2,
       enabled: true,
       canToggle: true,
     });
   });
 
-  it("preserves contacts and noteToSelf when toggling a local agent off and back on", () => {
-    const existing: VmAgentMessagesSettings = {
+  it("enforces single-owner noteToSelf on re-enable and auto-claims noteToSelf when unreachable", () => {
+    const disabledPreviousOwner: VmAgentMessagesSettings = {
       vmAgentId: agentA,
-      enabled: true,
+      enabled: false,
       noteToSelf: true,
       contacts: [
         {
@@ -183,47 +224,82 @@ describe("agentMessages state helpers", () => {
       ],
       updatedAt: "2026-10-01T00:00:00Z",
     };
-    const overview = makeOverview({ agents: [existing] });
+    const activeNewOwner: VmAgentMessagesSettings = {
+      vmAgentId: agentB,
+      enabled: true,
+      noteToSelf: true,
+      contacts: [],
+      updatedAt: "2026-10-01T00:01:00Z",
+    };
 
-    const disablePayload = buildLocalAgentMessagesSetInput({
+    // Re-enabling Agent A after Agent B claimed noteToSelf must NOT create a dual owner.
+    expect(
+      buildLocalAgentMessagesSetInput({
+        vmAgentId: agentA,
+        nextEnabled: true,
+        settings: disabledPreviousOwner,
+        overview: makeOverview({ agents: [disabledPreviousOwner, activeNewOwner] }),
+      }),
+    ).toEqual({
       vmAgentId: agentA,
-      nextEnabled: false,
-      settings: existing,
-      overview,
+      enabled: true,
+      noteToSelf: false,
+      contacts: disabledPreviousOwner.contacts,
     });
-    expect(disablePayload).toEqual({
+
+    // Re-enabling Agent A when nobody else holds noteToSelf restores its noteToSelf: true.
+    expect(
+      buildLocalAgentMessagesSetInput({
+        vmAgentId: agentA,
+        nextEnabled: true,
+        settings: disabledPreviousOwner,
+        overview: makeOverview({
+          agents: [disabledPreviousOwner, { ...activeNewOwner, enabled: false }],
+        }),
+      }),
+    ).toEqual({
+      vmAgentId: agentA,
+      enabled: true,
+      noteToSelf: true,
+      contacts: disabledPreviousOwner.contacts,
+    });
+
+    // Re-enabling a disabled agent with noteToSelf: false and no contacts claims noteToSelf
+    // when no other agent holds it so the enabled agent is not silently unreachable.
+    const disabledWithoutContacts: VmAgentMessagesSettings = {
+      vmAgentId: agentA,
+      enabled: false,
+      noteToSelf: false,
+      contacts: [],
+      updatedAt: "2026-10-01T00:00:00Z",
+    };
+    expect(
+      buildLocalAgentMessagesSetInput({
+        vmAgentId: agentA,
+        nextEnabled: true,
+        settings: disabledWithoutContacts,
+        overview: makeOverview({ agents: [disabledWithoutContacts] }),
+      }),
+    ).toEqual({
+      vmAgentId: agentA,
+      enabled: true,
+      noteToSelf: true,
+      contacts: [],
+    });
+
+    // Disabling keeps saved noteToSelf and contacts intact.
+    expect(
+      buildLocalAgentMessagesSetInput({
+        vmAgentId: agentA,
+        nextEnabled: false,
+        settings: { ...disabledPreviousOwner, enabled: true },
+        overview: makeOverview({ agents: [{ ...disabledPreviousOwner, enabled: true }] }),
+      }),
+    ).toEqual({
       vmAgentId: agentA,
       enabled: false,
       noteToSelf: true,
-      contacts: existing.contacts,
-    });
-
-    // Enabling a brand-new second agent does not steal noteToSelf when agentA holds it.
-    const secondPayload = buildLocalAgentMessagesSetInput({
-      vmAgentId: agentB,
-      nextEnabled: true,
-      settings: null,
-      overview,
-    });
-    expect(secondPayload).toEqual({
-      vmAgentId: agentB,
-      enabled: true,
-      noteToSelf: false,
-      contacts: [],
-    });
-
-    // Enabling a first agent claims noteToSelf automatically.
-    const firstPayload = buildLocalAgentMessagesSetInput({
-      vmAgentId: agentB,
-      nextEnabled: true,
-      settings: null,
-      overview: makeOverview({ agents: [] }),
-    });
-    expect(firstPayload).toEqual({
-      vmAgentId: agentB,
-      enabled: true,
-      noteToSelf: true,
-      contacts: [],
+      contacts: disabledPreviousOwner.contacts,
     });
 
     expect(
@@ -237,6 +313,117 @@ describe("agentMessages state helpers", () => {
       vmAgentId: agentB,
       enabled: false,
     });
+  });
+
+  it("drops stale in-flight refreshMac results after a mutation and bypasses stale promises when forced", async () => {
+    const controller = createAgentMessagesController();
+    const initial = makeOverview({
+      agents: [
+        { vmAgentId: agentA, enabled: true, noteToSelf: true, contacts: [], updatedAt: null },
+      ],
+    });
+    const toggledOff = makeOverview({
+      agents: [
+        { vmAgentId: agentA, enabled: false, noteToSelf: true, contacts: [], updatedAt: null },
+      ],
+    });
+    const freshAfterError = makeOverview({
+      agents: [
+        { vmAgentId: agentA, enabled: true, noteToSelf: false, contacts: [], updatedAt: null },
+      ],
+    });
+
+    const staleGet = deferred<MessagesOverview | null>();
+    const stalePromise = controller.refreshMac(macEnvId, () => staleGet.promise);
+
+    // Commit a newer mutation while the initial GET is still in flight.
+    controller.commitOverview(macEnvId, toggledOff);
+    expect(controller.getSnapshot()[macEnvId]).toBe(toggledOff);
+
+    // The older GET resolves later and must NOT overwrite `toggledOff`.
+    staleGet.resolve(initial);
+    await stalePromise;
+    expect(controller.getSnapshot()[macEnvId]).toBe(toggledOff);
+
+    // Forced refresh starts a new load even when an earlier GET is still pending.
+    const slowGet = deferred<MessagesOverview | null>();
+    const fastForcedGet = deferred<MessagesOverview | null>();
+    const p1 = controller.refreshMac(macEnvId, () => slowGet.promise);
+    const p2 = controller.refreshMac(macEnvId, () => fastForcedGet.promise, { force: true });
+    expect(p2).not.toBe(p1);
+    fastForcedGet.resolve(freshAfterError);
+    await p2;
+    slowGet.resolve(initial);
+    await p1;
+    expect(controller.getSnapshot()[macEnvId]).toBe(freshAfterError);
+  });
+
+  it("executes toggle mutations, auto-connects paused bridges, and forces refresh on failure", async () => {
+    const controller = createAgentMessagesController();
+    const pausedOverview = makeOverview({
+      bridge: { connected: false, rules: "", updatedAt: null },
+      agents: [],
+    });
+    const savedOverview = makeOverview({
+      bridge: { connected: false, rules: "", updatedAt: null },
+      agents: [
+        { vmAgentId: agentA, enabled: true, noteToSelf: true, contacts: [], updatedAt: null },
+      ],
+    });
+    const connectedOverview = makeOverview({
+      bridge: { connected: true, rules: "", updatedAt: null },
+      agents: savedOverview.agents,
+    });
+    controller.commitOverview(macEnvId, pausedOverview);
+
+    const state = resolveAgentMessagesToggleState({
+      agentEnvironmentId: macEnvId,
+      vmAgentId: agentA,
+      macEnvironmentIds: [macEnvId],
+      overviewByMac: controller.getSnapshot(),
+    })!;
+
+    const loadOverview = vi.fn().mockResolvedValue(pausedOverview);
+    const connectBridge = vi
+      .fn()
+      .mockResolvedValue({ ok: true as const, overview: connectedOverview });
+    const outcome = await executeAgentMessagesToggle({
+      agentEnvironmentId: macEnvId,
+      vmAgentId: agentA,
+      state,
+      controller,
+      saveLocal: vi.fn().mockResolvedValue({ ok: true as const, overview: savedOverview }),
+      saveRemote: vi.fn(),
+      connectBridge,
+      loadOverview,
+    });
+
+    expect(outcome).toEqual({ outcome: "saved" });
+    expect(connectBridge).toHaveBeenCalledWith(macEnvId);
+    expect(controller.getSnapshot()[macEnvId]).toBe(connectedOverview);
+
+    // Failure triggers forced reload and returns save-failed.
+    const failedOutcome = await executeAgentMessagesToggle({
+      agentEnvironmentId: macEnvId,
+      vmAgentId: agentA,
+      state: resolveAgentMessagesToggleState({
+        agentEnvironmentId: macEnvId,
+        vmAgentId: agentA,
+        macEnvironmentIds: [macEnvId],
+        overviewByMac: controller.getSnapshot(),
+      })!,
+      controller,
+      saveLocal: vi.fn().mockResolvedValue({ ok: false as const, errorMessage: "Denied" }),
+      saveRemote: vi.fn(),
+      connectBridge,
+      loadOverview,
+    });
+    expect(failedOutcome).toEqual({
+      outcome: "save-failed",
+      nextEnabled: false,
+      message: "Denied",
+    });
+    expect(loadOverview).toHaveBeenCalledWith(macEnvId);
   });
 
   it("describes active, paused, off, and offline toggle states clearly", () => {

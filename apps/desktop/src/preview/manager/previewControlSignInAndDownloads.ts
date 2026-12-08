@@ -59,7 +59,7 @@ export function makePreviewControlSignInAndDownloads(deps: PreviewControlSignInA
     requireWebContents,
   } = deps;
 
-  browserSession.onDownload((webContentsId, download) => {
+  const unsubscribeDownload = browserSession.onDownload((webContentsId, download) => {
     runFork(
       Effect.gen(function* () {
         const tabs = yield* SynchronizedRef.get(tabsRef);
@@ -78,7 +78,7 @@ export function makePreviewControlSignInAndDownloads(deps: PreviewControlSignInA
     );
   });
 
-  browserSession.onDownloadApproval((webContentsId, event) => {
+  const unsubscribeDownloadApproval = browserSession.onDownloadApproval((webContentsId, event) => {
     runFork(
       Effect.gen(function* () {
         const tabs = yield* SynchronizedRef.get(tabsRef);
@@ -331,5 +331,9 @@ export function makePreviewControlSignInAndDownloads(deps: PreviewControlSignInA
     installSignInListeners,
     fillPasswordForPerson,
     answerDownloadApproval,
+    dispose: () => {
+      unsubscribeDownload();
+      unsubscribeDownloadApproval();
+    },
   };
 }

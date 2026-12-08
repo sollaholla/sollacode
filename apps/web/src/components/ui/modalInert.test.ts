@@ -1124,4 +1124,55 @@ describe("syncAriaHiddenInert", () => {
       stopGuard();
     }
   });
+
+  it("treats focus inside a closing data-controlled-open='false' Sheet as leaving and restores the sidebar trigger", async () => {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    const openNavBtn = document.createElement("button");
+    openNavBtn.setAttribute("data-sidebar", "trigger");
+    openNavBtn.textContent = "Open navigation";
+    appRoot.append(openNavBtn);
+    makeVisible(openNavBtn);
+
+    const sheetPortal = document.createElement("div");
+    const sheetDialog = document.createElement("div");
+    sheetDialog.setAttribute("role", "dialog");
+    sheetDialog.setAttribute("aria-modal", "true");
+    sheetDialog.setAttribute("data-sidebar", "sidebar");
+    sheetDialog.setAttribute("data-controlled-open", "true");
+    const sheetSearchBtn = document.createElement("button");
+    sheetSearchBtn.textContent = "Search";
+    sheetDialog.append(sheetSearchBtn);
+    sheetPortal.append(sheetDialog);
+    makeVisible(sheetDialog);
+
+    document.body.append(appRoot, sheetPortal);
+    syncAriaHiddenInert();
+    sheetSearchBtn.focus();
+    expect(document.activeElement).toBe(sheetSearchBtn);
+    expect(appRoot.inert).toBe(true);
+
+    // Controlled Sheet begins closing (`data-controlled-open="false"`) while focus
+    // is still inside the closing sheet: `isActiveFocusInDocumentContent()` must
+    // return false so focus immediately restores to `openNavBtn`.
+    sheetDialog.setAttribute("data-controlled-open", "false");
+    expect(isActiveFocusInDocumentContent()).toBe(false);
+
+    const stopGuard = restoreFocusWhenBackgroundInteractive(() => {
+      syncAriaHiddenInert();
+      if (isActiveFocusInDocumentContent()) return true;
+      if (appRoot.inert || appRoot.getAttribute("aria-hidden") === "true") {
+        return false;
+      }
+      return focusElementIfAvailable(openNavBtn);
+    });
+
+    try {
+      await Promise.resolve();
+      expect(appRoot.inert).toBe(false);
+      expect(document.activeElement).toBe(openNavBtn);
+    } finally {
+      stopGuard();
+    }
+  });
 });

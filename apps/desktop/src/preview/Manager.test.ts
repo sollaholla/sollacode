@@ -10576,4 +10576,26 @@ describe("PreviewManager live diagnostics, DevTools toggle, and forwarded shortc
         }),
       ),
   );
+
+  effectIt.effect(
+    "unsubscribes browser session listeners and sign-in signal listeners when PreviewManager scope closes",
+    () =>
+      Effect.gen(function* () {
+        yield* withManager((manager) =>
+          Effect.sync(() => {
+            expect(downloadListener).not.toBeNull();
+            expect(downloadApprovalListener).not.toBeNull();
+            expect(networkEventListener).not.toBeNull();
+
+            const unsubscribeSignIn = manager.subscribeSignInSignals(() => undefined);
+            expect(typeof unsubscribeSignIn).toBe("function");
+            unsubscribeSignIn();
+          }),
+        );
+
+        expect(downloadListener).toBeNull();
+        expect(downloadApprovalListener).toBeNull();
+        expect(networkEventListener).toBeNull();
+      }),
+  );
 });

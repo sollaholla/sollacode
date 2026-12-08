@@ -504,6 +504,10 @@ export const makePreviewControlContext = Effect.fn("PreviewManager.makeControlCo
     markAgentWorkingTab,
     ...webContentsLookup,
     ...signInAndDownloads,
+    disposeSessionListeners: () => {
+      signInAndDownloads.dispose();
+      diagnostics.dispose();
+    },
     ...debuggerControl,
     ...teardown,
     mutable,

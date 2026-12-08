@@ -691,8 +691,11 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
       await import("@t3tools/shared/colorContrast");
     const { createNativeReviewDiffTheme } =
       await import("../features/review/nativeReviewDiffAdapter");
-    const { PIERRE_DARK_SHIKI_THEME, PIERRE_LIGHT_SHIKI_THEME } =
-      await import("../features/diffs/nativeReviewDiffHighlighter");
+    const {
+      NATIVE_REVIEW_DIFF_SURFACE_BACKGROUNDS,
+      PIERRE_DARK_SHIKI_THEME,
+      PIERRE_LIGHT_SHIKI_THEME,
+    } = await import("../features/diffs/nativeReviewDiffHighlighter");
 
     const checkContrast = (label: string, fgHex: string, bgHex: string) => {
       const ratio = contrastRatioRgb(parseCssColor(fgHex)!, parseCssColor(bgHex)!);
@@ -701,7 +704,12 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
 
     for (const scheme of ["light", "dark"] as const) {
       const theme = createNativeReviewDiffTheme(scheme);
+      const surfaces = NATIVE_REVIEW_DIFF_SURFACE_BACKGROUNDS[scheme];
       checkContrast(`${scheme} native diff text on bg`, theme.text, theme.background);
+      checkContrast(`${scheme} native diff text on addBg`, theme.text, surfaces.add);
+      checkContrast(`${scheme} native diff text on deleteBg`, theme.text, surfaces.delete);
+      checkContrast(`${scheme} native diff text on addWord`, theme.text, surfaces.addWord);
+      checkContrast(`${scheme} native diff text on deleteWord`, theme.text, surfaces.deleteWord);
       checkContrast(`${scheme} native diff mutedText on bg`, theme.mutedText, theme.background);
       checkContrast(
         `${scheme} native diff hunkText on hunkBg`,

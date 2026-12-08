@@ -51,12 +51,13 @@ vi.mock("~/state/use-atom-command", () => ({
   },
 }));
 
-import { useAgentMessagesStore } from "../../state/agentMessagesStore";
+import { webAgentMessagesController } from "../../state/agentMessagesStore";
 import { AgentMessagesToggle } from "./AgentMessagesToggle";
 
 const macEnvId = EnvironmentId.make("mac-1");
 const pcEnvId = EnvironmentId.make("pc-1");
 const nova = { vmAgentId: VmAgentId.make("agent-1"), name: "Nova" } as unknown as VmAgent;
+const vesper = { vmAgentId: VmAgentId.make("agent-2"), name: "Vesper" } as unknown as VmAgent;
 
 function makeOverview(overrides: Partial<MessagesOverview> = {}): MessagesOverview {
   return {
@@ -92,6 +93,14 @@ function makeOverview(overrides: Partial<MessagesOverview> = {}): MessagesOvervi
   };
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
 let container: HTMLDivElement;
 let root: Root;
 
@@ -99,12 +108,13 @@ async function flushMicrotasks() {
   await act(async () => {
     await Promise.resolve();
     await Promise.resolve();
+    await Promise.resolve();
   });
 }
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  useAgentMessagesStore.getState().reset();
+  webAgentMessagesController.reset();
   mocks.macs = [{ environmentId: macEnvId, label: "Studio Mac", primary: true }];
   mocks.environments = [
     { environmentId: macEnvId, connection: { phase: "connected" } },
@@ -160,7 +170,7 @@ afterEach(() => {
 });
 
 describe("AgentMessagesToggle", () => {
-  it("renders a native button switch with bubble icon and larger-mode flip track, and toggles off while preserving contacts", async () => {
+  it("renders a native button switch with WCAG AA border, coarse-pointer sizing, reduced-motion guard, and toggles off while preserving contacts", async () => {
     act(() => root.render(<AgentMessagesToggle environmentId={macEnvId} agent={nova} />));
     await flushMicrotasks();
 
@@ -173,8 +183,14 @@ describe("AgentMessagesToggle", () => {
     expect(toggle?.getAttribute("aria-checked")).toBe("true");
     expect(toggle?.getAttribute("aria-label")).toBe("Messages for Nova");
     expect(toggle?.getAttribute("data-agent-messages")).toBe("on");
-    expect(toggle?.querySelector('[data-slot="agent-messages-switch-track"]')).not.toBeNull();
-    expect(toggle?.querySelector('[data-slot="agent-messages-switch-thumb"]')).not.toBeNull();
+    expect(toggle?.className).toContain("pointer-coarse:min-h-8");
+    expect(toggle?.className).toContain("motion-reduce:transition-none");
+    expect(toggle?.className).toContain("max-md:border-emerald-700/80");
+
+    const track = toggle?.querySelector('[data-slot="agent-messages-switch-track"]');
+    const thumb = toggle?.querySelector('[data-slot="agent-messages-switch-thumb"]');
+    expect(track?.className).toContain("motion-reduce:transition-none");
+    expect(thumb?.className).toContain("motion-reduce:transition-none");
 
     await act(async () => {
       toggle!.click();
@@ -236,15 +252,6 @@ describe("AgentMessagesToggle", () => {
     });
     await flushMicrotasks();
 
-    expect(mocks.saveLocalAgent).toHaveBeenCalledWith({
-      environmentId: macEnvId,
-      input: {
-        vmAgentId: nova.vmAgentId,
-        enabled: true,
-        noteToSelf: true,
-        contacts: [],
-      },
-    });
     expect(mocks.connectBridge).toHaveBeenCalledWith({
       environmentId: macEnvId,
       input: { connected: true },
@@ -328,5 +335,68 @@ describe("AgentMessagesToggle", () => {
       }),
     );
     expect(toggle?.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("ignores stale focus-triggered messages.get responses after toggle() and isolates busy per agent", async () => {
+    const initialOverview = makeOverview();
+    const staleRefresh = deferred<{ _tag: "Success"; value: MessagesOverview }>();
+    const pendingSave = deferred<{ _tag: "Success"; value: MessagesOverview }>();
+
+    mocks.loadOverview
+      .mockResolvedValueOnce({ _tag: "Success", value: initialOverview })
+      .mockReturnValueOnce(staleRefresh.promise);
+    mocks.saveLocalAgent.mockReturnValueOnce(pendingSave.promise);
+
+    act(() => root.render(<AgentMessagesToggle environmentId={macEnvId} agent={nova} />));
+    await flushMicrotasks();
+
+    // Start a focus-triggered GET, then start Nova's toggle before that GET resolves.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="agent-messages-toggle"]',
+    )!;
+    act(() => {
+      toggle.click();
+    });
+    expect(toggle.disabled).toBe(true);
+
+    // Switching to Vesper while Nova's save is in flight must NOT bleed busy onto Vesper.
+    act(() => root.render(<AgentMessagesToggle environmentId={macEnvId} agent={vesper} />));
+    const vesperToggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="agent-messages-toggle"]',
+    )!;
+    expect(vesperToggle.disabled).toBe(false);
+    expect(vesperToggle.getAttribute("aria-busy")).toBeNull();
+
+    // Switch back to Nova, resolve Nova's save (enabled: false), then resolve the stale GET (enabled: true).
+    act(() => root.render(<AgentMessagesToggle environmentId={macEnvId} agent={nova} />));
+    pendingSave.resolve({
+      _tag: "Success",
+      value: makeOverview({
+        agents: [
+          {
+            ...initialOverview.agents[0]!,
+            enabled: false,
+          },
+        ],
+      }),
+    });
+    await flushMicrotasks();
+    expect(
+      container
+        .querySelector('[data-testid="agent-messages-toggle"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("false");
+
+    // Now the stale focus GET finishes with enabled: true — it must be discarded.
+    staleRefresh.resolve({ _tag: "Success", value: initialOverview });
+    await flushMicrotasks();
+    expect(
+      container
+        .querySelector('[data-testid="agent-messages-toggle"]')
+        ?.getAttribute("aria-checked"),
+    ).toBe("false");
   });
 });

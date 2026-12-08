@@ -44,10 +44,10 @@ export function AgentMessagesToggle(props: {
       data-agent-messages={enabled ? "on" : "off"}
       onClick={() => void toggle()}
       className={cn(
-        "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border bg-transparent px-2 text-xs text-foreground shadow-none transition-[background-color,border-color,color] duration-150 hover:border-foreground/40 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-gold-500/40 disabled:cursor-not-allowed disabled:opacity-60",
-        "max-md:h-8 max-md:w-8 max-md:min-w-8 max-md:px-0",
+        "inline-flex h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border bg-transparent px-2 text-xs text-foreground shadow-none transition-[background-color,border-color,color] duration-150 motion-reduce:transition-none hover:border-foreground/40 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-gold-500/40 disabled:cursor-not-allowed disabled:opacity-60",
+        "max-md:h-8 max-md:w-8 max-md:min-w-8 max-md:px-0 pointer-coarse:min-h-8 pointer-coarse:min-w-8",
         enabled
-          ? "border-[var(--line-strong)] max-md:border-emerald-700/45 max-md:dark:border-emerald-400/40"
+          ? "border-[var(--line-strong)] max-md:border-emerald-700/80 max-md:dark:border-emerald-400/60"
           : "border-[var(--line-strong)]",
         className,
       )}
@@ -78,7 +78,7 @@ export function AgentMessagesToggle(props: {
         aria-hidden="true"
         data-slot="agent-messages-switch-track"
         className={cn(
-          "hidden h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors duration-150 md:inline-flex",
+          "hidden h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors duration-150 motion-reduce:transition-none md:inline-flex",
           enabled
             ? "bg-emerald-700 dark:bg-emerald-600 dark:ring-1 dark:ring-inset dark:ring-emerald-400/40"
             : "bg-zinc-500 dark:bg-zinc-700 dark:ring-1 dark:ring-inset dark:ring-zinc-500",
@@ -87,7 +87,7 @@ export function AgentMessagesToggle(props: {
         <span
           data-slot="agent-messages-switch-thumb"
           className={cn(
-            "block size-3 rounded-full bg-white shadow-xs transition-transform duration-150",
+            "block size-3 rounded-full bg-white shadow-xs transition-transform duration-150 motion-reduce:transition-none",
             enabled ? "translate-x-3" : "translate-x-0",
           )}
         />

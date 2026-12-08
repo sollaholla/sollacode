@@ -404,7 +404,7 @@ const makeSplashScenario = (createOutcomes: readonly (Electron.BrowserWindow | n
 /** The preview manager's plain members, none of which a window test reaches. */
 const noBrowserAccounts = {
   setAccountPrompts: () => undefined,
-  subscribeSignInSignals: () => undefined,
+  subscribeSignInSignals: () => () => undefined,
   browserAccounts: {} as BrowserAccountTracker,
   browserProfileKind: () => null,
   browserProfileCounts: () => Effect.succeed({ profiles: 0, retired: 0, encrypted: 0 }),
