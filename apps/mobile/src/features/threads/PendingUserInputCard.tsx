@@ -186,7 +186,7 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
               {`Nickname: ${field.value}`}
             </Text>
           ))}
-        <NotificationPreview text={request.reason} expanded />
+        <NotificationPreview text={notificationDisplayText(request.reason)} expanded />
       </View>
 
       {confirmingReveal && !revealed ? (
@@ -223,6 +223,9 @@ function ContactChangeRequestCard(props: PendingUserInputCardProps) {
           {sensitiveFields.map((field) => (
             <Pressable
               key={field.key}
+              accessibilityLabel={
+                revealed ? undefined : `Reveal hidden ${field.label.toLowerCase()}`
+              }
               accessibilityRole="button"
               disabled={revealed}
               onPress={triggerRevealPrompt}

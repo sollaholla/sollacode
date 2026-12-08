@@ -139,7 +139,8 @@ describe("sensitiveTextRedaction", () => {
       { text: ".", sensitive: false },
     ]);
 
-    // Colon-prefixed IPv6, RFC 4291 IPv4-embedded/compatible IPv6, mailto:, and .home.arpa.
+    // Colon-prefixed IPv6 (including labels ending in hex digits and :: addresses),
+    // RFC 4291 IPv4-embedded/compatible IPv6, mailto:, .home.arpa, and schemeless remotes.
     expect(extractInlineSensitiveSegments("IP:2001:db8::1 host:fe80::1")).toEqual([
       { text: "IP:", sensitive: false },
       { text: "2001:db8::1", sensitive: true },
@@ -150,6 +151,31 @@ describe("sensitiveTextRedaction", () => {
       { text: "addr:", sensitive: false },
       { text: "2001:0db8:85a3:0000:0000:8a2e:0370:7334", sensitive: true },
     ]);
+    for (const [input, prefix, ip] of [
+      ["ipv6:2001:db8::1", "ipv6:", "2001:db8::1"],
+      ["remote:2001:db8::1", "remote:", "2001:db8::1"],
+      ["node:fe80::1", "node:", "fe80::1"],
+      ["src:2001:db8::1", "src:", "2001:db8::1"],
+      ["bind:fe80::1", "bind:", "fe80::1"],
+      ["mac:fe80::1", "mac:", "fe80::1"],
+      ["deadbeef:2001:db8::1", "deadbeef:", "2001:db8::1"],
+      ["IP:::1", "IP:", "::1"],
+      ["bind:::1", "bind:", "::1"],
+      ["host:::ffff:192.0.2.1", "host:", "::ffff:192.0.2.1"],
+    ] as const) {
+      expect(extractInlineSensitiveSegments(input), input).toEqual([
+        { text: prefix, sensitive: false },
+        { text: ip, sensitive: true },
+      ]);
+    }
+    for (const schemeless of [
+      "192.168.1.50/repo.git",
+      "my-mac.ts.net/repo.git",
+      "[2001:db8::1]:2222/repo.git",
+      "localhost/repo.git",
+    ]) {
+      expect(isSensitiveRemoteUrl(schemeless), schemeless).toBe(true);
+    }
     expect(
       extractInlineSensitiveSegments(
         "NAT64 64:ff9b:0:0:0:0:192.0.2.1 compat ::192.0.2.1 full 2001:db8:0:0:0:0:192.0.2.1",

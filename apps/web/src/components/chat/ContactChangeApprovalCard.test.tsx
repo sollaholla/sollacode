@@ -106,6 +106,7 @@ describe("ContactChangeApprovalCard", () => {
     expect(blurredPhone).not.toBeNull();
     expect(blurredPhone?.className).toContain("min-h-6");
     expect(container.querySelector('[data-testid="contact-field-value-phones"]')).toBeNull();
+    expect(container.innerHTML).not.toContain("text-muted-foreground/75");
 
     // Single click prompts Reveal / Cancel confirmation.
     act(() => {
@@ -119,12 +120,13 @@ describe("ContactChangeApprovalCard", () => {
     expect(container.querySelector('[data-testid="contact-change-reveal-confirm"]')).toBeNull();
     expect(container.querySelector('[data-testid="contact-field-value-phones"]')).toBeNull();
 
-    // Clicking Reveal unblurs fields including diff previous values.
+    // Clicking Reveal unblurs fields including diff previous values at full muted contrast.
     clickButtonByText(container, "Reveal details");
     clickButtonByText(container, "Reveal");
     const revealedPhone = container.querySelector('[data-testid="contact-field-value-phones"]');
     expect(revealedPhone?.textContent).toContain("+15550101234");
     expect(revealedPhone?.textContent).toContain("+15550109999");
+    expect(container.innerHTML).not.toContain("text-muted-foreground/70");
     expect(
       container.querySelector('[data-testid="contact-field-value-address"]')?.textContent,
     ).toContain("742 Evergreen Terrace");

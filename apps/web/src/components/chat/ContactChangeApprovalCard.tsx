@@ -163,7 +163,7 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
                       className="flex flex-col items-end gap-0.5 text-xs"
                     >
                       {field.previousValue ? (
-                        <span className="text-muted-foreground/70 line-through break-words">
+                        <span className="text-muted-foreground line-through break-words">
                           {field.previousValue}
                         </span>
                       ) : null}
@@ -190,7 +190,7 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
             ))}
           </dl>
           {!revealed ? (
-            <p className="mt-1 border-t border-border/40 pt-1.5 text-[11px] text-muted-foreground/75">
+            <p className="mt-1 border-t border-border/40 pt-1.5 text-[11px] text-muted-foreground">
               Personal info is blurred by default. Click any blurred field to reveal.
             </p>
           ) : null}

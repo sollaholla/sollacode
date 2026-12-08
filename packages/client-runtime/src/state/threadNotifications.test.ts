@@ -214,6 +214,20 @@ describe("thread notifications", () => {
     expect(notificationDisplayText("Use ::1 or 2001:db8::5 at 10:45:00")).toBe(
       "Use [address hidden] or [address hidden] at 10:45:00",
     );
+    expect(
+      notificationDisplayText(
+        "Hosts: mac.home.arpa, box.home, api.corp, app.intranet, IP:2001:db8::1, bind:::1",
+      ),
+    ).toBe(
+      "Hosts: [address hidden], [address hidden], [address hidden], [address hidden], IP:[address hidden], bind:[address hidden]",
+    );
+
+    // Linear-time guard against ReDoS on large pathological non-matching previews.
+    const startedAt = performance.now();
+    expect(notificationDisplayText(`${"a".repeat(50_000)}!`)).toHaveLength(50_001);
+    expect(notificationDisplayText(`${"a.".repeat(25_000)}!`)).toHaveLength(50_001);
+    expect(notificationDisplayText(`${":a".repeat(25_000)}!`)).toHaveLength(50_001);
+    expect(performance.now() - startedAt).toBeLessThan(150);
   });
 
   it("anchors older pages to the last item and lets live updates remove items from the first page", async () => {

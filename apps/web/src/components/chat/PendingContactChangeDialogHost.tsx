@@ -23,6 +23,7 @@ interface PendingContactPrompt {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly vmAgentId: VmAgentId | null;
+  readonly agentsResolved: boolean;
   readonly threadTitle: string;
   readonly requestId: ApprovalRequestId;
   readonly questionId: string;
@@ -50,6 +51,7 @@ function ThreadPendingContactWatcher(props: {
   );
   const agentsResult = useAtomValue(agentsAtom);
   const agentsItem = Option.getOrNull(AsyncResult.value(agentsResult));
+  const agentsResolved = agentsItem?.type === "snapshot";
   const owningAgent = useMemo(() => {
     const agents = agentsItem?.type === "snapshot" ? agentsItem.agents : [];
     return agents.find((agent) => agent.threadId === thread.id) ?? null;
@@ -68,6 +70,7 @@ function ThreadPendingContactWatcher(props: {
         environmentId: thread.environmentId,
         threadId: thread.id,
         vmAgentId: owningAgent?.vmAgentId ?? null,
+        agentsResolved,
         threadTitle: owningAgent?.name ?? thread.title,
         requestId: item.requestId,
         questionId: question.id,
@@ -77,6 +80,7 @@ function ThreadPendingContactWatcher(props: {
     }
     return out;
   }, [
+    agentsResolved,
     detail,
     owningAgent?.name,
     owningAgent?.vmAgentId,
@@ -88,10 +92,14 @@ function ThreadPendingContactWatcher(props: {
 
   useEffect(() => {
     onUpdate(threadKey, prompts);
-    return () => {
-      onUpdate(threadKey, []);
-    };
   }, [onUpdate, prompts, threadKey]);
+
+  useEffect(
+    () => () => {
+      onUpdate(threadKey, []);
+    },
+    [onUpdate, threadKey],
+  );
 
   return null;
 }
@@ -138,6 +146,7 @@ export function PendingContactChangeDialogHost() {
             (entry, idx) =>
               entry.key === prompts[idx]?.key &&
               entry.vmAgentId === prompts[idx]?.vmAgentId &&
+              entry.agentsResolved === prompts[idx]?.agentsResolved &&
               entry.threadTitle === prompts[idx]?.threadTitle,
           )
         ) {
@@ -160,6 +169,11 @@ export function PendingContactChangeDialogHost() {
       .flat()
       .filter((prompt) => {
         if (dismissedKeys.has(prompt.key)) return false;
+        // Defer modal while on an agent route until the environment's agent snapshot resolves,
+        // preventing a one-frame flash when the user is already viewing this agent's inline card.
+        if (!prompt.agentsResolved && pathname.startsWith(`/agents/${prompt.environmentId}/`)) {
+          return false;
+        }
         // Skip the modal when the user is already viewing that thread's or agent's inline composer card.
         const directThreadPath = `/${prompt.environmentId}/${prompt.threadId}`;
         const agentPath =

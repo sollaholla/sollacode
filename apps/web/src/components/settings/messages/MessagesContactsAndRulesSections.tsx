@@ -1,4 +1,8 @@
-import type { ContactsChangeApprovalMode, VmAgentMessagesAccess } from "@t3tools/contracts";
+import type {
+  ContactsChangeApprovalMode,
+  MessagesOverview,
+  VmAgentMessagesAccess,
+} from "@t3tools/contracts";
 import { MESSAGES_RULES_MAX_LENGTH } from "@t3tools/contracts";
 import { CheckIcon, PlusIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -168,6 +172,7 @@ export function RulesSection(props: {
   const mountedRef = useRef(true);
   const savedTimerRef = useRef<number | null>(null);
   const inFlightRef = useRef(false);
+  const inFlightRulesRef = useRef<string | null>(null);
   const queuedRulesRef = useRef<string | null>(null);
   const lastCommittedRulesRef = useRef(lines.join("\n"));
 
@@ -175,8 +180,8 @@ export function RulesSection(props: {
     if (!inFlightRef.current && queuedRulesRef.current === null) {
       setPendingPresets(null);
       setDraft(custom);
+      lastCommittedRulesRef.current = ruleLines(props.rules).join("\n");
     }
-    lastCommittedRulesRef.current = ruleLines(props.rules).join("\n");
   }, [custom, props.rules]);
 
   useEffect(() => {
@@ -194,14 +199,21 @@ export function RulesSection(props: {
   const flushPersist = async () => {
     if (inFlightRef.current) return;
     inFlightRef.current = true;
+    let lastSuccessOverview: MessagesOverview | null = null;
     try {
       while (queuedRulesRef.current !== null) {
         const nextRules = queuedRulesRef.current;
         queuedRulesRef.current = null;
         if (nextRules === lastCommittedRulesRef.current) {
-          if (mountedRef.current) setPendingPresets(null);
+          if (mountedRef.current) {
+            if (lastSuccessOverview !== null) {
+              props.commands.setOverview(lastSuccessOverview);
+            }
+            setPendingPresets(null);
+          }
           continue;
         }
+        inFlightRulesRef.current = nextRules;
         const startEpoch = webAgentMessagesController.getEpoch();
         if (mountedRef.current) setError(null);
         const result = await save({
@@ -214,6 +226,7 @@ export function RulesSection(props: {
         }
         if (result._tag === "Success") {
           lastCommittedRulesRef.current = nextRules;
+          lastSuccessOverview = result.value;
           // Only commit the overview & settle optimistic pills once no newer edit is queued.
           if (queuedRulesRef.current === null) {
             props.commands.setOverview(result.value);
@@ -231,6 +244,9 @@ export function RulesSection(props: {
           }
         } else {
           queuedRulesRef.current = null;
+          if (lastSuccessOverview !== null) {
+            props.commands.setOverview(lastSuccessOverview);
+          }
           setPendingPresets(null);
           setError(failureText(result.cause, "Couldn't save the rules."));
           return;
@@ -238,6 +254,7 @@ export function RulesSection(props: {
       }
     } finally {
       inFlightRef.current = false;
+      inFlightRulesRef.current = null;
     }
   };
 
@@ -246,8 +263,16 @@ export function RulesSection(props: {
       ...RULE_PRESETS.filter((preset) => presets.has(preset)),
       ...ruleLines(customText),
     ].join("\n");
-    if (rules === lastCommittedRulesRef.current && queuedRulesRef.current === null) {
+    if (
+      !inFlightRef.current &&
+      queuedRulesRef.current === null &&
+      rules === lastCommittedRulesRef.current
+    ) {
       setPendingPresets(null);
+      return;
+    }
+    if (inFlightRef.current && rules === inFlightRulesRef.current) {
+      queuedRulesRef.current = null;
       return;
     }
     queuedRulesRef.current = rules;

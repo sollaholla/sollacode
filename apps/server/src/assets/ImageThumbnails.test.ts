@@ -136,6 +136,23 @@ describe("image thumbnails", () => {
     ]);
     expect(imagePixelSize(jpegWithPadding)).toEqual({ width: 800, height: 400 });
 
+    // Truncated SOF0 segment declaring length < 7 must return null instead of reading past segment end.
+    const truncatedSof = Buffer.from([
+      0xff,
+      0xd8, // SOI
+      0xff,
+      0xc0,
+      0x00,
+      0x04, // length = 4 (< 7)
+      0x08,
+      0x01,
+      0xff,
+      0xd9, // trailing bytes beyond declared SOF length
+      0x03,
+      0x20,
+    ]);
+    expect(imagePixelSize(truncatedSof)).toBeNull();
+
     // ISOBMFF (AVIF/HEIC) with an embedded thumbnail `ispe` and a full-resolution primary `ispe`.
     const box = (type: string, body: Buffer) => {
       const header = Buffer.alloc(8);
@@ -363,6 +380,44 @@ describe("image thumbnails", () => {
           expect(jpegSize(tile!)).toEqual({ width: 320, height: 160 });
           // Already fits within 2048px and is under 96 KB -> skip resizing.
           expect(yield* workerThumbnails.thumbnail(wideFlat, 2048)).toBeNull();
+
+          // JPEG with 0xff fill bytes and a malformed EXIF APP1 (out-of-bounds IFD offset)
+          // must not crash the worker's jpegOrientation parser.
+          const encoded = JpegJs.encode(
+            { data: NodeCrypto.randomBytes(640 * 360 * 4), width: 640, height: 360 },
+            70,
+          ).data;
+          const malformedExif = Buffer.from([
+            0xff,
+            0xff, // fill byte
+            0xe1, // APP1
+            0x00,
+            0x10, // size = 16 (2 length + 6 Exif\0\0 + 8 TIFF header)
+            0x45,
+            0x78,
+            0x69,
+            0x66,
+            0x00,
+            0x00, // "Exif\0\0"
+            0x49,
+            0x49, // little-endian TIFF
+            0x2a,
+            0x00, // TIFF magic
+            0xff,
+            0xff,
+            0x00,
+            0x00, // out-of-bounds IFD offset (65535)
+          ]);
+          const paddedJpeg = NodePath.join(baseDir, "malformed-exif.jpg");
+          yield* Effect.promise(() =>
+            NodeFSP.writeFile(
+              paddedJpeg,
+              Buffer.concat([Buffer.from([0xff, 0xd8]), malformedExif, encoded.subarray(2)]),
+            ),
+          );
+          const exifThumb = yield* workerThumbnails.thumbnail(paddedJpeg, 320);
+          expect(exifThumb).not.toBeNull();
+          expect(jpegSize(exifThumb!)).toEqual({ width: 320, height: 180 });
 
           if ((yield* HostProcessPlatform) === "darwin") {
             const darwinThumbnails = yield* ImageThumbnails.pipe(

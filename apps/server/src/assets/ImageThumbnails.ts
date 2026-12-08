@@ -141,7 +141,7 @@ export function imagePixelSize(
         marker !== 0xc8 &&
         marker !== 0xcc
       ) {
-        if (at + 7 > bytes.length) break;
+        if (length < 7 || at + 7 > bytes.length) break;
         return { width: view.getUint16(at + 5), height: view.getUint16(at + 3) };
       }
       at += length;
@@ -215,30 +215,46 @@ const fs = require("node:fs");
 // The EXIF orientation of a JPEG, 1 (upright) when it has none.
 function jpegOrientation(bytes) {
   let at = 2;
-  while (at + 4 <= bytes.length && bytes[at] === 0xff) {
-    const marker = bytes[at + 1];
-    const size = bytes.readUInt16BE(at + 2);
+  while (at < bytes.length) {
+    while (at < bytes.length && bytes[at] !== 0xff) at += 1;
+    while (at < bytes.length && bytes[at] === 0xff) at += 1;
+    if (at >= bytes.length) break;
+    const marker = bytes[at];
+    at += 1;
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+      if (marker === 0xd9) break;
+      continue;
+    }
+    if (marker === 0xda) break;
+    if (at + 2 > bytes.length) break;
+    const size = bytes.readUInt16BE(at);
+    if (size < 2 || at + size > bytes.length) break;
+    const segmentEnd = at + size;
     if (
       marker === 0xe1 &&
-      bytes.toString("latin1", at + 4, at + 8) === "Exif" &&
-      bytes[at + 8] === 0 &&
-      bytes[at + 9] === 0
+      size >= 16 &&
+      bytes.toString("latin1", at + 2, at + 6) === "Exif" &&
+      bytes[at + 6] === 0 &&
+      bytes[at + 7] === 0
     ) {
-      const tiff = at + 10;
-      const little = bytes.toString("latin1", tiff, tiff + 2) === "II";
+      const tiff = at + 8;
+      if (tiff + 8 > segmentEnd) return 1;
+      const endian = bytes.toString("latin1", tiff, tiff + 2);
+      if (endian !== "II" && endian !== "MM") return 1;
+      const little = endian === "II";
       const u16 = (o) => (little ? bytes.readUInt16LE(o) : bytes.readUInt16BE(o));
       const u32 = (o) => (little ? bytes.readUInt32LE(o) : bytes.readUInt32BE(o));
       const ifd = tiff + u32(tiff + 4);
+      if (ifd < tiff || ifd + 2 > segmentEnd) return 1;
       const count = u16(ifd);
       for (let i = 0; i < count; i += 1) {
         const entry = ifd + 2 + i * 12;
-        if (entry + 12 > bytes.length) break;
+        if (entry + 12 > segmentEnd) break;
         if (u16(entry) === 0x0112) return u16(entry + 8);
       }
       return 1;
     }
-    if (marker === 0xda) break;
-    at += 2 + size;
+    at = segmentEnd;
   }
   return 1;
 }

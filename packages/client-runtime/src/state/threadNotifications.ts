@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { stripAgentStopToken } from "@t3tools/shared/agentMode";
 import { redactEndpointHost } from "@t3tools/shared/endpointRedaction";
+import { extractInlineSensitiveSegments } from "@t3tools/shared/sensitiveTextRedaction";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
 
@@ -211,21 +212,22 @@ export function getThreadNotifications(
   );
 }
 
+const URL_ENDPOINT_RE = /\b(?:https?|wss?):\/\/[^\s<>()]+/gi;
+
 export function notificationDisplayText(text: string): string {
-  return text
-    .replace(/\b(?:https?|wss?):\/\/[^\s<>()]+/gi, redactEndpointHost)
-    .replace(/\b[\w.-]+\.(?:local|internal|lan|ts\.net)\b/gi, "[address hidden]")
-    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email hidden]")
-    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "[address hidden]")
-    .replace(/(?<![\w:])[a-f\d:]+(?![\w:])/gi, (address) => {
-      const firstColon = address.indexOf(":");
-      if (firstColon < 0 || firstColon === address.lastIndexOf(":")) return address;
-      try {
-        return new URL(`http://[${address}]/`).hostname ? "[address hidden]" : address;
-      } catch {
-        return address;
-      }
-    });
+  const withRedactedUrls = text.replace(URL_ENDPOINT_RE, redactEndpointHost);
+  const segments = extractInlineSensitiveSegments(withRedactedUrls);
+  if (segments.length === 0 || !segments.some((segment) => segment.sensitive)) {
+    return withRedactedUrls;
+  }
+  return segments
+    .map((segment) => {
+      if (!segment.sensitive) return segment.text;
+      return segment.text.includes("@") && !segment.text.startsWith("[")
+        ? "[email hidden]"
+        : "[address hidden]";
+    })
+    .join("");
 }
 
 export interface InboxAttention {

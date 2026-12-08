@@ -8,6 +8,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -190,7 +191,10 @@ export function ModelPolicyModal(props: {
               } catch (error) {
                 dispatch({
                   _tag: "SaveFailed",
-                  message: error instanceof Error ? error.message : "Could not save restrictions.",
+                  message:
+                    error instanceof Error
+                      ? redactSensitiveTextInline(error.message)
+                      : "Could not save restrictions.",
                 });
               } finally {
                 savingRef.current = false;

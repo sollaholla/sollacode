@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { EnvironmentId, type MessagesOverview } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -123,5 +124,100 @@ describe("RulesSection", () => {
     secondSave.resolve({ _tag: "Success", value: makeOverview(secondPayload) });
     await flushMicrotasks();
     expect(setOverview).not.toHaveBeenCalled();
+  });
+
+  it("persists a rapid ON -> OFF undo while the first save is still in flight", async () => {
+    const firstSave = deferred<{ _tag: "Success"; value: MessagesOverview }>();
+    const secondSave = deferred<{ _tag: "Success"; value: MessagesOverview }>();
+    mocks.saveRules.mockReturnValueOnce(firstSave.promise).mockReturnValueOnce(secondSave.promise);
+
+    const setOverview = vi.fn();
+    act(() =>
+      root.render(<RulesSection commands={{ environmentId: macEnvId, setOverview }} rules="" />),
+    );
+
+    const firstButton = container.querySelectorAll<HTMLButtonElement>(
+      '[role="group"][aria-label="Common rules"] button',
+    )[0]!;
+
+    // Toggle preset ON (starts RPC #1), then immediately toggle OFF before RPC #1 resolves.
+    act(() => {
+      firstButton.click();
+    });
+    expect(mocks.saveRules).toHaveBeenCalledTimes(1);
+    expect(firstButton.getAttribute("aria-pressed")).toBe("true");
+
+    act(() => {
+      firstButton.click();
+    });
+    expect(firstButton.getAttribute("aria-pressed")).toBe("false");
+
+    // Simulate a background poll re-rendering with the old server rules while RPC #1 is in flight.
+    act(() =>
+      root.render(<RulesSection commands={{ environmentId: macEnvId, setOverview }} rules="" />),
+    );
+
+    // RPC #1 succeeds -> queued undo RPC #2 MUST fire with empty rules.
+    const firstPayload = mocks.saveRules.mock.calls[0]?.[0]?.input?.rules as string;
+    firstSave.resolve({ _tag: "Success", value: makeOverview(firstPayload) });
+    await flushMicrotasks();
+
+    expect(mocks.saveRules).toHaveBeenCalledTimes(2);
+    expect(mocks.saveRules.mock.calls[1]?.[0]?.input?.rules).toBe("");
+
+    secondSave.resolve({ _tag: "Success", value: makeOverview("") });
+    await flushMicrotasks();
+
+    expect(setOverview).toHaveBeenCalledTimes(1);
+    expect(setOverview).toHaveBeenCalledWith(makeOverview(""));
+    expect(firstButton.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("commits the last successful overview when a queued second save fails", async () => {
+    const firstSave = deferred<{ _tag: "Success"; value: MessagesOverview }>();
+    const secondSave = deferred<{ _tag: "Failure"; cause: Cause.Cause<Error> }>();
+    mocks.saveRules.mockReturnValueOnce(firstSave.promise).mockReturnValueOnce(secondSave.promise);
+
+    let currentRules = "";
+    const setOverview = vi.fn((overview: MessagesOverview) => {
+      currentRules = overview.bridge.rules;
+      root.render(
+        <RulesSection commands={{ environmentId: macEnvId, setOverview }} rules={currentRules} />,
+      );
+    });
+    act(() =>
+      root.render(
+        <RulesSection commands={{ environmentId: macEnvId, setOverview }} rules={currentRules} />,
+      ),
+    );
+
+    const buttons = container.querySelectorAll<HTMLButtonElement>(
+      '[role="group"][aria-label="Common rules"] button',
+    );
+    act(() => {
+      buttons[0]?.click();
+    });
+    act(() => {
+      buttons[1]?.click();
+    });
+
+    const firstPayload = mocks.saveRules.mock.calls[0]?.[0]?.input?.rules as string;
+    const firstOverview = makeOverview(firstPayload);
+    firstSave.resolve({ _tag: "Success", value: firstOverview });
+    await flushMicrotasks();
+
+    expect(mocks.saveRules).toHaveBeenCalledTimes(2);
+
+    secondSave.resolve({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("Network down")),
+    });
+    await flushMicrotasks();
+
+    // Store and UI must reflect RPC #1's committed state instead of rolling back to "".
+    expect(setOverview).toHaveBeenCalledWith(firstOverview);
+    expect(buttons[0]?.getAttribute("aria-pressed")).toBe("true");
+    expect(buttons[1]?.getAttribute("aria-pressed")).toBe("false");
+    expect(container.textContent).toContain("Network down");
   });
 });
