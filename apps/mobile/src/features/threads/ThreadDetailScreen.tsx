@@ -14,7 +14,6 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { SwitchUsageLockedThreadsModal } from "./SwitchUsageLockedThreadsModal";
 import { COMPOSER_COLLAPSED_CHROME, COMPOSER_EXPANDED_CHROME } from "./ThreadComposer";
 import { ThreadFeed } from "./ThreadFeed";
-import { ThreadLocalSearchBar } from "./ThreadLocalSearchBar";
 import { ThreadDetailComposerDock } from "./detail/ThreadDetailComposerDock";
 import {
   MobileChatLoadIndicator,
@@ -166,14 +165,6 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
         onReturnToParentChat={props.onReturnToParentChat}
         onDismissHighlight={() => void dismissHighlight()}
       />
-      {props.localSearchOpen && props.onCloseLocalSearch ? (
-        <ThreadLocalSearchBar
-          feed={displayedFeedSource.feed}
-          listRef={listRef}
-          topInset={props.notificationTopInset ?? 0}
-          onClose={props.onCloseLocalSearch}
-        />
-      ) : null}
       {showContent ? (
         <View
           className="flex-1"
@@ -216,6 +207,13 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
               onReplyToMessage={props.onReplyToMessage}
               canSettleInitialLoad={canSettleMobileChatLoad}
               onInitialSettle={handleFeedInitialSettle}
+              localSearchOpen={props.localSearchOpen === true}
+              localSearchTopInset={
+                highlight || props.onReturnToParentChat ? 0 : (props.notificationTopInset ?? 0)
+              }
+              {...(props.onCloseLocalSearch
+                ? { onCloseLocalSearch: props.onCloseLocalSearch }
+                : {})}
             />
           </Animated.View>
           <MobileChatLoadIndicator visible={showLoadIndicator} />

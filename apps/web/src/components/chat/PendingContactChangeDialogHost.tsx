@@ -51,7 +51,7 @@ function ThreadPendingContactWatcher(props: {
   );
   const agentsResult = useAtomValue(agentsAtom);
   const agentsItem = Option.getOrNull(AsyncResult.value(agentsResult));
-  const agentsResolved = agentsItem?.type === "snapshot";
+  const agentsResolved = agentsItem?.type === "snapshot" || AsyncResult.isFailure(agentsResult);
   const owningAgent = useMemo(() => {
     const agents = agentsItem?.type === "snapshot" ? agentsItem.agents : [];
     return agents.find((agent) => agent.threadId === thread.id) ?? null;

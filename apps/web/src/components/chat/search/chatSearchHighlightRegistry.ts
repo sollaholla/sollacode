@@ -1,5 +1,8 @@
 import type { ChatLocalSearchMatch } from "@t3tools/client-runtime/state/chat-local-search";
-import { projectMarkdownToSearchText } from "@t3tools/client-runtime/state/chat-local-search";
+import {
+  foldTextPreservingLength,
+  projectMarkdownToSearchText,
+} from "@t3tools/client-runtime/state/chat-local-search";
 
 const HIGHLIGHT_MATCH_NAME = "chat-find-match";
 const HIGHLIGHT_ACTIVE_NAME = "chat-find-active";
@@ -167,7 +170,7 @@ export function buildDomHighlightRangesForRow(
   const { nodes, text } = collectSearchableTextNodes(rowElement);
   if (nodes.length === 0 || text.length === 0) return { matchRanges: [], activeRanges: [] };
 
-  const foldedDom = caseSensitive ? text : text.toLowerCase();
+  const foldedDom = caseSensitive ? text : foldTextPreservingLength(text);
   const matchRanges: Range[] = [];
   const activeRanges: Range[] = [];
   let cursor = 0;
@@ -183,7 +186,7 @@ export function buildDomHighlightRangesForRow(
           ? projectMarkdownToSearchText(span.text).trim() || span.text
           : span.text;
       if (candidateText.length === 0) continue;
-      const needle = caseSensitive ? candidateText : candidateText.toLowerCase();
+      const needle = caseSensitive ? candidateText : foldTextPreservingLength(candidateText);
 
       let foundAt = foldedDom.indexOf(needle, spanCursor);
       if (foundAt === -1 && spanCursor > 0) {

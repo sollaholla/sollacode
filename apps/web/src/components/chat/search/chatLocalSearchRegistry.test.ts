@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import {
   handleChatLocalSearchCaptureKeyDown,
   handleChatLocalSearchKeyDown,
+  hasAvailableChatLocalSearchTarget,
   registerChatLocalSearchTarget,
   resolveChatLocalSearchTarget,
   setChatLocalSearchPointerForTest,
@@ -185,5 +186,92 @@ describe("chatLocalSearchRegistry", () => {
     const resolved = resolveChatLocalSearchTarget({ allowFallback: true });
     expect(resolved?.target.id).toBe("main");
     expect(resolved?.reason).toBe("focus");
+  });
+
+  it("never steals Cmd+F from non-chat right panels (Diff, Preview, Terminal) or Cmd+G/Ctrl+G from focused find bars", () => {
+    expect(hasAvailableChatLocalSearchTarget()).toBe(false);
+    const main = makePane();
+    const rightHost = document.createElement("aside");
+    rightHost.setAttribute("data-right-panel-host", "true");
+    const diffPanel = document.createElement("div");
+    const diffButton = document.createElement("button");
+    diffPanel.append(diffButton);
+    rightHost.append(diffPanel);
+    main.root.append(rightHost);
+
+    const terminalDrawer = document.createElement("div");
+    terminalDrawer.className = "thread-terminal-drawer";
+    const termHeader = document.createElement("div");
+    terminalDrawer.append(termHeader);
+    main.root.append(terminalDrawer);
+
+    const fileFindBar = document.createElement("div");
+    fileFindBar.setAttribute("data-file-find-replace-bar", "true");
+    const fileFindInput = document.createElement("input");
+    fileFindBar.append(fileFindInput);
+    document.body.append(fileFindBar);
+
+    const openMain = vi.fn();
+    const stepMain = vi.fn();
+    let mainOpen = true;
+    cleanups.push(
+      registerChatLocalSearchTarget({
+        id: "main",
+        embeddedSideChat: false,
+        getPaneElement: () => main.pane,
+        getRootElement: () => main.root,
+        isAvailable: () => true,
+        isOpen: () => mainOpen,
+        openFind: openMain,
+        stepMatch: stepMain,
+      }),
+    );
+    expect(hasAvailableChatLocalSearchTarget()).toBe(true);
+
+    // 1. Clicking/hovering inside a non-chat right panel (e.g. Diff) must NOT walk up to main.root.
+    diffButton.focus();
+    setChatLocalSearchPointerForTest({ x: 1000, y: 400 });
+    mockElementsFromPoint([diffButton, diffPanel, rightHost, main.root, document.body]);
+    expect(resolveChatLocalSearchTarget({ allowFallback: false })).toBeNull();
+    expect(
+      handleChatLocalSearchCaptureKeyDown(modFEvent(diffButton), DEFAULT_RESOLVED_KEYBINDINGS),
+    ).toBe(false);
+    expect(handleChatLocalSearchKeyDown(modFEvent(diffButton), DEFAULT_RESOLVED_KEYBINDINGS)).toBe(
+      false,
+    );
+    expect(openMain).not.toHaveBeenCalled();
+
+    // 2. Hovering/focusing `.thread-terminal-drawer` blocks chat find.
+    mockElementsFromPoint([termHeader, terminalDrawer, main.root, document.body]);
+    expect(resolveChatLocalSearchTarget({ allowFallback: false })).toBeNull();
+
+    // 3. On macOS, Ctrl+G (Emacs/input cursor cancel) must NOT trigger chat find stepping.
+    main.input.focus();
+    setChatLocalSearchPointerForTest({ x: 200, y: 200 });
+    mockElementsFromPoint([main.pane, main.root, document.body]);
+    const macCtrlG = new KeyboardEvent("keydown", {
+      key: "g",
+      code: "KeyG",
+      ctrlKey: true,
+      metaKey: false,
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(handleChatLocalSearchKeyDown(macCtrlG, DEFAULT_RESOLVED_KEYBINDINGS)).toBe(false);
+    expect(stepMain).not.toHaveBeenCalled();
+
+    // 4. When focus sits inside FileFindReplaceBar, Cmd+G yields even if pointer is parked over chat.
+    fileFindInput.focus();
+    const cmdG = new KeyboardEvent("keydown", {
+      key: "g",
+      code: "KeyG",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(handleChatLocalSearchKeyDown(cmdG, DEFAULT_RESOLVED_KEYBINDINGS)).toBe(false);
+    expect(stepMain).not.toHaveBeenCalled();
+
+    mainOpen = false;
   });
 });

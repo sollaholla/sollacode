@@ -68,8 +68,12 @@ describe("ChatLocalSearchBar and DOM highlight mapping", () => {
 
     const input = container.querySelector<HTMLInputElement>('input[aria-label="Find in chat"]');
     expect(input).not.toBeNull();
+    expect(input?.className).toContain("[&::-webkit-search-cancel-button]:appearance-none");
     expect(document.activeElement).toBe(input);
     expect(container.querySelector("[data-chat-find-count]")?.textContent).toBe("1 / 1");
+    for (const button of container.querySelectorAll('div[role="search"] button')) {
+      expect(button.className).toContain("size-7");
+    }
     expect(container.querySelector("[data-chat-find-fuzzy]")?.getAttribute("aria-pressed")).toBe(
       "true",
     );
@@ -79,6 +83,37 @@ describe("ChatLocalSearchBar and DOM highlight mapping", () => {
     const snippet = container.querySelector("[data-chat-find-markdown-snippet]");
     expect(snippet?.textContent).toContain("L1");
     expect(snippet?.querySelector("mark")?.textContent).toBe("## Auth");
+
+    // Deferred query lag must not flash "No matches" on the first keystroke.
+    act(() =>
+      root.render(
+        <ChatLocalSearchBar
+          query="w"
+          deferredQuery=""
+          mode="fuzzy"
+          caseSensitive={false}
+          markdownSource={false}
+          activeIndex={-1}
+          matchCount={0}
+          truncated={false}
+          invalidRegexMessage={null}
+          rawMarkdownFallbackCount={0}
+          activeMatch={null}
+          focusRequestId={1}
+          hasOlderHistory={false}
+          olderHistoryLoading={false}
+          onQueryChange={() => undefined}
+          onToggleFuzzy={onToggleFuzzy}
+          onToggleMarkdownSource={onToggleMarkdownSource}
+          onToggleCaseSensitive={() => undefined}
+          onToggleRegex={() => undefined}
+          onNext={onNext}
+          onPrevious={onPrevious}
+          onClose={onClose}
+        />,
+      ),
+    );
+    expect(container.querySelector("[data-chat-find-count]")).toBeNull();
 
     act(() => {
       input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));

@@ -4,7 +4,7 @@ import { HeaderHeightContext } from "@react-navigation/elements";
 import { WORK_LOG_IMAGE_ROW_HEIGHT } from "@t3tools/client-runtime/state/work-log-images";
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
-import { memo, useCallback, useContext, useMemo, type RefObject } from "react";
+import { memo, useCallback, useContext, useMemo, useState, type RefObject } from "react";
 import { Platform, StyleSheet, View } from "react-native";
 import { type SharedValue } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -32,6 +32,7 @@ import { RunExecutableModal } from "./RunExecutableModal";
 import { collapsedWorkLogHeight, WORK_GROUP_TOGGLE_HEIGHT } from "./thread-work-log";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { ThreadImageViewer } from "./ThreadImageViewer";
+import { ThreadLocalSearchBar } from "./ThreadLocalSearchBar";
 
 // Pre-measurement heights for getFixedItemSize, mirroring renderFeedEntry's
 // classNames. The fold row's min-h-11 (44px) stays taller than its single
@@ -80,6 +81,9 @@ export interface ThreadFeedProps {
   readonly canSettleInitialLoad?: boolean;
   /** Fires once per mount after initial list layout/measurement settles. */
   readonly onInitialSettle?: ((settledThreadKey: string) => void) | undefined;
+  readonly localSearchOpen?: boolean;
+  readonly localSearchTopInset?: number;
+  readonly onCloseLocalSearch?: () => void;
 }
 
 export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
@@ -148,6 +152,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     onCopyWorkRow,
     onToggleWorkGroup,
     onToggleWorkRow,
+    onEnsureWorkRowExpanded,
+    onExpandTurnIds,
     onToggleTurnFold,
     imageGallery,
     onScrollToMessage,
@@ -159,6 +165,8 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     backgroundWork: props.backgroundWork,
     listRef: props.listRef,
   });
+
+  const [activeSearchRowId, setActiveSearchRowId] = useState<string | null>(null);
 
   const feedThreadKey = scopedThreadKey(props.environmentId, props.threadId);
   const listMountKey = `${feedThreadKey}:${props.feed.length === 0 ? "empty" : "filled"}`;
@@ -213,6 +221,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       editsByOriginalId,
       originalVersionForEditId,
       highlightedMessageId,
+      activeSearchRowId,
       copiedRowId,
       expandedWorkRows,
       iconSubtleColor,
@@ -228,6 +237,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       editsByOriginalId,
       originalVersionForEditId,
       highlightedMessageId,
+      activeSearchRowId,
       copiedRowId,
       expandedWorkRows,
       iconSubtleColor,
@@ -316,6 +326,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         originalVersionForEditId,
         onToggleOriginalVersion,
         highlightedMessageId,
+        activeSearchRowId,
         onScrollToMessage,
         ...(props.onEditMessage ? { onStartEditMessage: setEditingMessage } : {}),
         onReplyToMessage: props.onReplyToMessage,
@@ -327,6 +338,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       originalVersionForEditId,
       onToggleOriginalVersion,
       highlightedMessageId,
+      activeSearchRowId,
       onScrollToMessage,
       props.onEditMessage,
       props.onReplyToMessage,
@@ -377,6 +389,20 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             message={fileErrorMessage}
             onDismiss={dismissFileErrorBanner}
             topInset={topContentInset}
+          />
+        ) : null}
+        {props.localSearchOpen && props.onCloseLocalSearch ? (
+          <ThreadLocalSearchBar
+            presentedFeed={presentedFeed}
+            listRef={props.listRef}
+            topInset={props.localSearchTopInset ?? 0}
+            hasOlderHistory={props.hasOlderHistory === true}
+            olderHistoryLoading={props.olderHistoryLoading === true}
+            {...(props.onLoadOlderHistory ? { onLoadOlderHistory: props.onLoadOlderHistory } : {})}
+            onEnsureRowExpanded={onEnsureWorkRowExpanded}
+            onExpandTurnIds={onExpandTurnIds}
+            onActiveRowIdChange={setActiveSearchRowId}
+            onClose={props.onCloseLocalSearch}
           />
         ) : null}
         <View className="flex-1">

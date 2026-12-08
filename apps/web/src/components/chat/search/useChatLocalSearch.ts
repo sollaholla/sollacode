@@ -30,7 +30,10 @@ import { extractTrailingInterruptedTasksNotice } from "../../../lib/interruptedT
 import { extractTrailingPreviewAnnotation } from "~/lib/previewAnnotation";
 import { deriveDisplayedUserMessageState } from "~/lib/terminalContext";
 import { visibleAssistantMessageText, type MessagesTimelineRow } from "../MessagesTimeline.logic";
-import { registerChatLocalSearchTarget } from "./chatLocalSearchRegistry";
+import {
+  notifyChatLocalSearchAvailabilityChanged,
+  registerChatLocalSearchTarget,
+} from "./chatLocalSearchRegistry";
 import {
   buildDomHighlightRangesForRow,
   clearChatSearchHighlightsForPane,
@@ -160,6 +163,7 @@ export interface UseChatLocalSearchOptions {
 export interface ChatLocalSearchController {
   readonly open: boolean;
   readonly query: string;
+  readonly deferredQuery: string;
   readonly mode: ChatLocalSearchMode;
   readonly caseSensitive: boolean;
   readonly markdownSource: boolean;
@@ -182,6 +186,15 @@ export interface ChatLocalSearchController {
   readonly previousMatch: () => void;
 }
 
+function clearActiveRowMarkers(viewportElement: HTMLElement | null): void {
+  if (!viewportElement) return;
+  for (const el of viewportElement.querySelectorAll<HTMLElement>(
+    '[data-chat-search-active-row="true"]',
+  )) {
+    el.removeAttribute("data-chat-search-active-row");
+  }
+}
+
 export function useChatLocalSearch({
   routeThreadKey,
   embeddedSideChat,
@@ -202,14 +215,18 @@ export function useChatLocalSearch({
   const [mode, setMode] = useState<ChatLocalSearchMode>("fuzzy");
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [markdownSource, setMarkdownSource] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
+  const [selection, setSelection] = useState<{ readonly key: string; readonly index: number }>({
+    key: "",
+    index: -1,
+  });
   const [focusRequestId, setFocusRequestId] = useState(0);
   const [navNonce, setNavNonce] = useState(0);
 
+  const isActive = open && available;
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   const previousThreadKeyRef = useRef(routeThreadKey);
-  const openRef = useRef(open);
-  openRef.current = open;
+  const openRef = useRef(isActive);
+  openRef.current = isActive;
   const availableRef = useRef(available);
   availableRef.current = available;
   const paneRef = useRef(paneElement);
@@ -217,25 +234,41 @@ export function useChatLocalSearch({
   const externalRootRef = useRef(rootRef);
   externalRootRef.current = rootRef;
 
+  // Keep reactive command-palette and mobile-menu availability synced with `available`.
+  useEffect(() => {
+    notifyChatLocalSearchAvailabilityChanged();
+  }, [available, paneElement]);
+
+  // Close & clear highlights whenever the chat pane becomes unavailable (e.g. terminal/maximized right panel).
+  useEffect(() => {
+    if (!available && open) {
+      setOpen(false);
+      setSelection({ key: "", index: -1 });
+      clearChatSearchHighlightsForPane(paneId);
+      clearActiveRowMarkers(viewportElement);
+    }
+  }, [available, open, paneId, viewportElement]);
+
   // Reset search state cleanly when navigating to a different thread.
   useEffect(() => {
     if (previousThreadKeyRef.current !== routeThreadKey) {
       previousThreadKeyRef.current = routeThreadKey;
       setOpen(false);
-      setActiveIndex(-1);
+      setSelection({ key: "", index: -1 });
       clearChatSearchHighlightsForPane(paneId);
+      clearActiveRowMarkers(viewportElement);
     }
-  }, [paneId, routeThreadKey]);
+  }, [paneId, routeThreadKey, viewportElement]);
 
-  // Lazy index: perform zero search work while the find bar is closed.
+  // Lazy index: perform zero search work while the find bar is closed or unavailable.
   const searchableRows = useMemo(
-    () => (open ? buildSearchableRows(rows, proposedPlanMarkdowns) : []),
-    [open, proposedPlanMarkdowns, rows],
+    () => (isActive ? buildSearchableRows(rows, proposedPlanMarkdowns) : []),
+    [isActive, proposedPlanMarkdowns, rows],
   );
 
   const searchResult = useMemo(
     () =>
-      open
+      isActive
         ? searchChatRows(searchableRows, deferredQuery, {
             mode,
             caseSensitive,
@@ -247,45 +280,35 @@ export function useChatLocalSearch({
             invalidRegexMessage: null,
             rawMarkdownFallbackCount: 0,
           },
-    [caseSensitive, deferredQuery, markdownSource, mode, open, searchableRows],
+    [caseSensitive, deferredQuery, isActive, markdownSource, mode, searchableRows],
   );
 
   const matches = searchResult.matches;
   const matchCount = matches.length;
+  const matchesRef = useRef(matches);
+  matchesRef.current = matches;
 
-  // Keep activeIndex valid and auto-select the highest-scoring / freshest match when query/options change.
+  // Derive active index synchronously on render 1 when query/options change (zero double-scroll).
   const queryOptionsKey = `${deferredQuery}\u0000${mode}\u0000${caseSensitive}\u0000${markdownSource}`;
-  const lastQueryOptionsKeyRef = useRef(queryOptionsKey);
   const resolvedActiveIndex = useMemo(() => {
-    if (!open || matchCount === 0) return -1;
-    if (activeIndex >= 0 && activeIndex < matchCount) return activeIndex;
+    if (!isActive || matchCount === 0) return -1;
+    if (selection.key === queryOptionsKey && selection.index >= 0 && selection.index < matchCount) {
+      return selection.index;
+    }
     return pickInitialChatSearchMatchIndex(matches);
-  }, [activeIndex, matchCount, matches, open]);
-
-  useEffect(() => {
-    if (!open) {
-      setActiveIndex(-1);
-      return;
-    }
-    if (lastQueryOptionsKeyRef.current !== queryOptionsKey) {
-      lastQueryOptionsKeyRef.current = queryOptionsKey;
-      setActiveIndex(pickInitialChatSearchMatchIndex(matches));
-      setNavNonce((n) => n + 1);
-    } else if (matchCount === 0) {
-      if (activeIndex !== -1) setActiveIndex(-1);
-    } else if (activeIndex < 0 || activeIndex >= matchCount) {
-      setActiveIndex(pickInitialChatSearchMatchIndex(matches));
-    }
-  }, [activeIndex, matchCount, matches, open, queryOptionsKey]);
+  }, [isActive, matchCount, matches, queryOptionsKey, selection]);
 
   const activeMatch =
     resolvedActiveIndex >= 0 && resolvedActiveIndex < matchCount
       ? (matches[resolvedActiveIndex] ?? null)
       : null;
+  const activeMatchRef = useRef(activeMatch);
+  activeMatchRef.current = activeMatch;
   const activeMatchId = activeMatch?.id ?? null;
-  const activeRowId = open ? (activeMatch?.rowId ?? null) : null;
+  const activeRowId = isActive ? (activeMatch?.rowId ?? null) : null;
 
   const openFind = useCallback((initialQuery?: string) => {
+    if (!availableRef.current) return;
     if (!openRef.current && typeof document !== "undefined") {
       const current = document.activeElement;
       if (
@@ -301,12 +324,14 @@ export function useChatLocalSearch({
     }
     setOpen(true);
     setFocusRequestId((n) => n + 1);
+    setNavNonce((n) => n + 1);
   }, []);
 
   const closeFind = useCallback(() => {
     setOpen(false);
-    setActiveIndex(-1);
+    setSelection({ key: "", index: -1 });
     clearChatSearchHighlightsForPane(paneId);
+    clearActiveRowMarkers(viewportElement);
     const restore = restoreFocusRef.current;
     restoreFocusRef.current = null;
     if (restore && restore.isConnected) {
@@ -314,15 +339,27 @@ export function useChatLocalSearch({
         restore.focus();
       });
     }
-  }, [paneId]);
+  }, [paneId, viewportElement]);
 
   const stepMatch = useCallback(
     (delta: 1 | -1) => {
-      if (matchCount === 0) return;
-      setActiveIndex((current) => stepChatSearchMatchIndex(current, matchCount, delta));
+      const currentMatches = matchesRef.current;
+      if (currentMatches.length === 0) return;
+      setSelection((current) => {
+        const baseIndex =
+          current.key === queryOptionsKey &&
+          current.index >= 0 &&
+          current.index < currentMatches.length
+            ? current.index
+            : pickInitialChatSearchMatchIndex(currentMatches);
+        return {
+          key: queryOptionsKey,
+          index: stepChatSearchMatchIndex(baseIndex, currentMatches.length, delta),
+        };
+      });
       setNavNonce((n) => n + 1);
     },
-    [matchCount],
+    [queryOptionsKey],
   );
 
   const nextMatch = useCallback(() => stepMatch(1), [stepMatch]);
@@ -344,19 +381,28 @@ export function useChatLocalSearch({
     });
   }, [embeddedSideChat, openFind, paneId]);
 
-  // Auto-expand folded thoughts and scroll the virtualized list to the active match.
+  // Only scroll on explicit navigation (query/option/mode change or Next/Prev/Open),
+  // NEVER on passive streaming tokens updating `rows`.
+  const navigationTriggerKey = `${isActive ? 1 : 0}\u0000${queryOptionsKey}\u0000${navNonce}`;
+  const shouldScrollActiveRangeRef = useRef(false);
+
   useEffect(() => {
-    if (!open || !activeMatch) return;
-    if (activeMatch.rowKind === "thought") {
-      onEnsureThoughtExpanded(activeMatch.rowId);
+    const match = activeMatchRef.current;
+    if (!isActive || !match) {
+      shouldScrollActiveRangeRef.current = false;
+      return;
+    }
+    shouldScrollActiveRangeRef.current = true;
+    if (match.rowKind === "thought") {
+      onEnsureThoughtExpanded(match.rowId);
     }
     claimManualNavigation(false);
     void listRef.current?.scrollToIndex({
-      index: activeMatch.rowIndex,
+      index: match.rowIndex,
       animated: false,
       viewPosition: 0.35,
     });
-  }, [activeMatch, claimManualNavigation, listRef, navNonce, onEnsureThoughtExpanded, open]);
+  }, [claimManualNavigation, isActive, listRef, navigationTriggerKey, onEnsureThoughtExpanded]);
 
   // Group matches by rowId so DOM highlighting only touches mounted timeline rows.
   const matchesByRowId = useMemo(() => {
@@ -369,15 +415,12 @@ export function useChatLocalSearch({
     return map;
   }, [matches]);
 
-  // Paint CSS Custom Highlights across mounted rows and re-sync when LegendList mounts rows on scroll.
-  const shouldScrollActiveRangeRef = useRef(false);
+  // Paint CSS Custom Highlights and mark the active row directly in the DOM so stepping
+  // Next/Prev triggers zero React re-renders across mounted timeline rows.
   useEffect(() => {
-    shouldScrollActiveRangeRef.current = open && activeMatch !== null;
-  }, [activeMatch, navNonce, open]);
-
-  useEffect(() => {
-    if (!open || !viewportElement || matchesByRowId.size === 0) {
+    if (!isActive || !viewportElement || matchesByRowId.size === 0) {
       clearChatSearchHighlightsForPane(paneId);
+      clearActiveRowMarkers(viewportElement);
       return;
     }
 
@@ -392,6 +435,11 @@ export function useChatLocalSearch({
       for (const rowEl of rowElements) {
         const rowId = rowEl.dataset.timelineRowId;
         if (!rowId) continue;
+        if (rowId === activeRowId) {
+          rowEl.setAttribute("data-chat-search-active-row", "true");
+        } else if (rowEl.hasAttribute("data-chat-search-active-row")) {
+          rowEl.removeAttribute("data-chat-search-active-row");
+        }
         const rowMatches = matchesByRowId.get(rowId);
         if (!rowMatches || rowMatches.length === 0) continue;
         const { matchRanges, activeRanges } = buildDomHighlightRangesForRow(
@@ -413,7 +461,15 @@ export function useChatLocalSearch({
         shouldScrollActiveRangeRef.current = false;
         const scrollContainer =
           viewportElement.querySelector<HTMLElement>(".scrollbar-gutter-both") ?? viewportElement;
-        scrollDomRangeIntoView(scrollContainer, activeRowScrollRange);
+        const barEl = viewportElement.querySelector<HTMLElement>("[data-chat-local-search-bar]");
+        const barOverlaysScroller =
+          barEl !== null &&
+          typeof window !== "undefined" &&
+          window.getComputedStyle(barEl).position === "absolute";
+        const topReservePx = barOverlaysScroller
+          ? Math.ceil(barEl.getBoundingClientRect().height) + 20
+          : 24;
+        scrollDomRangeIntoView(scrollContainer, activeRowScrollRange, topReservePx);
       }
     };
 
@@ -432,8 +488,18 @@ export function useChatLocalSearch({
       observer?.disconnect();
       if (rafId !== null) cancelAnimationFrame(rafId);
       clearChatSearchHighlightsForPane(paneId);
+      clearActiveRowMarkers(viewportElement);
     };
-  }, [activeMatchId, caseSensitive, matchesByRowId, navNonce, open, paneId, viewportElement]);
+  }, [
+    activeMatchId,
+    activeRowId,
+    caseSensitive,
+    isActive,
+    matchesByRowId,
+    navigationTriggerKey,
+    paneId,
+    viewportElement,
+  ]);
 
   useEffect(() => () => clearChatSearchHighlightsForPane(paneId), [paneId]);
 
@@ -458,8 +524,9 @@ export function useChatLocalSearch({
   }, []);
 
   return {
-    open,
+    open: isActive,
     query,
+    deferredQuery,
     mode,
     caseSensitive,
     markdownSource,

@@ -1,0 +1,81 @@
+import {
+  projectMarkdownToSearchText,
+  type ChatSearchableRow,
+} from "@t3tools/client-runtime/state/chat-local-search";
+import type { TurnId } from "@t3tools/contracts";
+
+import type { ThreadFeedEntry } from "../../lib/threadActivity";
+
+/**
+ * Builds searchable chat rows directly from `presentedFeed` (the exact array
+ * rendered by `KeyboardAwareLegendList`), so every match's `rowIndex` maps
+ * 1-to-1 to a valid visible list index without jumping out of bounds when turns
+ * or work groups are folded.
+ */
+export function buildMobileSearchableRows(
+  presentedFeed: ReadonlyArray<ThreadFeedEntry>,
+): ChatSearchableRow[] {
+  const rows: ChatSearchableRow[] = [];
+  for (let rowIndex = 0; rowIndex < presentedFeed.length; rowIndex += 1) {
+    const entry = presentedFeed[rowIndex]!;
+    if (entry.type === "message") {
+      const rawText = entry.message.text.trim();
+      if (rawText.length > 0) {
+        rows.push({
+          rowIndex,
+          rowId: entry.id,
+          kind: "message",
+          rawText,
+          renderedText: projectMarkdownToSearchText(rawText),
+        });
+      }
+      continue;
+    }
+    if (entry.type === "thought") {
+      const rawText = entry.text.trim();
+      if (rawText.length > 0) {
+        rows.push({
+          rowIndex,
+          rowId: entry.id,
+          kind: "thought",
+          rawText,
+          renderedText: projectMarkdownToSearchText(rawText),
+        });
+      }
+      continue;
+    }
+    if (entry.type === "activity-group") {
+      const parts: string[] = [];
+      for (const act of entry.activities) {
+        if (act.summary) parts.push(act.summary);
+        if (act.detail) parts.push(act.detail);
+      }
+      const rawText = parts.join("\n").trim();
+      if (rawText.length > 0) {
+        rows.push({
+          rowIndex,
+          rowId: entry.id,
+          kind: "work",
+          rawText,
+          renderedText: rawText,
+        });
+      }
+    }
+  }
+  return rows;
+}
+
+/** Collects turn IDs currently collapsed inside `turn-fold` rows in `presentedFeed`. */
+export function collectCollapsedFoldTurnIds(
+  presentedFeed: ReadonlyArray<ThreadFeedEntry>,
+): ReadonlyArray<TurnId> {
+  const turnIds: TurnId[] = [];
+  for (const entry of presentedFeed) {
+    if (entry.type === "turn-fold" && !entry.expanded) {
+      for (const turnId of entry.turnIds) {
+        turnIds.push(turnId);
+      }
+    }
+  }
+  return turnIds;
+}

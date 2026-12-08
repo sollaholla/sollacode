@@ -274,6 +274,38 @@ export function useThreadFeedInteractions(input: {
     [suspendEndScrollMaintenanceForDisclosure],
   );
 
+  const onEnsureWorkRowExpanded = useCallback((rowId: string) => {
+    setInteractionState((current) => {
+      if (current.expandedWorkRows[rowId]) return current;
+      return {
+        ...current,
+        expandedWorkRows: {
+          ...current.expandedWorkRows,
+          [rowId]: true,
+        },
+      };
+    });
+  }, []);
+
+  const onExpandTurnIds = useCallback(
+    (turnIds: readonly TurnId[]) => {
+      if (turnIds.length === 0) return;
+      suspendEndScrollMaintenanceForDisclosure(null);
+      setInteractionState((current) => {
+        const next = new Set(current.expandedTurnIds);
+        let changed = false;
+        for (const turnId of turnIds) {
+          if (!next.has(turnId)) {
+            next.add(turnId);
+            changed = true;
+          }
+        }
+        return changed ? { ...current, expandedTurnIds: next } : current;
+      });
+    },
+    [suspendEndScrollMaintenanceForDisclosure],
+  );
+
   const onToggleTurnFold = useCallback(
     (turnIds: readonly TurnId[]) => {
       // The row is keyed by its first turn.
@@ -357,6 +389,8 @@ export function useThreadFeedInteractions(input: {
     onCopyWorkRow,
     onToggleWorkGroup,
     onToggleWorkRow,
+    onEnsureWorkRowExpanded,
+    onExpandTurnIds,
     onToggleTurnFold,
     imageGallery,
     onScrollToMessage,

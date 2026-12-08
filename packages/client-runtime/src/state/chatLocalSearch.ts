@@ -1,9 +1,39 @@
+import { redactEndpointHost } from "@t3tools/shared/endpointRedaction";
+import {
+  extractInlineSensitiveSegments,
+  formatRedactedSensitivePlaceholder,
+  isSensitiveRemoteUrl,
+} from "@t3tools/shared/sensitiveTextRedaction";
+
 export const MAX_CHAT_LOCAL_SEARCH_QUERY_LENGTH = 200;
 export const MAX_CHAT_LOCAL_SEARCH_MATCHES = 2_000;
 const MAX_MULTI_TOKEN_QUERY_TOKENS = 10;
 const MAX_MULTI_TOKEN_WINDOW_CHARS = 160;
 const MAX_SUBSEQUENCE_TOKEN_LENGTH = 80;
 const SNIPPET_MAX_CHARS = 110;
+const MARKDOWN_PROJECTION_CACHE_LIMIT = 512;
+const REGEX_TIME_BUDGET_MS = 120;
+const SNIPPET_URL_ENDPOINT_RE = /\b(?:https?|wss?):\/\/[^\s<>()]+/gi;
+const SIGNED_ASSET_PATH_RE = /\/api\/assets\//i;
+
+const markdownProjectionCache = new Map<string, string>();
+
+/**
+ * Lowercases text while strictly preserving 1-to-1 UTF-16 code unit offsets
+ * (so characters like `İ` whose standard `.toLowerCase()` expands to 2 code
+ * units never shift match start/end indices).
+ */
+export function foldTextPreservingLength(text: string): string {
+  const lower = text.toLowerCase();
+  if (lower.length === text.length) return lower;
+  let out = "";
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    const folded = ch.toLowerCase();
+    out += folded.length === 1 ? folded : (folded[0] ?? ch);
+  }
+  return out;
+}
 
 export type ChatLocalSearchMode = "fuzzy" | "exact" | "regex";
 
@@ -114,35 +144,72 @@ function stripTrailingAtxHashes(line: string): string {
   return line;
 }
 
-function findMatchingUrlParen(line: string, openParenIndex: number): number {
-  let depth = 1;
-  for (let i = openParenIndex + 1; i < line.length; i += 1) {
+function isTableDelimiterLine(rawLine: string): boolean {
+  let hasDash = false;
+  let hasPipe = false;
+  let dashRun = 0;
+  let maxDashRun = 0;
+  for (let i = 0; i < rawLine.length; i += 1) {
+    const ch = rawLine[i]!;
+    if (ch === "-") {
+      hasDash = true;
+      dashRun += 1;
+      if (dashRun > maxDashRun) maxDashRun = dashRun;
+      continue;
+    }
+    dashRun = 0;
+    if (ch === "|") {
+      hasPipe = true;
+      continue;
+    }
+    if (ch === ":" || ch === " " || ch === "\t" || ch === "\r") continue;
+    return false;
+  }
+  return hasDash && hasPipe && maxDashRun >= 1;
+}
+
+function buildMatchingUrlParenMap(line: string): ReadonlyMap<number, number> {
+  const map = new Map<number, number>();
+  const stack: number[] = [];
+  for (let i = 0; i < line.length; i += 1) {
     const ch = line[i]!;
     if (ch === "\\") {
       i += 1;
       continue;
     }
-    if (ch === "(") depth += 1;
-    else if (ch === ")") {
-      depth -= 1;
-      if (depth === 0) return i;
+    if (ch === "(") {
+      stack.push(i);
+    } else if (ch === ")" && stack.length > 0) {
+      map.set(stack.pop()!, i);
     }
   }
-  return -1;
+  return map;
 }
 
 /**
  * Strips common Markdown syntax into a clean visible-text projection matching
  * what `ChatMarkdown` renders, while keeping code contents, headings, list
- * items, tables, and link labels intact. Strictly linear O(n).
+ * items, table cells, and link labels intact. Strictly linear O(n).
  */
 export function projectMarkdownToSearchText(markdown: string): string {
   if (markdown.length === 0) return "";
-  const lines = markdown.split("\n");
-  const out: string[] = [];
-  let inFence: { readonly marker: string; readonly length: number } | null = null;
+  const cached = markdownProjectionCache.get(markdown);
+  if (cached !== undefined) {
+    markdownProjectionCache.delete(markdown);
+    markdownProjectionCache.set(markdown, cached);
+    return cached;
+  }
 
-  for (const rawLine of lines) {
+  const lines = markdown.split("\n");
+  const strippedLines = lines.map(() => "");
+  const inFenceFlags = new Uint8Array(lines.length);
+  const skipLineFlags = new Uint8Array(lines.length);
+  const tableRowFlags = new Uint8Array(lines.length);
+  const tableDelimiterFlags = new Uint8Array(lines.length);
+
+  let inFence: { readonly marker: string; readonly length: number } | null = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]!;
     const trimmed = rawLine.trimStart();
     const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
     if (fenceMatch) {
@@ -150,6 +217,7 @@ export function projectMarkdownToSearchText(markdown: string): string {
       const markerLen = fenceMatch[1]!.length;
       if (inFence === null) {
         inFence = { marker: markerChar, length: markerLen };
+        skipLineFlags[i] = 1;
         continue;
       }
       if (
@@ -158,42 +226,88 @@ export function projectMarkdownToSearchText(markdown: string): string {
         trimmed.slice(markerLen).trim().length === 0
       ) {
         inFence = null;
+        skipLineFlags[i] = 1;
         continue;
       }
     }
 
     if (inFence !== null) {
-      out.push(rawLine);
+      inFenceFlags[i] = 1;
+      strippedLines[i] = rawLine;
       continue;
     }
 
-    // Skip pure horizontal rules (---, ***, ___).
     if (isThematicBreakLine(rawLine)) {
+      skipLineFlags[i] = 1;
       continue;
     }
 
-    let line = rawLine;
-    // Strip leading blockquote markers (`> `).
-    line = line.replace(/^\s{0,3}(?:>\s?)+/, "");
-    // Strip ATX headings (`### Title ###`).
-    const headingMatch = /^\s{0,3}#{1,6}\s+/.exec(line);
-    if (headingMatch) {
-      line = stripTrailingAtxHashes(line.slice(headingMatch[0].length));
+    const unquoted = rawLine.replace(/^\s{0,3}(?:>\s?)+/, "");
+    if (isTableDelimiterLine(unquoted)) {
+      skipLineFlags[i] = 1;
+      tableDelimiterFlags[i] = 1;
+      if (i > 0 && inFenceFlags[i - 1] === 0 && skipLineFlags[i - 1] === 0) {
+        const headerLine = strippedLines[i - 1] ?? "";
+        if (headerLine.includes("|")) {
+          tableRowFlags[i - 1] = 1;
+        }
+      }
+      continue;
     }
-    // Strip task-list / bullet / ordered list markers.
-    line = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "");
-    // Strip inline syntax cleanly without backtracking.
-    line = stripInlineMarkdown(line);
+
+    strippedLines[i] = unquoted;
+    if (i > 0 && (tableRowFlags[i - 1] === 1 || tableDelimiterFlags[i - 1] === 1)) {
+      if (unquoted.trim().length > 0 && unquoted.includes("|")) {
+        tableRowFlags[i] = 1;
+      }
+    }
+  }
+
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (skipLineFlags[i] === 1) continue;
+    if (inFenceFlags[i] === 1) {
+      out.push(strippedLines[i]!);
+      continue;
+    }
+    let line = strippedLines[i]!;
+    if (tableRowFlags[i] === 1) {
+      line = stripInlineMarkdown(line, 0, true).trim();
+    } else {
+      // Strip ATX headings (`### Title ###`).
+      const headingMatch = /^\s{0,3}#{1,6}\s+/.exec(line);
+      if (headingMatch) {
+        line = stripTrailingAtxHashes(line.slice(headingMatch[0].length));
+      }
+      // Strip task-list / bullet / ordered list markers.
+      line = line.replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "");
+      // Strip inline syntax cleanly in strict linear time.
+      line = stripInlineMarkdown(line, 0, false);
+    }
     out.push(line);
   }
 
-  return out.join("\n");
+  const projected = out.join("\n");
+  if (markdownProjectionCache.size >= MARKDOWN_PROJECTION_CACHE_LIMIT) {
+    const oldestKey = markdownProjectionCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      markdownProjectionCache.delete(oldestKey);
+    }
+  }
+  markdownProjectionCache.set(markdown, projected);
+  return projected;
 }
 
-function stripInlineMarkdown(line: string): string {
+function stripInlineMarkdown(line: string, depth: number, stripTablePipes: boolean): string {
+  if (depth >= 4 || line.length === 0) return line;
   let result = "";
   let index = 0;
   const len = line.length;
+  const parenMap = line.includes("](") ? buildMatchingUrlParenMap(line) : null;
+  let noMoreCloseBracket = false;
+  const unclosedTicks = new Set<number>();
+  const unclosedDouble = new Set<string>();
+  const unclosedSingle = new Set<string>();
 
   while (index < len) {
     const ch = line[index]!;
@@ -209,24 +323,43 @@ function stripInlineMarkdown(line: string): string {
     if (ch === "`") {
       let ticks = 1;
       while (index + ticks < len && line[index + ticks] === "`") ticks += 1;
-      const delimiter = "`".repeat(ticks);
-      const close = line.indexOf(delimiter, index + ticks);
-      if (close !== -1) {
-        result += line.slice(index + ticks, close);
-        index = close + ticks;
-        continue;
+      if (!unclosedTicks.has(ticks)) {
+        const delimiter = "`".repeat(ticks);
+        const close = line.indexOf(delimiter, index + ticks);
+        if (close !== -1) {
+          result += line.slice(index + ticks, close);
+          index = close + ticks;
+          continue;
+        }
+        unclosedTicks.add(ticks);
       }
     }
 
+    // GFM table cell delimiter outside inline code spans
+    if (stripTablePipes && ch === "|") {
+      if (result.length > 0 && !result.endsWith(" ")) {
+        result += " ";
+      }
+      index += 1;
+      while (index < len && (line[index] === " " || line[index] === "\t")) index += 1;
+      continue;
+    }
+
     // Image `![alt](url)` or link `[label](url)`
-    if ((ch === "!" && line[index + 1] === "[") || ch === "[") {
+    if (
+      !noMoreCloseBracket &&
+      parenMap !== null &&
+      ((ch === "!" && line[index + 1] === "[") || ch === "[")
+    ) {
       const labelStart = ch === "!" ? index + 2 : index + 1;
       const labelEnd = line.indexOf("]", labelStart);
-      if (labelEnd !== -1 && line[labelEnd + 1] === "(") {
-        const urlEnd = findMatchingUrlParen(line, labelEnd + 1);
+      if (labelEnd === -1) {
+        noMoreCloseBracket = true;
+      } else if (line[labelEnd + 1] === "(") {
+        const urlEnd = parenMap.get(labelEnd + 1) ?? -1;
         if (urlEnd !== -1) {
           const label = line.slice(labelStart, labelEnd);
-          result += stripInlineMarkdown(label);
+          result += stripInlineMarkdown(label, depth + 1, false);
           index = urlEnd + 1;
           continue;
         }
@@ -234,14 +367,21 @@ function stripInlineMarkdown(line: string): string {
     }
 
     // Double markers: `**`, `__`, `~~`
-    if ((ch === "*" || ch === "_" || ch === "~") && index + 1 < len && line[index + 1] === ch) {
+    if (
+      (ch === "*" || ch === "_" || ch === "~") &&
+      index + 1 < len &&
+      line[index + 1] === ch &&
+      !unclosedDouble.has(ch)
+    ) {
       const close = line.indexOf(ch + ch, index + 2);
-      if (close > index + 2) {
+      if (close === -1) {
+        unclosedDouble.add(ch);
+      } else if (close > index + 2) {
         const prevChar = index > 0 ? line[index - 1]! : " ";
         const nextAfterClose = close + 2 < len ? line[close + 2]! : " ";
         const isSnakeCase = ch === "_" && /\w/.test(prevChar) && /\w/.test(nextAfterClose);
         if (!isSnakeCase) {
-          result += stripInlineMarkdown(line.slice(index + 2, close));
+          result += stripInlineMarkdown(line.slice(index + 2, close), depth + 1, stripTablePipes);
           index = close + 2;
           continue;
         }
@@ -249,14 +389,16 @@ function stripInlineMarkdown(line: string): string {
     }
 
     // Single emphasis markers `*text*` or `_text_` (never break snake_case)
-    if (ch === "*" || ch === "_") {
+    if ((ch === "*" || ch === "_") && !unclosedSingle.has(ch)) {
       const prevChar = index > 0 ? line[index - 1]! : " ";
       const nextChar = index + 1 < len ? line[index + 1]! : " ";
       const canOpen =
         nextChar !== " " && nextChar !== "\t" && (ch === "*" || !/[A-Za-z0-9]/.test(prevChar));
       if (canOpen) {
         const close = line.indexOf(ch, index + 1);
-        if (close > index + 1) {
+        if (close === -1) {
+          unclosedSingle.add(ch);
+        } else if (close > index + 1) {
           const beforeClose = line[close - 1]!;
           const afterClose = close + 1 < len ? line[close + 1]! : " ";
           const canClose =
@@ -264,7 +406,7 @@ function stripInlineMarkdown(line: string): string {
             beforeClose !== "\t" &&
             (ch === "*" || !/[A-Za-z0-9]/.test(afterClose));
           if (canClose) {
-            result += stripInlineMarkdown(line.slice(index + 1, close));
+            result += stripInlineMarkdown(line.slice(index + 1, close), depth + 1, stripTablePipes);
             index = close + 1;
             continue;
           }
@@ -279,17 +421,137 @@ function stripInlineMarkdown(line: string): string {
   return result;
 }
 
-/** Builds a bounded single-line preview snippet with 1-based line number. */
+/**
+ * Redacts all sensitive URLs (credentials, private hosts, IPs, localhost, signed
+ * asset paths) and inline PII (emails, IPv4, IPv6, private hostnames) across an
+ * entire line BEFORE truncation, while preserving exact `[relStart, relEnd]`
+ * highlight offsets even when Unicode surrogate pairs or URLs change string length.
+ */
+function redactLinePreservingOffsets(
+  rawLine: string,
+  relStart: number,
+  relEnd: number,
+): { readonly line: string; readonly start: number; readonly end: number } {
+  // Fast path: emails require `@`, IPv6/URLs require `:`, IPv4/private hosts require `.`.
+  if (!rawLine.includes("@") && !rawLine.includes(":") && !rawLine.includes(".")) {
+    return { line: rawLine, start: relStart, end: relEnd };
+  }
+  const replacements: Array<{
+    readonly start: number;
+    readonly end: number;
+    readonly replacement: string;
+  }> = [];
+
+  // 1. Sensitive URLs (credentials, localhost, private hosts, IPs, signed assets).
+  const urlSpans: Array<{ readonly start: number; readonly end: number }> = [];
+  SNIPPET_URL_ENDPOINT_RE.lastIndex = 0;
+  for (
+    let match = SNIPPET_URL_ENDPOINT_RE.exec(rawLine);
+    match !== null;
+    match = SNIPPET_URL_ENDPOINT_RE.exec(rawLine)
+  ) {
+    const rawUrl = match[0];
+    if (isSensitiveRemoteUrl(rawUrl) || SIGNED_ASSET_PATH_RE.test(rawUrl)) {
+      const start = match.index;
+      const end = start + rawUrl.length;
+      urlSpans.push({ start, end });
+      replacements.push({ start, end, replacement: redactEndpointHost(rawUrl) });
+    }
+  }
+
+  // 2. Inline emails, IPv4, IPv6, and private hostnames outside already-redacted URLs.
+  const scanGap = (gapStart: number, gapEnd: number) => {
+    if (gapEnd <= gapStart) return;
+    const slice = rawLine.slice(gapStart, gapEnd);
+    const segments = extractInlineSensitiveSegments(slice);
+    let offset = gapStart;
+    for (const segment of segments) {
+      if (segment.sensitive) {
+        replacements.push({
+          start: offset,
+          end: offset + segment.text.length,
+          replacement: formatRedactedSensitivePlaceholder(segment.text),
+        });
+      }
+      offset += segment.text.length;
+    }
+  };
+
+  let scanCursor = 0;
+  for (const span of urlSpans) {
+    scanGap(scanCursor, span.start);
+    scanCursor = span.end;
+  }
+  scanGap(scanCursor, rawLine.length);
+
+  if (replacements.length === 0) {
+    return { line: rawLine, start: relStart, end: relEnd };
+  }
+
+  replacements.sort((a, b) => a.start - b.start);
+
+  let out = "";
+  let rawCursor = 0;
+  let mappedStart: number | null = null;
+  let mappedEnd: number | null = null;
+
+  for (const rep of replacements) {
+    if (rep.start < rawCursor) continue;
+    const gapStartOut = out.length;
+    if (rep.start > rawCursor) {
+      if (mappedStart === null && relStart >= rawCursor && relStart <= rep.start) {
+        mappedStart = gapStartOut + (relStart - rawCursor);
+      }
+      if (mappedEnd === null && relEnd >= rawCursor && relEnd <= rep.start) {
+        mappedEnd = gapStartOut + (relEnd - rawCursor);
+      }
+      out += rawLine.slice(rawCursor, rep.start);
+    }
+
+    const repStartOut = out.length;
+    const repEndOut = repStartOut + rep.replacement.length;
+    if (mappedStart === null && relStart >= rep.start && relStart < rep.end) {
+      mappedStart = repStartOut;
+    }
+    if (mappedEnd === null && relEnd > rep.start && relEnd <= rep.end) {
+      mappedEnd = repEndOut;
+    } else if (mappedEnd === null && relEnd === rep.start) {
+      mappedEnd = repStartOut;
+    }
+    out += rep.replacement;
+    rawCursor = rep.end;
+  }
+
+  const tailStartOut = out.length;
+  if (rawCursor < rawLine.length) {
+    if (mappedStart === null && relStart >= rawCursor) {
+      mappedStart = tailStartOut + (relStart - rawCursor);
+    }
+    if (mappedEnd === null && relEnd >= rawCursor) {
+      mappedEnd = tailStartOut + (relEnd - rawCursor);
+    }
+    out += rawLine.slice(rawCursor);
+  }
+
+  const finalStart = Math.max(0, Math.min(mappedStart ?? out.length, out.length));
+  const finalEnd = Math.max(finalStart, Math.min(mappedEnd ?? finalStart, out.length));
+  return { line: out, start: finalStart, end: finalEnd };
+}
+
+/** Builds a bounded, PII-redacted single-line preview snippet with 1-based line number. */
 export function buildChatSearchSnippet(
   text: string,
   start: number,
   end: number,
+  precomputedLineNumber?: number,
 ): ChatLocalSearchSnippet {
   const safeStart = Math.max(0, Math.min(start, text.length));
   const safeEnd = Math.max(safeStart, Math.min(end, text.length));
-  let lineNumber = 1;
-  for (let i = 0; i < safeStart; i += 1) {
-    if (text.charCodeAt(i) === 10) lineNumber += 1;
+  let lineNumber = precomputedLineNumber ?? 1;
+  if (precomputedLineNumber === undefined) {
+    for (let i = 0; i < safeStart; i += 1) {
+      if (text.charCodeAt(i) === 10) lineNumber += 1;
+    }
   }
   const lineStart = text.lastIndexOf("\n", Math.max(0, safeStart - 1)) + 1;
   const nextNewline = text.indexOf("\n", safeStart);
@@ -297,15 +559,19 @@ export function buildChatSearchSnippet(
   const clampedMatchEnd = Math.min(safeEnd, lineEnd);
 
   const rawLine = text.slice(lineStart, lineEnd);
-  const relStart = safeStart - lineStart;
-  const relEnd = Math.max(relStart, clampedMatchEnd - lineStart);
+  const rawRelStart = safeStart - lineStart;
+  const rawRelEnd = Math.max(rawRelStart, clampedMatchEnd - lineStart);
+  const redacted = redactLinePreservingOffsets(rawLine, rawRelStart, rawRelEnd);
+  const safeLine = redacted.line;
+  const relStart = redacted.start;
+  const relEnd = redacted.end;
 
-  if (rawLine.length <= SNIPPET_MAX_CHARS) {
+  if (safeLine.length <= SNIPPET_MAX_CHARS) {
     return {
       lineNumber,
-      before: rawLine.slice(0, relStart),
-      match: rawLine.slice(relStart, relEnd),
-      after: rawLine.slice(relEnd),
+      before: safeLine.slice(0, relStart),
+      match: safeLine.slice(relStart, relEnd),
+      after: safeLine.slice(relEnd),
     };
   }
 
@@ -313,17 +579,17 @@ export function buildChatSearchSnippet(
   const remaining = Math.max(20, SNIPPET_MAX_CHARS - Math.min(matchLen, 60));
   const lead = Math.floor(remaining * 0.4);
   const winStart = Math.max(0, relStart - lead);
-  const winEnd = Math.min(rawLine.length, Math.max(relEnd, winStart + SNIPPET_MAX_CHARS));
+  const winEnd = Math.min(safeLine.length, Math.max(relEnd, winStart + SNIPPET_MAX_CHARS));
   const adjustedStart = Math.max(0, Math.min(winStart, winEnd - SNIPPET_MAX_CHARS));
 
   const prefix = adjustedStart > 0 ? "…" : "";
-  const suffix = winEnd < rawLine.length ? "…" : "";
+  const suffix = winEnd < safeLine.length ? "…" : "";
   const matchSliceEnd = Math.min(relEnd, winEnd);
   return {
     lineNumber,
-    before: `${prefix}${rawLine.slice(adjustedStart, relStart)}`,
-    match: rawLine.slice(relStart, matchSliceEnd),
-    after: `${rawLine.slice(matchSliceEnd, winEnd)}${suffix}`,
+    before: `${prefix}${safeLine.slice(adjustedStart, relStart)}`,
+    match: safeLine.slice(relStart, matchSliceEnd),
+    after: `${safeLine.slice(matchSliceEnd, winEnd)}${suffix}`,
   };
 }
 
@@ -436,7 +702,7 @@ function extractWordTokens(text: string, caseSensitive: boolean): WordToken[] {
       start,
       end,
       text: raw,
-      folded: caseSensitive ? raw : raw.toLowerCase(),
+      folded: caseSensitive ? raw : foldTextPreservingLength(raw),
     });
     // Also index camelCase sub-words (e.g. `ImageThumbnails` -> `Image`, `Thumbnails`).
     if (raw.length >= 4) {
@@ -451,7 +717,7 @@ function extractWordTokens(text: string, caseSensitive: boolean): WordToken[] {
               start: start + subStart,
               end: start + i,
               text: part,
-              folded: caseSensitive ? part : part.toLowerCase(),
+              folded: caseSensitive ? part : foldTextPreservingLength(part),
             });
           }
           subStart = i;
@@ -463,7 +729,7 @@ function extractWordTokens(text: string, caseSensitive: boolean): WordToken[] {
           start: start + subStart,
           end,
           text: tail,
-          folded: caseSensitive ? tail : tail.toLowerCase(),
+          folded: caseSensitive ? tail : foldTextPreservingLength(tail),
         });
       }
     }
@@ -517,7 +783,7 @@ function findFuzzyTokenHits(
   caseSensitive: boolean,
   maxHits: number,
 ): InternalSpanHit[] {
-  const foldedToken = caseSensitive ? token : token.toLowerCase();
+  const foldedToken = caseSensitive ? token : foldTextPreservingLength(token);
   const hits = findExactSubstringHits(text, foldedText, foldedToken, maxHits);
   const maxEdits = maxFuzzyEditsForLength(foldedToken.length);
 
@@ -534,21 +800,21 @@ function findFuzzyTokenHits(
       if (Math.abs(wLen - qLen) <= maxEdits) {
         distance = damerauLevenshteinBounded(foldedToken, word.folded, maxEdits);
       } else if (qLen >= 4 && wLen > qLen) {
-        // Typo-tolerant prefix match (e.g. `mispell` -> `misspelling`).
+        // Typo-tolerant prefix match covering substituted, missing, AND extra letters
+        // (e.g. `mispell` -> `misspelling`, `auuthent` -> `authentication`).
         const prefixBudget = Math.max(1, maxEdits - 1);
-        const candidatePrefix = word.folded.slice(0, Math.min(wLen, qLen + 1));
-        const dSame = damerauLevenshteinBounded(
-          foldedToken,
-          word.folded.slice(0, qLen),
-          prefixBudget,
-        );
-        const dPlus = damerauLevenshteinBounded(foldedToken, candidatePrefix, prefixBudget);
-        if (dSame <= dPlus && dSame <= prefixBudget) {
-          distance = dSame;
-          matchEnd = word.start + qLen;
-        } else if (dPlus <= prefixBudget) {
-          distance = dPlus;
-          matchEnd = word.start + candidatePrefix.length;
+        const prefixLengths = [qLen - 1, qLen, Math.min(wLen, qLen + 1)];
+        for (const pLen of prefixLengths) {
+          if (pLen < 3 || pLen > wLen) continue;
+          const d = damerauLevenshteinBounded(
+            foldedToken,
+            word.folded.slice(0, pLen),
+            prefixBudget,
+          );
+          if (d < distance && d <= prefixBudget) {
+            distance = d;
+            matchEnd = word.start + pLen;
+          }
         }
       }
 
@@ -585,7 +851,7 @@ function findFuzzyTokenHits(
       const identEnd = identStart + ident.length;
       if (overlapsAny(identStart, identEnd, hits)) continue;
 
-      const foldedIdent = caseSensitive ? ident : ident.toLowerCase();
+      const foldedIdent = caseSensitive ? ident : foldTextPreservingLength(ident);
       let qi = 0;
       let boundaryHits = 0;
       let firstPos = -1;
@@ -673,7 +939,7 @@ function findFuzzyRowHits(
 ): InternalSpanHit[] {
   const trimmed = query.trim();
   if (trimmed.length === 0 || text.length === 0) return [];
-  const foldedText = caseSensitive ? text : text.toLowerCase();
+  const foldedText = caseSensitive ? text : foldTextPreservingLength(text);
   const tokens = trimmed
     .split(/\s+/)
     .filter((part) => part.length > 0)
@@ -687,7 +953,7 @@ function findFuzzyRowHits(
   }
 
   // First capture exact full-phrase hits so exact phrases always score highest.
-  const foldedPhrase = caseSensitive ? trimmed : trimmed.toLowerCase();
+  const foldedPhrase = caseSensitive ? trimmed : foldTextPreservingLength(trimmed);
   const phraseHits = findExactSubstringHits(text, foldedText, foldedPhrase, maxHits).map((hit) => ({
     ...hit,
     score: 1.0,
@@ -788,10 +1054,161 @@ function findFuzzyRowHits(
   return dedupeOverlappingHits(combined).slice(0, maxHits);
 }
 
-function findRegexRowHits(text: string, regex: RegExp, maxHits: number): InternalSpanHit[] {
+/**
+ * Linear-time static ReDoS guard for interactive chat regex search.
+ * Rejects backreferences and nested or alternation-ambiguous repeating quantifiers
+ * (such as `(a+)+`, `(a*)*`, `([a-z]+){2,}`, `(a|aa)+`) before `new RegExp()` runs.
+ */
+function validateSafeSearchRegex(pattern: string): string | null {
+  interface GroupFrame {
+    hasQuantifier: boolean;
+    hasAlternation: boolean;
+    isLookaround: boolean;
+  }
+  const stack: GroupFrame[] = [
+    { hasQuantifier: false, hasAlternation: false, isLookaround: false },
+  ];
+  let inCharClass = false;
+  let lastClosedGroup: GroupFrame | null = null;
+  let lastWasQuantifier = false;
+
+  const parseQuantifier = (
+    pos: number,
+  ): { readonly end: number; readonly repeating: boolean } | null => {
+    const ch = pattern[pos];
+    if (ch === "*" || ch === "+") {
+      const end = pattern[pos + 1] === "?" ? pos + 2 : pos + 1;
+      return { end, repeating: true };
+    }
+    if (ch === "?") {
+      const end = pattern[pos + 1] === "?" ? pos + 2 : pos + 1;
+      return { end, repeating: false };
+    }
+    if (ch === "{") {
+      const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(pos));
+      if (!match) return null;
+      const min = Number(match[1]);
+      const maxStr = match[2];
+      const repeating = maxStr === undefined ? min > 1 : maxStr === "" || Number(maxStr) > 1;
+      const after = pos + match[0].length;
+      const end = pattern[after] === "?" ? after + 1 : after;
+      return { end, repeating };
+    }
+    return null;
+  };
+
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!;
+    if (ch === "\\") {
+      const next = pattern[i + 1];
+      if (!inCharClass && next !== undefined && ((next >= "1" && next <= "9") || next === "k")) {
+        return "Backreferences are not supported in chat regex search";
+      }
+      i += 1;
+      lastClosedGroup = null;
+      lastWasQuantifier = false;
+      continue;
+    }
+
+    if (inCharClass) {
+      if (ch === "]") {
+        inCharClass = false;
+        lastClosedGroup = null;
+        lastWasQuantifier = false;
+      }
+      continue;
+    }
+
+    if (ch === "[") {
+      inCharClass = true;
+      lastClosedGroup = null;
+      lastWasQuantifier = false;
+      continue;
+    }
+
+    if (ch === "(") {
+      let isLookaround = false;
+      if (pattern[i + 1] === "?") {
+        const prefix = pattern.slice(i + 2, i + 4);
+        if (
+          prefix.startsWith("=") ||
+          prefix.startsWith("!") ||
+          prefix === "<=" ||
+          prefix === "<!"
+        ) {
+          isLookaround = true;
+        }
+      }
+      stack.push({ hasQuantifier: false, hasAlternation: false, isLookaround });
+      lastClosedGroup = null;
+      lastWasQuantifier = false;
+      continue;
+    }
+
+    if (ch === ")") {
+      if (stack.length > 1) {
+        const closed = stack.pop()!;
+        const parent = stack[stack.length - 1]!;
+        if (closed.hasQuantifier) {
+          parent.hasQuantifier = true;
+        }
+        lastClosedGroup = closed;
+      } else {
+        lastClosedGroup = null;
+      }
+      lastWasQuantifier = false;
+      continue;
+    }
+
+    if (ch === "|") {
+      stack[stack.length - 1]!.hasAlternation = true;
+      lastClosedGroup = null;
+      lastWasQuantifier = false;
+      continue;
+    }
+
+    const quant = parseQuantifier(i);
+    if (quant !== null) {
+      if (quant.repeating) {
+        if (lastWasQuantifier) {
+          return "Pattern is too complex (nested quantifiers)";
+        }
+        if (
+          lastClosedGroup !== null &&
+          (lastClosedGroup.hasQuantifier || lastClosedGroup.hasAlternation)
+        ) {
+          return "Pattern is too complex (nested or ambiguous quantifiers)";
+        }
+        for (const frame of stack) {
+          if (frame.isLookaround) {
+            return "Pattern is too complex (repeating quantifier inside lookaround)";
+          }
+        }
+        stack[stack.length - 1]!.hasQuantifier = true;
+      }
+      i = quant.end - 1;
+      lastClosedGroup = null;
+      lastWasQuantifier = true;
+      continue;
+    }
+
+    lastClosedGroup = null;
+    lastWasQuantifier = false;
+  }
+
+  return null;
+}
+
+function findRegexRowHits(
+  text: string,
+  regex: RegExp,
+  maxHits: number,
+  deadlineMs: number,
+): { readonly hits: InternalSpanHit[]; readonly timedOut: boolean } {
   const hits: InternalSpanHit[] = [];
   regex.lastIndex = 0;
   let guard = 0;
+  let timedOut = false;
   const maxIterations = maxHits + 256;
 
   for (
@@ -801,6 +1218,10 @@ function findRegexRowHits(text: string, regex: RegExp, maxHits: number): Interna
   ) {
     guard += 1;
     if (guard > maxIterations) break;
+    if (deadlineMs > 0 && (guard & 15) === 0 && performance.now() > deadlineMs) {
+      timedOut = true;
+      break;
+    }
     const matched = match[0];
     if (matched.length === 0) {
       regex.lastIndex += 1;
@@ -813,7 +1234,7 @@ function findRegexRowHits(text: string, regex: RegExp, maxHits: number): Interna
       score: 1,
     });
   }
-  return hits;
+  return { hits, timedOut };
 }
 
 function executeRowSearch(
@@ -825,19 +1246,19 @@ function executeRowSearch(
     readonly source: "rendered" | "markdown";
     readonly maxMatches: number;
     readonly compiledRegex: RegExp | null;
+    readonly deadlineMs: number;
   },
 ): { readonly matches: ChatLocalSearchMatch[]; readonly truncated: boolean } {
   const matches: ChatLocalSearchMatch[] = [];
   let truncated = false;
-  const foldedExact = options.caseSensitive ? query : query.toLowerCase();
+  const foldedExact = options.caseSensitive ? query : foldTextPreservingLength(query);
 
-  const startedAt = typeof performance !== "undefined" ? performance.now() : 0;
   for (const row of rows) {
     if (matches.length >= options.maxMatches) {
       truncated = true;
       break;
     }
-    if (options.mode === "regex" && startedAt > 0 && performance.now() - startedAt > 120) {
+    if (options.deadlineMs > 0 && performance.now() > options.deadlineMs) {
       truncated = true;
       break;
     }
@@ -850,9 +1271,16 @@ function executeRowSearch(
     const remaining = options.maxMatches - matches.length;
     let hits: InternalSpanHit[];
     if (options.mode === "regex" && options.compiledRegex !== null) {
-      hits = findRegexRowHits(text, options.compiledRegex, remaining + 1);
+      const regexResult = findRegexRowHits(
+        text,
+        options.compiledRegex,
+        remaining + 1,
+        options.deadlineMs,
+      );
+      hits = regexResult.hits;
+      if (regexResult.timedOut) truncated = true;
     } else if (options.mode === "exact") {
-      const foldedText = options.caseSensitive ? text : text.toLowerCase();
+      const foldedText = options.caseSensitive ? text : foldTextPreservingLength(text);
       hits = findExactSubstringHits(text, foldedText, foldedExact, remaining + 1);
     } else {
       hits = findFuzzyRowHits(text, query, options.caseSensitive, remaining + 1);
@@ -863,8 +1291,21 @@ function executeRowSearch(
       truncated = true;
     }
 
+    // Track 1-based line numbers incrementally across sorted hits in O(N) total per row.
+    let lineCursor = 0;
+    let lineNumber = 1;
     for (let i = 0; i < hits.length; i += 1) {
       const hit = hits[i]!;
+      const hitStart = Math.max(0, Math.min(hit.start, text.length));
+      if (hitStart < lineCursor) {
+        lineCursor = 0;
+        lineNumber = 1;
+      }
+      while (lineCursor < hitStart) {
+        if (text.charCodeAt(lineCursor) === 10) lineNumber += 1;
+        lineCursor += 1;
+      }
+
       const spanEntries = (hit.spans ?? [{ start: hit.start, end: hit.end }]).map((span) => ({
         start: span.start,
         end: span.end,
@@ -882,7 +1323,7 @@ function executeRowSearch(
         matchedText: text.slice(hit.start, hit.end),
         spans: spanEntries,
         score: hit.score,
-        snippet: buildChatSearchSnippet(text, hit.start, hit.end),
+        snippet: buildChatSearchSnippet(text, hit.start, hit.end, lineNumber),
       });
     }
   }
@@ -911,6 +1352,15 @@ export function searchChatRows(
 
   let compiledRegex: RegExp | null = null;
   if (options.mode === "regex") {
+    const safetyError = validateSafeSearchRegex(query);
+    if (safetyError !== null) {
+      return {
+        matches: [],
+        truncated: false,
+        invalidRegexMessage: safetyError,
+        rawMarkdownFallbackCount: 0,
+      };
+    }
     try {
       compiledRegex = new RegExp(query, options.caseSensitive ? "gu" : "giu");
     } catch (error) {
@@ -923,6 +1373,10 @@ export function searchChatRows(
     }
   }
 
+  const deadlineMs =
+    options.mode === "regex" && typeof performance !== "undefined"
+      ? performance.now() + REGEX_TIME_BUDGET_MS
+      : 0;
   const maxMatches = options.maxMatches ?? MAX_CHAT_LOCAL_SEARCH_MATCHES;
   const source: "rendered" | "markdown" = options.markdownSource ? "markdown" : "rendered";
   const primary = executeRowSearch(rows, query, {
@@ -931,18 +1385,25 @@ export function searchChatRows(
     source,
     maxMatches,
     compiledRegex,
+    deadlineMs,
   });
 
-  // If rendered search found nothing, probe raw Markdown source so the UI can
-  // offer a one-click jump into Markdown syntax search (e.g. `##`, `**`, URLs).
+  // If rendered search found nothing (and didn't exhaust time budget), probe raw
+  // Markdown source so the UI can offer a one-click switch to MD mode.
   let rawMarkdownFallbackCount = 0;
-  if (!options.markdownSource && primary.matches.length === 0) {
+  if (
+    !options.markdownSource &&
+    primary.matches.length === 0 &&
+    !primary.truncated &&
+    (deadlineMs === 0 || performance.now() < deadlineMs)
+  ) {
     const fallback = executeRowSearch(rows, query, {
       mode: options.mode,
       caseSensitive: options.caseSensitive,
       source: "markdown",
       maxMatches: 99,
       compiledRegex,
+      deadlineMs,
     });
     rawMarkdownFallbackCount = fallback.matches.length;
   }

@@ -72,7 +72,10 @@ import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../../uiStateSto
 import { useAgentCallPaletteItems } from "../agentCall/useAgentCallPaletteItems";
 import type { AgentRenameTarget } from "../agents/RenameAgentDialog";
 import { useAgentRenamePaletteItems } from "../agents/useAgentRenamePaletteItems";
-import { openActiveChatLocalSearch } from "../chat/search/chatLocalSearchRegistry";
+import {
+  openActiveChatLocalSearch,
+  useHasAvailableChatLocalSearchTarget,
+} from "../chat/search/chatLocalSearchRegistry";
 import {
   ADDON_ICON_CLASS,
   buildProjectActionItems,
@@ -154,6 +157,7 @@ export function useCommandPaletteItems({
   const navigate = useNavigate();
   const agentCallItems = useAgentCallPaletteItems();
   const agentRenameItems = useAgentRenamePaletteItems(onRenameAgent);
+  const hasChatLocalSearchTarget = useHasAvailableChatLocalSearchTarget();
   const { choice: themeChoice, setChoice: setThemeChoice } = useTheme();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const { settleThread, snoozeThread, unarchiveThread, unsettleThread, unsnoozeThread } =
@@ -795,20 +799,22 @@ export function useCommandPaletteItems({
     },
   });
 
-  actionItems.push({
-    kind: "action",
-    value: "action:find-in-chat",
-    searchTerms: ["find", "search chat", "find in chat", "fuzzy", "markdown", "local search"],
-    title: "Find in chat",
-    icon: <SearchIcon className={ITEM_ICON_CLASS} />,
-    shortcutCommand: "chat.find",
-    run: async () => {
-      // Wait one animation frame after the palette closes so inert/modal overlays clear first.
-      requestAnimationFrame(() => {
-        openActiveChatLocalSearch();
-      });
-    },
-  });
+  if (hasChatLocalSearchTarget) {
+    actionItems.push({
+      kind: "action",
+      value: "action:find-in-chat",
+      searchTerms: ["find", "search chat", "find in chat", "fuzzy", "markdown", "local search"],
+      title: "Find in chat",
+      icon: <SearchIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.find",
+      run: async () => {
+        // Wait one animation frame after the palette closes so inert/modal overlays clear first.
+        requestAnimationFrame(() => {
+          openActiveChatLocalSearch();
+        });
+      },
+    });
+  }
 
   actionItems.push({
     kind: "action",

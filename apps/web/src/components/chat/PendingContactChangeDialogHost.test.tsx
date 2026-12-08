@@ -240,4 +240,12 @@ describe("PendingContactChangeDialogHost", () => {
       params: { environmentId: envId, threadId: standaloneThreadId },
     });
   });
+
+  it("does not permanently suppress modals on agent routes when the agents stream fails", () => {
+    mocks.threads = [makeThread(standaloneThreadId, "Plain chat")];
+    mocks.pathname = `/agents/${envId}/${otherAgentId}`;
+    mocks.agentsResult = AsyncResult.fail(new Error("RPC failed"));
+    act(() => root.render(<PendingContactChangeDialogHost />));
+    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+  });
 });

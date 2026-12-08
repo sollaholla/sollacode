@@ -1,8 +1,10 @@
 import { type ResolvedKeybindingsConfig } from "@t3tools/contracts";
+import { useSyncExternalStore } from "react";
 
 import { resolveShortcutCommand } from "../../../keybindings";
 import { isPreviewFocused } from "../../../lib/previewFocus";
 import { isTerminalFocused } from "../../../lib/terminalFocus";
+import { isMacPlatform } from "../../../lib/utils";
 
 export interface ChatLocalSearchTarget {
   readonly id: string;
@@ -16,8 +18,36 @@ export interface ChatLocalSearchTarget {
 }
 
 const registeredTargets = new Map<string, ChatLocalSearchTarget>();
+const availabilityListeners = new Set<() => void>();
 let lastPointer: { x: number; y: number } | null = null;
 let pointerTrackingInstalled = false;
+
+export function notifyChatLocalSearchAvailabilityChanged(): void {
+  for (const listener of availabilityListeners) {
+    listener();
+  }
+}
+
+export function subscribeChatLocalSearchAvailability(listener: () => void): () => void {
+  availabilityListeners.add(listener);
+  return () => {
+    availabilityListeners.delete(listener);
+  };
+}
+
+/** Returns true when at least one mounted chat pane is currently searchable. */
+export function hasAvailableChatLocalSearchTarget(): boolean {
+  return availableTargets().length > 0;
+}
+
+/** Reactive hook indicating whether any mounted chat pane can open local find. */
+export function useHasAvailableChatLocalSearchTarget(): boolean {
+  return useSyncExternalStore(
+    subscribeChatLocalSearchAvailability,
+    hasAvailableChatLocalSearchTarget,
+    () => false,
+  );
+}
 
 function handlePointerTrack(event: PointerEvent) {
   lastPointer = { x: event.clientX, y: event.clientY };
@@ -46,11 +76,13 @@ function syncPointerTracking() {
 export function registerChatLocalSearchTarget(target: ChatLocalSearchTarget): () => void {
   registeredTargets.set(target.id, target);
   syncPointerTracking();
+  notifyChatLocalSearchAvailabilityChanged();
   return () => {
     if (registeredTargets.get(target.id) === target) {
       registeredTargets.delete(target.id);
     }
     syncPointerTracking();
+    notifyChatLocalSearchAvailabilityChanged();
   };
 }
 
@@ -59,15 +91,24 @@ export function setChatLocalSearchPointerForTest(point: { x: number; y: number }
   lastPointer = point;
 }
 
+const OCCLUDING_SURFACE_SELECTOR =
+  '[role="dialog"], [aria-modal="true"], [data-command-palette="true"], [data-file-preview-panel], [data-file-find-replace-bar], [data-preview-panel-mode], .thread-terminal-drawer, .xterm';
+
 function isOccludingNonChatSurface(element: Element): boolean {
   return (
-    element.matches(
-      '[role="dialog"], [aria-modal="true"], [data-command-palette="true"], [data-file-preview-panel], [data-file-find-replace-bar], [data-terminal-drawer], .xterm',
-    ) ||
-    element.closest(
-      '[role="dialog"], [aria-modal="true"], [data-command-palette="true"], [data-file-preview-panel], [data-terminal-drawer], .xterm',
-    ) !== null
+    element.matches(OCCLUDING_SURFACE_SELECTOR) ||
+    element.closest(OCCLUDING_SURFACE_SELECTOR) !== null
   );
+}
+
+function isInsideNonChatRightPanel(
+  element: Element,
+  targets: ReadonlyArray<ChatLocalSearchTarget>,
+): boolean {
+  const rightHost = element.closest("[data-right-panel-host]");
+  if (!rightHost) return false;
+  const owning = findTargetOwningElement(element, targets);
+  return owning === null || !owning.embeddedSideChat;
 }
 
 function availableTargets(): ChatLocalSearchTarget[] {
@@ -139,6 +180,14 @@ export function resolveChatLocalSearchTarget(options?: {
       if (hovered !== null) {
         return { target: hovered, reason: "hover" };
       }
+      // Do not walk past an open right-panel host (Diff, Preview, Plan, Artifacts, Terminal)
+      // or an unavailable embedded side chat onto the outer main chat root behind/around it.
+      if (
+        el.closest("[data-right-panel-host]") !== null ||
+        el.closest('[data-embedded-side-chat="true"]') !== null
+      ) {
+        break;
+      }
     }
   }
 
@@ -151,9 +200,13 @@ export function resolveChatLocalSearchTarget(options?: {
     }
   }
 
-  // 3. Fallback when focus is outside overlays/terminals/file previews.
+  // 3. Fallback when focus is outside overlays/terminals/file previews/right panels.
   if (options?.allowFallback !== false) {
-    if (activeElement && isOccludingNonChatSurface(activeElement)) {
+    if (
+      activeElement &&
+      (isOccludingNonChatSurface(activeElement) ||
+        isInsideNonChatRightPanel(activeElement, targets))
+    ) {
       return null;
     }
     if (isTerminalFocused() || isPreviewFocused()) {
@@ -232,12 +285,22 @@ export function handleChatLocalSearchKeyDown(
 ): boolean {
   if (event.defaultPrevented || event.isComposing) return false;
 
+  const macPlatform = isMacPlatform(typeof navigator !== "undefined" ? navigator.platform : "");
+  const hasPlatformMod = macPlatform
+    ? event.metaKey && !event.ctrlKey
+    : event.ctrlKey && !event.metaKey;
   const isFindNextShortcut =
-    (event.metaKey || event.ctrlKey) &&
-    !event.altKey &&
-    (event.key.toLowerCase() === "g" || event.code === "KeyG");
+    hasPlatformMod && !event.altKey && (event.key.toLowerCase() === "g" || event.code === "KeyG");
 
   if (isFindNextShortcut) {
+    const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
+    if (
+      activeElement &&
+      (isOccludingNonChatSurface(activeElement) ||
+        isInsideNonChatRightPanel(activeElement, availableTargets()))
+    ) {
+      return false;
+    }
     const resolved = resolveChatLocalSearchTarget({ allowFallback: true, requireOpen: true });
     if (!resolved) return false;
     event.preventDefault();

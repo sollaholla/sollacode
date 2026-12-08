@@ -140,7 +140,6 @@ export const NO_REPLIES: ReadonlyArray<TimelineMessage> = [];
 export const NO_EDITS: ReadonlyArray<TimelineMessage> = [];
 export const TimelineRowActivityCtx = createContext<TimelineRowActivityState>(null!);
 export const TimelineHighlightedMessageCtx = createContext<MessageId | null>(null);
-export const TimelineSearchActiveRowCtx = createContext<string | null>(null);
 
 /** The icon each kind of message Solla wrote for the person carries on its chip. */
 export const AUTOMATIC_MESSAGE_CHIP_ICON: Record<AutomaticMessageKind, typeof FastForwardIcon> = {

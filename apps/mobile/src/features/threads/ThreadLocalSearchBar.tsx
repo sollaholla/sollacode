@@ -2,14 +2,11 @@ import type { LegendListRef } from "@legendapp/list/react-native";
 import {
   MAX_CHAT_LOCAL_SEARCH_QUERY_LENGTH,
   pickInitialChatSearchMatchIndex,
-  projectMarkdownToSearchText,
   searchChatRows,
   stepChatSearchMatchIndex,
-  type ChatLocalSearchMatch,
   type ChatLocalSearchMode,
-  type ChatSearchableRow,
 } from "@t3tools/client-runtime/state/chat-local-search";
-import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
+import type { TurnId } from "@t3tools/contracts";
 import {
   useCallback,
   useDeferredValue,
@@ -25,87 +22,32 @@ import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
 import { useThemeColor } from "../../lib/useThemeColor";
-
-function buildMobileSearchableRows(feed: ReadonlyArray<ThreadFeedEntry>): ChatSearchableRow[] {
-  const rows: ChatSearchableRow[] = [];
-  for (let rowIndex = 0; rowIndex < feed.length; rowIndex += 1) {
-    const entry = feed[rowIndex]!;
-    if (entry.type === "message") {
-      const rawText = entry.message.text.trim();
-      if (rawText.length > 0) {
-        rows.push({
-          rowIndex,
-          rowId: entry.id,
-          kind: "message",
-          rawText,
-          renderedText: projectMarkdownToSearchText(rawText),
-        });
-      }
-      continue;
-    }
-    if (entry.type === "thought") {
-      const rawText = entry.text.trim();
-      if (rawText.length > 0) {
-        rows.push({
-          rowIndex,
-          rowId: entry.id,
-          kind: "thought",
-          rawText,
-          renderedText: projectMarkdownToSearchText(rawText),
-        });
-      }
-      continue;
-    }
-    if (entry.type === "activity-group") {
-      const parts: string[] = [];
-      for (const act of entry.activities) {
-        if (act.summary) parts.push(act.summary);
-        if (act.detail) parts.push(act.detail);
-      }
-      const rawText = parts.join("\n").trim();
-      if (rawText.length > 0) {
-        rows.push({
-          rowIndex,
-          rowId: entry.id,
-          kind: "work",
-          rawText,
-          renderedText: rawText,
-        });
-      }
-    }
-  }
-  return rows;
-}
-
-function redactSnippetParts(snippet: ChatLocalSearchMatch["snippet"]): {
-  readonly before: string;
-  readonly match: string;
-  readonly after: string;
-} {
-  const combined = `${snippet.before}${snippet.match}${snippet.after}`;
-  const redacted = redactSensitiveTextInline(combined);
-  if (redacted.length === combined.length) {
-    const matchEnd = snippet.before.length + snippet.match.length;
-    return {
-      before: redacted.slice(0, snippet.before.length),
-      match: redacted.slice(snippet.before.length, matchEnd),
-      after: redacted.slice(matchEnd),
-    };
-  }
-  return {
-    before: redactSensitiveTextInline(snippet.before),
-    match: redactSensitiveTextInline(snippet.match),
-    after: redactSensitiveTextInline(snippet.after),
-  };
-}
+import { buildMobileSearchableRows, collectCollapsedFoldTurnIds } from "./threadLocalSearch";
 
 export function ThreadLocalSearchBar(props: {
-  readonly feed: ReadonlyArray<ThreadFeedEntry>;
+  readonly presentedFeed: ReadonlyArray<ThreadFeedEntry>;
   readonly listRef: RefObject<LegendListRef | null>;
   readonly topInset?: number;
+  readonly hasOlderHistory?: boolean;
+  readonly olderHistoryLoading?: boolean;
+  readonly onLoadOlderHistory?: () => void;
+  readonly onEnsureRowExpanded?: (rowId: string) => void;
+  readonly onExpandTurnIds?: (turnIds: readonly TurnId[]) => void;
+  readonly onActiveRowIdChange?: (rowId: string | null) => void;
   readonly onClose: () => void;
 }) {
-  const { feed, listRef, topInset = 0, onClose } = props;
+  const {
+    presentedFeed,
+    listRef,
+    topInset = 0,
+    hasOlderHistory = false,
+    olderHistoryLoading = false,
+    onLoadOlderHistory,
+    onEnsureRowExpanded,
+    onExpandTurnIds,
+    onActiveRowIdChange,
+    onClose,
+  } = props;
   const iconColor = useThemeColor("--color-icon");
   const iconSubtleColor = useThemeColor("--color-icon-subtle");
   const primaryFgColor = useThemeColor("--color-primary-foreground");
@@ -115,9 +57,17 @@ export function ThreadLocalSearchBar(props: {
   const [mode, setMode] = useState<ChatLocalSearchMode>("fuzzy");
   const [markdownSource, setMarkdownSource] = useState(false);
   const [caseSensitive, setCaseSensitive] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(-1);
+  const [selection, setSelection] = useState<{ readonly key: string; readonly index: number }>({
+    key: "",
+    index: -1,
+  });
+  const [navNonce, setNavNonce] = useState(0);
 
-  const searchableRows = useMemo(() => buildMobileSearchableRows(feed), [feed]);
+  const searchableRows = useMemo(() => buildMobileSearchableRows(presentedFeed), [presentedFeed]);
+  const collapsedFoldTurnIds = useMemo(
+    () => collectCollapsedFoldTurnIds(presentedFeed),
+    [presentedFeed],
+  );
   const result = useMemo(
     () =>
       searchChatRows(searchableRows, deferredQuery, {
@@ -130,46 +80,89 @@ export function ThreadLocalSearchBar(props: {
 
   const matches = result.matches;
   const matchCount = matches.length;
-  const queryKey = `${deferredQuery}\u0000${mode}\u0000${caseSensitive}\u0000${markdownSource}`;
-  const lastQueryKeyRef = useRef(queryKey);
+  const matchesRef = useRef(matches);
+  matchesRef.current = matches;
 
-  useEffect(() => {
-    if (lastQueryKeyRef.current !== queryKey) {
-      lastQueryKeyRef.current = queryKey;
-      setActiveIndex(pickInitialChatSearchMatchIndex(matches));
-    } else if (matchCount === 0) {
-      setActiveIndex(-1);
-    } else if (activeIndex < 0 || activeIndex >= matchCount) {
-      setActiveIndex(pickInitialChatSearchMatchIndex(matches));
+  const queryKey = `${deferredQuery}\u0000${mode}\u0000${caseSensitive}\u0000${markdownSource}`;
+  const resolvedActiveIndex = useMemo(() => {
+    if (matchCount === 0) return -1;
+    if (selection.key === queryKey && selection.index >= 0 && selection.index < matchCount) {
+      return selection.index;
     }
-  }, [activeIndex, matchCount, matches, queryKey]);
+    return pickInitialChatSearchMatchIndex(matches);
+  }, [matchCount, matches, queryKey, selection]);
 
   const activeMatch =
-    activeIndex >= 0 && activeIndex < matchCount ? (matches[activeIndex] ?? null) : null;
+    resolvedActiveIndex >= 0 && resolvedActiveIndex < matchCount
+      ? (matches[resolvedActiveIndex] ?? null)
+      : null;
+  const activeMatchRef = useRef(activeMatch);
+  activeMatchRef.current = activeMatch;
 
   useEffect(() => {
-    if (!activeMatch) return;
-    listRef.current?.scrollToIndex({
-      index: activeMatch.rowIndex,
-      animated: true,
-      viewPosition: 0.35,
-    });
-  }, [activeMatch, listRef]);
+    onActiveRowIdChange?.(activeMatch?.rowId ?? null);
+  }, [activeMatch?.rowId, onActiveRowIdChange]);
+
+  useEffect(() => () => onActiveRowIdChange?.(null), [onActiveRowIdChange]);
+
+  // Only scroll on explicit navigation (query/option/mode change or Next/Prev),
+  // never on passive streaming tokens updating `presentedFeed`.
+  const scrollTriggerKey = `${queryKey}\u0000${navNonce}`;
+  useEffect(() => {
+    const match = activeMatchRef.current;
+    if (!match) return;
+    if (match.rowKind === "thought") {
+      onEnsureRowExpanded?.(match.rowId);
+    }
+    if (match.rowIndex >= 0 && match.rowIndex < presentedFeed.length) {
+      listRef.current?.scrollToIndex({
+        index: match.rowIndex,
+        animated: true,
+        viewPosition: 0.35,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally gated on explicit navigation only
+  }, [listRef, onEnsureRowExpanded, scrollTriggerKey]);
 
   const step = useCallback(
     (delta: 1 | -1) => {
-      if (matchCount === 0) return;
-      setActiveIndex((current) => stepChatSearchMatchIndex(current, matchCount, delta));
+      const currentMatches = matchesRef.current;
+      if (currentMatches.length === 0) return;
+      setSelection((current) => {
+        const baseIndex =
+          current.key === queryKey && current.index >= 0 && current.index < currentMatches.length
+            ? current.index
+            : pickInitialChatSearchMatchIndex(currentMatches);
+        return {
+          key: queryKey,
+          index: stepChatSearchMatchIndex(baseIndex, currentMatches.length, delta),
+        };
+      });
+      setNavNonce((n) => n + 1);
     },
-    [matchCount],
+    [queryKey],
   );
 
-  const hasQuery = query.trim().length > 0;
-  const countLabel = !hasQuery
-    ? ""
-    : matchCount === 0
-      ? "0"
-      : `${Math.min(activeIndex + 1, matchCount)}/${matchCount}${result.truncated ? "+" : ""}`;
+  const effectiveQuery = deferredQuery.trim();
+  const isDeferredPending = query.trim() !== effectiveQuery;
+  const hasQuery = effectiveQuery.length > 0;
+  const countLabel =
+    !hasQuery || isDeferredPending
+      ? ""
+      : result.invalidRegexMessage !== null
+        ? "Invalid"
+        : matchCount === 0
+          ? "0"
+          : `${Math.min(resolvedActiveIndex + 1, matchCount)}/${matchCount}${result.truncated ? "+" : ""}`;
+
+  const placeholder =
+    mode === "regex"
+      ? markdownSource
+        ? "Regex in Markdown…"
+        : "Regex in chat…"
+      : markdownSource
+        ? "Find in Markdown…"
+        : "Find in chat…";
 
   return (
     <View
@@ -182,7 +175,7 @@ export function ThreadLocalSearchBar(props: {
           autoFocus
           accessibilityLabel="Find in chat"
           maxLength={MAX_CHAT_LOCAL_SEARCH_QUERY_LENGTH}
-          placeholder={markdownSource ? "Find in Markdown…" : "Find in chat…"}
+          placeholder={placeholder}
           returnKeyType="search"
           value={query}
           onChangeText={setQuery}
@@ -193,7 +186,7 @@ export function ThreadLocalSearchBar(props: {
           <Text
             accessibilityLiveRegion="polite"
             className={
-              matchCount === 0
+              result.invalidRegexMessage !== null || matchCount === 0
                 ? "text-xs font-t3-medium text-danger-foreground"
                 : "text-xs font-t3-medium text-foreground-muted"
             }
@@ -314,7 +307,34 @@ export function ThreadLocalSearchBar(props: {
           </Text>
         </Pressable>
 
-        {!markdownSource && hasQuery && matchCount === 0 && result.rawMarkdownFallbackCount > 0 ? (
+        <Pressable
+          accessibilityLabel="Use regular expression"
+          accessibilityRole="button"
+          accessibilityState={{ selected: mode === "regex" }}
+          onPress={() => setMode((current) => (current === "regex" ? "fuzzy" : "regex"))}
+          className={
+            mode === "regex"
+              ? "min-h-8 flex-row items-center rounded-full bg-primary px-2.5 py-1"
+              : "min-h-8 flex-row items-center rounded-full bg-subtle-strong px-2.5 py-1"
+          }
+        >
+          <Text
+            className={
+              mode === "regex"
+                ? "text-xs font-t3-medium text-primary-foreground"
+                : "text-xs font-t3-medium text-foreground-muted"
+            }
+          >
+            .*
+          </Text>
+        </Pressable>
+
+        {!isDeferredPending &&
+        !markdownSource &&
+        hasQuery &&
+        result.invalidRegexMessage === null &&
+        matchCount === 0 &&
+        result.rawMarkdownFallbackCount > 0 ? (
           <Pressable
             accessibilityLabel="Switch to Markdown source search"
             accessibilityRole="button"
@@ -326,22 +346,52 @@ export function ThreadLocalSearchBar(props: {
             </Text>
           </Pressable>
         ) : null}
+
+        {hasQuery && collapsedFoldTurnIds.length > 0 && onExpandTurnIds ? (
+          <Pressable
+            accessibilityLabel="Expand folded turns to include in search"
+            accessibilityRole="button"
+            onPress={() => onExpandTurnIds(collapsedFoldTurnIds)}
+            className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"
+          >
+            <Text className="text-xs font-t3-medium text-foreground-muted">Expand folded</Text>
+          </Pressable>
+        ) : null}
+
+        {hasQuery && hasOlderHistory && onLoadOlderHistory ? (
+          <Pressable
+            accessibilityLabel="Load earlier messages"
+            accessibilityRole="button"
+            disabled={olderHistoryLoading}
+            onPress={onLoadOlderHistory}
+            className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"
+          >
+            <Text className="text-xs font-t3-medium text-foreground-muted">
+              {olderHistoryLoading ? "Loading…" : "Load earlier"}
+            </Text>
+          </Pressable>
+        ) : null}
       </View>
 
-      {markdownSource && activeMatch
-        ? (() => {
-            const safeSnippet = redactSnippetParts(activeMatch.snippet);
-            return (
-              <View className="mt-1.5 rounded-lg bg-subtle px-2 py-1">
-                <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                  L{activeMatch.snippet.lineNumber} · {safeSnippet.before}
-                  <Text className="font-t3-bold text-foreground">{safeSnippet.match}</Text>
-                  {safeSnippet.after}
-                </Text>
-              </View>
-            );
-          })()
-        : null}
+      {!isDeferredPending && result.invalidRegexMessage !== null ? (
+        <View className="mt-1.5 rounded-lg bg-subtle px-2 py-1">
+          <Text
+            accessibilityRole="alert"
+            className="text-xs text-danger-foreground"
+            numberOfLines={1}
+          >
+            {result.invalidRegexMessage}
+          </Text>
+        </View>
+      ) : !isDeferredPending && markdownSource && activeMatch ? (
+        <View className="mt-1.5 rounded-lg bg-subtle px-2 py-1">
+          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+            L{activeMatch.snippet.lineNumber} · {activeMatch.snippet.before}
+            <Text className="font-t3-bold text-foreground">{activeMatch.snippet.match}</Text>
+            {activeMatch.snippet.after}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }

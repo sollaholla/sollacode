@@ -21,6 +21,7 @@ export interface RenderFeedEntryProps extends FeedMessageEntryProps {
   readonly threadId: ThreadId;
   readonly copiedRowId: string | null;
   readonly expandedWorkRows: Record<string, boolean>;
+  readonly activeSearchRowId?: string | null;
   readonly onCopyWorkRow: (rowId: string, value: string) => void;
   readonly onToggleWorkGroup: (groupId: string) => void;
   readonly onToggleWorkRow: (rowId: string) => void;
@@ -28,7 +29,7 @@ export interface RenderFeedEntryProps extends FeedMessageEntryProps {
   readonly onToggleTurnFold: (turnIds: readonly TurnId[]) => void;
 }
 
-export function renderFeedEntry(
+function renderInnerFeedEntry(
   info: { item: ThreadFeedEntry; index: number },
   props: RenderFeedEntryProps,
 ) {
@@ -160,4 +161,17 @@ export function renderFeedEntry(
       imageGallery={props.imageGallery}
     />
   );
+}
+
+export function renderFeedEntry(
+  info: { item: ThreadFeedEntry; index: number },
+  props: RenderFeedEntryProps,
+) {
+  const rendered = renderInnerFeedEntry(info, props);
+  if (props.activeSearchRowId !== null && props.activeSearchRowId === info.item.id) {
+    return (
+      <View className="rounded-2xl border border-amber-500/60 bg-amber-500/10">{rendered}</View>
+    );
+  }
+  return rendered;
 }

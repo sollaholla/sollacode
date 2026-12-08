@@ -3,7 +3,6 @@ import {
   type ChatLocalSearchMatch,
   type ChatLocalSearchMode,
 } from "@t3tools/client-runtime/state/chat-local-search";
-import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   CaseSensitiveIcon,
   ChevronDownIcon,
@@ -18,11 +17,11 @@ import {
 import { useEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
-import { Button } from "../../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../ui/tooltip";
 
 export interface ChatLocalSearchBarProps {
   readonly query: string;
+  readonly deferredQuery?: string;
   readonly mode: ChatLocalSearchMode;
   readonly caseSensitive: boolean;
   readonly markdownSource: boolean;
@@ -53,30 +52,12 @@ const OPTION_TOGGLE_ACTIVE =
 const OPTION_TOGGLE_INACTIVE =
   "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground";
 
-function redactSnippetParts(snippet: ChatLocalSearchMatch["snippet"]): {
-  readonly before: string;
-  readonly match: string;
-  readonly after: string;
-} {
-  const combined = `${snippet.before}${snippet.match}${snippet.after}`;
-  const redacted = redactSensitiveTextInline(combined);
-  if (redacted.length === combined.length) {
-    const matchEnd = snippet.before.length + snippet.match.length;
-    return {
-      before: redacted.slice(0, snippet.before.length),
-      match: redacted.slice(snippet.before.length, matchEnd),
-      after: redacted.slice(matchEnd),
-    };
-  }
-  return {
-    before: redactSensitiveTextInline(snippet.before),
-    match: redactSensitiveTextInline(snippet.match),
-    after: redactSensitiveTextInline(snippet.after),
-  };
-}
+const NAV_BUTTON_CLASS =
+  "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground outline-none transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45";
 
 export function ChatLocalSearchBar({
   query,
+  deferredQuery,
   mode,
   caseSensitive,
   markdownSource,
@@ -108,14 +89,17 @@ export function ChatLocalSearchBar({
     input.select();
   }, [focusRequestId]);
 
-  const hasQuery = query.trim().length > 0;
-  const countLabel = !hasQuery
-    ? ""
-    : invalidRegexMessage !== null
-      ? "Invalid"
-      : matchCount === 0
-        ? "No matches"
-        : `${Math.min(activeIndex + 1, matchCount)} / ${matchCount}${truncated ? "+" : ""}`;
+  const effectiveQuery = (deferredQuery ?? query).trim();
+  const isDeferredPending = query.trim() !== effectiveQuery;
+  const hasQuery = effectiveQuery.length > 0;
+  const countLabel =
+    !hasQuery || isDeferredPending
+      ? ""
+      : invalidRegexMessage !== null
+        ? "Invalid"
+        : matchCount === 0
+          ? "No matches"
+          : `${Math.min(activeIndex + 1, matchCount)} / ${matchCount}${truncated ? "+" : ""}`;
 
   const placeholder =
     mode === "regex"
@@ -131,26 +115,29 @@ export function ChatLocalSearchBar({
           : "Find in chat…";
 
   const showMarkdownSnippet =
-    markdownSource && activeMatch !== null && activeMatch.source === "markdown";
-  const safeSnippet = showMarkdownSnippet ? redactSnippetParts(activeMatch.snippet) : null;
+    !isDeferredPending &&
+    markdownSource &&
+    activeMatch !== null &&
+    activeMatch.source === "markdown";
   const showMarkdownFallbackHint =
+    !isDeferredPending &&
     !markdownSource &&
     hasQuery &&
     invalidRegexMessage === null &&
     matchCount === 0 &&
     rawMarkdownFallbackCount > 0;
   const showFooter =
-    invalidRegexMessage !== null ||
+    (!isDeferredPending && invalidRegexMessage !== null) ||
     showMarkdownSnippet ||
     showMarkdownFallbackHint ||
-    (hasQuery && hasOlderHistory && onLoadOlderHistory !== undefined);
+    (hasQuery && !isDeferredPending && hasOlderHistory && onLoadOlderHistory !== undefined);
 
   return (
     <div
       role="search"
       aria-label="Find in chat"
       data-chat-local-search-bar="true"
-      className="pointer-events-auto absolute top-2.5 right-3 z-30 flex w-[min(calc(100%-1.5rem),31rem)] flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg"
+      className="pointer-events-auto relative z-30 mx-2 mt-2 mb-1 flex shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg sm:absolute sm:top-2.5 sm:right-3 sm:m-0 sm:w-[min(calc(100%-1.5rem),31rem)]"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -180,7 +167,7 @@ export function ChatLocalSearchBar({
             aria-label="Find in chat"
             autoComplete="off"
             spellCheck={false}
-            className="h-7 min-w-0 flex-1 bg-transparent px-1 text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-[13px]"
+            className="h-7 min-w-0 flex-1 bg-transparent px-1 text-base text-foreground outline-none placeholder:text-muted-foreground sm:text-[13px] [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
           />
 
           {countLabel ? (
@@ -202,7 +189,7 @@ export function ChatLocalSearchBar({
 
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <div
-            className="flex shrink-0 items-center gap-0.5 border-l border-border/70 pl-1"
+            className="flex shrink-0 items-center gap-0.5 sm:border-l sm:border-border/70 sm:pl-1"
             role="group"
             aria-label="Search options"
           >
@@ -300,41 +287,35 @@ export function ChatLocalSearchBar({
           </div>
 
           <div className="flex shrink-0 items-center gap-0.5 border-l border-border/70 pl-1">
-            <Button
+            <button
               type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="size-7"
+              className={NAV_BUTTON_CLASS}
               aria-label="Previous match"
               title="Previous match (Shift+Enter)"
               disabled={matchCount === 0}
               onClick={onPrevious}
             >
               <ChevronUpIcon className="size-3.5" aria-hidden />
-            </Button>
-            <Button
+            </button>
+            <button
               type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="size-7"
+              className={NAV_BUTTON_CLASS}
               aria-label="Next match"
               title="Next match (Enter)"
               disabled={matchCount === 0}
               onClick={onNext}
             >
               <ChevronDownIcon className="size-3.5" aria-hidden />
-            </Button>
-            <Button
+            </button>
+            <button
               type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="size-7"
+              className={NAV_BUTTON_CLASS}
               aria-label="Close find bar"
               title="Close (Escape)"
               onClick={onClose}
             >
               <XIcon className="size-3.5" aria-hidden />
-            </Button>
+            </button>
           </div>
         </div>
       </div>
@@ -345,7 +326,7 @@ export function ChatLocalSearchBar({
             <span role="alert" className="min-w-0 flex-1 truncate text-destructive">
               {invalidRegexMessage}
             </span>
-          ) : safeSnippet !== null && activeMatch !== null ? (
+          ) : showMarkdownSnippet ? (
             <div
               className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11px]"
               data-chat-find-markdown-snippet
@@ -354,11 +335,11 @@ export function ChatLocalSearchBar({
                 L{activeMatch.snippet.lineNumber}
               </span>
               <span className="min-w-0 truncate text-muted-foreground">
-                {safeSnippet.before}
+                {activeMatch.snippet.before}
                 <mark className="rounded-[2px] bg-[#d9a93a] px-0.5 text-[#111111]">
-                  {safeSnippet.match}
+                  {activeMatch.snippet.match}
                 </mark>
-                {safeSnippet.after}
+                {activeMatch.snippet.after}
               </span>
             </div>
           ) : showMarkdownFallbackHint ? (

@@ -32,7 +32,10 @@ import {
 } from "../remoteControl/RemoteConnectionControl";
 import { TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL, ToolbarControl } from "../ui/toolbar-control";
 import { TERMINAL_WORKING_DOT_CLASS, TerminalSessionIcon } from "./TerminalSessionIcon";
-import { openActiveChatLocalSearch } from "./search/chatLocalSearchRegistry";
+import {
+  openActiveChatLocalSearch,
+  useHasAvailableChatLocalSearchTarget,
+} from "./search/chatLocalSearchRegistry";
 
 interface ChatHeaderProps {
   activeThreadEnvironmentId: EnvironmentId;
@@ -128,10 +131,12 @@ export const ChatHeader = memo(function ChatHeader({
   projectActionAgentRequest,
 }: ChatHeaderProps) {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const hasChatLocalSearchTarget = useHasAvailableChatLocalSearchTarget();
   const [mobileRemoteAction, setMobileRemoteAction] =
     useState<RemoteConnectionHeaderActionHandle | null>(null);
+  const canShowMobileChatSearch = mainSurface !== "terminal" && hasChatLocalSearchTarget;
   const hasMobileOverflowActions =
-    mainSurface !== "terminal" ||
+    canShowMobileChatSearch ||
     (mainSurface !== undefined && onMainSurfaceChange !== undefined) ||
     mobileRemoteAction !== null;
   const showOpenInPicker =
@@ -331,7 +336,7 @@ export const ChatHeader = memo(function ChatHeader({
                 </span>
               </MenuTrigger>
               <MenuPopup align="end" side="bottom">
-                {mainSurface !== "terminal" ? (
+                {canShowMobileChatSearch ? (
                   <MenuItem
                     onClick={() => {
                       requestAnimationFrame(() => {
