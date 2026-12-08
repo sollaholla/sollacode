@@ -2,6 +2,7 @@ import { Image, Linking, type TextStyle, useColorScheme } from "react-native";
 
 import { MarkdownTextPrimitive } from "./MarkdownTextPrimitive";
 import { markdownFileIconSource } from "./markdownFileIcons";
+import { isSafeNativeMarkdownFallbackUrl } from "./markdownLinks";
 import type { NativeMarkdownTextRun } from "./nativeMarkdownText";
 import type { NativeMarkdownTextStyle } from "./SelectableMarkdownText.types";
 
@@ -211,8 +212,11 @@ export function NativeMarkdownSelectableText(props: {
                 ? () => {
                     if (props.onLinkPress) {
                       props.onLinkPress(href);
-                    } else {
-                      void Linking.openURL(href);
+                    } else if (
+                      run.fileIcon === undefined &&
+                      isSafeNativeMarkdownFallbackUrl(href)
+                    ) {
+                      void Linking.openURL(href).catch(() => {});
                     }
                   }
                 : undefined

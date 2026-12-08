@@ -5,6 +5,7 @@ import {
   AuthTerminalOperateScope,
   CommandId,
   MessageId,
+  ORCHESTRATION_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -59,6 +60,18 @@ describe("RPC authorization scopes", () => {
         `RPC method ${method} has no declared authorization scope.`,
       );
     }
+  });
+
+  it("allows read-only viewers to preview git diffs while keeping terminal and mutation RPCs gated", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.reviewGetDiffPreview)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(ORCHESTRATION_WS_METHODS.getTurnDiff)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(ORCHESTRATION_WS_METHODS.getFullThreadDiff)).toBe(
+      AuthOrchestrationReadScope,
+    );
   });
 
   it("requires interactive terminal scope to launch an executable", () => {

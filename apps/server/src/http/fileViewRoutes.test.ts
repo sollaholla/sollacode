@@ -149,6 +149,46 @@ describe("fileViewRouteLayer workspace authorization", () => {
           );
           expect(insideResponse.status).toBe(200);
           expect(listRootsCalls).toBe(1);
+
+          // `.git` metadata inside an authorized workspace must be hidden in directory
+          // listings and forbidden for direct, NTFS-aliased, or symlinked reads.
+          const gitDir = path.join(workspace, ".git");
+          const gitConfig = path.join(gitDir, "config");
+          const symlinkToGitConfig = path.join(workspace, "leaked-config.txt");
+          yield* fs.makeDirectory(gitDir, { recursive: true });
+          yield* fs.writeFileString(
+            gitConfig,
+            '[remote "origin"]\nurl = https://u:tok@example.com/r.git\n',
+          );
+          yield* fs.symlink(gitConfig, symlinkToGitConfig);
+
+          const dirListing = yield* fileViewDirectoryResponse({
+            targetPath: yield* fs.realPath(workspace),
+            allowedRoots: [yield* fs.realPath(workspace)],
+          });
+          const dirHtml =
+            dirListing.body._tag === "Uint8Array"
+              ? new TextDecoder().decode(dirListing.body.body)
+              : "";
+          expect(dirHtml).not.toContain(".git");
+
+          for (const forbiddenGitTarget of [
+            gitDir,
+            gitConfig,
+            path.join(workspace, ".git.", "config"),
+            symlinkToGitConfig,
+          ]) {
+            const gitResponse = yield* handler.pipe(
+              Effect.provideService(
+                HttpServerRequest.HttpServerRequest,
+                HttpServerRequest.fromWeb(
+                  new Request(`http://example.test/api/view${forbiddenGitTarget}`),
+                ),
+              ),
+              Effect.provide(depsLayer),
+            );
+            expect(gitResponse.status).toBe(403);
+          }
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

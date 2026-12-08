@@ -33,6 +33,7 @@ import * as Path from "effect/Path";
 import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { isHardDeniedSensitiveHostPath } from "../fileView.ts";
+import { hasGitMetadataSegment } from "../pathSecurity.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import {
@@ -327,7 +328,11 @@ const buildThreadFileClaim = Effect.fn("AssetAccess.buildThreadFileClaim")(funct
     });
   }
   const sensitiveOptions = yield* resolveSensitiveHostOptions();
-  if (isHardDeniedSensitiveHostPath(canonicalFile.value, sensitiveOptions)) {
+  if (
+    hasGitMetadataSegment(requestedFile) ||
+    hasGitMetadataSegment(canonicalFile.value) ||
+    isHardDeniedSensitiveHostPath(canonicalFile.value, sensitiveOptions)
+  ) {
     return yield* new AssetThreadFileRefusedError({
       resource: input.resource,
       reason: "sensitive-path",

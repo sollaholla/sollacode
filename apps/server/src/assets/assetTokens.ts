@@ -27,6 +27,7 @@ import {
   signPayload,
   timingSafeEqualBase64Url,
 } from "../auth/utils.ts";
+import { hasGitMetadataSegment } from "../pathSecurity.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
@@ -318,7 +319,15 @@ export const resolveCanonicalWorkspaceFile = Effect.fn("AssetAccess.resolveCanon
 
     const path = yield* Path.Path;
     const relative = path.relative(canonicalRoot.value, canonicalFile.value);
-    if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) return null;
+    if (
+      relative === "" ||
+      relative.startsWith("..") ||
+      path.isAbsolute(relative) ||
+      hasGitMetadataSegment(input.relativePath) ||
+      hasGitMetadataSegment(relative)
+    ) {
+      return null;
+    }
 
     const info = yield* optionOnNotFound(fileSystem.stat(canonicalFile.value));
     return Option.isSome(info) && info.value.type === "File" ? canonicalFile.value : null;

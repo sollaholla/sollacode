@@ -271,4 +271,44 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       ),
     ),
   );
+
+  it.effect(
+    "strips embedded credentials from git remote URLs before returning RepositoryIdentity",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-creds-test-",
+        });
+
+        yield* git(cwd, ["init"]);
+        yield* git(cwd, [
+          "remote",
+          "add",
+          "origin",
+          "https://oauth2:ghp_super_secret_token@github.com/Acme/Studio.git",
+        ]);
+
+        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+        const identity = yield* resolver.resolve(cwd);
+
+        expect(identity).not.toBeNull();
+        expect(identity?.canonicalKey).toBe("github.com/acme/studio");
+        expect(identity?.locator.remoteUrl).toBe("https://github.com/Acme/Studio.git");
+        expect(identity?.locator.remoteUrl).not.toContain("ghp_super_secret_token");
+        expect(identity?.locator.remoteUrl).not.toContain("oauth2");
+
+        expect(
+          RepositoryIdentityResolver.sanitizeGitRemoteUrl(
+            "ssh://user:pass@git.example.com/org/repo.git",
+          ),
+        ).toBe("ssh://git.example.com/org/repo.git");
+        expect(
+          RepositoryIdentityResolver.sanitizeGitRemoteUrl("user:secret@github.com:org/repo.git"),
+        ).toBe("user@github.com:org/repo.git");
+        expect(RepositoryIdentityResolver.sanitizeGitRemoteUrl("git@github.com:org/repo.git")).toBe(
+          "git@github.com:org/repo.git",
+        );
+      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
 });

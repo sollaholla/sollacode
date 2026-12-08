@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveMarkdownLinkPresentation } from "@t3tools/mobile-markdown-text/links";
+import {
+  isSafeNativeMarkdownFallbackUrl,
+  resolveMarkdownLinkPresentation,
+} from "@t3tools/mobile-markdown-text/links";
 
 describe("resolveMarkdownLinkPresentation", () => {
   it("extracts external link hosts", () => {
@@ -84,5 +87,23 @@ describe("resolveMarkdownLinkPresentation", () => {
       kind: "link",
       href: null,
     });
+  });
+
+  it("blocks tel: links and restricts standalone fallback URLs to http/https", () => {
+    expect(resolveMarkdownLinkPresentation("tel:+15551234567")).toEqual({
+      kind: "link",
+      href: null,
+    });
+    expect(resolveMarkdownLinkPresentation("mailto:work@example.com")).toEqual({
+      kind: "link",
+      href: "mailto:work@example.com",
+    });
+    expect(isSafeNativeMarkdownFallbackUrl("https://example.com/docs")).toBe(true);
+    expect(isSafeNativeMarkdownFallbackUrl("http://example.com")).toBe(true);
+    expect(isSafeNativeMarkdownFallbackUrl("file:///etc/passwd")).toBe(false);
+    expect(isSafeNativeMarkdownFallbackUrl("tel:+15551234567")).toBe(false);
+    expect(isSafeNativeMarkdownFallbackUrl("mailto:work@example.com")).toBe(false);
+    expect(isSafeNativeMarkdownFallbackUrl("javascript:alert(1)")).toBe(false);
+    expect(isSafeNativeMarkdownFallbackUrl("src/main.ts")).toBe(false);
   });
 });

@@ -41,6 +41,7 @@ import {
 } from "../fileView.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { isExecutablePreviewFile } from "../process/executableFile.ts";
+import { hasGitMetadataSegment, isGitMetadataSegment } from "../pathSecurity.ts";
 import { resolveCanonicalSensitiveHostOptions } from "../sensitiveHostOptions.ts";
 import {
   canonicalizePathBestEffort,
@@ -92,7 +93,10 @@ export const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(
     (name) =>
       Effect.gen(function* () {
         const entryPath = path.join(input.targetPath, name);
-        if (isHardDeniedSensitiveHostPath(entryPath, sensitiveOptions)) {
+        if (
+          isGitMetadataSegment(name) ||
+          isHardDeniedSensitiveHostPath(entryPath, sensitiveOptions)
+        ) {
           return null;
         }
         const linkInfo = yield* Effect.tryPromise(() => NodeFSP.lstat(entryPath)).pipe(
@@ -107,6 +111,7 @@ export const fileViewDirectoryResponse = Effect.fn("fileViewDirectoryResponse")(
             .pipe(Effect.orElseSucceed(() => null));
           if (
             resolved === null ||
+            hasGitMetadataSegment(resolved) ||
             isHardDeniedSensitiveHostPath(resolved, sensitiveOptions) ||
             !allowedRoots.some((root) => isPathWithinCanonicalRoot(resolved, root))
           ) {
@@ -339,9 +344,13 @@ export const fileViewRouteLayer = Layer.unwrap(
 
         const targetPath = path.normalize(requestedPath);
         const resolvedTargetPath = yield* canonicalizeBestEffort(targetPath);
-        // Deny hard-denied sensitive paths before `stat` so callers cannot use
-        // 404 vs 403 responses as an existence oracle for host secrets.
-        if (isHardDeniedSensitiveHostPath(resolvedTargetPath, sensitiveOptions)) {
+        // Deny `.git` metadata and hard-denied sensitive paths before `stat` so
+        // callers cannot use 404 vs 403 responses as an existence oracle.
+        if (
+          hasGitMetadataSegment(requestedPath) ||
+          hasGitMetadataSegment(resolvedTargetPath) ||
+          isHardDeniedSensitiveHostPath(resolvedTargetPath, sensitiveOptions)
+        ) {
           return HttpServerResponse.text("Forbidden", {
             status: 403,
             headers: FILE_VIEW_PAGE_HEADERS,
@@ -371,7 +380,10 @@ export const fileViewRouteLayer = Layer.unwrap(
           });
         }
         const homeDir = sensitiveOptions.homeDir;
-        if (isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)) {
+        if (
+          hasGitMetadataSegment(canonicalTarget) ||
+          isHardDeniedSensitiveHostPath(canonicalTarget, sensitiveOptions)
+        ) {
           return HttpServerResponse.text("Forbidden", {
             status: 403,
             headers: FILE_VIEW_PAGE_HEADERS,

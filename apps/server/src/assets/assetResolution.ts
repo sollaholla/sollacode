@@ -13,6 +13,7 @@ import { decodeArtifactManifest } from "../artifacts/ArtifactManifest.ts";
 import { resolveAttachmentPathByIdEffect } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import { isHardDeniedSensitiveHostPath, isPathWithinCanonicalRoot } from "../fileView.ts";
+import { hasGitMetadataSegment } from "../pathSecurity.ts";
 import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
 import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
 import {
@@ -207,7 +208,10 @@ const resolveThreadFileExactAsset = Effect.fn("AssetAccess.resolveThreadFileExac
     .pipe(Effect.orElseSucceed(() => null));
   if (liveCanonicalFile === null) return null;
   const sensitiveOptions = yield* resolveSensitiveHostOptions();
-  if (isHardDeniedSensitiveHostPath(liveCanonicalFile, sensitiveOptions)) {
+  if (
+    hasGitMetadataSegment(liveCanonicalFile) ||
+    isHardDeniedSensitiveHostPath(liveCanonicalFile, sensitiveOptions)
+  ) {
     return null;
   }
   const info = yield* fileSystem.stat(liveCanonicalFile).pipe(Effect.orElseSucceed(() => null));
@@ -231,7 +235,8 @@ const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAss
   const segments = subPath.length === 0 ? [] : subPath.split(/[\\/]/u);
   if (
     subPath.includes("\0") ||
-    segments.some((segment) => segment === "" || segment === "." || segment === "..")
+    segments.some((segment) => segment === "" || segment === "." || segment === "..") ||
+    hasGitMetadataSegment(subPath)
   ) {
     return null;
   }
@@ -242,7 +247,10 @@ const resolveThreadDirTreeAsset = Effect.fn("AssetAccess.resolveThreadDirTreeAss
     .realPath(candidate)
     .pipe(Effect.orElseSucceed(() => null));
   if (canonicalTarget === null) return null;
-  if (!isPathWithinCanonicalRoot(canonicalTarget, claims.canonicalDir)) {
+  if (
+    !isPathWithinCanonicalRoot(canonicalTarget, claims.canonicalDir) ||
+    hasGitMetadataSegment(canonicalTarget)
+  ) {
     return null;
   }
   const sensitiveOptions = yield* resolveSensitiveHostOptions();
@@ -278,7 +286,10 @@ const resolveExternalImageExactAsset = Effect.fn("AssetAccess.resolveExternalIma
       .pipe(Effect.orElseSucceed(() => null));
     if (liveCanonicalFile === null) return null;
     const sensitiveOptions = yield* resolveSensitiveHostOptions();
-    if (isHardDeniedSensitiveHostPath(liveCanonicalFile, sensitiveOptions)) {
+    if (
+      hasGitMetadataSegment(liveCanonicalFile) ||
+      isHardDeniedSensitiveHostPath(liveCanonicalFile, sensitiveOptions)
+    ) {
       return null;
     }
     const extension = path.extname(liveCanonicalFile).toLowerCase();

@@ -1051,4 +1051,56 @@ describe("AssetAccess", () => {
       expect(resolved).toBeNull();
     }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect("blocks .git metadata in thread-file issuance and thread-dir-tree traversal", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const repoDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-asset-git-block-",
+      });
+      const gitDir = path.join(repoDir, ".git");
+      const gitConfig = path.join(gitDir, "config");
+      const symlinkToGitConfig = path.join(repoDir, "alias.txt");
+      yield* fileSystem.makeDirectory(gitDir, { recursive: true });
+      yield* fileSystem.writeFileString(gitConfig, "[core]\n\trepositoryformatversion = 0\n");
+      yield* fileSystem.symlink(gitConfig, symlinkToGitConfig);
+
+      // Direct issuance of `.git/config` or symlink to `.git/config` must be refused.
+      for (const target of [gitDir, gitConfig, symlinkToGitConfig]) {
+        const err = yield* issueAssetUrl({
+          resource: {
+            _tag: "thread-file",
+            threadId: ThreadId.make("thread-git"),
+            path: target,
+          },
+          threadNamesFile: true,
+        }).pipe(Effect.flip);
+        expect(err._tag).toBe("AssetThreadFileRefusedError");
+      }
+
+      // Directory tree capability issued for repoDir must block `.git` traversal and symlinks.
+      const dirIssued = yield* issueAssetUrl({
+        resource: {
+          _tag: "thread-file",
+          threadId: ThreadId.make("thread-git"),
+          path: repoDir,
+        },
+        threadNamesFile: true,
+      });
+      const suffix = dirIssued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const sep = suffix.indexOf("/");
+      const token = suffix.slice(0, sep);
+      const rootName = decodeURIComponent(suffix.slice(sep + 1));
+
+      for (const forbiddenSubpath of [
+        `${rootName}/.git`,
+        `${rootName}/.git/config`,
+        `${rootName}/.git./config`,
+        `${rootName}/alias.txt`,
+      ]) {
+        expect(yield* resolveAsset(token, forbiddenSubpath)).toBeNull();
+      }
+    }).pipe(Effect.provide(testLayer)),
+  );
 });
