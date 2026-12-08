@@ -255,7 +255,7 @@ function AgentEnvironmentSection(props: {
         />
       ) : null}
       {agentCall.error !== null ? (
-        <Text className="px-1 text-sm text-red-600 dark:text-red-300">
+        <Text className="px-1 text-sm text-danger-foreground">
           Couldn't call {callErrorAgentName}: {agentCall.error.message}
         </Text>
       ) : null}

@@ -86,7 +86,7 @@ export function RenameAgentModal(props: {
             onSubmitEditing={() => void save()}
           />
           {error !== null ? (
-            <Text accessibilityRole="alert" className="text-sm text-red-600 dark:text-red-300">
+            <Text accessibilityRole="alert" className="text-sm text-danger-foreground">
               {error}
             </Text>
           ) : null}

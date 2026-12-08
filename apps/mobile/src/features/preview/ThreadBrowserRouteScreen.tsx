@@ -901,8 +901,9 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                   accessibilityLabel="Text to type into the desktop tab"
                   autoCapitalize="none"
                   autoCorrect={false}
-                  className="min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-screen px-3 py-2 text-sm text-foreground"
+                  className="min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-input px-3 py-2 text-sm text-foreground"
                   placeholder="Type into the page"
+                  placeholderTextColorClassName="accent-placeholder"
                   value={keyboardText}
                   onChangeText={setKeyboardText}
                   onSubmitEditing={() => void sendKeyboardText()}

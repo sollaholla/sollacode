@@ -3,14 +3,16 @@ import { act, createElement, StrictMode, useEffect, useRef, useState } from "rea
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { CommandDialog, CommandDialogPopup } from "./command";
+import { DIALOG_BACKDROP_CLASS } from "./dialog-styles";
 import {
   focusElementIfAvailable,
   isActiveFocusInDocumentContent,
   restoreFocusWhenBackgroundInteractive,
-} from "../commandPalette/addProjectRemote";
-import { CommandDialog, CommandDialogPopup } from "./command";
-import { DIALOG_BACKDROP_CLASS } from "./dialog-styles";
-import { syncAriaHiddenInert, useModalFocusTrap, useModalInertBackground } from "./modalInert";
+  syncAriaHiddenInert,
+  useModalFocusTrap,
+  useModalInertBackground,
+} from "./modalInert";
 
 afterEach(() => {
   document.body.innerHTML = "";

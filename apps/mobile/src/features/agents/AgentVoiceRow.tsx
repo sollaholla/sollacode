@@ -91,9 +91,7 @@ export function AgentVoiceRow(props: {
           <SymbolView name="chevron.up.chevron.down" size={13} tintColor="#737373" />
         </Pressable>
       </ControlPillMenu>
-      {error !== null ? (
-        <Text className="text-sm text-red-600 dark:text-red-300">{error}</Text>
-      ) : null}
+      {error !== null ? <Text className="text-sm text-danger-foreground">{error}</Text> : null}
     </View>
   );
 }

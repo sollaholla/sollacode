@@ -143,6 +143,22 @@ export function attachPopupSecurityGuards(
   };
 }
 
+/**
+ * Force-closes an orphaned or failed popup window via `destroy()` so an
+ * adversarial `beforeunload` handler cannot keep the window alive, falling
+ * back to `close()` when a minimal test mock omits `destroy`.
+ */
+export function forceDestroyPopupWindow(
+  window: Pick<BrowserWindow, "isDestroyed" | "close"> & { readonly destroy?: () => void },
+): void {
+  if (window.isDestroyed()) return;
+  if (typeof window.destroy === "function") {
+    window.destroy();
+  } else {
+    window.close();
+  }
+}
+
 export function makePreviewInputAndPopupOperations(
   ctx: PreviewControlContext,
   foregroundOps: Pick<
@@ -535,7 +551,7 @@ export function makePreviewInputAndPopupOperations(
           windowId: window.id,
           source: "orphan-cleanup",
         });
-        window.close();
+        forceDestroyPopupWindow(window);
       }).pipe(Effect.ignore);
       return;
     }
@@ -825,7 +841,7 @@ export function makePreviewInputAndPopupOperations(
             windowId: window.id,
             source: "orphan-cleanup",
           });
-          window.close();
+          forceDestroyPopupWindow(window);
         }).pipe(Effect.ignore, Effect.andThen(Scope.close(scope, Exit.void).pipe(Effect.ignore)));
       }),
     );

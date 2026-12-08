@@ -365,12 +365,8 @@ export const make = Effect.gen(function* () {
       relativePath: string,
       realWorkspaceRoot: string,
       realCandidatePath: string,
-      options?: { readonly allowProtected?: boolean },
     ) {
-      if (
-        !isPathWithinCanonicalRoot(realCandidatePath, realWorkspaceRoot) ||
-        isHardDeniedSensitiveHostPath(realCandidatePath, sensitiveHostOptions)
-      ) {
+      if (!isPathWithinCanonicalRoot(realCandidatePath, realWorkspaceRoot)) {
         return yield* new WorkspaceFilePathEscapeError({
           workspaceRoot,
           relativePath,
@@ -378,19 +374,25 @@ export const make = Effect.gen(function* () {
           resolvedPath: realCandidatePath,
         });
       }
-      if (!options?.allowProtected) {
-        const resolvedRelativePosix = path
-          .relative(realWorkspaceRoot, realCandidatePath)
-          .replaceAll("\\", "/");
-        if (
-          hasGitMetadataSegment(realCandidatePath) ||
-          (resolvedRelativePosix.length > 0 && isProtectedRelativePath(resolvedRelativePosix))
-        ) {
-          return yield* new WorkspaceProtectedPathError({
-            workspaceRoot,
-            relativePath,
-          });
-        }
+      const resolvedRelativePosix = path
+        .relative(realWorkspaceRoot, realCandidatePath)
+        .replaceAll("\\", "/");
+      if (
+        hasGitMetadataSegment(realCandidatePath) ||
+        (resolvedRelativePosix.length > 0 && isProtectedRelativePath(resolvedRelativePosix))
+      ) {
+        return yield* new WorkspaceProtectedPathError({
+          workspaceRoot,
+          relativePath,
+        });
+      }
+      if (isHardDeniedSensitiveHostPath(realCandidatePath, sensitiveHostOptions)) {
+        return yield* new WorkspaceFilePathEscapeError({
+          workspaceRoot,
+          relativePath,
+          resolvedWorkspaceRoot: realWorkspaceRoot,
+          resolvedPath: realCandidatePath,
+        });
       }
     },
   );

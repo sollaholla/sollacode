@@ -98,9 +98,7 @@ export function AgentTasksSection(props: {
 
   return (
     <View className="min-w-0 gap-3">
-      {taskError ? (
-        <Text className="px-1 text-sm text-red-600 dark:text-red-300">{taskError}</Text>
-      ) : null}
+      {taskError ? <Text className="px-1 text-sm text-danger-foreground">{taskError}</Text> : null}
       {props.tasks.map((task) => {
         const isBusy = busyTaskId === String(task.taskId);
         const toggleLabel =

@@ -32,7 +32,8 @@ export function adjustDiffTokenContrast(foreground: string, background: string):
   return adjusted;
 }
 
-const SHIKI_INLINE_COLOR_REGEX = /(style="[^"]*?\bcolor\s*:\s*)(#[0-9a-fA-F]{3,8})\b/g;
+const SHIKI_STYLE_ATTR_REGEX = /\bstyle="([^"]*)"/g;
+const INLINE_FOREGROUND_COLOR_REGEX = /(^|;\s*)(color\s*:\s*)(#[0-9a-fA-F]{3,8})\b/gi;
 
 function normalizeHexColor(raw: string): string | null {
   if (!raw.startsWith("#")) return null;
@@ -71,15 +72,21 @@ export function ensureTokenContrast(
  */
 export function adjustShikiHtmlContrast(html: string, backgroundHex: string): string {
   const adjustedCache = new Map<string, string | null>();
-  return html.replace(SHIKI_INLINE_COLOR_REGEX, (match, prefix: string, color: string) => {
-    const normalized = normalizeHexColor(color);
-    if (!normalized) return match;
-    let adjusted = adjustedCache.get(normalized);
-    if (adjusted === undefined) {
-      adjusted = adjustDiffTokenContrast(normalized, backgroundHex);
-      adjustedCache.set(normalized, adjusted);
-    }
-    return adjusted ? `${prefix}${adjusted}` : match;
+  return html.replace(SHIKI_STYLE_ATTR_REGEX, (_attrMatch, styleValue: string) => {
+    const updatedStyle = styleValue.replace(
+      INLINE_FOREGROUND_COLOR_REGEX,
+      (declMatch, lead: string, prop: string, color: string) => {
+        const normalized = normalizeHexColor(color);
+        if (!normalized) return declMatch;
+        let adjusted = adjustedCache.get(normalized);
+        if (adjusted === undefined) {
+          adjusted = adjustDiffTokenContrast(normalized, backgroundHex);
+          adjustedCache.set(normalized, adjusted);
+        }
+        return adjusted ? `${lead}${prop}${adjusted}` : declMatch;
+      },
+    );
+    return `style="${updatedStyle}"`;
   });
 }
 

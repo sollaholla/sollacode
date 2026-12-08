@@ -214,19 +214,24 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
       return out;
     };
 
-    // Extract string literals inside JSX `className` / `*ClassName` attributes (including balanced `{...}`).
+    // Extract string literals inside JSX `className=`/`*ClassName=` attributes
+    // as well as standalone object properties like `pillClassName: "..."` / `textClassName: "..."`.
     const extractClassNameStrings = (source: string): Array<{ text: string; line: number }> => {
       const results: Array<{ text: string; line: number }> = [];
-      const attrRegex = /\b(?:[a-zA-Z0-9_]*[Cc]lassName)\s*=\s*/gu;
+      const attrRegex = /\b(?:[a-zA-Z0-9_]*[Cc]lassName)\s*(?:=|:)\s*/gu;
       let match: RegExpExecArray | null;
       while ((match = attrRegex.exec(source)) !== null) {
         let index = match.index + match[0].length;
         const line = source.slice(0, match.index).split("\n").length;
         const first = source[index];
-        if (first === '"' || first === "'") {
+        if (first === '"' || first === "'" || first === "`") {
           const end = source.indexOf(first, index + 1);
           if (end > index) {
-            results.push({ text: source.slice(index + 1, end), line });
+            const raw =
+              first === "`"
+                ? source.slice(index + 1, end).replace(/\$\{[^}]*\}/gu, " ")
+                : source.slice(index + 1, end);
+            results.push({ text: raw, line });
           }
           continue;
         }
@@ -243,6 +248,14 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
                 continue;
               }
               if (ch === quote) quote = null;
+            } else if (ch === "/" && source[index + 1] === "/") {
+              const nl = source.indexOf("\n", index + 2);
+              index = nl === -1 ? source.length : nl + 1;
+              continue;
+            } else if (ch === "/" && source[index + 1] === "*") {
+              const endComment = source.indexOf("*/", index + 2);
+              index = endComment === -1 ? source.length : endComment + 2;
+              continue;
             } else if (ch === '"' || ch === "'" || ch === "`") {
               quote = ch;
             } else if (ch === "{") {
@@ -252,12 +265,66 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
             }
             index += 1;
           }
-          const expr = source.slice(start, index - 1);
+          const expr = source
+            .slice(start, index - 1)
+            .replace(/\/\/[^\n]*/gu, "")
+            .replace(/\/\*[\s\S]*?\*\//gu, "");
           // Collect all quoted string segments & static template literal chunks.
           for (const lit of expr.matchAll(/"([^"]*)"|'([^']*)'|`([^`]*)`/gu)) {
             const raw = lit[1] ?? lit[2] ?? (lit[3] ?? "").replace(/\$\{[^}]*\}/gu, " ");
             results.push({ text: raw, line });
           }
+        }
+      }
+      return results;
+    };
+
+    // Extract balanced JSX opening tags for container primitives (`<View>`, `<Pressable>`, `<Animated.View>`).
+    const extractContainerClassNames = (
+      source: string,
+    ): Array<{ tag: string; classText: string; line: number }> => {
+      const results: Array<{ tag: string; classText: string; line: number }> = [];
+      const openRegex = /<(View|Pressable|Animated\.View)\b/gu;
+      let match: RegExpExecArray | null;
+      while ((match = openRegex.exec(source)) !== null) {
+        const tagName = match[1]!;
+        let index = match.index + match[0].length;
+        let braceDepth = 0;
+        let quote: string | null = null;
+        while (index < source.length) {
+          const ch = source[index]!;
+          if (quote !== null) {
+            if (ch === "\\") {
+              index += 2;
+              continue;
+            }
+            if (ch === quote) quote = null;
+          } else if (ch === "/" && source[index + 1] === "/") {
+            const nl = source.indexOf("\n", index + 2);
+            index = nl === -1 ? source.length : nl + 1;
+            continue;
+          } else if (ch === "/" && source[index + 1] === "*") {
+            const endComment = source.indexOf("*/", index + 2);
+            index = endComment === -1 ? source.length : endComment + 2;
+            continue;
+          } else if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+          } else if (ch === "{") {
+            braceDepth += 1;
+          } else if (ch === "}") {
+            braceDepth = Math.max(0, braceDepth - 1);
+          } else if (ch === ">" && braceDepth === 0) {
+            break;
+          }
+          index += 1;
+        }
+        const openTag = source.slice(match.index, index + 1);
+        for (const entry of extractClassNameStrings(openTag)) {
+          results.push({
+            tag: tagName,
+            classText: entry.text,
+            line: source.slice(0, match.index).split("\n").length,
+          });
         }
       }
       return results;
@@ -287,20 +354,18 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
         );
       }
 
-      // React Native <View> ignores text-* color classes; ensure text colors live on <Text>.
-      for (const viewText of source.matchAll(/<View\b[^>]*className=(?:"[^"]*"|\{[^}]*\})/gu)) {
-        const tag = viewText[0];
+      // React Native container primitives ignore text-* color classes; ensure text colors live on <Text>.
+      for (const { tag, classText, line } of extractContainerClassNames(source)) {
         if (
           /\btext-(?:foreground|primary|danger|white|black|neutral|zinc|emerald|red|amber|sky|blue)/u.test(
-            tag,
+            classText,
           )
         ) {
-          const line = source.slice(0, viewText.index).split("\n").length;
-          issues.push(`${rel}:${line} <View> has text-* color class (React Native ignores it)`);
+          issues.push(`${rel}:${line} <${tag}> has text-* color class (React Native ignores it)`);
         }
       }
 
-      // Guard against low-contrast solid emerald-600 / green-500 fills paired with white text/icons.
+      // Guard against low-contrast light-mode fills/text colors on mobile surfaces.
       const lines = source.split("\n");
       lines.forEach((lineText, idx) => {
         if (/\bbg-(?:emerald-600|green-500)(?!\/)\b/u.test(lineText)) {
@@ -308,7 +373,19 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
             `${rel}:${idx + 1} low-contrast fill "${lineText.trim()}" (use emerald-700/green-700 for white text/icons)`,
           );
         }
+        if (/(?<!dark:)\btext-red-600\b/u.test(lineText)) {
+          issues.push(
+            `${rel}:${idx + 1} low-contrast light text-red-600 (4.27:1 on #f2f2f7; use text-danger-foreground)`,
+          );
+        }
       });
+
+      // Guard against text-emerald-700 over translucent bg-emerald-500/* fills (4.34-4.42:1 on light #f2f2f7).
+      if (/\bbg-emerald-500\/\d+/u.test(source) && /(?<!dark:)\btext-emerald-700\b/u.test(source)) {
+        issues.push(
+          `${rel} combines bg-emerald-500/* with text-emerald-700 (< 4.5:1 on light #f2f2f7; use text-emerald-800)`,
+        );
+      }
 
       for (const { text, line } of extractClassNameStrings(source)) {
         for (const rawToken of text.split(/\s+/u)) {

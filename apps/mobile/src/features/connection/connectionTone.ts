@@ -7,7 +7,7 @@ export function connectionTone(state: RemoteClientConnectionState): StatusTone {
       return {
         label: "Connected",
         pillClassName: "bg-emerald-500/12 dark:bg-emerald-500/16",
-        textClassName: "text-emerald-700 dark:text-emerald-300",
+        textClassName: "text-emerald-800 dark:text-emerald-300",
       };
     case "reconnecting":
       return {

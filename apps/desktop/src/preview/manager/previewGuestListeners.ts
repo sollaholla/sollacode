@@ -27,6 +27,7 @@ import {
 } from "./previewHelpers.ts";
 import {
   attachPopupSecurityGuards,
+  forceDestroyPopupWindow,
   isAllowedGuestFrameNavigationUrl,
   isAllowedPopupNavigationUrl,
   type PreviewInputAndPopupOperations,
@@ -702,7 +703,7 @@ export function makePreviewGuestListenerOperations(
             attachPopupSecurityGuards(window.webContents);
           }
           if (!window.isDestroyed()) {
-            window.close();
+            forceDestroyPopupWindow(window);
           }
         } catch {
           // Best-effort orphan lockdown.

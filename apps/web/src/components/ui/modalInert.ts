@@ -669,3 +669,136 @@ export function useModalFocusTrap(
     };
   }, [containerRef, enabled]);
 }
+
+export function isActiveFocusInDocumentContent(): boolean {
+  const active = document.activeElement;
+  return (
+    active instanceof HTMLElement &&
+    active.isConnected &&
+    active !== document.body &&
+    active !== document.documentElement &&
+    !active.inert &&
+    active.closest(
+      '[inert], [aria-hidden="true"], [data-command-palette="true"], [data-closed], [data-ending-style]',
+    ) === null
+  );
+}
+
+export function focusElementIfAvailable(element: HTMLElement | null): boolean {
+  if (
+    element === null ||
+    !element.isConnected ||
+    element === document.body ||
+    element === document.documentElement ||
+    element.hasAttribute("disabled") ||
+    element.closest("[inert], [aria-hidden='true']") !== null
+  ) {
+    return false;
+  }
+  element.focus({ preventScroll: true });
+  return isActiveFocusInDocumentContent();
+}
+
+/**
+ * Runs `restore` immediately and keeps a short, self-cleaning post-close
+ * recovery guard active while a controlled modal (such as Base UI `Dialog.Root`)
+ * finishes releasing `inert` / `aria-hidden` and tearing down its portal.
+ *
+ * This covers both:
+ * 1. `#root` still being `inert` during the initial close render, and
+ * 2. deferred Chromium inert-blur or Base UI `FloatingFocusManager` teardown
+ *    dropping focus back onto `document.body` after the first synchronous restore.
+ */
+export function restoreFocusWhenBackgroundInteractive(restore: () => boolean): () => void {
+  let disposed = false;
+  let observer: MutationObserver | null = null;
+  let rafId1: number | null = null;
+  let rafId2: number | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  const cleanup = () => {
+    if (disposed) return;
+    disposed = true;
+    observer?.disconnect();
+    observer = null;
+    if (rafId1 !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId1);
+      rafId1 = null;
+    }
+    if (rafId2 !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(rafId2);
+      rafId2 = null;
+    }
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+      timeoutId = null;
+    }
+    document.removeEventListener("focusout", onFocusOut, true);
+    document.removeEventListener("pointerdown", onUserPointerDown, true);
+  };
+
+  const attempt = () => {
+    if (disposed || isActiveFocusInDocumentContent()) return;
+    restore();
+  };
+
+  const onUserPointerDown = () => {
+    // Disarm as soon as the user initiates a pointer interaction so clicking
+    // non-focusable background space is never overridden.
+    cleanup();
+  };
+
+  const onFocusOut = (event: FocusEvent) => {
+    if (disposed) return;
+    const nextTarget = event.relatedTarget;
+    if (
+      nextTarget instanceof HTMLElement &&
+      nextTarget !== document.body &&
+      nextTarget !== document.documentElement &&
+      nextTarget.closest(
+        '[inert], [aria-hidden="true"], [data-command-palette="true"], [data-closed], [data-ending-style]',
+      ) === null
+    ) {
+      return;
+    }
+    queueMicrotask(attempt);
+  };
+
+  restore();
+
+  const appRoot = document.getElementById("root");
+  if (appRoot && typeof MutationObserver !== "undefined") {
+    observer = new MutationObserver(() => {
+      if (!appRoot.inert && appRoot.getAttribute("aria-hidden") !== "true") {
+        attempt();
+      }
+    });
+    observer.observe(appRoot, {
+      attributes: true,
+      attributeFilter: ["inert", "aria-hidden"],
+    });
+  }
+
+  document.addEventListener("focusout", onFocusOut, true);
+  document.addEventListener("pointerdown", onUserPointerDown, true);
+
+  queueMicrotask(attempt);
+  if (typeof requestAnimationFrame === "function") {
+    rafId1 = requestAnimationFrame(() => {
+      rafId1 = null;
+      attempt();
+      if (!disposed) {
+        rafId2 = requestAnimationFrame(() => {
+          rafId2 = null;
+          attempt();
+        });
+      }
+    });
+  }
+
+  // Bound the guard to the dialog exit transition window so listeners always
+  // self-clean even if the caller stays mounted indefinitely.
+  timeoutId = setTimeout(cleanup, 400);
+
+  return cleanup;
+}

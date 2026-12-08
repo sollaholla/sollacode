@@ -265,7 +265,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
         {callBlockedReason(agent) !== null ? (
           <Text className="text-sm text-foreground-muted">{callBlockedReason(agent)}</Text>
         ) : agentCall.error !== null ? (
-          <Text className="text-sm text-red-600 dark:text-red-300">{agentCall.error.message}</Text>
+          <Text className="text-sm text-danger-foreground">{agentCall.error.message}</Text>
         ) : null}
         <Pressable
           accessibilityLabel={`Rename ${agent.name}`}
@@ -354,7 +354,7 @@ export function AgentRouteScreen({ route }: AgentRouteProps) {
             );
           })}
           {attentionError ? (
-            <Text className="px-1 text-sm text-red-600 dark:text-red-300">{attentionError}</Text>
+            <Text className="px-1 text-sm text-danger-foreground">{attentionError}</Text>
           ) : null}
         </View>
       ) : null}

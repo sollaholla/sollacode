@@ -683,9 +683,10 @@ describe("PreviewManager", () => {
           ).toBe(true);
 
           // If `attachPopupWindowListeners` throws mid-attachment, the failed
-          // popup window must close AND keep its pre-attached security guards
-          // intact rather than leaving an unguarded window alive.
-          const failingPopup = makePopupMock(903);
+          // popup window must force-destroy (bypassing `beforeunload`) AND keep
+          // its pre-attached security guards intact rather than leaving an
+          // unguarded window alive.
+          const failingPopup = { ...makePopupMock(903), destroy: vi.fn() };
           failingPopup.webContents.ipc.on.mockImplementation(() => {
             throw new Error("simulated ipc attach failure");
           });
@@ -699,7 +700,8 @@ describe("PreviewManager", () => {
           onDidCreateWindow(failingPopup, { options: { show: false } });
           yield* TestClock.adjust(1);
           expect(failingPopup.webContents.ipc.on).toHaveBeenCalledOnce();
-          expect(failingPopup.close).toHaveBeenCalledOnce();
+          expect(failingPopup.destroy).toHaveBeenCalledOnce();
+          expect(failingPopup.close).not.toHaveBeenCalled();
           expect(
             failingPopup.webContents.off.mock.calls.some(
               (call: ReadonlyArray<unknown>) => call[0] === "will-attach-webview",

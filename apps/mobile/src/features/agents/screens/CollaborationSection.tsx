@@ -464,7 +464,7 @@ export function CollaborationSection(props: {
           ) : null}
           {resultText !== null ? (
             <View className="rounded-xl bg-emerald-500/10 p-3">
-              <Text className="text-xs font-t3-bold text-emerald-700 dark:text-emerald-300">
+              <Text className="text-xs font-t3-bold text-emerald-800 dark:text-emerald-300">
                 Completed result
               </Text>
               <View className="mt-1">
@@ -619,7 +619,7 @@ export function CollaborationSection(props: {
           ) : null}
         </View>
       ) : null}
-      {error ? <Text className="text-sm text-red-600 dark:text-red-300">{error}</Text> : null}
+      {error ? <Text className="text-sm text-danger-foreground">{error}</Text> : null}
     </View>
   );
 }

@@ -237,3 +237,21 @@ it("immediately recalculates shadow-DOM token contrast when the root theme class
     host.remove();
   }
 });
+
+it("preserves background-color and border-color while adjusting foreground color in Shiki HTML style attributes", () => {
+  const input =
+    '<pre class="shiki pierre-light" style="background-color:#ffffff;color:#aaaaaa" tabindex="0"><span style="background-color:#ffffff; border-color:#cccccc; color:#bbbbbb">x</span></pre>';
+  const output = adjustShikiHtmlContrast(input, "#f4f4f5");
+
+  expect(output).toContain('style="background-color:#ffffff;color:#');
+  expect(output).toContain("border-color:#cccccc;");
+  expect(output).not.toContain("background-color:#707070");
+  expect(output).not.toContain("color:#aaaaaa");
+  expect(output).not.toContain("color:#bbbbbb");
+
+  const fgColors = [...output.matchAll(/(?:^|;\s*)color:(#[0-9a-f]{6})\b/gi)].map((m) => m[1]!);
+  expect(fgColors.length).toBe(2);
+  for (const color of fgColors) {
+    expect(contrastRatio(color, "#f4f4f5")).toBeGreaterThanOrEqual(4.5);
+  }
+});

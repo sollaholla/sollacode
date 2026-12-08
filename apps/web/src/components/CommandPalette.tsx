@@ -42,12 +42,7 @@ import {
 } from "./CommandPalette.logic";
 import { CommandPaletteContent } from "./CommandPaletteContent";
 import { CommandPaletteResults } from "./CommandPaletteResults";
-import {
-  focusElementIfAvailable,
-  isActiveFocusInDocumentContent,
-  remoteProjectInputPlaceholder,
-  restoreFocusWhenBackgroundInteractive,
-} from "./commandPalette/addProjectRemote";
+import { remoteProjectInputPlaceholder } from "./commandPalette/addProjectRemote";
 import {
   CommandPaletteInputAccessory,
   CommandPaletteRemoteProjectHeader,
@@ -58,7 +53,12 @@ import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { Button } from "./ui/button";
 import { CommandDialog, CommandDialogPopup } from "./ui/command";
-import { syncAriaHiddenInert } from "./ui/modalInert";
+import {
+  focusElementIfAvailable,
+  isActiveFocusInDocumentContent,
+  restoreFocusWhenBackgroundInteractive,
+  syncAriaHiddenInert,
+} from "./ui/modalInert";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
 export function CommandPaletteOverlay(props: {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { Modal, Pressable, ScrollView, Switch, TextInput, View } from "react-native";
+import { Modal, Pressable, ScrollView, Switch, View } from "react-native";
 import {
   DEFAULT_MODEL_ACCESS_POLICY,
   DEFAULT_SERVER_SETTINGS,
@@ -8,7 +8,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { AppText as Text } from "../../components/AppText";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -100,7 +100,7 @@ export function ModelPolicyModal(props: {
                 placeholder="Search models…"
                 value={search}
                 onChangeText={setSearch}
-                className="rounded-lg border border-border p-3 text-foreground"
+                className="min-h-11 rounded-lg border-border p-3 text-foreground"
               />
               {catalog
                 .filter((row) => row.label.toLowerCase().includes(search.toLowerCase()))

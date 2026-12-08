@@ -108,12 +108,8 @@ export function AgentRulesRouteScreen({ route }: AgentRulesRouteProps) {
           onChangeText={setDraft}
         />
       </View>
-      {loadError ? (
-        <Text className="text-sm text-red-600 dark:text-red-300">{loadError}</Text>
-      ) : null}
-      {saveError ? (
-        <Text className="text-sm text-red-600 dark:text-red-300">{saveError}</Text>
-      ) : null}
+      {loadError ? <Text className="text-sm text-danger-foreground">{loadError}</Text> : null}
+      {saveError ? <Text className="text-sm text-danger-foreground">{saveError}</Text> : null}
       <View className="min-w-0 flex-row gap-2">
         <Pressable
           accessibilityRole="button"

@@ -391,6 +391,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   useModalEscapeDismiss(dialogRef, dismiss, !editing);
   useEffect(() => {
     return () => {
+      // Skip focus bounce during React StrictMode's simulated unmount while
+      // the lightbox dialog remains connected in the DOM.
+      if (dialogRef.current?.isConnected) {
+        return;
+      }
       if (
         initialInvokingControl &&
         initialInvokingControl.isConnected &&

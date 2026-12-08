@@ -330,7 +330,11 @@ function ActiveMobileHostApprovalModal(props: {
                 <View className="gap-1.5">
                   <TextInput
                     secureTextEntry
-                    accessibilityLabel={unlockKeychainMode ? "macOS login password" : undefined}
+                    accessibilityLabel={
+                      unlockKeychainMode
+                        ? "macOS login password"
+                        : hostApprovalInputPlaceholder(prompt.inputMode)
+                    }
                     autoCapitalize="none"
                     autoCorrect={false}
                     keyboardType={prompt.inputMode === "pin" ? "number-pad" : "default"}
