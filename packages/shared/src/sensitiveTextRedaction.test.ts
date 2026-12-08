@@ -139,6 +139,46 @@ describe("sensitiveTextRedaction", () => {
       { text: ".", sensitive: false },
     ]);
 
+    // Colon-prefixed IPv6, RFC 4291 IPv4-embedded/compatible IPv6, mailto:, and .home.arpa.
+    expect(extractInlineSensitiveSegments("IP:2001:db8::1 host:fe80::1")).toEqual([
+      { text: "IP:", sensitive: false },
+      { text: "2001:db8::1", sensitive: true },
+      { text: " host:", sensitive: false },
+      { text: "fe80::1", sensitive: true },
+    ]);
+    expect(extractInlineSensitiveSegments("addr:2001:0db8:85a3:0000:0000:8a2e:0370:7334")).toEqual([
+      { text: "addr:", sensitive: false },
+      { text: "2001:0db8:85a3:0000:0000:8a2e:0370:7334", sensitive: true },
+    ]);
+    expect(
+      extractInlineSensitiveSegments(
+        "NAT64 64:ff9b:0:0:0:0:192.0.2.1 compat ::192.0.2.1 full 2001:db8:0:0:0:0:192.0.2.1",
+      ),
+    ).toEqual([
+      { text: "NAT64 ", sensitive: false },
+      { text: "64:ff9b:0:0:0:0:192.0.2.1", sensitive: true },
+      { text: " compat ", sensitive: false },
+      { text: "::192.0.2.1", sensitive: true },
+      { text: " full ", sensitive: false },
+      { text: "2001:db8:0:0:0:0:192.0.2.1", sensitive: true },
+    ]);
+    expect(
+      extractInlineSensitiveSegments("connect to my-mac.home.arpa or mailto:alice@example.com"),
+    ).toEqual([
+      { text: "connect to ", sensitive: false },
+      { text: "my-mac.home.arpa", sensitive: true },
+      { text: " or mailto:", sensitive: false },
+      { text: "alice@example.com", sensitive: true },
+    ]);
+    expect(isSensitiveRemoteUrl("https://my-mac.home.arpa/repo.git")).toBe(true);
+
+    // Linear-time guard against ReDoS on large non-matching tokens.
+    const startedAt = performance.now();
+    expect(containsInlineSensitiveText(`${"a".repeat(25_000)}!`)).toBe(false);
+    expect(containsInlineSensitiveText(`a@${"a".repeat(25_000)}!`)).toBe(false);
+    expect(containsInlineSensitiveText(`${"a.".repeat(10_000)}!`)).toBe(false);
+    expect(performance.now() - startedAt).toBeLessThan(100);
+
     // Timestamps and C++/Rust scopes must never false-positive as IPv6 addresses.
     for (const benign of [
       "Meeting at 12:30:45 or 09:05:00",

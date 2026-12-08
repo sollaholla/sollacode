@@ -250,12 +250,15 @@ function MacMessages(props: {
           <p className="mt-1 max-w-xl text-[13px] leading-relaxed text-muted-foreground">
             Text your agents from your phone, and let them answer the people you choose, from{" "}
             {props.remote ? (
-              <RedactedInlineText
-                text={props.macLabel}
-                ariaLabel="Reveal Mac address"
-                revealTooltip="Reveal address"
-                hideTooltip="Hide address"
-              />
+              <>
+                <RedactedInlineText
+                  text={props.macLabel}
+                  ariaLabel="Reveal Mac address"
+                  revealTooltip="Reveal address"
+                  hideTooltip="Hide address"
+                />
+                &apos;s
+              </>
             ) : props.picker !== null && containsInlineSensitiveText(props.macLabel) ? (
               <>
                 this Mac (

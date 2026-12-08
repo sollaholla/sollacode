@@ -511,6 +511,10 @@
       "types": "./src/sensitiveTextRedaction.ts",
       "import": "./src/sensitiveTextRedaction.ts"
     },
+    "./iosWebKit": {
+      "types": "./src/iosWebKit.ts",
+      "import": "./src/iosWebKit.ts"
+    },
     "./providerRuntime": {
       "types": "./src/providerRuntime.ts",
       "import": "./src/providerRuntime.ts"

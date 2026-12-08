@@ -7,7 +7,8 @@ import type {
 } from "@t3tools/contracts";
 import { VM_AGENT_MESSAGES_MAX_CONTACTS } from "@t3tools/contracts";
 import { CheckIcon, PlusIcon, SendIcon, UserRoundIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { webAgentMessagesController } from "../../../state/agentMessagesStore";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../../state/vmAgents";
 import { AgentGlyph } from "../../agents/AgentGlyph";
@@ -62,9 +63,18 @@ function ConnectedAgent(props: {
   const [saving, setSaving] = useState(false);
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState<VmAgentMessagesContact | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const save = (enabled: boolean, next?: ReadonlyArray<VmAgentMessagesContact>) => {
     setSaving(true);
-    void props.onChange(agent, enabled, next).finally(() => setSaving(false));
+    void props.onChange(agent, enabled, next).finally(() => {
+      if (mountedRef.current) setSaving(false);
+    });
   };
   const replace = (handle: string, next: VmAgentMessagesContact | null) =>
     save(
@@ -188,9 +198,12 @@ export function AgentsSection(props: {
   const others = agents.filter((agent) => !settingsFor(agent)?.enabled);
   return (
     <section aria-labelledby="messages-agents" className="flex flex-col gap-3">
-      <h3 id="messages-agents" className="px-3 text-lg font-semibold tracking-[-0.025em] sm:px-4">
+      <h2
+        id="messages-agents"
+        className="px-1 text-[15px] font-semibold tracking-[-0.02em] text-foreground"
+      >
         Agents
-      </h3>
+      </h2>
       {enabled.map((agent) => (
         <AgentCard
           key={agent.vmAgentId}
@@ -264,6 +277,14 @@ function AgentCard(props: {
   const [picking, setPicking] = useState(false);
   const [editing, setEditing] = useState<VmAgentMessagesContact | null>(null);
   const [testing, setTesting] = useState<"idle" | "sending" | "sent">("idle");
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const save = (
     patch: Partial<Pick<VmAgentMessagesSettings, "enabled" | "noteToSelf" | "contacts">>,
@@ -283,12 +304,14 @@ function AgentCard(props: {
     });
 
   const test = async () => {
+    const startEpoch = webAgentMessagesController.getEpoch();
     setTesting("sending");
     props.onError(null);
     const result = await sendTest({
       environmentId: props.commands.environmentId,
       input: { vmAgentId: agent.vmAgentId },
     });
+    if (!mountedRef.current || webAgentMessagesController.getEpoch() !== startEpoch) return;
     if (result._tag === "Success") {
       props.commands.setOverview(result.value);
       setTesting("sent");
@@ -311,7 +334,7 @@ function AgentCard(props: {
           className="size-9"
         />
         <div className="min-w-0 flex-1">
-          <h4 className="truncate text-[15px] font-semibold text-foreground">{agent.name}</h4>
+          <h3 className="truncate text-[15px] font-semibold text-foreground">{agent.name}</h3>
           <p className="truncate text-xs text-muted-foreground">
             {agent.status === "running"
               ? "Hears texts as they arrive"
@@ -329,7 +352,7 @@ function AgentCard(props: {
 
       <div className="flex flex-col gap-2 px-4 pt-4 pb-4">
         <div className="flex items-center gap-3 rounded-xl bg-foreground/[0.04] px-3 py-2.5">
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--gold-tint-strong)] text-[var(--gold-500)]">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--gold-tint-strong)] text-amber-800 dark:text-[var(--gold-500)]">
             <UserRoundIcon className="size-4" />
           </span>
           <div className="min-w-0 flex-1">

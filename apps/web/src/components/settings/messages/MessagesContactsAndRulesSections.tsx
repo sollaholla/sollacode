@@ -3,6 +3,7 @@ import { MESSAGES_RULES_MAX_LENGTH } from "@t3tools/contracts";
 import { CheckIcon, PlusIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "../../../lib/utils";
+import { webAgentMessagesController } from "../../../state/agentMessagesStore";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../../state/vmAgents";
 import { Button } from "../../ui/button";
@@ -75,13 +76,14 @@ export function ContactsSection(props: {
 
   const selectMode = async (mode: ContactsChangeApprovalMode) => {
     if (mode === props.mode || saving) return;
+    const startEpoch = webAgentMessagesController.getEpoch();
     setSaving(true);
     props.onError(null);
     const result = await saveMode({
       environmentId: props.commands.environmentId,
       input: { mode },
     });
-    if (!mountedRef.current) return;
+    if (!mountedRef.current || webAgentMessagesController.getEpoch() !== startEpoch) return;
     setSaving(false);
     if (result._tag === "Success") {
       props.commands.setOverview(result.value);
@@ -156,18 +158,32 @@ export function RulesSection(props: {
 }) {
   const save = useAtomCommand(vmAgentEnvironment.messagesSetRules, { reportFailure: false });
   const lines = ruleLines(props.rules);
-  const presetsOn = new Set(lines.filter((line) => RULE_PRESETS.includes(line)));
+  const serverPresets = new Set(lines.filter((line) => RULE_PRESETS.includes(line)));
   const custom = lines.filter((line) => !RULE_PRESETS.includes(line)).join("\n");
+  const [pendingPresets, setPendingPresets] = useState<ReadonlySet<string> | null>(null);
+  const presetsOn = pendingPresets ?? serverPresets;
   const [draft, setDraft] = useState(custom);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const mountedRef = useRef(true);
   const savedTimerRef = useRef<number | null>(null);
-  useEffect(() => setDraft(custom), [custom]);
+  const inFlightRef = useRef(false);
+  const queuedRulesRef = useRef<string | null>(null);
+  const lastCommittedRulesRef = useRef(lines.join("\n"));
+
+  useEffect(() => {
+    if (!inFlightRef.current && queuedRulesRef.current === null) {
+      setPendingPresets(null);
+      setDraft(custom);
+    }
+    lastCommittedRulesRef.current = ruleLines(props.rules).join("\n");
+  }, [custom, props.rules]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      queuedRulesRef.current = null;
       if (savedTimerRef.current !== null) {
         window.clearTimeout(savedTimerRef.current);
         savedTimerRef.current = null;
@@ -175,46 +191,86 @@ export function RulesSection(props: {
     };
   }, []);
 
-  const persist = async (presets: ReadonlySet<string>, customText: string) => {
+  const flushPersist = async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try {
+      while (queuedRulesRef.current !== null) {
+        const nextRules = queuedRulesRef.current;
+        queuedRulesRef.current = null;
+        if (nextRules === lastCommittedRulesRef.current) {
+          if (mountedRef.current) setPendingPresets(null);
+          continue;
+        }
+        const startEpoch = webAgentMessagesController.getEpoch();
+        if (mountedRef.current) setError(null);
+        const result = await save({
+          environmentId: props.commands.environmentId,
+          input: { rules: nextRules },
+        });
+        if (!mountedRef.current || webAgentMessagesController.getEpoch() !== startEpoch) {
+          queuedRulesRef.current = null;
+          return;
+        }
+        if (result._tag === "Success") {
+          lastCommittedRulesRef.current = nextRules;
+          // Only commit the overview & settle optimistic pills once no newer edit is queued.
+          if (queuedRulesRef.current === null) {
+            props.commands.setOverview(result.value);
+            setPendingPresets(null);
+            setSaved(true);
+            if (savedTimerRef.current !== null) {
+              window.clearTimeout(savedTimerRef.current);
+            }
+            savedTimerRef.current = window.setTimeout(() => {
+              savedTimerRef.current = null;
+              if (mountedRef.current) {
+                setSaved(false);
+              }
+            }, 1_500);
+          }
+        } else {
+          queuedRulesRef.current = null;
+          setPendingPresets(null);
+          setError(failureText(result.cause, "Couldn't save the rules."));
+          return;
+        }
+      }
+    } finally {
+      inFlightRef.current = false;
+    }
+  };
+
+  const persist = (presets: ReadonlySet<string>, customText: string) => {
     const rules = [
       ...RULE_PRESETS.filter((preset) => presets.has(preset)),
       ...ruleLines(customText),
     ].join("\n");
-    if (rules === lines.join("\n")) return;
-    setError(null);
-    const result = await save({ environmentId: props.commands.environmentId, input: { rules } });
-    if (!mountedRef.current) return;
-    if (result._tag === "Success") {
-      props.commands.setOverview(result.value);
-      setSaved(true);
-      if (savedTimerRef.current !== null) {
-        window.clearTimeout(savedTimerRef.current);
-      }
-      savedTimerRef.current = window.setTimeout(() => {
-        savedTimerRef.current = null;
-        if (mountedRef.current) {
-          setSaved(false);
-        }
-      }, 1_500);
-    } else {
-      setError(failureText(result.cause, "Couldn't save the rules."));
+    if (rules === lastCommittedRulesRef.current && queuedRulesRef.current === null) {
+      setPendingPresets(null);
+      return;
     }
+    queuedRulesRef.current = rules;
+    void flushPersist();
   };
 
   return (
     <section aria-labelledby="messages-rules" className="flex flex-col gap-3">
-      <div className="flex items-baseline justify-between gap-3 px-3 sm:px-4">
-        <h3 id="messages-rules" className="text-lg font-semibold tracking-[-0.025em]">
+      <div className="flex items-baseline justify-between gap-3 px-1">
+        <h2
+          id="messages-rules"
+          className="text-[15px] font-semibold tracking-[-0.02em] text-foreground"
+        >
           Rules
-        </h3>
+        </h2>
         <span role="status" className="text-xs text-muted-foreground">
           {saved ? "Saved" : ""}
         </span>
       </div>
-      <p className="-mt-1 px-3 text-[13px] text-muted-foreground sm:px-4">
+      <p className="-mt-1 px-1 text-[13px] text-muted-foreground">
         Every agent follows these whenever it reads or sends a text.
       </p>
-      <div className="flex flex-wrap gap-2 px-3 sm:px-4" role="group" aria-label="Common rules">
+      <div className="flex flex-wrap gap-2 px-1" role="group" aria-label="Common rules">
         {RULE_PRESETS.map((preset) => {
           const on = presetsOn.has(preset);
           return (
@@ -226,7 +282,8 @@ export function RulesSection(props: {
                 const next = new Set(presetsOn);
                 if (on) next.delete(preset);
                 else next.add(preset);
-                void persist(next, draft);
+                setPendingPresets(next);
+                persist(next, draft);
               }}
               className={cn(
                 "flex max-md:min-h-11 pointer-coarse:min-h-11 items-center gap-1.5 rounded-full border px-3 py-1.5 text-left text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
@@ -236,16 +293,19 @@ export function RulesSection(props: {
               )}
             >
               {on ? (
-                <CheckIcon className="size-3.5 text-[var(--gold-500)]" />
+                <CheckIcon
+                  className="size-3.5 shrink-0 text-amber-800 dark:text-[var(--gold-500)]"
+                  aria-hidden
+                />
               ) : (
-                <PlusIcon className="size-3.5" />
+                <PlusIcon className="size-3.5 shrink-0" aria-hidden />
               )}
               {preset}
             </button>
           );
         })}
       </div>
-      <div className="px-3 sm:px-4">
+      <div className="px-1">
         <Textarea
           aria-label="Your own rules"
           value={draft}
@@ -253,7 +313,7 @@ export function RulesSection(props: {
           placeholder="Anything else, one rule per line."
           style={{ minHeight: "5rem" }}
           onChange={(event) => setDraft(event.target.value)}
-          onBlur={() => void persist(presetsOn, draft)}
+          onBlur={() => persist(presetsOn, draft)}
         />
         {error ? (
           <p role="alert" className="mt-1.5 text-xs text-destructive">

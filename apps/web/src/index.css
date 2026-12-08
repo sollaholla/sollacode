@@ -1430,7 +1430,8 @@ body {
   backdrop-filter: none;
 }
 
-.ios-webkit .dialog-glass {
+.ios-webkit .dialog-glass,
+.ios-webkit .dropdown-glass {
   background: var(--popover);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;

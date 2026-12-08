@@ -4,6 +4,10 @@ import {
   contactChangeDisplayFields,
   type ContactChangeRequest,
 } from "@t3tools/shared/contactChangeRequest";
+import {
+  formatRedactedSensitivePlaceholder,
+  redactSensitiveTextInline,
+} from "@t3tools/shared/sensitiveTextRedaction";
 import { EyeIcon, EyeOffIcon, ShieldAlertIcon, UserPenIcon, UserPlusIcon } from "lucide-react";
 import { useState } from "react";
 import { cn } from "~/lib/utils";
@@ -46,7 +50,7 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
     <div data-testid="contact-change-approval-card" className={cn("min-w-0 space-y-3", className)}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gold-line)] bg-[var(--gold-tint-strong)] px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-[var(--gold-500)] uppercase">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--gold-line)] bg-[var(--gold-tint-strong)] px-2.5 py-0.5 text-[11px] font-semibold tracking-wide text-amber-800 uppercase dark:text-[var(--gold-500)]">
             {isUpdate ? (
               <UserPenIcon className="size-3" aria-hidden />
             ) : (
@@ -100,7 +104,7 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
           <p className="text-xs text-muted-foreground">Nickname: {nicknameField.value}</p>
         ) : null}
         <NotificationPreview
-          text={request.reason}
+          text={redactSensitiveTextInline(request.reason)}
           expanded
           className="mt-0 text-sm leading-relaxed text-muted-foreground"
           contentClassName="space-y-1"
@@ -115,7 +119,10 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
           className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--gold-line)] bg-[var(--gold-tint-strong)]/60 px-3 py-2.5"
         >
           <span className="flex items-center gap-2 text-xs font-medium text-foreground">
-            <ShieldAlertIcon className="size-3.5 shrink-0 text-[var(--gold-500)]" aria-hidden />
+            <ShieldAlertIcon
+              className="size-3.5 shrink-0 text-amber-800 dark:text-[var(--gold-500)]"
+              aria-hidden
+            />
             Reveal personal details for {request.displayName}?
           </span>
           <div className="flex items-center gap-1.5">
@@ -168,13 +175,13 @@ export function ContactChangeApprovalCard(props: ContactChangeApprovalCardProps)
                       data-testid={`contact-field-blurred-${field.key}`}
                       aria-label={`Reveal hidden ${field.label.toLowerCase()}`}
                       onClick={requestReveal}
-                      className="group inline-flex max-w-full cursor-pointer items-center justify-end rounded px-1.5 py-0.5 text-right outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
+                      className="group inline-flex min-h-6 min-w-6 max-w-full cursor-pointer items-center justify-end rounded px-1.5 py-0.5 text-right outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <span
                         aria-hidden
                         className="truncate text-xs font-medium text-foreground blur-[6px] select-none"
                       >
-                        {field.value}
+                        {formatRedactedSensitivePlaceholder(field.value)}
                       </span>
                     </button>
                   )}

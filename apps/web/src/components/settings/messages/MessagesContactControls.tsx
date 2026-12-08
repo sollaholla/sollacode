@@ -1,5 +1,6 @@
 import type { MessagesConversation, VmAgentMessagesContact } from "@t3tools/contracts";
 import { VM_AGENT_MESSAGES_MAX_CONTACTS } from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   CheckIcon,
   EarIcon,
@@ -87,19 +88,20 @@ export function ContactRow(props: {
         <span className="flex items-center gap-1.5 text-sm text-foreground">
           <span className="truncate">{label}</span>
           {groupsEnabled ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--gold-tint-strong)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--gold-500)]">
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--gold-tint-strong)] px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-[var(--gold-500)]">
               <UsersIcon className="size-2.5" aria-hidden />
               Groups
             </span>
           ) : null}
         </span>
         <span className="block truncate text-xs text-muted-foreground">
-          {contact.instructions ??
-            (name
+          {contact.instructions
+            ? redactSensitiveTextInline(contact.instructions)
+            : name
               ? contact.resolvedHandles && contact.resolvedHandles.length > 1
                 ? `${displayHandle(contact.handle)} · +${contact.resolvedHandles.length - 1} more`
                 : displayHandle(contact.handle)
-              : "Add a note on how to handle them")}
+              : "Add a note on how to handle them"}
         </span>
       </button>
       {props.onToggleGroups !== undefined ? (
@@ -180,7 +182,7 @@ function ModeButton(props: {
       onClick={props.onClick}
       onKeyDown={props.onKeyDown}
       className={cn(
-        "flex items-center gap-1 rounded-md px-2 py-1 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
+        "flex min-h-6 min-w-6 items-center justify-center gap-1 rounded-md px-2 py-1 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
         props.active
           ? "bg-[var(--gold-500)] text-[var(--gold-500-foreground)]"
           : "text-muted-foreground hover:text-foreground",

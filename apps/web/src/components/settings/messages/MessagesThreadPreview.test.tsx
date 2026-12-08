@@ -162,7 +162,7 @@ describe("MessagesThreadPreview privacy redaction and unique keys", () => {
     expect(container.querySelectorAll("li")).toHaveLength(2);
   });
 
-  it("supports roving tabIndex and arrow-key navigation in ContactRow mode radiogroup", () => {
+  it("supports roving tabIndex, SC 2.5.8 sizing, light contrast, and instruction redaction in ContactRow", () => {
     const onMode = vi.fn();
     const renderRow = (mode: "reply" | "listen") =>
       act(() =>
@@ -173,7 +173,8 @@ describe("MessagesThreadPreview privacy redaction and unique keys", () => {
                 handle: "+15550101234",
                 name: "Alex",
                 mode,
-                instructions: null,
+                allowGroupChats: true,
+                instructions: "CC alex@example.com or 2001:db8::1 for receipts",
               }}
               onMode={onMode}
               onEdit={() => undefined}
@@ -184,8 +185,16 @@ describe("MessagesThreadPreview privacy redaction and unique keys", () => {
       );
 
     renderRow("reply");
+    expect(container.textContent).not.toContain("alex@example.com");
+    expect(container.textContent).not.toContain("2001:db8");
+    const groupsBadge = Array.from(container.querySelectorAll("span")).find(
+      (node) => node.textContent?.trim() === "Groups",
+    );
+    expect(groupsBadge?.className).toContain("text-amber-800");
+
     const radios = container.querySelectorAll<HTMLButtonElement>('[role="radio"]');
     expect(radios).toHaveLength(2);
+    expect(radios[0]?.className).toContain("min-h-6");
     expect(radios[0]?.tabIndex).toBe(0);
     expect(radios[1]?.tabIndex).toBe(-1);
 

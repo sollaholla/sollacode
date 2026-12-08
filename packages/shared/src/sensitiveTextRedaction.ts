@@ -1,18 +1,23 @@
 const REDACTED_TEXT_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 const IPV4_HOSTNAME_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
-const PRIVATE_HOST_SUFFIX_RE = /\.(?:ts\.net|local|lan|home|internal|corp|intranet)$/i;
+const PRIVATE_HOST_SUFFIX_RE = /\.(?:ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)$/i;
 const SCP_LIKE_AUTHORITY_RE = /^[^/\s]+@([^:/\s]+):/;
-const INLINE_EMAIL_PATTERN = String.raw`[^\s@<>()[\],;:"']+@[a-z0-9.-]+\.[a-z0-9.-]+`;
+// Left-anchored and dot-disjoint domain labels keep scanning strictly O(n) on
+// arbitrarily long non-matching inputs (no quadratic backtracking).
+const INLINE_EMAIL_PATTERN = String.raw`(?<![^\s@<>()[\],;:"':])[^\s@<>()[\],;:"':]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+`;
 const INLINE_IPV4_PATTERN = String.raw`\b(?:\d{1,3}\.){3}\d{1,3}\b`;
 const INLINE_IPV6_ZONE_PATTERN = String.raw`(?:%[0-9a-z_-]+(?:\.[0-9a-z_-]+)*)?`;
-const INLINE_IPV6_CORE_PATTERN = String.raw`(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})|(?:[0-9a-f]{1,4}:){1,7}:|::(?:ffff(?::0{1,4})?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})|::)${INLINE_IPV6_ZONE_PATTERN}`;
-const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?<![0-9a-z_:])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})|(?:[0-9a-f]{1,4}:){1,7}:|::(?:ffff(?::0{1,4})?:(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}))${INLINE_IPV6_ZONE_PATTERN}(?![0-9a-z_:]))`;
-const INLINE_PRIVATE_HOST_PATTERN = String.raw`\b[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:ts\.net|local|lan|home|internal|corp|intranet)\b`;
+const IPV4_TAIL_PATTERN = String.raw`(?:\d{1,3}\.){3}\d{1,3}`;
+const IPV6_HEAD_PATTERN = String.raw`(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){6}${IPV4_TAIL_PATTERN}|(?:[0-9a-f]{1,4}:){1,5}:(?:[0-9a-f]{1,4}:){0,4}${IPV4_TAIL_PATTERN}|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5}|(?:[0-9a-f]{1,4}:){1,7}:)`;
+const IPV6_LEADING_DOUBLE_COLON_PATTERN = String.raw`::(?:(?:[0-9a-f]{1,4}:){0,5}${IPV4_TAIL_PATTERN}|[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})`;
+const INLINE_IPV6_CORE_PATTERN = String.raw`(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADING_DOUBLE_COLON_PATTERN}|::)${INLINE_IPV6_ZONE_PATTERN}`;
+const INLINE_IPV6_PATTERN = String.raw`(?:\[${INLINE_IPV6_CORE_PATTERN}\]|(?<![0-9a-z_])(?<!:)(?:${IPV6_HEAD_PATTERN}|${IPV6_LEADING_DOUBLE_COLON_PATTERN})${INLINE_IPV6_ZONE_PATTERN}(?![0-9a-z_:])|(?<=[^0-9a-f:]:)(?:${IPV6_HEAD_PATTERN})${INLINE_IPV6_ZONE_PATTERN}(?![0-9a-z_:]))`;
+const INLINE_PRIVATE_HOST_PATTERN = String.raw`(?<![a-z0-9.-])[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)(?![a-z0-9-])`;
 const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
   `(?:${INLINE_EMAIL_PATTERN}|${INLINE_IPV6_PATTERN}|${INLINE_IPV4_PATTERN}|${INLINE_PRIVATE_HOST_PATTERN})`,
   "giu",
 );
-const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"']+@[^\s@<>()[\],;:"']+\.[^\s@<>()[\],;:"']+$/u;
+const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"':]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu;
 
 export interface InlineSensitiveSegment {
   readonly text: string;

@@ -40,7 +40,7 @@ export function FontSizeSliderRow(props: {
 }) {
   const icon = useThemeColor("--color-icon");
   const iconMuted = String(useThemeColor("--color-icon-muted"));
-  const trackColor = String(useThemeColor("--color-secondary-border"));
+  const trackColor = String(useThemeColor("--color-switch-track"));
   const fillColor = String(useThemeColor("--color-primary"));
 
   const latest = useLatestRef(props);

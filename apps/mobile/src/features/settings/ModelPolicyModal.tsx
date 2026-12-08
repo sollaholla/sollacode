@@ -128,7 +128,7 @@ export function ModelPolicyModal(props: {
                 placeholder="Search models…"
                 value={search}
                 onChangeText={(nextSearch) => dispatch({ _tag: "SetSearch", search: nextSearch })}
-                className="min-h-11 rounded-lg border-border p-3 text-foreground"
+                className="min-h-11 rounded-lg border border-input-border bg-input p-3 text-foreground"
               />
               {catalog
                 .filter((row) => row.label.toLowerCase().includes(search.toLowerCase()))

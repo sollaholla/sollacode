@@ -595,17 +595,21 @@ function MediaContents({
   onRetryAssetUrl?: (() => void) | undefined;
 }) {
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const [thumbnailFallbackUrl, setThumbnailFallbackUrl] = useState<string | null>(null);
   const failed = failedUrl === url;
   const imgRef = useRef<HTMLImageElement>(null);
+  const thumbnailImageSrc =
+    reference.kind === "image" && isIosWebKit() ? displayAssetThumbnailUrl(url, "wide") : null;
   const modalImageSrc =
     reference.kind === "image"
-      ? isIosWebKit()
-        ? displayAssetThumbnailUrl(url, "wide")
+      ? thumbnailImageSrc !== null && thumbnailFallbackUrl !== url
+        ? thumbnailImageSrc
         : url
       : null;
   useReleaseImageOnUnmount(imgRef, failed ? null : modalImageSrc);
   const retry = () => {
     setFailedUrl(null);
+    setThumbnailFallbackUrl(null);
     onRetryAssetUrl?.();
   };
   if (failed) {
@@ -651,7 +655,13 @@ function MediaContents({
             alt={reference.name}
             decoding="async"
             className="h-full max-h-full w-full object-contain"
-            onError={() => setFailedUrl(url)}
+            onError={() => {
+              if (modalImageSrc !== null && modalImageSrc !== url && thumbnailFallbackUrl !== url) {
+                setThumbnailFallbackUrl(url);
+                return;
+              }
+              setFailedUrl(url);
+            }}
           />
         ) : reference.kind === "model" ? (
           <div className="flex size-full min-h-[360px] flex-col overflow-hidden rounded-lg border border-border/60 bg-background">

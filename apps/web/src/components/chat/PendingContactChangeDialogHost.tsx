@@ -1,8 +1,11 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ApprovalRequestId, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { ApprovalRequestId, EnvironmentId, ThreadId, VmAgentId } from "@t3tools/contracts";
 import type { ContactChangeRequest } from "@t3tools/shared/contactChangeRequest";
 import { useLocation, useNavigate } from "@tanstack/react-router";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/unstable/reactivity";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { isIosWebKit } from "../../browser/isIosWebKit";
@@ -10,6 +13,7 @@ import { derivePendingUserInputs } from "../../session-logic";
 import { useThreadDetail, useThreadShells } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { vmAgentEnvironment } from "../../state/vmAgents";
 import { Button } from "../ui/button";
 import { Dialog, DialogFooter, DialogPanel, DialogPopup } from "../ui/dialog";
 import { ContactChangeApprovalCard } from "./ContactChangeApprovalCard";
@@ -18,6 +22,7 @@ interface PendingContactPrompt {
   readonly key: string;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
+  readonly vmAgentId: VmAgentId | null;
   readonly threadTitle: string;
   readonly requestId: ApprovalRequestId;
   readonly questionId: string;
@@ -39,6 +44,16 @@ function ThreadPendingContactWatcher(props: {
   );
   const threadKey = scopedThreadKey(threadRef);
   const detail = useThreadDetail(threadRef);
+  const agentsAtom = useMemo(
+    () => vmAgentEnvironment.agents({ environmentId: thread.environmentId, input: {} }),
+    [thread.environmentId],
+  );
+  const agentsResult = useAtomValue(agentsAtom);
+  const agentsItem = Option.getOrNull(AsyncResult.value(agentsResult));
+  const owningAgent = useMemo(() => {
+    const agents = agentsItem?.type === "snapshot" ? agentsItem.agents : [];
+    return agents.find((agent) => agent.threadId === thread.id) ?? null;
+  }, [agentsItem, thread.id]);
 
   const prompts = useMemo<ReadonlyArray<PendingContactPrompt>>(() => {
     if (!detail) return [];
@@ -52,7 +67,8 @@ function ThreadPendingContactWatcher(props: {
         key: `${threadKey}:${item.requestId}`,
         environmentId: thread.environmentId,
         threadId: thread.id,
-        threadTitle: thread.title,
+        vmAgentId: owningAgent?.vmAgentId ?? null,
+        threadTitle: owningAgent?.name ?? thread.title,
         requestId: item.requestId,
         questionId: question.id,
         createdAt: item.createdAt,
@@ -60,7 +76,15 @@ function ThreadPendingContactWatcher(props: {
       });
     }
     return out;
-  }, [detail, thread.environmentId, thread.id, thread.title, threadKey]);
+  }, [
+    detail,
+    owningAgent?.name,
+    owningAgent?.vmAgentId,
+    thread.environmentId,
+    thread.id,
+    thread.title,
+    threadKey,
+  ]);
 
   useEffect(() => {
     onUpdate(threadKey, prompts);
@@ -110,7 +134,12 @@ export function PendingContactChangeDialogHost() {
         if (
           prev &&
           prev.length === prompts.length &&
-          prev.every((entry, idx) => entry.key === prompts[idx]?.key)
+          prev.every(
+            (entry, idx) =>
+              entry.key === prompts[idx]?.key &&
+              entry.vmAgentId === prompts[idx]?.vmAgentId &&
+              entry.threadTitle === prompts[idx]?.threadTitle,
+          )
         ) {
           return current;
         }
@@ -131,9 +160,15 @@ export function PendingContactChangeDialogHost() {
       .flat()
       .filter((prompt) => {
         if (dismissedKeys.has(prompt.key)) return false;
-        // Skip the modal when the user is already viewing that thread's inline composer card.
+        // Skip the modal when the user is already viewing that thread's or agent's inline composer card.
         const directThreadPath = `/${prompt.environmentId}/${prompt.threadId}`;
-        if (pathname === directThreadPath || pathname.startsWith(`${directThreadPath}/`)) {
+        const agentPath =
+          prompt.vmAgentId !== null ? `/agents/${prompt.environmentId}/${prompt.vmAgentId}` : null;
+        if (
+          pathname === directThreadPath ||
+          pathname.startsWith(`${directThreadPath}/`) ||
+          (agentPath !== null && (pathname === agentPath || pathname.startsWith(`${agentPath}/`)))
+        ) {
           return false;
         }
         return true;
@@ -203,6 +238,16 @@ export function PendingContactChangeDialogHost() {
                 variant="ghost"
                 onClick={() => {
                   dismissPrompt(activePrompt.key);
+                  if (activePrompt.vmAgentId !== null) {
+                    void navigate({
+                      to: "/agents/$environmentId/$agentId",
+                      params: {
+                        environmentId: activePrompt.environmentId,
+                        agentId: activePrompt.vmAgentId,
+                      },
+                    });
+                    return;
+                  }
                   void navigate({
                     to: "/$environmentId/$threadId",
                     params: {

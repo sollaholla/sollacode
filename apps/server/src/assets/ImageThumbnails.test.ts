@@ -107,6 +107,53 @@ describe("image thumbnails", () => {
       imagePixelSize(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
     ).toBeNull();
     expect(imagePixelSize(NodeCrypto.randomBytes(64).fill(0, 0, 4))).toBeNull();
+
+    // JPEG with repeated 0xff fill bytes and a standalone TEM/RST0 marker before SOF0.
+    const jpegWithPadding = Buffer.from([
+      0xff,
+      0xd8, // SOI
+      0xff,
+      0xff,
+      0x01, // fill byte + standalone TEM (no length field)
+      0xff,
+      0xd0, // standalone RST0 (no length field)
+      0xff,
+      0xff,
+      0xc0,
+      0x00,
+      0x0b,
+      0x08,
+      0x01,
+      0x90,
+      0x03,
+      0x20,
+      0x01,
+      0x01,
+      0x11,
+      0x00, // SOF0: 800x400
+      0xff,
+      0xd9, // EOI
+    ]);
+    expect(imagePixelSize(jpegWithPadding)).toEqual({ width: 800, height: 400 });
+
+    // ISOBMFF (AVIF/HEIC) with an embedded thumbnail `ispe` and a full-resolution primary `ispe`.
+    const box = (type: string, body: Buffer) => {
+      const header = Buffer.alloc(8);
+      header.writeUInt32BE(8 + body.length, 0);
+      header.write(type, 4, 4, "ascii");
+      return Buffer.concat([header, body]);
+    };
+    const ispe = (w: number, h: number) => {
+      const body = Buffer.alloc(12);
+      body.writeUInt32BE(w, 4);
+      body.writeUInt32BE(h, 8);
+      return box("ispe", body);
+    };
+    const ftyp = box("ftyp", Buffer.from("avif\0\0\0\0avifmif1", "latin1"));
+    const ipco = box("ipco", Buffer.concat([ispe(160, 120), ispe(1440, 1080)]));
+    const iprp = box("iprp", ipco);
+    const meta = box("meta", Buffer.concat([Buffer.alloc(4), iprp]));
+    expect(imagePixelSize(Buffer.concat([ftyp, meta]))).toEqual({ width: 1440, height: 1080 });
   });
 
   it("only resizes formats sips reads", () => {
