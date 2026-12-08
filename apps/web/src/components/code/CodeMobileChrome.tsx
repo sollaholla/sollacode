@@ -301,7 +301,7 @@ export function CodeMobileHeader({
           </span>
         ) : activeSaveStatus.kind === "saved" ? (
           <span
-            className="inline-flex h-8 items-center gap-1 px-1.5 text-xs text-emerald-600 dark:text-emerald-400"
+            className="inline-flex h-8 items-center gap-1 px-1.5 text-xs text-emerald-700 dark:text-emerald-400"
             aria-label="File saved"
           >
             <Check className="size-3.5" />

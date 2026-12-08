@@ -358,6 +358,20 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       reason: "Network share paths cannot be indexed.",
     });
   }
+  const sensitiveHostOptions = yield* resolveCanonicalSensitiveHostOptions();
+  const canonicalCwd = yield* Effect.tryPromise({
+    try: () => NodeFSP.realpath(NodePath.resolve(cwd)),
+    catch: () => null,
+  }).pipe(Effect.orElseSucceed(() => NodePath.resolve(cwd)));
+  if (
+    isUncPath(canonicalCwd) ||
+    isHardDeniedSensitiveHostPath(canonicalCwd, sensitiveHostOptions)
+  ) {
+    return yield* new WorkspaceSearchIndexCreateFailed({
+      cwd,
+      reason: "Protected or network share paths cannot be indexed.",
+    });
+  }
   const finder = yield* Effect.acquireRelease(createFinder(cwd, variant), (finder) =>
     Effect.try({
       try: () => finder.destroy(),
@@ -433,13 +447,6 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     );
   });
 
-  const sensitiveHostOptions = yield* resolveCanonicalSensitiveHostOptions();
-  const canonicalCwd = isUncPath(cwd)
-    ? cwd
-    : yield* Effect.tryPromise({
-        try: () => NodeFSP.realpath(NodePath.resolve(cwd)),
-        catch: () => null,
-      }).pipe(Effect.orElseSucceed(() => NodePath.resolve(cwd)));
   const isSensitiveRelativeEntry = (relativePath: string): boolean =>
     isHardDeniedSensitiveHostPath(
       NodePath.resolve(canonicalCwd, relativePath),

@@ -760,7 +760,7 @@ export function CodeSurfaceBottomPanel({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    className="min-h-6 shrink-0 gap-1 px-1.5 text-[10.5px] opacity-70 hover:opacity-100"
+                    className="min-h-6 shrink-0 gap-1 px-1.5 text-[10.5px] text-muted-foreground hover:text-foreground"
                     onClick={() => onAskChatToFixDiagnostic(diag)}
                   >
                     <Sparkles className="size-3 text-gold-500" />
@@ -830,7 +830,7 @@ export function CodeSurfaceDesktopStatusBar({
 }: CodeSurfaceDesktopStatusBarProps) {
   return (
     <div
-      className="flex h-[25px] shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-[11px] text-muted-foreground select-none"
+      className="flex h-[26px] shrink-0 items-center justify-between gap-2 border-t border-border bg-card/50 px-2.5 text-[11px] text-muted-foreground select-none"
       data-code-status-bar
     >
       <div className="flex h-full min-w-0 items-center gap-2.5">
@@ -884,7 +884,7 @@ export function CodeSurfaceDesktopStatusBar({
           <button
             type="button"
             onClick={onOpenDebugSidebar}
-            className="inline-flex h-full items-center gap-1 rounded px-1 text-red-500 hover:bg-accent hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex h-full items-center gap-1 rounded px-1 text-red-700 hover:bg-accent hover:text-red-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-red-400 dark:hover:text-red-300"
             title="View Breakpoints"
             aria-label={`Breakpoints: ${breakpointCount}`}
           >
@@ -944,7 +944,7 @@ export function CodeSurfaceDesktopStatusBar({
             </Menu>
             <Menu>
               <MenuTrigger
-                className="inline-flex h-full items-center gap-1 rounded px-1 font-mono text-[10.5px] opacity-85 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex h-full items-center gap-1 rounded px-1 font-mono text-[10.5px] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 title="Detected host language servers"
               >
                 <span
@@ -975,9 +975,9 @@ export function CodeSurfaceDesktopStatusBar({
                           className={cn(
                             "font-mono text-[10px]",
                             eng.running
-                              ? "text-emerald-500"
+                              ? "text-emerald-700 dark:text-emerald-400"
                               : eng.available
-                                ? "text-sky-500"
+                                ? "text-sky-700 dark:text-sky-400"
                                 : "text-muted-foreground",
                           )}
                         >
@@ -996,9 +996,7 @@ export function CodeSurfaceDesktopStatusBar({
             </Menu>
           </>
         ) : (
-          <span className="max-w-64 truncate font-mono text-[10.5px] opacity-80">
-            {effectiveCwd}
-          </span>
+          <span className="max-w-64 truncate font-mono text-[10.5px]">{effectiveCwd}</span>
         )}
       </div>
     </div>

@@ -481,7 +481,7 @@ export function CodeDebugSidebar({
                           key={`${scope.name}:${v.name}`}
                           className="flex items-baseline gap-1.5 py-0.5 pl-2 font-mono text-[11px]"
                         >
-                          <span className="shrink-0 text-sky-600 dark:text-sky-400">{v.name}:</span>
+                          <span className="shrink-0 text-sky-700 dark:text-sky-400">{v.name}:</span>
                           <span className="min-w-0 flex-1 truncate text-foreground" title={v.value}>
                             {v.value}
                           </span>
@@ -635,7 +635,7 @@ export function CodeDebugConsole({
                   : entry.stream === "system"
                     ? "text-muted-foreground italic"
                     : entry.stream === "eval"
-                      ? "text-sky-600 dark:text-sky-400"
+                      ? "text-sky-700 dark:text-sky-400"
                       : "text-foreground",
               )}
             >
@@ -654,6 +654,7 @@ export function CodeDebugConsole({
           value={expr}
           onChange={(event) => setExpr(event.target.value)}
           disabled={!session || session.status === "stopped" || evaluating}
+          aria-label="Evaluate debug expression"
           placeholder={
             session?.status === "paused"
               ? "Evaluate expression in paused frame…"
@@ -661,7 +662,7 @@ export function CodeDebugConsole({
           }
           className={cn(
             "min-w-0 flex-1 bg-transparent font-mono text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-50",
-            compactMobile ? "text-base" : "text-xs",
+            compactMobile ? "h-9 text-base" : "h-7 text-xs",
           )}
         />
         <Button

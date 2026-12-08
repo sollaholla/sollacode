@@ -134,7 +134,7 @@ export function WorkspaceSearchPane({
         <div
           className={cn(
             "flex items-center gap-1.5 rounded-md border border-border bg-card px-2.5 focus-within:border-primary/60",
-            compactMobile ? "min-h-10 py-1.5" : "py-1",
+            compactMobile ? "min-h-10" : "min-h-7",
           )}
         >
           <Search className="size-4 shrink-0 text-muted-foreground" />
@@ -149,7 +149,7 @@ export function WorkspaceSearchPane({
             aria-label="Search workspace contents"
             className={cn(
               "min-w-0 flex-1 bg-transparent text-foreground outline-none placeholder:text-muted-foreground",
-              compactMobile ? "text-base" : "text-xs",
+              compactMobile ? "h-10 text-base" : "h-7 text-xs",
             )}
           />
         </div>
@@ -283,7 +283,7 @@ export function WorkspaceSearchPane({
                             compactMobile ? "min-h-10 py-2 text-xs" : "min-h-6 py-0.5 text-[11px]",
                           )}
                         >
-                          <span className="w-8 shrink-0 text-right text-[10.5px] opacity-60">
+                          <span className="w-8 shrink-0 text-right text-[10.5px]">
                             {match.lineNumber}
                           </span>
                           <span className="min-w-0 flex-1 truncate">
@@ -611,9 +611,7 @@ export function CodeIdeSidebar({
                       <ChevronRight className="size-3" />
                     )}
                     <span>Open Editors</span>
-                    <span className="ml-auto font-mono text-[10px] opacity-70">
-                      {openTabs.length}
-                    </span>
+                    <span className="ml-auto font-mono text-[10px]">{openTabs.length}</span>
                   </button>
                   {openEditorsExpanded ? (
                     <div className="max-h-32 overflow-y-auto pb-1">
@@ -690,9 +688,7 @@ export function CodeIdeSidebar({
                     )}
                     <GitBranch className="size-3" />
                     <span>Changed</span>
-                    <span className="ml-auto font-mono text-[10px] opacity-70">
-                      {changedFiles.length}
-                    </span>
+                    <span className="ml-auto font-mono text-[10px]">{changedFiles.length}</span>
                   </button>
                   {changedFilesExpanded ? (
                     <div className="max-h-32 overflow-y-auto pb-1">
@@ -716,7 +712,7 @@ export function CodeIdeSidebar({
                             className="size-3.5 shrink-0"
                           />
                           <span className="min-w-0 flex-1 truncate">{basename(file.path)}</span>
-                          <span className="shrink-0 font-mono text-[10px] text-amber-700 dark:text-amber-400">
+                          <span className="shrink-0 font-mono text-[10px] text-amber-800 dark:text-amber-400">
                             {file.insertions > 0 && file.deletions === 0 ? "A" : "M"}
                           </span>
                         </button>

@@ -28,7 +28,7 @@ vi.mock("~/state/query", () => ({
 }));
 
 import { RightPanelResizeHandle } from "~/components/preview/RightPanelResizeHandle";
-import { CodeDebugSidebar } from "./CodeDebugPanel";
+import { CodeDebugConsole, CodeDebugSidebar } from "./CodeDebugPanel";
 import { CodeGitHistorySidebar, CodeRevisionDiffViewer } from "./CodeGitHistoryPanel";
 import { CodeIdeSidebar, OutlinePane, WorkspaceSearchPane } from "./CodeIdeSidebar";
 import type { CodeSidebarView } from "./codeIdeStore";
@@ -168,6 +168,9 @@ describe("CodeIdeSidebar", () => {
           />,
         ),
       );
+      const searchInput = container.querySelector<HTMLInputElement>('input[type="search"]');
+      expect(searchInput?.getAttribute("aria-label")).toBe("Search workspace contents");
+      expect(searchInput?.className).toContain("h-7");
       for (const label of ["Match case", "Match whole word", "Use regular expression"]) {
         const toggle = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
         expect(toggle, label).not.toBeNull();
@@ -338,10 +341,21 @@ describe("CodeIdeSidebar", () => {
       const problemsBtn = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Problems: 2 errors, 3 warnings"]',
       );
+      const breakpointsStatusBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Breakpoints: 1"]',
+      );
       const statusBar = container.querySelector<HTMLElement>("[data-code-status-bar]");
-      expect(statusBar?.className).toContain("h-[25px]");
+      expect(statusBar?.className).toContain("h-[26px]");
       expect(problemsBtn).not.toBeNull();
       expect(problemsBtn?.className).toContain("h-full");
+      expect(breakpointsStatusBtn?.className).toContain("text-red-700");
+
+      await act(async () =>
+        root.render(<CodeDebugConsole session={null} onEvaluate={async () => {}} />),
+      );
+      const debugInput = container.querySelector<HTMLInputElement>('input[type="text"]');
+      expect(debugInput?.getAttribute("aria-label")).toBe("Evaluate debug expression");
+      expect(debugInput?.className).toContain("h-7");
 
       await act(async () =>
         root.render(

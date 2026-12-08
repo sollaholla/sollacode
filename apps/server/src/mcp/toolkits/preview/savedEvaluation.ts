@@ -265,7 +265,8 @@ export async function realRoots(paths: ReadonlyArray<string>): Promise<ReadonlyA
   for (const path of paths) {
     if (isUncPath(path)) continue;
     try {
-      roots.add(await NodeFSP.realpath(path));
+      const real = await NodeFSP.realpath(path);
+      if (!isUncPath(real)) roots.add(real);
     } catch {
       // A folder that doesn't exist can't hold the file.
     }
