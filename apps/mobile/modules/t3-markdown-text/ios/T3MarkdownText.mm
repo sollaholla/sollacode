@@ -47,10 +47,21 @@ static void T3MarkdownTextApplyParagraphStyles(
   }
 }
 
+static NSCache<NSString *, UIImage *> *T3MarkdownSharedAttachmentImageCache(void)
+{
+  static NSCache<NSString *, UIImage *> *cache = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    cache = [[NSCache alloc] init];
+    cache.countLimit = 128;
+  });
+  return cache;
+}
+
 static void T3MarkdownTextApplyAttachments(
     NSMutableAttributedString *attributedString,
     const std::vector<T3MarkdownTextAttachmentRange> &attachmentRanges,
-    NSDictionary<NSString *, UIImage *> *images)
+    NSCache<NSString *, UIImage *> *images)
 {
   for (const auto &attachmentRange : attachmentRanges) {
     if (attachmentRange.length == 0 || attachmentRange.location >= attributedString.length) {
@@ -58,8 +69,11 @@ static void T3MarkdownTextApplyAttachments(
     }
 
     NSString *imageUri = [NSString stringWithUTF8String:attachmentRange.imageUri.c_str()];
+    if (imageUri == nil) {
+      continue;
+    }
     NSTextAttachment *attachment = [[NSTextAttachment alloc] init];
-    UIImage *image = images[imageUri];
+    UIImage *image = [images objectForKey:imageUri];
     if ([imageUri hasPrefix:@"sf:"]) {
       NSString *symbolName = [imageUri substringFromIndex:3];
       UIColor *foregroundColor =
@@ -196,7 +210,7 @@ T3MarkdownOutsideTapCoordinatorForWindow(UIWindow *window)
   T3MarkdownTextShadowNode::ConcreteState::Shared _state;
   __weak UIWindow * _outsideTapWindow;
   BOOL _suppressSelectionChange;
-  NSMutableDictionary<NSString *, UIImage *> * _attachmentImages;
+  NSUInteger _recycleGeneration;
   NSMutableSet<NSString *> * _pendingAttachmentUris;
 }
 
@@ -216,7 +230,7 @@ T3MarkdownOutsideTapCoordinatorForWindow(UIWindow *window)
     self.clipsToBounds = true;
 
     _textView = [[UITextView alloc] init];
-    _attachmentImages = [[NSMutableDictionary alloc] init];
+    _recycleGeneration = 0;
     _pendingAttachmentUris = [[NSMutableSet alloc] init];
     _textView.scrollEnabled = false;
     _textView.editable = false;
@@ -276,6 +290,8 @@ T3MarkdownOutsideTapCoordinatorForWindow(UIWindow *window)
   [coordinator removeTarget:self];
   _outsideTapWindow = nil;
   _state.reset();
+  _recycleGeneration += 1;
+  [_pendingAttachmentUris removeAllObjects];
 
   // Reset the frame to zero so that when it properly lays out on the next use
   _textView.frame = CGRectZero;
@@ -311,7 +327,7 @@ T3MarkdownOutsideTapCoordinatorForWindow(UIWindow *window)
   T3MarkdownTextApplyAttachments(
       convertedAttrString,
       _state->getData().attachmentRanges,
-      _attachmentImages);
+      T3MarkdownSharedAttachmentImageCache());
   [self loadAttachmentImages:_state->getData().attachmentRanges];
 
   // Setting attributedText clears any active text selection, and re-assigning
@@ -365,12 +381,14 @@ T3MarkdownOutsideTapCoordinatorForWindow(UIWindow *window)
 
 - (void)loadAttachmentImages:(const std::vector<T3MarkdownTextAttachmentRange> &)attachmentRanges
 {
+  NSCache<NSString *, UIImage *> *imageCache = T3MarkdownSharedAttachmentImageCache();
+  const NSUInteger generation = _recycleGeneration;
   for (const auto &attachmentRange : attachmentRanges) {
     NSString *imageUri = [NSString stringWithUTF8String:attachmentRange.imageUri.c_str()];
-    if ([imageUri hasPrefix:@"sf:"]) {
+    if (imageUri == nil || [imageUri hasPrefix:@"sf:"]) {
       continue;
     }
-    if (_attachmentImages[imageUri] != nil || [_pendingAttachmentUris containsObject:imageUri]) {
+    if ([imageCache objectForKey:imageUri] != nil || [_pendingAttachmentUris containsObject:imageUri]) {
       continue;
     }
 
@@ -378,26 +396,55 @@ T3MarkdownOutsideTapCoordinatorForWindow(UIWindow *window)
     if (url == nil) {
       continue;
     }
+
+    [_pendingAttachmentUris addObject:imageUri];
+    __weak typeof(self) weakSelf = self;
+
     if (url.isFileURL) {
-      UIImage *image = [UIImage imageWithContentsOfFile:url.path];
-      if (image != nil) {
-        _attachmentImages[imageUri] = image;
-        dispatch_async(dispatch_get_main_queue(), ^{
-          [self refreshDisplayedAttachments];
-        });
+      NSString *filePath = url.path;
+      if (filePath.length == 0) {
+        [_pendingAttachmentUris removeObject:imageUri];
+        continue;
       }
+      dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        UIImage *image = [UIImage imageWithContentsOfFile:filePath];
+        if (image != nil) {
+          [imageCache setObject:image forKey:imageUri];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+          T3MarkdownText *strongSelf = weakSelf;
+          if (strongSelf == nil || strongSelf->_recycleGeneration != generation) {
+            return;
+          }
+          [strongSelf->_pendingAttachmentUris removeObject:imageUri];
+          if (image != nil) {
+            [strongSelf refreshDisplayedAttachments];
+          }
+        });
+      });
       continue;
     }
 
-    [_pendingAttachmentUris addObject:imageUri];
+    NSString *scheme = url.scheme.lowercaseString;
+    if (![scheme isEqualToString:@"https"]) {
+      [_pendingAttachmentUris removeObject:imageUri];
+      continue;
+    }
+
     [[[NSURLSession sharedSession] dataTaskWithURL:url
                                 completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
       UIImage *image = data == nil ? nil : [UIImage imageWithData:data];
+      if (image != nil) {
+        [imageCache setObject:image forKey:imageUri];
+      }
       dispatch_async(dispatch_get_main_queue(), ^{
-        [self->_pendingAttachmentUris removeObject:imageUri];
+        T3MarkdownText *strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf->_recycleGeneration != generation) {
+          return;
+        }
+        [strongSelf->_pendingAttachmentUris removeObject:imageUri];
         if (image != nil) {
-          self->_attachmentImages[imageUri] = image;
-          [self refreshDisplayedAttachments];
+          [strongSelf refreshDisplayedAttachments];
         }
       });
     }] resume];
@@ -414,7 +461,7 @@ T3MarkdownOutsideTapCoordinatorForWindow(UIWindow *window)
   T3MarkdownTextApplyAttachments(
       attributedText,
       _state->getData().attachmentRanges,
-      _attachmentImages);
+      T3MarkdownSharedAttachmentImageCache());
 
   const NSRange savedRange = _textView.selectedRange;
   _suppressSelectionChange = YES;

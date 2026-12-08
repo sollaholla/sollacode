@@ -7,6 +7,7 @@ import {
 } from "react-native-nitro-markdown";
 import { RefreshControl, ScrollView, Text as NativeText, View } from "react-native";
 
+import { MarkdownErrorBoundary } from "../../components/MarkdownErrorBoundary";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useFontFamily } from "../../lib/useFontFamily";
 import {
@@ -221,20 +222,31 @@ export function MarkdownDocument(props: {
   );
   const styles = useMarkdownPreviewStyles(onLinkPress);
 
-  return hasNativeSelectableMarkdownText() ? (
-    <SelectableMarkdownText
-      markdown={props.markdown}
-      onLinkPress={onLinkPress}
-      textStyle={styles.nativeTextStyle}
-    />
-  ) : (
-    <Markdown
-      options={{ gfm: true }}
-      renderers={styles.renderers}
-      styles={styles.styles}
-      theme={styles.theme}
+  return (
+    <MarkdownErrorBoundary
+      fallbackText={props.markdown}
+      fallbackStyle={{
+        color: styles.nativeTextStyle.color,
+        fontSize: styles.nativeTextStyle.fontSize,
+        lineHeight: styles.nativeTextStyle.lineHeight,
+      }}
     >
-      {props.markdown}
-    </Markdown>
+      {hasNativeSelectableMarkdownText() ? (
+        <SelectableMarkdownText
+          markdown={props.markdown}
+          onLinkPress={onLinkPress}
+          textStyle={styles.nativeTextStyle}
+        />
+      ) : (
+        <Markdown
+          options={{ gfm: true }}
+          renderers={styles.renderers}
+          styles={styles.styles}
+          theme={styles.theme}
+        >
+          {props.markdown}
+        </Markdown>
+      )}
+    </MarkdownErrorBoundary>
   );
 }

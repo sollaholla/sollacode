@@ -4,6 +4,7 @@ import { Pressable, View } from "react-native";
 
 import { SymbolView } from "../../../components/AppSymbol";
 import { AppText as Text } from "../../../components/AppText";
+import { MarkdownErrorBoundary } from "../../../components/MarkdownErrorBoundary";
 import type { ThreadFeedEntry } from "../../../lib/threadActivity";
 import {
   hasNativeSelectableMarkdownText,
@@ -74,23 +75,32 @@ export function renderFeedEntry(
     const thoughtStyles = markdownStyles.assistant;
     return (
       <View className="mb-2 px-1">
-        {hasNativeSelectableMarkdownText() ? (
-          <SelectableMarkdownText
-            markdown={entry.text}
-            skills={props.skills}
-            textStyle={thoughtStyles.nativeTextStyle}
-            onLinkPress={props.onMarkdownLinkPress}
-          />
-        ) : (
-          <Markdown
-            options={{ gfm: true }}
-            renderers={thoughtStyles.renderers}
-            styles={thoughtStyles.styles}
-            theme={thoughtStyles.theme}
-          >
-            {entry.text}
-          </Markdown>
-        )}
+        <MarkdownErrorBoundary
+          fallbackText={entry.text}
+          fallbackStyle={{
+            color: thoughtStyles.nativeTextStyle.color,
+            fontSize: thoughtStyles.nativeTextStyle.fontSize,
+            lineHeight: thoughtStyles.nativeTextStyle.lineHeight,
+          }}
+        >
+          {hasNativeSelectableMarkdownText() ? (
+            <SelectableMarkdownText
+              markdown={entry.text}
+              skills={props.skills}
+              textStyle={thoughtStyles.nativeTextStyle}
+              onLinkPress={props.onMarkdownLinkPress}
+            />
+          ) : (
+            <Markdown
+              options={{ gfm: true }}
+              renderers={thoughtStyles.renderers}
+              styles={thoughtStyles.styles}
+              theme={thoughtStyles.theme}
+            >
+              {entry.text}
+            </Markdown>
+          )}
+        </MarkdownErrorBoundary>
       </View>
     );
   }

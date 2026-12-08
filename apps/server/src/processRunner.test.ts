@@ -469,7 +469,45 @@ describe("runProcess", () => {
       expect(capturedEnv?.T3CODE_AUTH_TOKEN).toBeUndefined();
       expect(capturedEnv?.SOLLA_ASKPASS_TOKEN).toBeUndefined();
       expect(capturedEnv?.NODE_OPTIONS).toBeUndefined();
+      expect(capturedEnv?.GIT_CONFIG_COUNT).toBeUndefined();
     }),
+  );
+
+  it.effect(
+    "appends hardened Git config entries after merging host GIT_CONFIG_COUNT without clobbering existing entries",
+    () => {
+      let capturedEnv: Record<string, string | undefined> | undefined;
+      const spawner = makeSpawner((command) =>
+        Effect.sync(() => {
+          capturedEnv = command.options.env;
+          return makeHandle({ stdout: "ok" });
+        }),
+      );
+
+      return runWith(spawner)({
+        command: "git",
+        args: ["status", "--short"],
+        env: { CUSTOM_GIT_FLAG: "yes" },
+      }).pipe(
+        Effect.provideService(HostProcessEnvironment, {
+          PATH: "/usr/bin",
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "safe.directory",
+          GIT_CONFIG_VALUE_0: "*",
+        }),
+        Effect.map(() => {
+          expect(capturedEnv?.CUSTOM_GIT_FLAG).toBe("yes");
+          expect(capturedEnv?.GIT_OPTIONAL_LOCKS).toBe("0");
+          expect(capturedEnv?.GIT_CONFIG_COUNT).toBe("3");
+          expect(capturedEnv?.GIT_CONFIG_KEY_0).toBe("safe.directory");
+          expect(capturedEnv?.GIT_CONFIG_VALUE_0).toBe("*");
+          expect(capturedEnv?.GIT_CONFIG_KEY_1).toBe("core.fsmonitor");
+          expect(capturedEnv?.GIT_CONFIG_VALUE_1).toBe("false");
+          expect(capturedEnv?.GIT_CONFIG_KEY_2).toBe("protocol.ext.allow");
+          expect(capturedEnv?.GIT_CONFIG_VALUE_2).toBe("never");
+        }),
+      );
+    },
   );
 });
 

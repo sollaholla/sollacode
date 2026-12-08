@@ -14,6 +14,7 @@ import { Pressable, type ColorValue, View } from "react-native";
 
 import { SymbolView } from "../../../components/AppSymbol";
 import { AppText as Text } from "../../../components/AppText";
+import { MarkdownErrorBoundary } from "../../../components/MarkdownErrorBoundary";
 import {
   hasNativeSelectableMarkdownText,
   SelectableMarkdownText,
@@ -94,23 +95,32 @@ export function FoldedThoughtRow(props: {
             />
           </View>
           <View className="min-w-0 flex-1 border-l border-neutral-200 pl-3 dark:border-white/[0.1]">
-            {hasNativeSelectableMarkdownText() ? (
-              <SelectableMarkdownText
-                markdown={props.text}
-                skills={props.skills}
-                textStyle={thoughtStyles.nativeTextStyle}
-                onLinkPress={props.onMarkdownLinkPress}
-              />
-            ) : (
-              <Markdown
-                options={{ gfm: true }}
-                renderers={thoughtStyles.renderers}
-                styles={thoughtStyles.styles}
-                theme={thoughtStyles.theme}
-              >
-                {props.text}
-              </Markdown>
-            )}
+            <MarkdownErrorBoundary
+              fallbackText={props.text}
+              fallbackStyle={{
+                color: thoughtStyles.nativeTextStyle.color,
+                fontSize: thoughtStyles.nativeTextStyle.fontSize,
+                lineHeight: thoughtStyles.nativeTextStyle.lineHeight,
+              }}
+            >
+              {hasNativeSelectableMarkdownText() ? (
+                <SelectableMarkdownText
+                  markdown={props.text}
+                  skills={props.skills}
+                  textStyle={thoughtStyles.nativeTextStyle}
+                  onLinkPress={props.onMarkdownLinkPress}
+                />
+              ) : (
+                <Markdown
+                  options={{ gfm: true }}
+                  renderers={thoughtStyles.renderers}
+                  styles={thoughtStyles.styles}
+                  theme={thoughtStyles.theme}
+                >
+                  {props.text}
+                </Markdown>
+              )}
+            </MarkdownErrorBoundary>
           </View>
         </Pressable>
       </View>
@@ -218,31 +228,34 @@ export function UserMessageContent(props: {
         {describeInterruptedTasks(interrupted.titles)}
       </Text>
     ) : null;
+  const fallbackStyle = {
+    color: props.markdownStyles.nativeTextStyle.color,
+    fontSize: props.markdownStyles.nativeTextStyle.fontSize,
+    lineHeight: props.markdownStyles.nativeTextStyle.lineHeight,
+  };
   if (!hasReviewComment) {
-    if (hasNativeSelectableMarkdownText()) {
-      return (
-        <View className="gap-1">
-          <SelectableMarkdownText
-            markdown={visibleText}
-            skills={props.skills}
-            textStyle={props.markdownStyles.nativeTextStyle}
-            preserveSoftBreaks
-            onLinkPress={props.onLinkPress}
-          />
-          {interruptedBadge}
-        </View>
-      );
-    }
     return (
       <View className="gap-1">
-        <Markdown
-          options={{ gfm: true }}
-          renderers={props.markdownStyles.renderers}
-          styles={props.markdownStyles.styles}
-          theme={props.markdownStyles.theme}
-        >
-          {visibleText}
-        </Markdown>
+        <MarkdownErrorBoundary fallbackText={visibleText} fallbackStyle={fallbackStyle}>
+          {hasNativeSelectableMarkdownText() ? (
+            <SelectableMarkdownText
+              markdown={visibleText}
+              skills={props.skills}
+              textStyle={props.markdownStyles.nativeTextStyle}
+              preserveSoftBreaks
+              onLinkPress={props.onLinkPress}
+            />
+          ) : (
+            <Markdown
+              options={{ gfm: true }}
+              renderers={props.markdownStyles.renderers}
+              styles={props.markdownStyles.styles}
+              theme={props.markdownStyles.theme}
+            >
+              {visibleText}
+            </Markdown>
+          )}
+        </MarkdownErrorBoundary>
         {interruptedBadge}
       </View>
     );
@@ -266,25 +279,27 @@ export function UserMessageContent(props: {
           return null;
         }
 
-        return hasNativeSelectableMarkdownText() ? (
-          <SelectableMarkdownText
-            key={segment.id}
-            markdown={text}
-            skills={props.skills}
-            textStyle={props.markdownStyles.nativeTextStyle}
-            preserveSoftBreaks
-            onLinkPress={props.onLinkPress}
-          />
-        ) : (
-          <Markdown
-            key={segment.id}
-            options={{ gfm: true }}
-            renderers={props.markdownStyles.renderers}
-            styles={props.markdownStyles.styles}
-            theme={props.markdownStyles.theme}
-          >
-            {text}
-          </Markdown>
+        return (
+          <MarkdownErrorBoundary key={segment.id} fallbackText={text} fallbackStyle={fallbackStyle}>
+            {hasNativeSelectableMarkdownText() ? (
+              <SelectableMarkdownText
+                markdown={text}
+                skills={props.skills}
+                textStyle={props.markdownStyles.nativeTextStyle}
+                preserveSoftBreaks
+                onLinkPress={props.onLinkPress}
+              />
+            ) : (
+              <Markdown
+                options={{ gfm: true }}
+                renderers={props.markdownStyles.renderers}
+                styles={props.markdownStyles.styles}
+                theme={props.markdownStyles.theme}
+              >
+                {text}
+              </Markdown>
+            )}
+          </MarkdownErrorBoundary>
         );
       })}
       {interruptedBadge}

@@ -14,8 +14,9 @@
 //    NetworkSid. Every request is additionally gated fail-closed by BOTH:
 //      (a) kernel-verified caller executable identity (`GetNamedPipeClientProcessId` +
 //          `QueryFullProcessImageNameW` matching `authorized-client.json`), AND
-//      (b) constant-time comparison of the 256-bit `authToken` stored in
-//          `authorized-client.json` (ACL-restricted to SYSTEM and Administrators).
+//      (b) mutual HMAC-SHA256 challenge-response proof derived from the 256-bit
+//          `authToken` stored in `authorized-client.json` (ACL-restricted to SYSTEM and
+//          Administrators).
 // 2. Never leaves a long-lived thread attached to `WinSta0\Winlogon`.
 //    - UAC approval cards (`poll`/`respond`) and secure-desktop frames (`capture-secure-desktop`)
 //      run in short-lived `--winlogon-worker` processes bound to a
@@ -438,18 +439,14 @@ namespace SollaElevation {
       out string errorMessage
     ) {
       errorMessage = null;
-      if (!string.IsNullOrEmpty(challengeClientNonce) && !string.IsNullOrEmpty(challengeServerNonce)) {
-        var providedProof = request != null && request.ContainsKey("clientProof") ? request["clientProof"] as string : null;
-        var expectedProof = ComputeChallengeProofHex(config.AuthToken, "solla-elev-client", challengeClientNonce, challengeServerNonce);
-        if (!FixedTimeEquals(expectedProof, providedProof)) {
-          errorMessage = "Unauthorized elevation pipe proof.";
-          return false;
-        }
-        return true;
+      if (string.IsNullOrEmpty(challengeClientNonce) || string.IsNullOrEmpty(challengeServerNonce)) {
+        errorMessage = "Challenge handshake required.";
+        return false;
       }
-      var providedToken = request != null && request.ContainsKey("authToken") ? request["authToken"] as string : null;
-      if (!FixedTimeEquals(config.AuthToken, providedToken)) {
-        errorMessage = "Unauthorized elevation pipe token.";
+      var providedProof = request != null && request.ContainsKey("clientProof") ? request["clientProof"] as string : null;
+      var expectedProof = ComputeChallengeProofHex(config.AuthToken, "solla-elev-client", challengeClientNonce, challengeServerNonce);
+      if (!FixedTimeEquals(expectedProof, providedProof)) {
+        errorMessage = "Unauthorized elevation pipe proof.";
         return false;
       }
       return true;
@@ -490,40 +487,40 @@ namespace SollaElevation {
           return;
         }
 
-        string challengeClientNonce = null;
-        string challengeServerNonce = null;
         var initialKind = request.ContainsKey("kind") ? Convert.ToString(request["kind"]) : "";
-        if (initialKind == "challenge") {
-          var clientNonce = request.ContainsKey("clientNonce") ? request["clientNonce"] as string : null;
-          if (!IsValidNonceHex(clientNonce)) {
-            writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid challenge nonce." }));
-            return;
+        if (initialKind != "challenge") {
+          writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Challenge handshake required." }));
+          return;
+        }
+        var clientNonce = request.ContainsKey("clientNonce") ? request["clientNonce"] as string : null;
+        if (!IsValidNonceHex(clientNonce)) {
+          writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid challenge nonce." }));
+          return;
+        }
+        var challengeClientNonce = clientNonce;
+        var challengeServerNonce = GenerateNonceHex();
+        var serverProof = ComputeChallengeProofHex(config.AuthToken, "solla-elev-server", challengeClientNonce, challengeServerNonce);
+        writer.WriteLine(responseSerializer.Serialize(new {
+          ok = true,
+          serverNonce = challengeServerNonce,
+          serverProof = serverProof,
+        }));
+        if (!lineReader.TryReadLine(MaxInitialRequestBytes, InitialRequestReadTimeoutMs, stopToken, out line, out readError)) {
+          if (!string.IsNullOrEmpty(readError)) {
+            writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = readError }));
           }
-          challengeClientNonce = clientNonce;
-          challengeServerNonce = GenerateNonceHex();
-          var serverProof = ComputeChallengeProofHex(config.AuthToken, "solla-elev-server", challengeClientNonce, challengeServerNonce);
-          writer.WriteLine(responseSerializer.Serialize(new {
-            ok = true,
-            serverNonce = challengeServerNonce,
-            serverProof = serverProof,
-          }));
-          if (!lineReader.TryReadLine(MaxInitialRequestBytes, InitialRequestReadTimeoutMs, stopToken, out line, out readError)) {
-            if (!string.IsNullOrEmpty(readError)) {
-              writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = readError }));
-            }
-            return;
-          }
-          if (string.IsNullOrWhiteSpace(line)) return;
-          try {
-            request = requestSerializer.Deserialize<Dictionary<string, object>>(line);
-          } catch {
-            writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
-            return;
-          }
-          if (request == null) {
-            writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
-            return;
-          }
+          return;
+        }
+        if (string.IsNullOrWhiteSpace(line)) return;
+        try {
+          request = requestSerializer.Deserialize<Dictionary<string, object>>(line);
+        } catch {
+          writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
+          return;
+        }
+        if (request == null) {
+          writer.WriteLine(responseSerializer.Serialize(new { ok = false, error = "Invalid JSON request." }));
+          return;
         }
 
         if (!VerifyAuthorizedClientToken(config, request, challengeClientNonce, challengeServerNonce, out authError)) {
@@ -1317,9 +1314,10 @@ namespace SollaElevation {
               return 0;
             }
             if (kind == "respond") {
+              var expectedPromptId = request.ContainsKey("promptId") ? request["promptId"] as string : null;
               var decision = request.ContainsKey("decision") ? Convert.ToString(request["decision"]) : "deny";
               var secret = request.ContainsKey("secret") && request["secret"] != null ? Convert.ToString(request["secret"]) : "";
-              var result = ApplyUacResponse(decision, secret);
+              var result = ApplyUacResponse(expectedPromptId, decision, secret);
               writer.WriteLine(serializer.Serialize(result));
               return 0;
             }
@@ -1515,14 +1513,30 @@ namespace SollaElevation {
       }
     }
 
-    private static object InspectActiveUacPrompt() {
-      var window = FindConsentWindow();
-      if (window == null) return null;
+    private sealed class UacPromptIdentity {
+      public string PromptId;
+      public string InputMode;
+      public string Title;
+      public string Message;
+      public string AppName;
+    }
 
+    private static string ComputeUacPromptId(int hwnd, string title, string message, string inputMode) {
+      var payload = Encoding.UTF8.GetBytes(hwnd.ToString("x") + "|" + title + "|" + message + "|" + inputMode);
+      using (var sha256 = SHA256.Create()) {
+        var digest = sha256.ComputeHash(payload);
+        var sb = new StringBuilder(16);
+        for (int i = 0; i < 8; i++) {
+          sb.Append(digest[i].ToString("x2"));
+        }
+        return "win-uac-" + hwnd.ToString("x") + "-" + sb.ToString();
+      }
+    }
+
+    private static UacPromptIdentity ExtractUacPromptIdentity(AutomationElement window) {
       var texts = new List<string>();
       var hasPasswordBox = false;
       var looksLikePin = false;
-      var hasYesButton = false;
 
       var all = window.FindAll(TreeScope.Descendants, Condition.TrueCondition);
       for (int i = 0; i < all.Count; i++) {
@@ -1537,33 +1551,41 @@ namespace SollaElevation {
             hasPasswordBox = true;
             looksLikePin = true;
           }
-        } else if (ct == ControlType.Button) {
-          if (name.Equals("Yes", StringComparison.OrdinalIgnoreCase) || name.Equals("OK", StringComparison.OrdinalIgnoreCase)) {
-            hasYesButton = true;
-          }
         } else if (ct == ControlType.Text && name.Length > 0 && texts.Count < 8) {
           if (name.IndexOf("PIN", StringComparison.OrdinalIgnoreCase) >= 0) looksLikePin = true;
           texts.Add(name);
         }
       }
 
-      var inputMode = hasPasswordBox ? (looksLikePin ? "pin" : "password") : (hasYesButton ? "confirm" : "confirm");
+      var inputMode = hasPasswordBox ? (looksLikePin ? "pin" : "password") : "confirm";
       var title = string.IsNullOrWhiteSpace(window.Current.Name) ? "Windows User Account Control" : window.Current.Name.Trim();
       var message = texts.Count > 0 ? string.Join(" — ", texts) : "Windows is asking for administrator approval.";
       var appName = texts.Count > 1 ? texts[1] : (texts.Count > 0 ? texts[0] : "Windows UAC");
+      var hwnd = window.Current.NativeWindowHandle;
+
+      return new UacPromptIdentity {
+        PromptId = ComputeUacPromptId(hwnd, title, message, inputMode),
+        InputMode = inputMode,
+        Title = title,
+        Message = message,
+        AppName = appName,
+      };
+    }
+
+    private static object InspectActiveUacPrompt() {
+      var window = FindConsentWindow();
+      if (window == null) return null;
+
+      var identity = ExtractUacPromptIdentity(window);
       var imageBase64 = CaptureElementJpegBase64(window);
 
-      // Deterministic promptId tied to the active window handle & text so polls deduplicate cleanly.
-      var hwnd = window.Current.NativeWindowHandle;
-      var promptId = "win-uac-" + hwnd.ToString("x") + "-" + Math.Abs((title + "|" + message + "|" + inputMode).GetHashCode()).ToString("x");
-
       return new {
-        promptId = promptId,
+        promptId = identity.PromptId,
         kind = "windows-uac",
-        inputMode = inputMode,
-        title = title,
-        message = message,
-        appName = appName,
+        inputMode = identity.InputMode,
+        title = identity.Title,
+        message = identity.Message,
+        appName = identity.AppName,
         promptImageBase64 = imageBase64,
         promptImageMimeType = imageBase64 != null ? "image/jpeg" : null,
       };
@@ -1593,13 +1615,20 @@ namespace SollaElevation {
       }
     }
 
-    private static object ApplyUacResponse(string decision, string secret) {
+    private static object ApplyUacResponse(string expectedPromptId, string decision, string secret) {
+      if (string.IsNullOrWhiteSpace(expectedPromptId)) {
+        return new { ok = true, applied = false, detail = "Missing UAC prompt identifier." };
+      }
       if (!IsWinlogonActive()) {
         return new { ok = true, applied = false, detail = "The UAC secure desktop closed before the response arrived." };
       }
       var window = FindConsentWindow();
       if (window == null) {
         return new { ok = true, applied = false, detail = "No active Windows UAC dialog was found." };
+      }
+      var activePrompt = ExtractUacPromptIdentity(window);
+      if (!string.Equals(activePrompt.PromptId, expectedPromptId, StringComparison.Ordinal)) {
+        return new { ok = true, applied = false, detail = "The active Windows UAC prompt changed before the response arrived." };
       }
 
       if (string.Equals(decision, "deny", StringComparison.OrdinalIgnoreCase)) {
@@ -1608,6 +1637,10 @@ namespace SollaElevation {
         }
         SendVirtualKey(0x1B); // Escape
         return new { ok = true, applied = true };
+      }
+
+      if (!IsWinlogonActive()) {
+        return new { ok = true, applied = false, detail = "The UAC secure desktop closed before credentials were entered." };
       }
 
       if (!string.IsNullOrEmpty(secret)) {

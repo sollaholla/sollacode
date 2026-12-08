@@ -352,6 +352,79 @@ export interface WindowsServiceInstallScriptOptions {
  * compiling `SollaElevationService.cs` directly inside that protected directory
  * and writing the SYSTEM/Administrators-only `authorized-client.json` config.
  */
+export function parseWindowsWhoamiSid(stdout: string): string | null {
+  const match = stdout.match(/\b(S-\d+-\d+(?:-\d+)+)\b/);
+  return match?.[1] ?? null;
+}
+
+/**
+ * Persists the 256-bit elevation pipe token to `tokenPath` without exposing it
+ * to other local accounts. On Windows, POSIX `mode: 0o600` is a no-op, so we
+ * pre-create an empty file exclusively and lock its NTFS DACL to the owning
+ * user SID, LocalSystem, and Administrators before writing any secret bytes.
+ */
+export async function writeRestrictedWindowsPipeAuthToken(
+  tokenPath: string,
+  authToken: string,
+  options?: {
+    readonly applyWindowsAcl?: boolean;
+    readonly runCommand?: typeof runCommandWithTimeout;
+  },
+): Promise<void> {
+  const applyWindowsAcl = options?.applyWindowsAcl ?? true;
+  const execCommand = options?.runCommand ?? runCommandWithTimeout;
+  await NodeFS.promises.mkdir(NodePath.dirname(tokenPath), { recursive: true });
+  await NodeFS.promises.rm(tokenPath, { force: true });
+
+  const createFlags =
+    NodeFS.constants.O_WRONLY | NodeFS.constants.O_CREAT | NodeFS.constants.O_EXCL;
+  const createdHandle = await NodeFS.promises.open(tokenPath, createFlags, 0o600);
+  await createdHandle.close();
+
+  try {
+    if (applyWindowsAcl) {
+      const whoami = await execCommand("whoami.exe", ["/user", "/fo", "csv", "/nh"], {
+        timeoutMs: 3_000,
+      });
+      const currentUserSid = whoami.exitCode === 0 ? parseWindowsWhoamiSid(whoami.stdout) : null;
+      if (!currentUserSid) {
+        throw new Error("Could not resolve current Windows user SID for elevation token ACL.");
+      }
+      const icacls = await execCommand(
+        "icacls.exe",
+        [
+          tokenPath,
+          "/inheritance:r",
+          "/grant:r",
+          `*${currentUserSid}:F`,
+          "*S-1-5-18:F",
+          "*S-1-5-32-544:F",
+        ],
+        { timeoutMs: 5_000 },
+      );
+      if (icacls.exitCode !== 0) {
+        throw new Error("Could not lock down Windows elevation pipe token ACL.");
+      }
+    }
+
+    const stat = await NodeFS.promises.lstat(tokenPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      throw new Error("Refusing to write Windows elevation pipe token to a non-regular file.");
+    }
+    const writeFlags =
+      NodeFS.constants.O_WRONLY | NodeFS.constants.O_TRUNC | (NodeFS.constants.O_NOFOLLOW ?? 0);
+    const writeHandle = await NodeFS.promises.open(tokenPath, writeFlags, 0o600);
+    try {
+      await writeHandle.writeFile(authToken, { encoding: "utf8" });
+    } finally {
+      await writeHandle.close();
+    }
+  } catch (error) {
+    await NodeFS.promises.rm(tokenPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 export function buildWindowsServiceInstallScript(
   options: WindowsServiceInstallScriptOptions,
 ): string {
@@ -376,12 +449,15 @@ export function buildWindowsServiceInstallScript(
     // Harden `$parentDir` BEFORE creating `$dir` so a standard user who
     // pre-created `%ProgramData%\Solla Code` with CREATOR OWNER rights cannot
     // rename `ElevationService` and hijack NT AUTHORITY\SYSTEM execution.
+    // Grant ONLY SYSTEM (`*S-1-5-18`) and Administrators (`*S-1-5-32-544`) —
+    // never `BUILTIN\Users` — so newly written files like `$cfg` are never
+    // exposed to standard users even briefly during installation.
     "if (-not (Test-Path -LiteralPath $parentDir)) { New-Item -ItemType Directory -Path $parentDir -Force | Out-Null }",
     "$parentItem = Get-Item -LiteralPath $parentDir -Force",
     "if ($parentItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service parent directory.' }",
     "& icacls.exe $parentDir /setowner '*S-1-5-32-544' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service parent directory owner.' }",
-    "& icacls.exe $parentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null",
+    "& icacls.exe $parentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to lock down service parent directory permissions.' }",
     "if (Test-Path -LiteralPath $dir) { $dirItem = Get-Item -LiteralPath $dir -Force; if ($dirItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service directory.' } }",
     "New-Item -ItemType Directory -Path $dir -Force | Out-Null",
@@ -389,7 +465,7 @@ export function buildWindowsServiceInstallScript(
     "if ($dirItemAfter.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to install into a symlinked service directory.' }",
     "& icacls.exe $dir /setowner '*S-1-5-32-544' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service directory owner.' }",
-    "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null",
+    "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to apply service directory ACLs.' }",
     "foreach ($target in @($staged, $bin, $cfg)) { if (Test-Path -LiteralPath $target) { $item = Get-Item -LiteralPath $target -Force; if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'Refusing to overwrite a symlinked service file.' } } }",
     "if (Test-Path -LiteralPath $staged) { Remove-Item -LiteralPath $staged -Force }",
@@ -410,7 +486,7 @@ export function buildWindowsServiceInstallScript(
     "Move-Item -LiteralPath $staged -Destination $bin -Force",
     "& icacls.exe $bin /setowner '*S-1-5-32-544' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to set service binary owner.' }",
-    "& icacls.exe $bin /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' '*S-1-5-32-545:RX' | Out-Null",
+    "& icacls.exe $bin /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null",
     "if ($LASTEXITCODE -ne 0) { throw 'Failed to apply service binary ACLs.' }",
     "New-Service -Name $svc -BinaryPathName ('\"' + $bin + '\"') -DisplayName 'Solla Code Elevation Service' -StartupType Automatic | Out-Null",
     "Start-Service -Name $svc",
@@ -476,8 +552,15 @@ export async function installWindowsElevationService(
   const configPath = resolveWindowsServiceConfigPath();
   const tokenPath = resolveWindowsElevationPipeTokenPath(userDataDir);
   const authToken = NodeCrypto.randomBytes(32).toString("hex");
-  await NodeFS.promises.mkdir(userDataDir, { recursive: true });
-  await NodeFS.promises.writeFile(tokenPath, authToken, { encoding: "utf8", mode: 0o600 });
+  try {
+    await writeRestrictedWindowsPipeAuthToken(tokenPath, authToken);
+  } catch {
+    return {
+      ...(await getWindowsElevationStatus()),
+      windowsServiceDetail:
+        "Could not secure the Windows Elevation Service authentication token file.",
+    };
+  }
   cachedWindowsPipeAuthToken = { dir: userDataDir, token: authToken };
 
   const clientExePath = await NodeFS.promises

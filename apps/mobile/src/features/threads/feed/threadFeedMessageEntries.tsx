@@ -21,6 +21,7 @@ import Animated, { FadeIn, FadeInUp } from "react-native-reanimated";
 import { SymbolView } from "../../../components/AppSymbol";
 import { AppText as Text } from "../../../components/AppText";
 import { CopyTextButton } from "../../../components/CopyTextButton";
+import { MarkdownErrorBoundary } from "../../../components/MarkdownErrorBoundary";
 import { cn } from "../../../lib/cn";
 import type { ThreadFeedEntry } from "../../../lib/threadActivity";
 import {
@@ -454,23 +455,32 @@ export function renderFeedMessageEntry(
         </View>
       ) : null}
       {assistantText.trim().length > 0 ? (
-        hasNativeSelectableMarkdownText() ? (
-          <SelectableMarkdownText
-            markdown={assistantText}
-            skills={props.skills}
-            textStyle={styles.nativeTextStyle}
-            onLinkPress={props.onMarkdownLinkPress}
-          />
-        ) : (
-          <Markdown
-            options={{ gfm: true }}
-            renderers={styles.renderers}
-            styles={styles.styles}
-            theme={styles.theme}
-          >
-            {assistantText}
-          </Markdown>
-        )
+        <MarkdownErrorBoundary
+          fallbackText={assistantText}
+          fallbackStyle={{
+            color: styles.nativeTextStyle.color,
+            fontSize: styles.nativeTextStyle.fontSize,
+            lineHeight: styles.nativeTextStyle.lineHeight,
+          }}
+        >
+          {hasNativeSelectableMarkdownText() ? (
+            <SelectableMarkdownText
+              markdown={assistantText}
+              skills={props.skills}
+              textStyle={styles.nativeTextStyle}
+              onLinkPress={props.onMarkdownLinkPress}
+            />
+          ) : (
+            <Markdown
+              options={{ gfm: true }}
+              renderers={styles.renderers}
+              styles={styles.styles}
+              theme={styles.theme}
+            >
+              {assistantText}
+            </Markdown>
+          )}
+        </MarkdownErrorBoundary>
       ) : null}
       {visibleAssistantAttachments.map((attachment) => {
         if (attachment.type === "audio")

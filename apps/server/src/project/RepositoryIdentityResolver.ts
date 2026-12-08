@@ -11,7 +11,6 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { withHardenedGitEnv } from "../vcs/gitEnv.ts";
 
 const DEFAULT_REPOSITORY_IDENTITY_CACHE_CAPACITY = 512;
 const DEFAULT_POSITIVE_CACHE_TTL = Duration.minutes(1);
@@ -129,7 +128,6 @@ const resolveRepositoryIdentityCacheKey = Effect.fn("RepositoryIdentityResolver.
       .run({
         command: "git",
         args: ["-C", cwd, "rev-parse", "--show-toplevel"],
-        env: withHardenedGitEnv(),
         timeoutBehavior: "timedOutResult",
       })
       .pipe(Effect.option);
@@ -156,7 +154,6 @@ const resolveRepositoryIdentityFromCacheKey = Effect.fn(
     .run({
       command: "git",
       args: ["-C", cacheKey, "remote", "-v"],
-      env: withHardenedGitEnv(),
       timeoutBehavior: "timedOutResult",
     })
     .pipe(Effect.option);

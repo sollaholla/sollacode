@@ -126,6 +126,25 @@ describe("nativeMarkdownTextRuns", () => {
     ]);
   });
 
+  it("preserves out-of-range, zero, and surrogate numeric HTML entities without throwing", () => {
+    const node: MarkdownNode = {
+      type: "paragraph",
+      children: [
+        {
+          type: "text",
+          content:
+            "Valid: &#65; &#x1F600;; Invalid: &#9999999; &#x110000; &#0; &#x0; &#xD800; &#57343; &#999999999999999999999999; &amp;#9999999;",
+        },
+      ],
+    };
+
+    expect(nativeMarkdownTextRuns(node)).toEqual([
+      {
+        text: "Valid: A 😀; Invalid: &#9999999; &#x110000; &#0; &#x0; &#xD800; &#57343; &#999999999999999999999999; &#9999999;",
+      },
+    ]);
+  });
+
   it("reads inline content from nested text nodes", () => {
     const node: MarkdownNode = {
       type: "paragraph",

@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView, type AppSymbolName } from "../../../components/AppSymbol";
 import { AppText as Text } from "../../../components/AppText";
 import { CopyTextButton } from "../../../components/CopyTextButton";
+import { MarkdownErrorBoundary } from "../../../components/MarkdownErrorBoundary";
 import { tryOpenExternalUrl } from "../../../lib/openExternalUrl";
 import type { ThreadFeedEntry } from "../../../lib/threadActivity";
 import { useThemeColor } from "../../../lib/useThemeColor";
@@ -776,23 +777,32 @@ export function MessageRepliesSheet(props: {
           <ScrollView className="shrink">
             {replies.map((reply) => (
               <View key={reply.id} className="mb-4">
-                {hasNativeSelectableMarkdownText() ? (
-                  <SelectableMarkdownText
-                    markdown={reply.text}
-                    skills={props.skills}
-                    textStyle={styles.nativeTextStyle}
-                    onLinkPress={props.onLinkPress}
-                  />
-                ) : (
-                  <Markdown
-                    options={{ gfm: true }}
-                    renderers={styles.renderers}
-                    styles={styles.styles}
-                    theme={styles.theme}
-                  >
-                    {reply.text}
-                  </Markdown>
-                )}
+                <MarkdownErrorBoundary
+                  fallbackText={reply.text}
+                  fallbackStyle={{
+                    color: styles.nativeTextStyle.color,
+                    fontSize: styles.nativeTextStyle.fontSize,
+                    lineHeight: styles.nativeTextStyle.lineHeight,
+                  }}
+                >
+                  {hasNativeSelectableMarkdownText() ? (
+                    <SelectableMarkdownText
+                      markdown={reply.text}
+                      skills={props.skills}
+                      textStyle={styles.nativeTextStyle}
+                      onLinkPress={props.onLinkPress}
+                    />
+                  ) : (
+                    <Markdown
+                      options={{ gfm: true }}
+                      renderers={styles.renderers}
+                      styles={styles.styles}
+                      theme={styles.theme}
+                    >
+                      {reply.text}
+                    </Markdown>
+                  )}
+                </MarkdownErrorBoundary>
                 <Text className="mt-1 text-xs tabular-nums text-foreground-muted">
                   {formatMessageTime(reply.createdAt)}
                 </Text>

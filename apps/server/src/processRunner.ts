@@ -16,6 +16,12 @@ import {
   collectUint8StreamText,
   type CollectedUint8StreamText,
 } from "./stream/collectUint8StreamText.ts";
+import { withHardenedGitEnv } from "./vcs/gitEnv.ts";
+
+function isGitExecutableCommand(command: string): boolean {
+  const baseName = command.replace(/^.*[/\\]/, "").toLowerCase();
+  return baseName === "git" || baseName === "git.exe";
+}
 
 export interface ProcessRunInput {
   readonly command: string;
@@ -293,10 +299,13 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   const outputMode = input.outputMode ?? "error";
   const truncatedMarker = input.truncatedMarker ?? "";
   const hostEnv = yield* HostProcessEnvironment;
-  const resolvedEnv: NodeJS.ProcessEnv =
+  const mergedEnv: NodeJS.ProcessEnv =
     input.extendEnv === false
       ? (input.env ?? scrubServerProcessEnv(hostEnv))
       : { ...scrubServerProcessEnv(hostEnv), ...input.env };
+  const resolvedEnv: NodeJS.ProcessEnv = isGitExecutableCommand(input.command)
+    ? withHardenedGitEnv(mergedEnv)
+    : mergedEnv;
   const spawnCommand = yield* resolveSpawnCommand(input.command, input.args, {
     env: resolvedEnv,
     extendEnv: false,

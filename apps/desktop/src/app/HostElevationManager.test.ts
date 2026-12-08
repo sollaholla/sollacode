@@ -7,7 +7,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   computeWindowsElevationChallengeProof,
+  parseWindowsWhoamiSid,
   queryWindowsElevationPipe,
+  writeRestrictedWindowsPipeAuthToken,
 } from "./hostElevationWindows.ts";
 import { connectDefaultWindowsElevatedPipe } from "./remoteInput/elevatedPipe.ts";
 
@@ -401,15 +403,18 @@ describe("Windows elevation service hardening", () => {
 
     const parentOwnerIndex = script.indexOf("& icacls.exe $parentDir /setowner '*S-1-5-32-544'");
     const parentAclIndex = script.indexOf(
-      "& icacls.exe $parentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'",
+      "& icacls.exe $parentDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'",
     );
     const createDirIndex = script.indexOf("New-Item -ItemType Directory -Path $dir -Force");
     const dirAclIndex = script.indexOf(
-      "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX'",
+      "& icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'",
     );
     const compileIndex = script.indexOf("& $csc /nologo /target:exe");
     const cfgAclIndex = script.indexOf(
       "& icacls.exe $cfg /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F'",
+    );
+    const binAclIndex = script.indexOf(
+      "& icacls.exe $bin /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F'",
     );
 
     expect(parentOwnerIndex).toBeGreaterThan(-1);
@@ -418,6 +423,10 @@ describe("Windows elevation service hardening", () => {
     expect(dirAclIndex).toBeGreaterThan(createDirIndex);
     expect(compileIndex).toBeGreaterThan(dirAclIndex);
     expect(cfgAclIndex).toBeGreaterThan(compileIndex);
+    expect(binAclIndex).toBeGreaterThan(cfgAclIndex);
+    // BUILTIN\Users (*S-1-5-32-545) must never be granted access to the service
+    // directory, binary, or authorized-client config.
+    expect(script).not.toContain("*S-1-5-32-545");
     expect(script).toContain("ReparsePoint");
     expect(script).toContain("New-Service -Name $svc -BinaryPathName ('\"' + $bin + '\"')");
     expect(script).toContain("clientExePath = $clientExe; authToken = $token");
@@ -482,7 +491,81 @@ describe("Windows elevation service hardening", () => {
     }
   });
 
-  it("verifies SollaElevationService.cs enforces pre-read caller identity, bounded timed reads, and constant-time token auth", async () => {
+  it("locks the Windows pipe token file ACL before writing secret bytes and fails closed on ACL error", async () => {
+    expect(parseWindowsWhoamiSid('"ACME\\alice","S-1-5-21-100-200-300-1001"\r\n')).toBe(
+      "S-1-5-21-100-200-300-1001",
+    );
+    expect(parseWindowsWhoamiSid("malformed output")).toBeNull();
+
+    const dir = await NodeFS.promises.mkdtemp(
+      NodePath.join(NodeOS.tmpdir(), "solla-elev-token-acl-"),
+    );
+    const tokenPath = resolveWindowsElevationPipeTokenPath(dir);
+    const authToken = "c".repeat(64);
+    try {
+      const commands: Array<{
+        readonly file: string;
+        readonly args: ReadonlyArray<string>;
+        readonly fileSizeAtCall: number;
+      }> = [];
+      await writeRestrictedWindowsPipeAuthToken(tokenPath, authToken, {
+        applyWindowsAcl: true,
+        runCommand: async (file, args) => {
+          const currentSize = (await NodeFS.promises.stat(tokenPath)).size;
+          commands.push({ file, args, fileSizeAtCall: currentSize });
+          if (file === "whoami.exe") {
+            return {
+              stdout: '"ACME\\alice","S-1-5-21-100-200-300-1001"\r\n',
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          return { stdout: "", stderr: "", exitCode: 0 };
+        },
+      });
+
+      expect(commands).toEqual([
+        {
+          file: "whoami.exe",
+          args: ["/user", "/fo", "csv", "/nh"],
+          fileSizeAtCall: 0,
+        },
+        {
+          file: "icacls.exe",
+          args: [
+            tokenPath,
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-21-100-200-300-1001:F",
+            "*S-1-5-18:F",
+            "*S-1-5-32-544:F",
+          ],
+          fileSizeAtCall: 0,
+        },
+      ]);
+      expect(await NodeFS.promises.readFile(tokenPath, "utf8")).toBe(authToken);
+
+      // Fail closed and delete the file if icacls.exe fails.
+      await expect(
+        writeRestrictedWindowsPipeAuthToken(tokenPath, "d".repeat(64), {
+          applyWindowsAcl: true,
+          runCommand: async (file) =>
+            file === "whoami.exe"
+              ? {
+                  stdout: '"ACME\\alice","S-1-5-21-100-200-300-1001"\r\n',
+                  stderr: "",
+                  exitCode: 0,
+                }
+              : { stdout: "", stderr: "access denied", exitCode: 5 },
+        }),
+      ).rejects.toThrow(/ACL/i);
+      expect(NodeFS.existsSync(tokenPath)).toBe(false);
+    } finally {
+      await NodeFS.promises.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("verifies SollaElevationService.cs enforces pre-read caller identity, mandatory challenge-response, and SHA-256 promptId verification", async () => {
     const sourcePath = NodePath.resolve(
       import.meta.dirname,
       "../../native/windows-elevation-service/SollaElevationService.cs",
@@ -500,7 +583,15 @@ describe("Windows elevation service hardening", () => {
     expect(source).toContain('request.Remove("authToken")');
     expect(source).toContain('request.Remove("clientProof")');
     expect(source).toContain("ComputeChallengeProofHex");
-    expect(source).toContain('initialKind == "challenge"');
+    // Mandatory mutual HMAC handshake with no unchallenged plaintext authToken fallback.
+    expect(source).toContain('if (initialKind != "challenge")');
+    expect(source).not.toContain('request["authToken"]');
+    // Deterministic SHA-256 promptId verified before applying UAC responses (no GetHashCode/Math.Abs).
+    expect(source).toContain("ComputeUacPromptId(");
+    expect(source).toContain("SHA256.Create()");
+    expect(source).not.toContain("GetHashCode()");
+    expect(source).toContain("ApplyUacResponse(expectedPromptId, decision, secret)");
+    expect(source).toContain("string.Equals(activePrompt.PromptId, expectedPromptId");
     // Caller process verification must execute before reading any bytes from the pipe.
     const handleIdx = source.indexOf("HandleClient(NamedPipeServerStream pipe");
     const procCheckIdx = source.indexOf("VerifyAuthorizedClientProcess(", handleIdx);
