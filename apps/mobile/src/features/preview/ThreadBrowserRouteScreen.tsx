@@ -913,7 +913,7 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                   accessibilityLabel="Send text to the desktop tab"
                   accessibilityRole="button"
                   className="min-h-11 items-center justify-center rounded-xl bg-primary px-4 disabled:opacity-50"
-                  disabled={keyboardText.length === 0 || typing}
+                  disabled={keyboardText.length === 0 || typing || controlView === "agent"}
                   onPress={() => void sendKeyboardText()}
                 >
                   <Text className="font-t3-bold text-primary-foreground">
@@ -943,7 +943,8 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 <Pressable
                   accessibilityLabel="Press Enter in the desktop tab"
                   accessibilityRole="button"
-                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
                   onPress={() => void dispatchInput({ kind: "press", key: "Enter" })}
                 >
                   <Text className="font-t3-bold text-foreground">Enter</Text>
@@ -951,7 +952,8 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 <Pressable
                   accessibilityLabel="Press Backspace in the desktop tab"
                   accessibilityRole="button"
-                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
                   onPress={() => void dispatchInput({ kind: "press", key: "Backspace" })}
                 >
                   <Text className="font-t3-bold text-foreground">⌫</Text>
@@ -959,7 +961,8 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 <Pressable
                   accessibilityLabel="Press Tab in the desktop tab"
                   accessibilityRole="button"
-                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
                   onPress={() => void dispatchInput({ kind: "press", key: "Tab" })}
                 >
                   <Text className="font-t3-bold text-foreground">Tab</Text>
@@ -967,7 +970,8 @@ export function ThreadBrowserRouteScreen({ route }: ThreadBrowserRouteProps) {
                 <Pressable
                   accessibilityLabel="Press Escape in the desktop tab"
                   accessibilityRole="button"
-                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4"
+                  className="min-h-11 items-center justify-center rounded-xl border border-border px-4 disabled:opacity-50"
+                  disabled={controlView === "agent"}
                   onPress={() => void dispatchInput({ kind: "press", key: "Escape" })}
                 >
                   <Text className="font-t3-bold text-foreground">Esc</Text>

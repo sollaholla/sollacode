@@ -474,7 +474,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const effectivePressedBackground = selected ? "rgba(255,255,255,0.16)" : pressedBackgroundColor;
   const effectiveStatus =
     selected && status
-      ? { ...status, pillClassName: "bg-white/20", textClassName: "text-white" }
+      ? { ...status, pillClassName: "bg-black/20", textClassName: "text-white" }
       : status;
 
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);

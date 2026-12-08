@@ -66,7 +66,12 @@ export function ModelPolicyModal(props: {
           {props.parentThreadId && (
             <View className="flex-row items-center justify-between">
               <Text className="flex-1">Apply to parent agent or chat and all its side chats</Text>
-              <Switch value={parent} disabled={saving} onValueChange={setParent} />
+              <Switch
+                accessibilityLabel="Apply to parent agent or chat and all its side chats"
+                value={parent}
+                disabled={saving}
+                onValueChange={setParent}
+              />
             </View>
           )}
           {(

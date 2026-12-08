@@ -106,7 +106,7 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
             disabled={isResponding}
             onPress={() => void props.onRespond(props.approval.requestId, "decline")}
           >
-            <Text className="font-t3-semibold text-sm text-rose-700 dark:text-rose-300">
+            <Text className="font-t3-semibold text-sm text-rose-800 dark:text-rose-300">
               Decline
             </Text>
           </Pressable>

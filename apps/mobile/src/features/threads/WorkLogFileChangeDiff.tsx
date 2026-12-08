@@ -82,7 +82,7 @@ function MobileSingleFileDiff(props: {
             <Text className="font-mono text-3xs text-emerald-800 dark:text-emerald-400">
               +{file.additions}
             </Text>
-            <Text className="font-mono text-3xs text-rose-700 dark:text-rose-400">
+            <Text className="font-mono text-3xs text-rose-800 dark:text-rose-400">
               -{file.deletions}
             </Text>
           </>
@@ -162,7 +162,7 @@ function MobileSingleFileDiff(props: {
                         className={cn(
                           "w-3.5 font-mono text-3xs",
                           line.kind === "add" && "text-emerald-800 dark:text-emerald-400",
-                          line.kind === "del" && "text-rose-700 dark:text-rose-400",
+                          line.kind === "del" && "text-rose-800 dark:text-rose-400",
                           line.kind === "context" && "text-foreground-tertiary",
                         )}
                       >
@@ -259,7 +259,7 @@ export function MobileWorkEntryFileChangeDiff(props: {
     <View className="ml-7 mt-1 gap-1.5 pb-1">
       {isFailed && extraDetail ? (
         <View className="rounded-md border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5">
-          <Text selectable className="font-mono text-3xs text-rose-700 dark:text-rose-300">
+          <Text selectable className="font-mono text-3xs text-rose-800 dark:text-rose-300">
             {extraDetail}
           </Text>
         </View>

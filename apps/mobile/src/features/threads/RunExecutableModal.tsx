@@ -1,15 +1,8 @@
 import { useRef, useState } from "react";
-import {
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { KeyboardAvoidingView, Modal, Platform, Pressable, View } from "react-native";
 import type { EnvironmentId, ExecutableInspection } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { shellEnvironment } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -85,7 +78,7 @@ export function RunExecutableModal({
               autoCapitalize="none"
               autoCorrect={false}
               editable={!running}
-              className="min-h-11 rounded-xl border border-border bg-screen px-3 text-foreground"
+              className="min-h-11 rounded-xl border-border bg-input px-3 text-foreground"
             />
           )}
           {error && (

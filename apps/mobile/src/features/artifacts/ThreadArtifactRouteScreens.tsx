@@ -40,6 +40,7 @@ import {
 import { AppText as Text, AppTextInput as TextInput } from "../../components/AppText";
 import { SymbolView } from "../../components/AppSymbol";
 import { EmptyState } from "../../components/EmptyState";
+import { useThemeColor } from "../../lib/useThemeColor";
 import { useAssetUrl, useHeldArtifactUrl } from "../../state/assets";
 import { useEnvironmentQuery } from "../../state/query";
 import { threadArtifactEnvironment } from "../../state/threadArtifacts";
@@ -346,6 +347,7 @@ export function ThreadArtifactsRouteScreen({ route }: ThreadArtifactListRoutePro
   const [selected, setSelected] = useState<ReadonlySet<ThreadArtifactId> | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [requestModalOpen, setRequestModalOpen] = useState(false);
+  const primaryForeground = useThemeColor("--color-primary-foreground");
   const deleteArtifact = useAtomCommand(threadArtifactEnvironment.delete, {
     reportFailure: false,
   });
@@ -517,7 +519,7 @@ export function ThreadArtifactsRouteScreen({ route }: ThreadArtifactListRoutePro
                   }`}
                 >
                   {selected.has(summary.artifact.artifactId) ? (
-                    <SymbolView name="checkmark" size={13} tintColor="#ffffff" />
+                    <SymbolView name="checkmark" size={13} tintColor={primaryForeground} />
                   ) : null}
                 </View>
               ) : null}

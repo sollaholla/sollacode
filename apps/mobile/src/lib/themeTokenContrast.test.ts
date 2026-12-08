@@ -163,6 +163,126 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
         contrastRatio(t["--color-user-bubble-foreground-muted"]!, t["--color-user-bubble"]!),
         `${variant} user-bubble-foreground-muted on user-bubble`,
       ).toBeGreaterThanOrEqual(4.5);
+
+      const userCodeSurface = composite(
+        parseColor(t["--color-md-user-code-bg"]!),
+        parseColor(t["--color-user-bubble"]!),
+      );
+      const userCodeBg = `rgb(${userCodeSurface.r}, ${userCodeSurface.g}, ${userCodeSurface.b})`;
+      expect(
+        contrastRatio(t["--color-md-user-code-text"]!, userCodeBg),
+        `${variant} md-user-code-text on md-user-code-bg over user-bubble`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      const userFenceSurface = composite(
+        parseColor(t["--color-md-user-fence-bg"]!),
+        parseColor(t["--color-user-bubble"]!),
+      );
+      const userFenceBg = `rgb(${userFenceSurface.r}, ${userFenceSurface.g}, ${userFenceSurface.b})`;
+      expect(
+        contrastRatio(t["--color-md-user-fence-text"]!, userFenceBg),
+        `${variant} md-user-fence-text on md-user-fence-bg over user-bubble`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      for (const surface of [t["--color-screen"]!, t["--color-card"]!]) {
+        expect(
+          contrastRatio(t["--color-md-link"]!, surface),
+          `${variant} md-link on ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+
+        const mdCodeSurface = composite(parseColor(t["--color-md-code-bg"]!), parseColor(surface));
+        const mdCodeBg = `rgb(${mdCodeSurface.r}, ${mdCodeSurface.g}, ${mdCodeSurface.b})`;
+        expect(
+          contrastRatio(t["--color-md-code-text"]!, mdCodeBg),
+          `${variant} md-code-text on md-code-bg over ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+
+        const skillSurface = composite(
+          parseColor(t["--color-inline-skill-background"]!),
+          parseColor(surface),
+        );
+        const skillBg = `rgb(${skillSurface.r}, ${skillSurface.g}, ${skillSurface.b})`;
+        expect(
+          contrastRatio(t["--color-inline-skill-foreground"]!, skillBg),
+          `${variant} inline-skill-foreground on inline-skill-background over ${surface}`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("keeps threadFeedMarkdown MARKDOWN_COLORS synced with global.css and WCAG AA >= 4.5:1", () => {
+    expect(cssPath).toBeDefined();
+    const css = NodeFS.readFileSync(cssPath!, "utf8");
+    const markdownPath = NodePath.join(
+      NodePath.dirname(cssPath!),
+      "src/features/threads/feed/threadFeedMarkdown.tsx",
+    );
+    const markdownSource = NodeFS.readFileSync(markdownPath, "utf8");
+
+    // Guard against user-bubble links falling back to outer `markdownLinkColor`
+    // (1.05:1 light / 2.13:1 dark on `#0066d6`) or low-contrast fuchsia skill text.
+    const createRendererStart = markdownSource.indexOf("const createMarkdownRenderers");
+    const createRendererEnd = markdownSource.indexOf("const userTheme:", createRendererStart);
+    expect(createRendererStart).toBeGreaterThan(-1);
+    expect(createRendererEnd).toBeGreaterThan(createRendererStart);
+    const rendererBody = markdownSource.slice(createRendererStart, createRendererEnd);
+    expect(rendererBody).not.toContain("markdownLinkColor");
+    expect(markdownSource).not.toContain('skillTextColor: "#f0abfc"');
+
+    const extractPalette = (variant: "light" | "dark"): Record<string, string> => {
+      const marker = `  ${variant}: {`;
+      const start = markdownSource.indexOf(marker);
+      expect(start, `expected ${variant} in MARKDOWN_COLORS`).toBeGreaterThan(-1);
+      const end = markdownSource.indexOf("  },", start);
+      const block = markdownSource.slice(start, end);
+      const entries: Record<string, string> = {};
+      for (const match of block.matchAll(/(\w+):\s*"([^"]+)"/gu)) {
+        entries[match[1]!] = match[2]!;
+      }
+      return entries;
+    };
+
+    for (const variant of ["light", "dark"] as const) {
+      const t = extractVariantTokens(css, variant);
+      const m = extractPalette(variant);
+      const userBubble = t["--color-user-bubble"]!;
+      const screen = t["--color-screen"]!;
+
+      expect(m.userCodeBackground).toBe(t["--color-md-user-code-bg"]);
+      expect(m.userCodeText).toBe(t["--color-md-user-code-text"]);
+      expect(m.userFenceBackground).toBe(t["--color-md-user-fence-bg"]);
+      expect(m.userFenceText).toBe(t["--color-md-user-fence-text"]);
+
+      expect(contrastRatio(m.userBody!, userBubble)).toBeGreaterThanOrEqual(4.5);
+      expect(contrastRatio(m.link!, screen)).toBeGreaterThanOrEqual(4.5);
+
+      const userCodeSurface = composite(parseColor(m.userCodeBackground!), parseColor(userBubble));
+      const userCodeBg = `rgb(${userCodeSurface.r}, ${userCodeSurface.g}, ${userCodeSurface.b})`;
+      expect(
+        contrastRatio(m.userCodeText!, userCodeBg),
+        `${variant} userCodeText on userCodeBackground`,
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        contrastRatio(m.userInlineCodeText!, userCodeBg),
+        `${variant} userInlineCodeText on userCodeBackground`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      const userFenceSurface = composite(
+        parseColor(m.userFenceBackground!),
+        parseColor(userBubble),
+      );
+      const userFenceBg = `rgb(${userFenceSurface.r}, ${userFenceSurface.g}, ${userFenceSurface.b})`;
+      expect(
+        contrastRatio(m.userFenceText!, userFenceBg),
+        `${variant} userFenceText on userFenceBackground`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      const codeSurface = composite(parseColor(m.codeBackground!), parseColor(screen));
+      const codeBg = `rgb(${codeSurface.r}, ${codeSurface.g}, ${codeSurface.b})`;
+      expect(
+        contrastRatio(m.inlineCodeText!, codeBg),
+        `${variant} inlineCodeText on codeBackground`,
+      ).toBeGreaterThanOrEqual(4.5);
     }
   });
 
@@ -380,11 +500,46 @@ describe("apps/mobile global.css WCAG 2.2 AA contrast", () => {
         }
       });
 
-      // Guard against text-emerald-700 over translucent bg-emerald-500/* fills (4.34-4.42:1 on light #f2f2f7).
+      // Guard against text-emerald-700 / text-rose-700 over translucent fills (< 4.5:1 on light #f2f2f7).
       if (/\bbg-emerald-500\/\d+/u.test(source) && /(?<!dark:)\btext-emerald-700\b/u.test(source)) {
         issues.push(
           `${rel} combines bg-emerald-500/* with text-emerald-700 (< 4.5:1 on light #f2f2f7; use text-emerald-800)`,
         );
+      }
+      if (/\bbg-rose-500\/\d+/u.test(source) && /(?<!dark:)\btext-rose-700\b/u.test(source)) {
+        issues.push(
+          `${rel} combines bg-rose-500/* with text-rose-700 (< 4.5:1 on stacked light tints; use text-rose-800)`,
+        );
+      }
+
+      // Guard against translucent white scrim pills over `--color-user-bubble` (3.78:1 with white text).
+      if (/--color-user-bubble|\bbg-user-bubble\b/u.test(source)) {
+        lines.forEach((lineText, idx) => {
+          if (/\bbg-white\/\d+/u.test(lineText) && /\btext-white\b/u.test(lineText)) {
+            issues.push(
+              `${rel}:${idx + 1} bg-white/* pill with text-white over user-bubble (< 4.5:1; use bg-black/20)`,
+            );
+          }
+        });
+      }
+
+      // Guard against hardcoded white icon tint inside a `bg-primary` surface (2.17:1 on dark gold).
+      lines.forEach((lineText, idx) => {
+        if (!/\bbg-primary\b/u.test(lineText)) return;
+        const nearby = lines.slice(idx, Math.min(lines.length, idx + 8)).join("\n");
+        if (/tintColor\s*=\s*["'](?:#fff|#ffffff|white)["']/iu.test(nearby)) {
+          issues.push(
+            `${rel}:${idx + 1} hardcoded white tintColor inside bg-primary (2.17:1 on dark gold; use --color-primary-foreground)`,
+          );
+        }
+      });
+
+      // Every React Native <Switch> must declare an explicit accessibilityLabel.
+      for (const switchMatch of source.matchAll(/<Switch\b[\s\S]*?\/>/gu)) {
+        if (!/\baccessibilityLabel\s*=/u.test(switchMatch[0])) {
+          const line = source.slice(0, switchMatch.index).split("\n").length;
+          issues.push(`${rel}:${line} <Switch> is missing accessibilityLabel`);
+        }
       }
 
       for (const { text, line } of extractClassNameStrings(source)) {

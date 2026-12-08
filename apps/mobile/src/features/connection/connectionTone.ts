@@ -25,13 +25,13 @@ export function connectionTone(state: RemoteClientConnectionState): StatusTone {
       return {
         label: "Connection failed",
         pillClassName: "bg-rose-500/12 dark:bg-rose-500/16",
-        textClassName: "text-rose-700 dark:text-rose-300",
+        textClassName: "text-rose-800 dark:text-rose-300",
       };
     case "offline":
       return {
         label: "Offline",
         pillClassName: "bg-rose-500/12 dark:bg-rose-500/16",
-        textClassName: "text-rose-700 dark:text-rose-300",
+        textClassName: "text-rose-800 dark:text-rose-300",
       };
     case "available":
       return {

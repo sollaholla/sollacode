@@ -29,7 +29,7 @@ import type { ReviewDiffTheme } from "../../review/shikiReviewHighlighter";
 import { useAppearancePreferences } from "../../settings/appearance/AppearancePreferencesProvider";
 import { useMarkdownCodeHighlight } from "../markdownCodeHighlightState";
 
-const MARKDOWN_COLORS = {
+export const MARKDOWN_COLORS = {
   light: {
     body: "#111111",
     strong: "#000000",
@@ -41,9 +41,9 @@ const MARKDOWN_COLORS = {
     inlineCodeText: "#5f6368",
     horizontalRule: "rgba(0, 0, 0, 0.08)",
     userBody: "#ffffff",
-    userCodeBackground: "rgba(255, 255, 255, 0.22)",
+    userCodeBackground: "rgba(0, 0, 0, 0.18)",
     userCodeText: "#ffffff",
-    userInlineCodeText: "rgba(255, 255, 255, 0.82)",
+    userInlineCodeText: "#ffffff",
     userFenceBackground: "rgba(0, 0, 0, 0.16)",
     userFenceText: "#ffffff",
   },
@@ -58,9 +58,9 @@ const MARKDOWN_COLORS = {
     inlineCodeText: "#b8bcc2",
     horizontalRule: "rgba(255, 255, 255, 0.08)",
     userBody: "#ffffff",
-    userCodeBackground: "rgba(255, 255, 255, 0.18)",
+    userCodeBackground: "rgba(0, 0, 0, 0.24)",
     userCodeText: "#ffffff",
-    userInlineCodeText: "rgba(255, 255, 255, 0.82)",
+    userInlineCodeText: "#ffffff",
     userFenceBackground: "rgba(0, 0, 0, 0.28)",
     userFenceText: "#ffffff",
   },
@@ -356,6 +356,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
 
     const createMarkdownRenderers = (
       inlineTextColor: string,
+      linkColor: string,
       inlineCodeTextColor: string,
       blockBackgroundColor: string,
       blockTextColor: string,
@@ -386,7 +387,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
               href={presentation.href}
               onLinkPress={onLinkPress}
               host={presentation.host}
-              color={markdownLinkColor}
+              color={linkColor}
             >
               {children}
             </MarkdownExternalLink>
@@ -403,7 +404,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
                   }
                 : undefined
             }
-            style={{ color: markdownLinkColor }}
+            style={{ color: linkColor }}
           >
             {children}
           </NativeText>
@@ -539,6 +540,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
         styles: userStyles,
         renderers: createMarkdownRenderers(
           markdownUserCodeText,
+          markdownUserBodyColor,
           markdownUserInlineCodeText,
           markdownUserFenceBg,
           markdownUserFenceText,
@@ -556,7 +558,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
           codeBackgroundColor: markdownUserCodeBg,
           codeBlockBackgroundColor: markdownUserFenceBg,
           fileTextColor: "#ffffff",
-          skillTextColor: "#f0abfc",
+          skillTextColor: markdownUserBodyColor,
           quoteMarkerColor: markdownUserBodyColor,
           dividerColor: markdownUserBodyColor,
           fontSize: nativeMarkdownTypography.fontSize,
@@ -572,6 +574,7 @@ export function useMarkdownStyles(onLinkPress: (href: string) => void): Markdown
         styles: assistantStyles,
         renderers: createMarkdownRenderers(
           markdownCodeText,
+          markdownLinkColor,
           markdownInlineCodeText,
           markdownCodeBg,
           markdownCodeText,
