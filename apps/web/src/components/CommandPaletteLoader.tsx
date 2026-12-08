@@ -9,6 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { onOpenCommandPalette } from "../commandPaletteBus";
 import { ComposerHandleContext } from "../composerHandleContext";
@@ -21,7 +22,7 @@ import { primaryServerKeybindingsAtom } from "../state/server";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import type { ChatComposerHandle } from "./chat/ChatComposer";
 import { reduceCommandPaletteUiState, type SearchOverlayMode } from "./CommandPalette.logic";
-import { useModalFocusTrap, useModalInertBackground } from "./ui/modalInert";
+import { useModalEscapeDismiss, useModalFocusTrap, useModalInertBackground } from "./ui/modalInert";
 
 const LazyCommandPaletteOverlay = lazy(() =>
   import("./CommandPalette").then((module) => ({ default: module.CommandPaletteOverlay })),
@@ -40,29 +41,26 @@ function overlayModeForCommand(command: string | null): SearchOverlayMode | null
     : null;
 }
 
+function CommandPaletteInertBridge() {
+  useModalInertBackground();
+  return null;
+}
+
 function CommandPaletteLoadingFallback({ onDismiss }: { readonly onDismiss: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
   useModalInertBackground();
   useModalFocusTrap(dialogRef);
+  useModalEscapeDismiss(dialogRef, onDismiss, true);
 
-  useEffect(() => {
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      onDismiss();
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onDismiss]);
-
-  return (
+  const content = (
     <div
       ref={dialogRef}
       aria-label="Command palette"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[max(--spacing(4),10vh)]"
+      className="fixed inset-0 z-50 flex items-start justify-center px-4 pt-[max(--spacing(4),10vh)] outline-none"
+      data-command-palette="true"
       role="dialog"
+      tabIndex={-1}
     >
       <button
         aria-label="Close command palette"
@@ -75,6 +73,8 @@ function CommandPaletteLoadingFallback({ onDismiss }: { readonly onDismiss: () =
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(content, document.body) : content;
 }
 
 function captureActiveFocusOutsidePalette(ref: RefObject<HTMLElement | null>) {
@@ -102,6 +102,8 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   const [hasLoadedPalette, markPaletteLoaded] = useReducer(() => true, false);
   const composerHandleRef = useRef<ChatComposerHandle | null>(null);
   const lastFocusedBeforeOpenRef = useRef<HTMLElement | null>(null);
+  const openRef = useRef(state.open);
+  openRef.current = state.open;
   const setOpen = useCallback((open: boolean) => dispatch({ _tag: "SetOpen", open }), []);
   const toggleMode = useCallback(
     (mode: SearchOverlayMode) => dispatch({ _tag: "ToggleMode", mode }),
@@ -142,6 +144,7 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (state.open) return;
     const recordFocus = (target: EventTarget | null) => {
+      if (openRef.current) return;
       if (
         target instanceof HTMLElement &&
         target !== document.body &&
@@ -203,6 +206,7 @@ export function CommandPaletteLoader({ children }: { children: ReactNode }) {
   return (
     <ComposerHandleContext value={composerHandleRef}>
       {children}
+      {state.open ? <CommandPaletteInertBridge /> : null}
       {hasLoadedPalette ? (
         <Suspense
           fallback={

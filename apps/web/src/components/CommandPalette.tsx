@@ -240,6 +240,8 @@ function CommandPaletteDialog(props: {
   const usesOnScreenKeyboard = useOnScreenKeyboard();
   const localFocusedBeforeOpenRef = useRef<HTMLElement | null>(null);
   const lastFocusedBeforeOpenRef = props.restoreFocusRef ?? localFocusedBeforeOpenRef;
+  const openRef = useRef(props.open);
+  openRef.current = props.open;
   const wasOpenRef = useRef(props.open);
 
   // Track the last focused control outside the palette while closed when not
@@ -247,6 +249,7 @@ function CommandPaletteDialog(props: {
   useEffect(() => {
     if (props.open || props.restoreFocusRef !== undefined) return;
     const recordFocus = (target: EventTarget | null) => {
+      if (openRef.current) return;
       if (
         target instanceof HTMLElement &&
         target !== document.body &&

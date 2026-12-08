@@ -328,10 +328,6 @@ function scheduleSyncAriaHiddenInert(): void {
 
 function clearManagedBackgroundInert(): void {
   disconnectInlineModalObserver();
-  if (scheduledRafId !== null && typeof cancelAnimationFrame === "function") {
-    cancelAnimationFrame(scheduledRafId);
-    scheduledRafId = null;
-  }
   for (const element of inertManagedElements) {
     element.inert = false;
   }
@@ -347,6 +343,10 @@ function clearManagedBackgroundInert(): void {
 }
 
 function clearManagedInert(): void {
+  if (scheduledRafId !== null && typeof cancelAnimationFrame === "function") {
+    cancelAnimationFrame(scheduledRafId);
+    scheduledRafId = null;
+  }
   clearManagedBackgroundInert();
   for (const element of closedDialogInertElements) {
     element.inert = false;
@@ -371,12 +371,13 @@ export function useModalInertBackground(): void {
           if (mutation.removedNodes.length > 0) sawRemoval = true;
           if (mutation.addedNodes.length > 0) sawAddition = true;
         }
-        if (sawRemoval) {
-          // Synchronously un-inert before Base UI's `FloatingFocusManager`
-          // `queueMicrotask` restores focus to the trigger element.
+        if (sawRemoval || sawAddition) {
+          // Synchronously update `#root.inert` on portal mounts/unmounts so
+          // newly mounted portals isolate immediately and Base UI's
+          // `FloatingFocusManager` `queueMicrotask` never hits stale `inert`,
+          // while also scheduling a post-layout frame check for portals whose
+          // geometry settles after commit (e.g. `<Suspense>` handoffs).
           syncAriaHiddenInert();
-          scheduleSyncAriaHiddenInert();
-        } else if (sawAddition) {
           scheduleSyncAriaHiddenInert();
         }
       });
@@ -428,6 +429,7 @@ export function useModalInertBackground(): void {
           "aria-modal",
           "hidden",
           "data-open",
+          "data-starting-style",
           "data-closed",
           "data-ending-style",
         ],

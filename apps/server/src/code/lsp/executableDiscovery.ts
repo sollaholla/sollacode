@@ -82,13 +82,24 @@ export async function resolveTrustedLspExecutable(
   pathEnv: string | undefined = process.env.PATH,
 ): Promise<string | null> {
   const isWin = platform === "win32";
+  const pathMod = isWin ? NodePath.win32 : NodePath.posix;
+  const delimiter = isWin ? ";" : ":";
   const exts = isWin ? [".exe", ".cmd", ".bat", ""] : [""];
-  const pathDirs = (pathEnv ?? "").split(NodePath.delimiter).filter(Boolean);
+  const pathDirs = (pathEnv ?? "")
+    .split(delimiter)
+    .map((entry) => {
+      const trimmed = entry.trim();
+      return isWin && trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')
+        ? trimmed.slice(1, -1).trim()
+        : trimmed;
+    })
+    .filter(Boolean);
 
   for (const dir of pathDirs) {
-    if (!NodePath.isAbsolute(dir)) continue;
+    if (isUncPath(dir) || !pathMod.isAbsolute(dir)) continue;
     for (const ext of exts) {
-      const fullPath = NodePath.join(dir, `${bin}${ext}`);
+      const fullPath = pathMod.join(dir, `${bin}${ext}`);
+      if (isUncPath(fullPath)) continue;
       try {
         const stat = await NodeFSP.stat(fullPath);
         if (!stat.isFile()) continue;

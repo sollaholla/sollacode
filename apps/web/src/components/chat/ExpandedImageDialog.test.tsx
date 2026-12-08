@@ -1,5 +1,8 @@
+// @vitest-environment happy-dom
+import { act, StrictMode, useState } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { ExpandedImageDialog } from "./ExpandedImageDialog";
 
@@ -95,5 +98,112 @@ describe("ExpandedImageDialog", () => {
     expect(nextIndex).toBeGreaterThan(imageIndex);
     expect(html).not.toContain("sm:left-6");
     expect(html).not.toContain("sm:right-6");
+    expect(html).toContain("text-white/80");
+    expect(html).not.toContain("text-muted-foreground/80");
+  });
+
+  it("preserves original trigger focus across markup entry/exit and handles capture-phase Escape under StrictMode", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    document.body.append(appRoot);
+    const root = createRoot(appRoot);
+    const outerEscapeSpy = vi.fn();
+    document.addEventListener("keydown", outerEscapeSpy);
+
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("role") === "dialog") {
+          return {
+            width: 1280,
+            height: 800,
+            top: 0,
+            left: 0,
+            bottom: 800,
+            right: 1280,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          };
+        }
+        return {
+          width: 0,
+          height: 0,
+          top: 0,
+          left: 0,
+          bottom: 0,
+          right: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        };
+      });
+
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <section data-testid="chat-region">
+            <button type="button" data-testid="thumb-trigger" onClick={() => setOpen(true)}>
+              Open image
+            </button>
+          </section>
+          {open ? (
+            <ExpandedImageDialog
+              preview={preview}
+              onClose={() => setOpen(false)}
+              onApplyMarkup={() => {}}
+            />
+          ) : null}
+        </div>
+      );
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <StrictMode>
+            <Harness />
+          </StrictMode>,
+        );
+      });
+      const trigger = appRoot.querySelector<HTMLButtonElement>('[data-testid="thumb-trigger"]')!;
+      const chatRegion = appRoot.querySelector<HTMLElement>('[data-testid="chat-region"]')!;
+      trigger.focus();
+
+      await act(async () => trigger.click());
+      expect(chatRegion.inert).toBe(true);
+
+      // Enter markup sub-mode (`ChatImageMarkup`).
+      const annotateBtn = appRoot.querySelector<HTMLButtonElement>(
+        'button[aria-label="Annotate image"]',
+      )!;
+      expect(annotateBtn).not.toBeNull();
+      await act(async () => annotateBtn.click());
+      expect(appRoot.querySelector('button[aria-label="Confirm markup"]')).not.toBeNull();
+
+      // First capture-phase Escape exits markup back to ExpandedImageDialog without bubbling.
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(appRoot.querySelector('[aria-label="Expanded image preview"]')).not.toBeNull();
+      expect(outerEscapeSpy).not.toHaveBeenCalled();
+
+      // Second capture-phase Escape closes ExpandedImageDialog and restores the original trigger.
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(appRoot.querySelector('[role="dialog"]')).toBeNull();
+      expect(chatRegion.inert).toBe(false);
+      expect(outerEscapeSpy).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      document.removeEventListener("keydown", outerEscapeSpy);
+      rectSpy.mockRestore();
+      await act(async () => root.unmount());
+      appRoot.remove();
+      vi.unstubAllGlobals();
+    }
   });
 });

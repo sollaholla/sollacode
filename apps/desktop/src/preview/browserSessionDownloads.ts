@@ -240,22 +240,28 @@ export const makeBrowserSessionDownloads = (options: {
       }
     };
 
-    const removeStagedDownloadSafely = async (
-      directory: string,
-      stagingPath: string,
-    ): Promise<void> => {
-      try {
-        const verifiedStaging = await verifyStagingDirectoryAsync(directory);
-        if (verifiedStaging === null) return;
-        const candidate = NodePath.join(verifiedStaging, NodePath.basename(stagingPath));
-        const stat = await NodeFSP.lstat(candidate).catch(() => null);
-        if (stat === null || stat.isSymbolicLink() || !stat.isFile()) return;
-        await NodeFSP.unlink(candidate);
-        knownDownloadPaths.delete(stagingPath);
-        knownDownloadPaths.delete(candidate);
-      } catch {
-        // A staged file we cannot remove is not worth failing the answer over.
-      }
+    const pendingRemovals = new Set<Promise<void>>();
+
+    const removeStagedDownloadSafely = (directory: string, stagingPath: string): Promise<void> => {
+      const task = (async () => {
+        try {
+          const verifiedStaging = await verifyStagingDirectoryAsync(directory);
+          if (verifiedStaging === null) return;
+          const candidate = NodePath.join(verifiedStaging, NodePath.basename(stagingPath));
+          const stat = await NodeFSP.lstat(candidate).catch(() => null);
+          if (stat === null || stat.isSymbolicLink() || !stat.isFile()) return;
+          await NodeFSP.unlink(candidate);
+        } catch {
+          // A staged file we cannot remove is not worth failing the answer over.
+        } finally {
+          inFlightDownloadPaths.delete(stagingPath);
+        }
+      })();
+      pendingRemovals.add(task);
+      void task.finally(() => {
+        pendingRemovals.delete(task);
+      });
+      return task;
     };
     /**
      * Where a preview download lands.
@@ -327,11 +333,13 @@ export const makeBrowserSessionDownloads = (options: {
     };
 
     /**
-     * Known paths under prepared download/staging directories so Electron's
-     * synchronous `will-download` callback never blocks the main thread on
-     * `mkdirSync` or `existsSync`.
+     * Paths reserved by currently in-flight downloads so two simultaneous
+     * transfers of the same filename never pick the same destination before
+     * Chromium creates the file on disk. Entries are released as soon as each
+     * transfer completes, cancels, or settles; on-disk occupancy is always
+     * checked live via `lstatSync` / `readdir`.
      */
-    const knownDownloadPaths = new Set<string>();
+    const inFlightDownloadPaths = new Set<string>();
     const approvalListeners = new Set<
       (webContentsId: number, event: DownloadApprovalEvent) => void
     >();
@@ -409,7 +417,7 @@ export const makeBrowserSessionDownloads = (options: {
         if (awaited.has(stagedPath)) continue;
         try {
           await NodeFSP.rm(stagedPath, { force: true, recursive: true });
-          knownDownloadPaths.delete(stagedPath);
+          inFlightDownloadPaths.delete(stagedPath);
         } catch {
           // A file we cannot remove is not worth failing the workspace change.
         }
@@ -465,18 +473,12 @@ export const makeBrowserSessionDownloads = (options: {
       const verifiedStaging = await verifyStagingDirectoryAsync(canonicalDir);
       if (verifiedStaging === null) return;
       await sweepAbandonedHolds(canonicalDir);
-      for (const dir of [canonicalDir, verifiedStaging]) {
-        const entries = await NodeFSP.readdir(dir).catch(() => [] as Array<string>);
-        for (const entry of entries) {
-          knownDownloadPaths.add(NodePath.join(dir, entry));
-        }
-      }
     };
 
     const resolveUniqueDownloadPathAsync = async (
       directory: string,
       fileName: string,
-    ): Promise<string> => {
+    ): Promise<string | null> => {
       const existing = new Set<string>();
       const entries = await NodeFSP.readdir(directory).catch(() => [] as Array<string>);
       for (const entry of entries) {
@@ -486,7 +488,7 @@ export const makeBrowserSessionDownloads = (options: {
         directory,
         fileName,
         join: NodePath.join,
-        exists: (candidate) => existing.has(candidate) || knownDownloadPaths.has(candidate),
+        exists: (candidate) => existing.has(candidate) || inFlightDownloadPaths.has(candidate),
       });
     };
 
@@ -528,10 +530,17 @@ export const makeBrowserSessionDownloads = (options: {
           throw new Error("Staged download entry is not a regular file.");
         }
         const finalPath = await resolveUniqueDownloadPathAsync(canonicalDir, held.fileName);
-        knownDownloadPaths.add(finalPath);
-        await NodeFSP.rename(verifiedStagingPath, finalPath);
-        knownDownloadPaths.delete(held.stagingPath);
-        knownDownloadPaths.delete(verifiedStagingPath);
+        if (finalPath === null) {
+          throw new Error("Could not allocate a unique download path.");
+        }
+        inFlightDownloadPaths.add(finalPath);
+        try {
+          await NodeFSP.rename(verifiedStagingPath, finalPath);
+        } finally {
+          inFlightDownloadPaths.delete(finalPath);
+          inFlightDownloadPaths.delete(held.stagingPath);
+          inFlightDownloadPaths.delete(verifiedStagingPath);
+        }
         publishDownload(held.webContentsId, {
           fileName: NodePath.basename(finalPath),
           path: finalPath,
@@ -584,11 +593,17 @@ export const makeBrowserSessionDownloads = (options: {
               directory,
               fileName,
               join: NodePath.join,
-              exists: (candidate) => knownDownloadPaths.has(candidate) || pathExistsSync(candidate),
+              exists: (candidate) =>
+                inFlightDownloadPaths.has(candidate) || pathExistsSync(candidate),
             });
-            knownDownloadPaths.add(savePath);
+            if (savePath === null) {
+              item.cancel();
+              return;
+            }
+            inFlightDownloadPaths.add(savePath);
             item.setSavePath(savePath);
             item.once("done", (_doneEvent, state) => {
+              inFlightDownloadPaths.delete(savePath);
               publishDownload(webContentsId, {
                 fileName: NodePath.basename(savePath),
                 path: savePath,
@@ -626,9 +641,14 @@ export const makeBrowserSessionDownloads = (options: {
             directory: stagingDirectory,
             fileName,
             join: NodePath.join,
-            exists: (candidate) => knownDownloadPaths.has(candidate) || pathExistsSync(candidate),
+            exists: (candidate) =>
+              inFlightDownloadPaths.has(candidate) || pathExistsSync(candidate),
           });
-          knownDownloadPaths.add(stagingPath);
+          if (stagingPath === null) {
+            item.cancel();
+            return;
+          }
+          inFlightDownloadPaths.add(stagingPath);
           item.setSavePath(stagingPath);
           const held: HeldDownload = {
             webContentsId,
@@ -744,5 +764,11 @@ export const makeBrowserSessionDownloads = (options: {
         if (threadId === null) guestThreads.delete(webContentsId);
         else guestThreads.set(webContentsId, threadId);
       },
+      flushPendingDownloadCleanups: () =>
+        Effect.promise(async () => {
+          while (pendingRemovals.size > 0) {
+            await Promise.all(pendingRemovals);
+          }
+        }),
     };
   });

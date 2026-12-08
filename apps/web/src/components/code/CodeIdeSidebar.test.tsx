@@ -634,6 +634,16 @@ describe("CodeIdeSidebar", () => {
       expect(drawer.getAttribute("role")).toBe("dialog");
       expect(drawer.getAttribute("aria-modal")).toBe("true");
       expect(drawer.getAttribute("aria-label")).toBe("Workspace files and tools");
+      const drawerTabs = [...drawer.querySelectorAll<HTMLElement>('[role="tab"]')];
+      const drawerPanel = drawer.querySelector<HTMLElement>('[role="tabpanel"]');
+      expect(drawerPanel).not.toBeNull();
+      expect(drawerTabs.length).toBeGreaterThanOrEqual(6);
+      const activeDrawerTab = drawerTabs.find(
+        (tab) => tab.getAttribute("aria-selected") === "true",
+      )!;
+      expect(activeDrawerTab.id).toBeTruthy();
+      expect(activeDrawerTab.getAttribute("aria-controls")).toBe(drawerPanel?.id);
+      expect(drawerPanel?.getAttribute("aria-labelledby")).toBe(activeDrawerTab.id);
       expect(outerToolbar.inert).toBe(true);
       expect(outerToolbar.getAttribute("aria-hidden")).toBe("true");
       expect(drawer.contains(document.activeElement)).toBe(true);
@@ -652,6 +662,76 @@ describe("CodeIdeSidebar", () => {
       document.removeEventListener("keydown", outerSheetEscapeSpy);
       rectSpy.mockRestore();
       outerPortal.remove();
+    }
+  });
+
+  it("cancels prior interaction-reset timers on rapid taps and on unmount in CodeSelectionToolbar", async () => {
+    vi.useFakeTimers();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const interactingRef = { current: false };
+
+    try {
+      await act(async () => {
+        root.render(
+          <CodeSelectionToolbar
+            compactMobile={true}
+            floatingSelection={{
+              top: 20,
+              left: 20,
+              startLine: 1,
+              endLine: 3,
+              selectedText: "const x = 1;",
+            }}
+            relativePath="src/index.ts"
+            noteMode={false}
+            noteText=""
+            interactingWithSelectionBarRef={interactingRef}
+            onNoteTextChange={() => {}}
+            onToggleNoteMode={() => {}}
+            onCloseNoteMode={() => {}}
+            onDismissMobileSelection={() => {}}
+            onClearSelection={() => {}}
+            onClearSelectionAndNote={() => {}}
+            onReferenceInChat={() => {}}
+            onInsertMentionInChat={() => {}}
+          />,
+        );
+      });
+
+      const bar = container.querySelector<HTMLElement>(
+        '[data-code-selection-toolbar="mobile-docked"]',
+      )!;
+      expect(bar).not.toBeNull();
+
+      // Tap 1 at t=0, Tap 2 at t=200ms: first timer must be cancelled so flag stays true at t=360ms.
+      await act(async () => {
+        bar.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      });
+      expect(interactingRef.current).toBe(true);
+      vi.advanceTimersByTime(200);
+      await act(async () => {
+        bar.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      });
+      vi.advanceTimersByTime(160);
+      expect(interactingRef.current).toBe(true);
+
+      // Clears 350ms after Tap 2.
+      vi.advanceTimersByTime(200);
+      expect(interactingRef.current).toBe(false);
+
+      // Unmounting while a timer is active cancels it so it never mutates after unmount.
+      await act(async () => {
+        bar.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      });
+      expect(interactingRef.current).toBe(true);
+      await act(async () => root.unmount());
+      vi.advanceTimersByTime(500);
+      expect(interactingRef.current).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      container.remove();
     }
   });
 });

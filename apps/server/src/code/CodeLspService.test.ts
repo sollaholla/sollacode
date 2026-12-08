@@ -531,5 +531,14 @@ it.layer(CodeLspTestLayer)("CodeLspService TypeScript intelligence", (itLayer) =
       `.${NodePath.delimiter}${dirWithSubdirBin}${NodePath.delimiter}${dirWithRealBin}`,
     );
     expect(resolved).toBe(realBin);
+
+    // Windows platform parsing splits on `;`, strips surrounding quotes, and
+    // rejects UNC & relative PATH entries without attempting SMB access.
+    const uncOnlyWin = await resolveTrustedLspExecutable(
+      "demo-lsp",
+      "win32",
+      '\\\\attacker.example\\share;"//attacker.example/share";.\\local-bin',
+    );
+    expect(uncOnlyWin).toBeNull();
   });
 });

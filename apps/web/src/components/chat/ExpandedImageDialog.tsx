@@ -17,7 +17,11 @@ import {
 import { recordWebPageLifecycleEvent } from "../../browser/webPageLifecycle";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
-import { useModalFocusTrap, useModalInertBackground } from "../ui/modalInert";
+import {
+  useModalEscapeDismiss,
+  useModalFocusTrap,
+  useModalInertBackground,
+} from "../ui/modalInert";
 import { ChatImageMarkup, type ImageMarkupProps } from "./ChatImageMarkup";
 import {
   expandedImageItemKey,
@@ -356,16 +360,8 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   }, [fullScreenMobile, mobileHistoryEntryId, onClose]);
 
   useEffect(() => {
+    if (editing || count <= 1) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (editing) setEditing(false);
-        else dismiss();
-        return;
-      }
-      if (editing) return;
-      if (count <= 1) return;
       if (event.key === "ArrowLeft") {
         event.preventDefault();
         event.stopPropagation();
@@ -379,7 +375,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [count, dismiss, editing, navigateImage]);
+  }, [count, editing, navigateImage]);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const [initialInvokingControl] = useState<HTMLElement | null>(() =>
@@ -389,6 +385,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   );
   useModalInertBackground();
   useModalFocusTrap(dialogRef, !editing);
+  useModalEscapeDismiss(dialogRef, dismiss, !editing);
   useEffect(() => {
     return () => {
       if (
@@ -629,7 +626,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         </div>
         {preloads}
         <div className="absolute bottom-7 left-1/2 z-20 -translate-x-1/2">{markupButton}</div>
-        <p className="pointer-events-auto mt-2 max-w-[92vw] truncate text-center text-xs text-muted-foreground/80">
+        <p className="pointer-events-auto mt-2 max-w-[92vw] truncate text-center text-xs text-white/80">
           {item.name}
           {count > 1 ? ` (${index + 1}/${count})` : ""}
         </p>

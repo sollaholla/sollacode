@@ -19,7 +19,11 @@ import { type CSSProperties, type PointerEvent, useLayoutEffect, useRef, useStat
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
-import { useModalFocusTrap, useModalInertBackground } from "../ui/modalInert";
+import {
+  useModalEscapeDismiss,
+  useModalFocusTrap,
+  useModalInertBackground,
+} from "../ui/modalInert";
 import { resolveVisualViewportTopInRectSpace } from "./mobileComposerViewport";
 
 export type ImageMarkupAction = "attach" | "send";
@@ -135,8 +139,6 @@ export function ChatImageMarkup({
   onApply,
 }: ImageMarkupProps) {
   const root = useRef<HTMLDivElement>(null);
-  useModalInertBackground();
-  useModalFocusTrap(root);
   const reviewForm = useRef<HTMLFormElement>(null);
   const applying = useRef(false);
   const stage = useRef<HTMLDivElement>(null);
@@ -150,6 +152,16 @@ export function ChatImageMarkup({
   const [tool, setTool] = useState<MarkupTool>("crop");
   const [crop, setCrop] = useState(FULL_IMAGE_CROP);
   const [review, setReview] = useState<{ file: File; url: string } | null>(null);
+  useModalInertBackground();
+  useModalFocusTrap(root);
+  useModalEscapeDismiss(
+    root,
+    () => {
+      if (review) setReview(null);
+      else onCancel();
+    },
+    true,
+  );
   const [prompt, setPrompt] = useState("");
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);

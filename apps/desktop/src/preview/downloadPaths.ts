@@ -39,7 +39,7 @@ export function resolveUniqueDownloadPath(input: {
   readonly fileName: string;
   readonly join: (directory: string, fileName: string) => string;
   readonly exists: (path: string) => boolean;
-}): string {
+}): string | null {
   const direct = input.join(input.directory, input.fileName);
   if (!input.exists(direct)) return direct;
 
@@ -54,5 +54,5 @@ export function resolveUniqueDownloadPath(input: {
     const candidate = input.join(input.directory, `${stem} (${attempt})${extension}`);
     if (!input.exists(candidate)) return candidate;
   }
-  return direct;
+  return null;
 }

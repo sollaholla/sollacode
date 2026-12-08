@@ -484,6 +484,100 @@ describe("syncAriaHiddenInert", () => {
     }
   });
 
+  it("keeps #root isolated with zero leaked inner inert nodes across a Suspense fallback-to-portal modal handoff", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const rafCallbacks: Array<FrameRequestCallback> = [];
+    const rafSpy = vi
+      .spyOn(globalThis, "requestAnimationFrame")
+      .mockImplementation((cb: FrameRequestCallback) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      });
+    const cancelRafSpy = vi
+      .spyOn(globalThis, "cancelAnimationFrame")
+      .mockImplementation(() => undefined);
+
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    const sidebar = document.createElement("aside");
+    sidebar.append(document.createElement("button"));
+    const main = document.createElement("main");
+    main.append(document.createElement("button"));
+    appRoot.append(sidebar, main);
+
+    // Bridge hook stays mounted across the Suspense fallback -> lazy portal swap.
+    const bridgeHost = document.createElement("div");
+    document.body.append(appRoot, bridgeHost);
+    const root = createRoot(bridgeHost);
+    function Bridge() {
+      useModalInertBackground();
+      return null;
+    }
+
+    try {
+      await act(async () => {
+        root.render(createElement(StrictMode, null, createElement(Bridge)));
+      });
+
+      // Phase 1: Loading fallback portal mounts under document.body.
+      const fallbackPortal = document.createElement("div");
+      const fallbackDialog = document.createElement("div");
+      fallbackDialog.setAttribute("role", "dialog");
+      fallbackDialog.setAttribute("aria-modal", "true");
+      fallbackDialog.append(document.createElement("button"));
+      makeVisible(fallbackDialog);
+      fallbackPortal.append(fallbackDialog);
+      document.body.append(fallbackPortal);
+      syncAriaHiddenInert();
+      for (const cb of rafCallbacks.splice(0)) cb(0);
+      expect(appRoot.inert).toBe(true);
+      expect(sidebar.inert).toBe(false);
+      cancelRafSpy.mockClear();
+
+      // Phase 2: Fallback portal unmounts while lazy CommandDialogPopup portal
+      // mounts with initial width === 0 (pre-layout), then gains layout width on next frame.
+      let lazyWidth = 0;
+      const lazyPortal = document.createElement("div");
+      const lazyDialog = document.createElement("div");
+      lazyDialog.setAttribute("role", "dialog");
+      lazyDialog.setAttribute("aria-modal", "true");
+      lazyDialog.append(document.createElement("input"));
+      vi.spyOn(lazyDialog, "getBoundingClientRect").mockImplementation(() => ({
+        width: lazyWidth,
+        height: lazyWidth > 0 ? 400 : 0,
+        top: 0,
+        left: 0,
+        bottom: lazyWidth > 0 ? 400 : 0,
+        right: lazyWidth,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }));
+      lazyPortal.append(lazyDialog);
+
+      fallbackPortal.remove();
+      document.body.append(lazyPortal);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Next animation frame: layout has settled (`width = 576`) and the
+      // scheduled rAF must NOT have been cancelled by `clearManagedBackgroundInert`.
+      lazyWidth = 576;
+      const pending = rafCallbacks.splice(0);
+      for (const cb of pending) cb(16);
+
+      expect(cancelRafSpy).not.toHaveBeenCalled();
+      expect(appRoot.inert).toBe(true);
+      expect(appRoot.getAttribute("aria-hidden")).toBe("true");
+      expect(appRoot.querySelectorAll("[inert]").length).toBe(0);
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("isolates a later-DOM portal when an earlier keepMounted portal opens on top of it", () => {
     const appRoot = document.createElement("div");
     appRoot.id = "root";

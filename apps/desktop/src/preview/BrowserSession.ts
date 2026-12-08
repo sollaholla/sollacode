@@ -133,6 +133,8 @@ export class BrowserSession extends Context.Service<
      * on disk, so each asks again on its next download.
      */
     readonly forgetDownloadDomains: () => Effect.Effect<void>;
+    /** Drains any in-flight asynchronous staging cleanup promises (e.g. cancelled holds). */
+    readonly flushPendingDownloadCleanups?: () => Effect.Effect<void>;
     readonly clearCookies: () => Effect.Effect<void, BrowserSessionStorageClearError>;
     readonly clearCache: () => Effect.Effect<void, BrowserSessionCacheClearError>;
   }
@@ -251,6 +253,7 @@ export const make = Effect.gen(function* BrowserSessionMake() {
     onDownloadApproval: downloads.onDownloadApproval,
     onNetworkEvent: instrumentation.onNetworkEvent,
     forgetDownloadDomains: downloads.forgetDownloadDomains,
+    flushPendingDownloadCleanups: downloads.flushPendingDownloadCleanups,
     answerDownloadApproval: downloads.answerDownloadApproval,
     isPartition: (partition) => partition.startsWith(PREVIEW_PARTITION_PREFIX),
     reconcileProfiles: profiles.reconcileProfiles,

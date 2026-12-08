@@ -44,7 +44,6 @@ vi.mock("electron", () => ({
 }));
 
 import * as NodeFS from "node:fs";
-import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -859,9 +858,8 @@ describe("BrowserSession", () => {
           NodeFS.rmSync(swapStaging, { recursive: true, force: true });
           NodeFS.symlinkSync(swapVictim, swapStaging);
           cancelledHeld.finish("cancelled");
-          // Drain async removal callbacks without relying on a wall-clock sleep.
-          yield* Effect.promise(() => NodeFSP.lstat(swapStaging).catch(() => null));
-          yield* Effect.promise(() => NodeFSP.lstat(victimPayload).catch(() => null));
+          // Deterministically await all background staging removal promises before asserting.
+          yield* browserSessions.flushPendingDownloadCleanups!();
           assert.isTrue(NodeFS.existsSync(victimPayload));
 
           // Files created in a workspace AFTER `setDownloadDirectory` must not be overwritten
@@ -893,6 +891,17 @@ describe("BrowserSession", () => {
             NodeFS.readFileSync(postNominationFile, "utf8"),
             "keep-existing-content",
           );
+          // Releasing finished/deleted paths from `inFlightDownloadPaths` prevents unbounded
+          // growth and lets a deleted filename be reused cleanly.
+          secondDownload.finish("completed");
+          NodeFS.unlinkSync(postNominationFile);
+          const thirdDownload = makeDownloadItem(
+            "report.txt",
+            "https://trusted.example/report.txt",
+          );
+          dedupWillDownload(thirdDownload);
+          assert.strictEqual(NodePath.basename(thirdDownload.savedTo()), "report.txt");
+          thirdDownload.finish("completed");
         }).pipe(Effect.provide(customLayer));
 
         // Canonicalizing `fallbackDownloadsDir` keeps deduplication accurate even

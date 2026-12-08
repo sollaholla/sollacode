@@ -1,7 +1,7 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ScopedThreadRef, VcsStatusResult } from "@t3tools/contracts";
 import { AlertCircle, FolderOpen, GitBranch, RotateCcw, Sparkles, X } from "lucide-react";
-import { useRef, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
 
 import { PierreEntryIcon } from "~/components/chat/PierreEntryIcon";
 import FileBrowserPanel from "~/components/files/FileBrowserPanel";
@@ -97,6 +97,7 @@ export function CodeMobileDrawerSheet({
   readonly onAfterDeletePath?: (relativePath: string) => void;
 }) {
   const drawerRef = useRef<HTMLDivElement>(null);
+  const tabIdPrefix = useId();
   useModalInertBackground();
   useModalFocusTrap(drawerRef, true);
   useModalEscapeDismiss(drawerRef, onClose, true);
@@ -141,10 +142,12 @@ export function CodeMobileDrawerSheet({
               return (
                 <button
                   key={tab.id}
+                  id={`${tabIdPrefix}-tab-${tab.id}`}
                   type="button"
                   role="tab"
                   tabIndex={active ? 0 : -1}
                   aria-selected={active}
+                  aria-controls={`${tabIdPrefix}-panel`}
                   onKeyDown={(event) =>
                     handleRovingTabListKeyDown({
                       event,
@@ -191,7 +194,12 @@ export function CodeMobileDrawerSheet({
       </div>
 
       {/* Drawer body */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        id={`${tabIdPrefix}-panel`}
+        role="tabpanel"
+        aria-labelledby={`${tabIdPrefix}-tab-${openTab}`}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
         {openTab === "files" ? (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             <div
