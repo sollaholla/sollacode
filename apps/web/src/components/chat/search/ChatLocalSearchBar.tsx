@@ -34,6 +34,7 @@ export interface ChatLocalSearchBarProps {
   readonly focusRequestId: number;
   readonly hasOlderHistory: boolean;
   readonly olderHistoryLoading: boolean;
+  readonly collapsedFoldCount?: number;
   readonly onQueryChange: (value: string) => void;
   readonly onToggleFuzzy: () => void;
   readonly onToggleMarkdownSource: () => void;
@@ -42,18 +43,19 @@ export interface ChatLocalSearchBarProps {
   readonly onNext: () => void;
   readonly onPrevious: () => void;
   readonly onClose: () => void;
+  readonly onExpandFoldedTurns?: () => void;
   readonly onLoadOlderHistory?: () => void;
 }
 
 const OPTION_TOGGLE_BASE =
-  "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring";
+  "inline-flex size-9 sm:size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring";
 const OPTION_TOGGLE_ACTIVE =
   "border-[var(--gold-line)] bg-[var(--gold-tint-strong)] text-amber-800 dark:text-[var(--gold-500)]";
 const OPTION_TOGGLE_INACTIVE =
   "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground";
 
 const NAV_BUTTON_CLASS =
-  "inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground outline-none transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45";
+  "inline-flex size-9 sm:size-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground outline-none transition-colors hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-45";
 
 export function ChatLocalSearchBar({
   query,
@@ -70,6 +72,7 @@ export function ChatLocalSearchBar({
   focusRequestId,
   hasOlderHistory,
   olderHistoryLoading,
+  collapsedFoldCount = 0,
   onQueryChange,
   onToggleFuzzy,
   onToggleMarkdownSource,
@@ -78,6 +81,7 @@ export function ChatLocalSearchBar({
   onNext,
   onPrevious,
   onClose,
+  onExpandFoldedTurns,
   onLoadOlderHistory,
 }: ChatLocalSearchBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -130,6 +134,10 @@ export function ChatLocalSearchBar({
     (!isDeferredPending && invalidRegexMessage !== null) ||
     showMarkdownSnippet ||
     showMarkdownFallbackHint ||
+    (hasQuery &&
+      !isDeferredPending &&
+      collapsedFoldCount > 0 &&
+      onExpandFoldedTurns !== undefined) ||
     (hasQuery && !isDeferredPending && hasOlderHistory && onLoadOlderHistory !== undefined);
 
   return (
@@ -336,15 +344,17 @@ export function ChatLocalSearchBar({
               </span>
               <span className="flex min-w-0 flex-1 items-baseline overflow-hidden whitespace-pre text-muted-foreground">
                 {activeMatch.snippet.before.length > 0 ? (
-                  <span className="min-w-0 max-w-[38%] shrink truncate">
-                    {activeMatch.snippet.before}
+                  <span className="inline-flex min-w-0 max-w-[38%] shrink justify-end overflow-hidden whitespace-pre">
+                    <span className="shrink-0 whitespace-pre">{activeMatch.snippet.before}</span>
                   </span>
                 ) : null}
-                <mark className="shrink-0 rounded-[2px] bg-[#d9a93a] px-0.5 text-[#111111]">
+                <mark className="shrink-0 whitespace-pre rounded-[2px] bg-[#d9a93a] px-0.5 text-[#111111]">
                   {activeMatch.snippet.match}
                 </mark>
                 {activeMatch.snippet.after.length > 0 ? (
-                  <span className="min-w-0 flex-1 truncate">{activeMatch.snippet.after}</span>
+                  <span className="min-w-0 flex-1 overflow-hidden text-ellipsis whitespace-pre">
+                    {activeMatch.snippet.after}
+                  </span>
                 ) : null}
               </span>
             </div>
@@ -360,18 +370,33 @@ export function ChatLocalSearchBar({
             <span className="text-muted-foreground">Searching loaded messages</span>
           )}
 
-          {hasQuery && hasOlderHistory && onLoadOlderHistory ? (
-            <button
-              type="button"
-              disabled={olderHistoryLoading}
-              onClick={onLoadOlderHistory}
-              className="inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
-            >
-              {olderHistoryLoading ? (
-                <LoaderCircleIcon className="size-3 animate-spin" aria-hidden />
+          {hasQuery &&
+          ((collapsedFoldCount > 0 && onExpandFoldedTurns) ||
+            (hasOlderHistory && onLoadOlderHistory)) ? (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {collapsedFoldCount > 0 && onExpandFoldedTurns ? (
+                <button
+                  type="button"
+                  onClick={onExpandFoldedTurns}
+                  className="inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  Expand folded
+                </button>
               ) : null}
-              {olderHistoryLoading ? "Loading…" : "Load earlier"}
-            </button>
+              {hasOlderHistory && onLoadOlderHistory ? (
+                <button
+                  type="button"
+                  disabled={olderHistoryLoading}
+                  onClick={onLoadOlderHistory}
+                  className="inline-flex min-h-6 shrink-0 cursor-pointer items-center gap-1 rounded px-1 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                >
+                  {olderHistoryLoading ? (
+                    <LoaderCircleIcon className="size-3 animate-spin" aria-hidden />
+                  ) : null}
+                  {olderHistoryLoading ? "Loading…" : "Load earlier"}
+                </button>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : null}

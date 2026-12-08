@@ -396,9 +396,30 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     viewportElement: timelineViewportElement,
     paneElement: chatPaneElement ?? timelineViewportElement,
     rootRef: chatRootRef,
+    olderHistoryLoading,
     claimManualNavigation,
     onEnsureThoughtExpanded,
   });
+
+  const collapsedFoldTurnIds = useMemo(() => {
+    const ids: TurnId[] = [];
+    for (const row of rows) {
+      if (row.kind === "turn-fold" && !row.expanded) {
+        ids.push(...row.turnIds);
+      }
+    }
+    return ids;
+  }, [rows]);
+
+  const handleExpandFoldedTurnsForSearch = useCallback(() => {
+    if (collapsedFoldTurnIds.length === 0) return;
+    localSearch.requestScrollOnNextMatch("expand");
+    setExpandedTurnIds((existing) => {
+      const next = new Set(existing);
+      for (const turnId of collapsedFoldTurnIds) next.add(turnId);
+      return next;
+    });
+  }, [collapsedFoldTurnIds, localSearch]);
 
   const listHeader = useMemo(
     () => (
@@ -725,6 +746,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 focusRequestId={localSearch.focusRequestId}
                 hasOlderHistory={hasOlderHistory}
                 olderHistoryLoading={olderHistoryLoading}
+                collapsedFoldCount={collapsedFoldTurnIds.length}
                 onQueryChange={localSearch.setQuery}
                 onToggleFuzzy={localSearch.toggleFuzzy}
                 onToggleMarkdownSource={localSearch.toggleMarkdownSource}
@@ -733,10 +755,13 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 onNext={localSearch.nextMatch}
                 onPrevious={localSearch.previousMatch}
                 onClose={localSearch.closeFind}
+                {...(collapsedFoldTurnIds.length > 0
+                  ? { onExpandFoldedTurns: handleExpandFoldedTurnsForSearch }
+                  : {})}
                 {...(onLoadOlderHistory
                   ? {
                       onLoadOlderHistory: () => {
-                        localSearch.requestScrollOnNextMatch();
+                        localSearch.requestScrollOnNextMatch("history");
                         onLoadOlderHistory();
                       },
                     }

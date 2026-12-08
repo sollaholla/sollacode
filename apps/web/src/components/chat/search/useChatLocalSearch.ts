@@ -156,6 +156,7 @@ export interface UseChatLocalSearchOptions {
   readonly viewportElement: HTMLDivElement | null;
   readonly paneElement: HTMLDivElement | null;
   readonly rootRef: RefObject<HTMLDivElement | null> | null;
+  readonly olderHistoryLoading: boolean;
   readonly claimManualNavigation: (towardEnd: boolean) => void;
   readonly onEnsureThoughtExpanded: (rowId: string) => void;
 }
@@ -184,7 +185,7 @@ export interface ChatLocalSearchController {
   readonly toggleRegex: () => void;
   readonly nextMatch: () => void;
   readonly previousMatch: () => void;
-  readonly requestScrollOnNextMatch: () => void;
+  readonly requestScrollOnNextMatch: (kind: "expand" | "history") => void;
 }
 
 function clearActiveRowMarkers(viewportElement: HTMLElement | null): void {
@@ -206,6 +207,7 @@ export function useChatLocalSearch({
   viewportElement,
   paneElement,
   rootRef,
+  olderHistoryLoading,
   claimManualNavigation,
   onEnsureThoughtExpanded,
 }: UseChatLocalSearchOptions): ChatLocalSearchController {
@@ -329,6 +331,7 @@ export function useChatLocalSearch({
   }, []);
 
   const closeFind = useCallback(() => {
+    pendingScrollAfterLoadRef.current = null;
     setOpen(false);
     setSelection({ key: "", index: -1 });
     clearChatSearchHighlightsForPane(paneId);
@@ -383,21 +386,64 @@ export function useChatLocalSearch({
   }, [embeddedSideChat, openFind, paneId]);
 
   // Only scroll on explicit navigation (query/option/mode change, Next/Prev/Open,
-  // or user-initiated "Load earlier" discovering matches), NEVER on passive streaming.
-  const pendingScrollAfterLoadRef = useRef(false);
-  const requestScrollOnNextMatch = useCallback(() => {
-    pendingScrollAfterLoadRef.current = true;
-  }, []);
+  // or user-initiated "Expand folded" / "Load earlier" uncovering matches). Strictly
+  // one-shot so a 0-match load/expand disarms immediately and streaming never hijacks scroll.
+  const pendingScrollAfterLoadRef = useRef<{
+    readonly kind: "expand" | "history";
+    readonly baselineRowCount: number;
+    readonly baselineMatchCount: number;
+    readonly baselineFirstMatchId: string | null;
+    sawLoading: boolean;
+  } | null>(null);
+  const requestScrollOnNextMatch = useCallback(
+    (kind: "expand" | "history") => {
+      pendingScrollAfterLoadRef.current = {
+        kind,
+        baselineRowCount: rows.length,
+        baselineMatchCount: matchesRef.current.length,
+        baselineFirstMatchId: matchesRef.current[0]?.id ?? null,
+        sawLoading: kind === "history" && olderHistoryLoading,
+      };
+    },
+    [olderHistoryLoading, rows.length],
+  );
 
   useEffect(() => {
-    pendingScrollAfterLoadRef.current = false;
+    pendingScrollAfterLoadRef.current = null;
   }, [queryOptionsKey]);
 
   useEffect(() => {
-    if (!pendingScrollAfterLoadRef.current || !isActive || matchCount === 0) return;
-    pendingScrollAfterLoadRef.current = false;
+    const pending = pendingScrollAfterLoadRef.current;
+    if (!pending) return;
+    if (!isActive) {
+      pendingScrollAfterLoadRef.current = null;
+      return;
+    }
+    if (pending.kind === "history") {
+      if (olderHistoryLoading) {
+        pending.sawLoading = true;
+        return;
+      }
+      // Wait for loading to complete or rows to grow (synchronous mock case); once settled, disarm unconditionally.
+      if (!pending.sawLoading && rows.length === pending.baselineRowCount) {
+        return;
+      }
+    } else if (rows.length === pending.baselineRowCount) {
+      return;
+    }
+
+    pendingScrollAfterLoadRef.current = null;
+    const currentMatches = matchesRef.current;
+    if (currentMatches.length === 0) return;
+    const uncoveredNewMatch =
+      currentMatches.length > pending.baselineMatchCount ||
+      currentMatches[0]?.id !== pending.baselineFirstMatchId;
+    if (!uncoveredNewMatch) return;
+    const nextIndex =
+      pending.baselineMatchCount === 0 ? pickInitialChatSearchMatchIndex(currentMatches) : 0;
+    setSelection({ key: queryOptionsKey, index: nextIndex });
     setNavNonce((n) => n + 1);
-  }, [isActive, matchCount]);
+  }, [isActive, matchCount, olderHistoryLoading, queryOptionsKey, rows.length]);
 
   const navigationTriggerKey = `${isActive ? 1 : 0}\u0000${queryOptionsKey}\u0000${navNonce}`;
   const shouldScrollActiveRangeRef = useRef(false);

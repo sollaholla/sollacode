@@ -8,8 +8,10 @@ import {
   type VmAgentInboxCursor,
 } from "@t3tools/contracts";
 import { stripAgentStopToken } from "@t3tools/shared/agentMode";
-import { redactEndpointHost } from "@t3tools/shared/endpointRedaction";
-import { extractInlineSensitiveSegments } from "@t3tools/shared/sensitiveTextRedaction";
+import {
+  extractInlineSensitiveSegments,
+  redactSensitiveEndpoints,
+} from "@t3tools/shared/sensitiveTextRedaction";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
 
@@ -212,14 +214,8 @@ export function getThreadNotifications(
   );
 }
 
-const URL_ENDPOINT_RE = /\b(?:https?|wss?):\/\/[^\s<>()"'`[\]]+/gi;
-const HOST_RELATIVE_SIGNED_ASSET_RE =
-  /(?:\/api\/relay\/[^/\s<>()"'`[\]]+)?\/api\/assets\/[^\s<>()"'`[\]?#]+(?:[?#][^\s<>()"'`[\]]*)?/gi;
-
 export function notificationDisplayText(text: string): string {
-  const withRedactedUrls = text
-    .replace(URL_ENDPOINT_RE, redactEndpointHost)
-    .replace(HOST_RELATIVE_SIGNED_ASSET_RE, redactEndpointHost);
+  const withRedactedUrls = redactSensitiveEndpoints(text);
   const segments = extractInlineSensitiveSegments(withRedactedUrls);
   if (segments.length === 0 || !segments.some((segment) => segment.sensitive)) {
     return withRedactedUrls;

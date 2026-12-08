@@ -75,7 +75,8 @@ describe("ChatLocalSearchBar and DOM highlight mapping", () => {
     expect(document.activeElement).toBe(input);
     expect(container.querySelector("[data-chat-find-count]")?.textContent).toBe("1 / 1");
     for (const button of container.querySelectorAll('div[role="search"] button')) {
-      expect(button.className).toContain("size-7");
+      expect(button.className).toContain("size-9");
+      expect(button.className).toContain("sm:size-7");
     }
     expect(container.querySelector("[data-chat-find-fuzzy]")?.getAttribute("aria-pressed")).toBe(
       "true",
@@ -87,6 +88,7 @@ describe("ChatLocalSearchBar and DOM highlight mapping", () => {
     expect(snippet?.textContent).toContain("L1");
     expect(snippet?.querySelector("mark")?.textContent).toBe("## Auth");
     expect(snippet?.querySelector("mark")?.className).toContain("shrink-0");
+    expect(snippet?.querySelector("mark")?.className).toContain("whitespace-pre");
 
     // Deferred query lag must not flash "No matches" on the first keystroke.
     act(() =>
@@ -192,5 +194,47 @@ describe("ChatLocalSearchBar and DOM highlight mapping", () => {
 
     scrollDomRangeIntoView(outer, range, 68);
     expect(tableViewport.scrollLeft).toBeGreaterThan(200);
+  });
+
+  it("renders Expand folded action in the footer when collapsed turns exist", () => {
+    const onExpandFoldedTurns = vi.fn();
+    act(() =>
+      root.render(
+        <ChatLocalSearchBar
+          query="needle"
+          deferredQuery="needle"
+          mode="fuzzy"
+          caseSensitive={false}
+          markdownSource={false}
+          activeIndex={-1}
+          matchCount={0}
+          truncated={false}
+          invalidRegexMessage={null}
+          rawMarkdownFallbackCount={0}
+          activeMatch={null}
+          focusRequestId={1}
+          hasOlderHistory={false}
+          olderHistoryLoading={false}
+          collapsedFoldCount={2}
+          onQueryChange={() => undefined}
+          onToggleFuzzy={() => undefined}
+          onToggleMarkdownSource={() => undefined}
+          onToggleCaseSensitive={() => undefined}
+          onToggleRegex={() => undefined}
+          onNext={() => undefined}
+          onPrevious={() => undefined}
+          onClose={() => undefined}
+          onExpandFoldedTurns={onExpandFoldedTurns}
+        />,
+      ),
+    );
+    const expandBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.trim() === "Expand folded",
+    );
+    expect(expandBtn).toBeDefined();
+    act(() => {
+      expandBtn?.click();
+    });
+    expect(onExpandFoldedTurns).toHaveBeenCalledTimes(1);
   });
 });

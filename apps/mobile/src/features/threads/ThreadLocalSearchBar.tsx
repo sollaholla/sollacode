@@ -106,17 +106,47 @@ export function ThreadLocalSearchBar(props: {
   useEffect(() => () => onActiveRowIdChange?.(null), [onActiveRowIdChange]);
 
   // Only scroll on explicit navigation (query/option/mode change, Next/Prev, or
-  // explicit "Expand folded" / "Load earlier" uncovering matches), never on passive streaming.
-  const pendingScrollAfterLoadRef = useRef(false);
+  // explicit "Expand folded" / "Load earlier" uncovering matches). Strictly one-shot
+  // so a 0-match load/expand disarms immediately and streaming never hijacks scroll.
+  const pendingScrollAfterLoadRef = useRef<{
+    readonly kind: "expand" | "history";
+    readonly baselineFeedLength: number;
+    readonly baselineMatchCount: number;
+    readonly baselineFirstMatchId: string | null;
+    sawLoading: boolean;
+  } | null>(null);
+
   useEffect(() => {
-    pendingScrollAfterLoadRef.current = false;
+    pendingScrollAfterLoadRef.current = null;
   }, [queryKey]);
 
   useEffect(() => {
-    if (!pendingScrollAfterLoadRef.current || matchCount === 0) return;
-    pendingScrollAfterLoadRef.current = false;
+    const pending = pendingScrollAfterLoadRef.current;
+    if (!pending) return;
+    if (pending.kind === "history") {
+      if (olderHistoryLoading) {
+        pending.sawLoading = true;
+        return;
+      }
+      if (!pending.sawLoading && presentedFeed.length === pending.baselineFeedLength) {
+        return;
+      }
+    } else if (presentedFeed.length === pending.baselineFeedLength) {
+      return;
+    }
+
+    pendingScrollAfterLoadRef.current = null;
+    const currentMatches = matchesRef.current;
+    if (currentMatches.length === 0) return;
+    const uncoveredNewMatch =
+      currentMatches.length > pending.baselineMatchCount ||
+      currentMatches[0]?.id !== pending.baselineFirstMatchId;
+    if (!uncoveredNewMatch) return;
+    const nextIndex =
+      pending.baselineMatchCount === 0 ? pickInitialChatSearchMatchIndex(currentMatches) : 0;
+    setSelection({ key: queryKey, index: nextIndex });
     setNavNonce((n) => n + 1);
-  }, [matchCount]);
+  }, [matchCount, olderHistoryLoading, presentedFeed.length, queryKey]);
 
   const scrollTriggerKey = `${queryKey}\u0000${navNonce}`;
   useEffect(() => {
@@ -363,7 +393,13 @@ export function ThreadLocalSearchBar(props: {
             accessibilityLabel="Expand folded turns to include in search"
             accessibilityRole="button"
             onPress={() => {
-              pendingScrollAfterLoadRef.current = true;
+              pendingScrollAfterLoadRef.current = {
+                kind: "expand",
+                baselineFeedLength: presentedFeed.length,
+                baselineMatchCount: matchesRef.current.length,
+                baselineFirstMatchId: matchesRef.current[0]?.id ?? null,
+                sawLoading: false,
+              };
               onExpandTurnIds(collapsedFoldTurnIds);
             }}
             className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"
@@ -378,7 +414,13 @@ export function ThreadLocalSearchBar(props: {
             accessibilityRole="button"
             disabled={olderHistoryLoading}
             onPress={() => {
-              pendingScrollAfterLoadRef.current = true;
+              pendingScrollAfterLoadRef.current = {
+                kind: "history",
+                baselineFeedLength: presentedFeed.length,
+                baselineMatchCount: matchesRef.current.length,
+                baselineFirstMatchId: matchesRef.current[0]?.id ?? null,
+                sawLoading: Boolean(olderHistoryLoading),
+              };
               onLoadOlderHistory();
             }}
             className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"

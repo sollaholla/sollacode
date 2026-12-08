@@ -442,7 +442,7 @@ describe("thread notifications", () => {
     }
   });
 
-  it("redacts host-relative signed asset tokens and preserves closing quotes on sensitive URLs", () => {
+  it("redacts host-relative signed asset tokens, non-HTTP credentialed/SCP URLs, and preserves closing quotes on sensitive URLs", () => {
     const assetOut = notificationDisplayText("Preview ![shot](/api/assets/secret-token-xyz123)");
     expect(assetOut).not.toContain("secret-token-xyz123");
     expect(assetOut).toContain("/api/assets/•••••");
@@ -452,5 +452,23 @@ describe("thread notifications", () => {
     expect(quotedOut).not.toContain("pass");
     expect(quotedOut).not.toContain("%22");
     expect(quotedOut).toContain('/panel" now');
+
+    const sshOut = notificationDisplayText("SSH ssh://root:secretpass@prod-server:22/app ok");
+    expect(sshOut).not.toContain("secretpass");
+    expect(sshOut).not.toContain("prod-server");
+    expect(sshOut).not.toContain("root");
+
+    const redisOut = notificationDisplayText("Redis redis://:supersecret@cache-node:6379/0 ok");
+    expect(redisOut).not.toContain("supersecret");
+    expect(redisOut).not.toContain("cache-node");
+
+    const pgOut = notificationDisplayText("DB postgres://admin:supersecret@10.0.0.5:5432/prod ok");
+    expect(pgOut).not.toContain("admin");
+    expect(pgOut).not.toContain("supersecret");
+    expect(pgOut).not.toContain("10.0.0.5");
+
+    const scpOut = notificationDisplayText("SCP git@prod-box:org/repo.git ok");
+    expect(scpOut).not.toContain("prod-box");
+    expect(scpOut).not.toContain("git@");
   });
 });

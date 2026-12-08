@@ -224,24 +224,111 @@ describe("chatLocalSearch", () => {
     expect(renderedUrlSnippet).not.toContain("localhost");
   });
 
-  it("rejects catastrophic ReDoS regex patterns statically without hanging the main thread", () => {
-    const evilRow: ChatSearchableRow = {
+  it("executes catastrophic ReDoS patterns in linear time without hanging and rejects unsupported backreferences/lookarounds", () => {
+    const evilShort = `${"a".repeat(45)}!`;
+    const evilLong = `${"a".repeat(2_500)}!`;
+    const shortRow: ChatSearchableRow = {
       rowIndex: 0,
-      rowId: "evil",
+      rowId: "evil-short",
       kind: "message",
-      rawText: `${"a".repeat(40)}!`,
+      rawText: evilShort,
+      renderedText: evilShort,
     };
-    const startedAt = performance.now();
-    for (const pattern of ["(a+)+$", "(a*)*$", "(a|aa)+$", "([a-z]+){2,}$", "([a-z]+)\\1"]) {
-      const res = searchChatRows([evilRow], pattern, {
+    const longRow: ChatSearchableRow = {
+      rowIndex: 0,
+      rowId: "evil-long",
+      kind: "message",
+      rawText: evilLong,
+      renderedText: evilLong,
+    };
+
+    // Unsupported backtracking-only constructs and excessive bounds return clear errors.
+    for (const unsupported of [
+      "([a-z]+)\\1",
+      "(?=(a+)+)b",
+      "(?<=foo)bar",
+      "a{1,200}",
+      "(a{1,60}){1,20}",
+    ]) {
+      const res = searchChatRows([shortRow], unsupported, {
         mode: "regex",
         caseSensitive: false,
         markdownSource: false,
       });
-      expect(res.matches).toHaveLength(0);
-      expect(res.invalidRegexMessage, pattern).not.toBeNull();
+      expect(res.matches, unsupported).toHaveLength(0);
+      expect(res.invalidRegexMessage, unsupported).not.toBeNull();
     }
-    expect(performance.now() - startedAt).toBeLessThan(50);
+
+    // All exponential & polynomial ReDoS classes execute in strictly linear O(S*N) time.
+    const adversarialCases: ReadonlyArray<readonly [string, ChatSearchableRow]> = [
+      ["(a+)+$", shortRow],
+      ["(a*)*$", shortRow],
+      ["(a|aa)+$", shortRow],
+      ["([a-z]+){2,}$", shortRow],
+      ["((a|aa))+$", shortRow],
+      ["(?:(?:a|aa))+$", shortRow],
+      ["(a?a)+$", shortRow],
+      ["(a{0,1}a)+$", shortRow],
+      ["([a-z]?[a-z])+$", shortRow],
+      ["a+a+a+a+a+a+a+a+a+a+$", shortRow],
+      [".*.*.*.*.*.*.*.*x", shortRow],
+      ["(?:a+)(?:a+)(?:a+)(?:a+)$", shortRow],
+      [`${"a{1,9}".repeat(10)}$`, shortRow],
+      [`${"a?".repeat(24)}${"a".repeat(24)}$`, shortRow],
+      [`${"(a|aa)".repeat(22)}$`, shortRow],
+      ["(a+|b)(a+|b)(a+|b)(a+|b)$", shortRow],
+      ["(?:foo|a+)(?:a+)$", longRow],
+      ["(?:a+)(?:b|)(?:a+)$", longRow],
+      ["a+b*a+$", longRow],
+      ["\\w+\\s*\\w+$", longRow],
+    ];
+
+    for (const [pattern, targetRow] of adversarialCases) {
+      const startedAt = performance.now();
+      const res = searchChatRows([targetRow], pattern, {
+        mode: "regex",
+        caseSensitive: false,
+        markdownSource: false,
+      });
+      expect(res.matches, pattern).toHaveLength(0);
+      expect(performance.now() - startedAt, pattern).toBeLessThan(35);
+    }
+
+    // Legitimate non-capturing, named, lazy, and standard regexes all match accurately.
+    const normalRow: ChatSearchableRow = {
+      rowIndex: 0,
+      rowId: "normal",
+      kind: "message",
+      rawText:
+        "abab foofoo 123456 Release v1.2.34 error: timeout https://example.com/docs foo middle bar TODO",
+    };
+    for (const [safePattern, expectedMatch] of [
+      ["(?:ab)+", "abab"],
+      ["(?:foo){2}", "foofoo"],
+      ["(?:\\d\\d)+", "123456"],
+      ["(?<word>ab)+", "abab"],
+      ["v\\d+\\.\\d+\\.\\d+", "v1.2.34"],
+      ["error:\\s+\\w+", "error: timeout"],
+      ["https?://\\S+", "https://example.com/docs"],
+      [
+        "foo.*bar",
+        "foofoo 123456 Release v1.2.34 error: timeout https://example.com/docs foo middle bar",
+      ],
+      [
+        "foo.*?bar",
+        "foofoo 123456 Release v1.2.34 error: timeout https://example.com/docs foo middle bar",
+      ],
+      ["TODO|FIXME", "TODO"],
+    ] as const) {
+      const result = searchChatRows([normalRow], safePattern, {
+        mode: "regex",
+        caseSensitive: false,
+        markdownSource: false,
+      });
+      expect(result.invalidRegexMessage, safePattern).toBeNull();
+      expect(result.matches.length, safePattern).toBeGreaterThan(0);
+      expect(result.matches[0]?.matchedText, safePattern).toBe(expectedMatch);
+    }
   });
 
   it("strips GFM table delimiters, stays strictly O(n), preserves Unicode İ offsets, and supports extra-letter prefix typos", () => {
@@ -303,63 +390,7 @@ describe("chatLocalSearch", () => {
     expect(prefixExtra.matches[0]?.matchedText).toBe("authent");
   });
 
-  it("blocks nested alternation, optional-in-repeat, and polynomial ReDoS bypasses while keeping normal regexes working", () => {
-    const adversarialText = `${"a".repeat(45)}!`;
-    const row: ChatSearchableRow = {
-      rowIndex: 0,
-      rowId: "redos",
-      kind: "message",
-      rawText: adversarialText,
-      renderedText: adversarialText,
-    };
-
-    for (const pattern of [
-      "((a|aa))+$",
-      "(?:(?:a|aa))+$",
-      "(a?a)+$",
-      "(a{0,1}a)+$",
-      "([a-z]?[a-z])+$",
-      "a+a+a+a+a+a+a+a+a+a+$",
-      ".*.*.*.*.*.*.*.*x",
-      "(a+)(a+)$",
-      "(a+)b?(a+)$",
-      "a{1,200}",
-    ]) {
-      const startedAt = performance.now();
-      const result = searchChatRows([row], pattern, {
-        mode: "regex",
-        caseSensitive: false,
-        markdownSource: false,
-      });
-      expect(result.invalidRegexMessage, pattern).not.toBeNull();
-      expect(result.matches, pattern).toHaveLength(0);
-      expect(performance.now() - startedAt, pattern).toBeLessThan(20);
-    }
-
-    const normalRow: ChatSearchableRow = {
-      rowIndex: 0,
-      rowId: "normal",
-      kind: "message",
-      rawText: "Release v1.2.34 error: timeout https://example.com/docs foo middle bar TODO",
-    };
-    for (const safePattern of [
-      "v\\d+\\.\\d+\\.\\d+",
-      "error:\\s+\\w+",
-      "https?://\\S+",
-      "foo.*bar",
-      "TODO|FIXME",
-    ]) {
-      const result = searchChatRows([normalRow], safePattern, {
-        mode: "regex",
-        caseSensitive: false,
-        markdownSource: false,
-      });
-      expect(result.invalidRegexMessage, safePattern).toBeNull();
-      expect(result.matches.length, safePattern).toBeGreaterThan(0);
-    }
-  });
-
-  it("redacts host-relative signed asset paths, preserves closing quotes on sensitive URLs, keeps snippets mobile-compact, stays O(n) on unmatched brackets, and never splits UTF-16 surrogates", () => {
+  it("redacts host-relative signed asset paths, non-HTTP credentialed/SCP URLs, preserves closing quotes on sensitive URLs, keeps snippets mobile-compact, stays O(n) on unmatched brackets, and never splits UTF-16 surrogates", () => {
     // 1. Host-relative `/api/assets/<token>` without `@`, `:`, or `.` on the line.
     const assetLine = "Image ![alt](/api/assets/secret-token-xyz123) for TARGET";
     const assetSnippet = buildChatSearchSnippet(
@@ -370,6 +401,28 @@ describe("chatLocalSearch", () => {
     const assetCombined = `${assetSnippet.before}${assetSnippet.match}${assetSnippet.after}`;
     expect(assetCombined).not.toContain("secret-token-xyz123");
     expect(assetSnippet.match).toBe("TARGET");
+
+    // 1b. Non-HTTP credentialed URLs (`ssh://`, `redis://`, `postgres://`) and SCP remotes.
+    for (const [line, forbidden] of [
+      [
+        "SSH ssh://root:secretpass@prod-server:22/app TARGET",
+        ["secretpass", "prod-server", "root:"],
+      ],
+      ["Redis redis://:supersecret@cache-node:6379/0 TARGET", ["supersecret", "cache-node"]],
+      [
+        "DB postgres://admin:supersecret@10.0.0.5:5432/prod TARGET",
+        ["admin", "supersecret", "10.0.0.5"],
+      ],
+      ["SCP git@prod-box:org/repo.git TARGET", ["git@prod-box", "prod-box"]],
+    ] as const) {
+      const idx = line.indexOf("TARGET");
+      const snippet = buildChatSearchSnippet(line, idx, idx + 6);
+      const rendered = `${snippet.before}${snippet.match}${snippet.after}`;
+      for (const secret of forbidden) {
+        expect(rendered, `${line} leaked ${secret}`).not.toContain(secret);
+      }
+      expect(snippet.match).toBe("TARGET");
+    }
 
     // 2. Quoted sensitive URL preserves closing quote instead of `%22`.
     const quotedLine = 'See "https://user:pass@10.0.0.1/panel" and TARGET';
@@ -393,7 +446,7 @@ describe("chatLocalSearch", () => {
       mediumLine.indexOf("current") + "current parser".length,
     );
     expect(compactSnippet.match).toBe("parser");
-    expect(compactSnippet.before.length).toBeLessThanOrEqual(21);
+    expect(compactSnippet.before.length).toBeLessThanOrEqual(19);
     expect(compactSnippet.before.startsWith("…")).toBe(true);
 
     // 4. Unmatched `[` before trailing `](` stays strictly linear.

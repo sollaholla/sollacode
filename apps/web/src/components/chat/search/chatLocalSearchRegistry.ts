@@ -171,30 +171,40 @@ export function resolveChatLocalSearchTarget(options?: {
   const targets = availableTargets().filter((target) => !options?.requireOpen || target.isOpen());
   if (targets.length === 0) return null;
 
+  const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
+
   // 1. Pointer hover target (using geometric hit-testing to respect z-index & overlays).
   if (lastPointer !== null && typeof document.elementsFromPoint === "function") {
     const stack = document.elementsFromPoint(lastPointer.x, lastPointer.y);
     for (const el of stack) {
       if (isOccludingNonChatSurface(el)) {
-        break;
+        // When explicitly hovering an occluding non-chat surface (modal, FilePreviewPanel,
+        // terminal), yield instead of falling back to the main chat behind it. For Cmd+G
+        // (`requireOpen`), still allow stepping if keyboard focus is inside an open find bar.
+        if (options?.requireOpen && activeElement?.closest("[data-chat-local-search-bar]")) {
+          break;
+        }
+        return null;
       }
       const hovered = findTargetOwningElement(el, targets);
       if (hovered !== null) {
         return { target: hovered, reason: "hover" };
       }
-      // Do not walk past an open right-panel host (Diff, Preview, Plan, Artifacts, Terminal)
+      // Do not walk past an open non-chat right panel (Diff, Preview, Plan, Artifacts, Terminal)
       // or an unavailable embedded side chat onto the outer main chat root behind/around it.
       if (
         el.closest(RIGHT_PANEL_CONTAINER_SELECTOR) !== null ||
         el.closest('[data-embedded-side-chat="true"]') !== null
       ) {
-        break;
+        if (options?.requireOpen && activeElement?.closest("[data-chat-local-search-bar]")) {
+          break;
+        }
+        return null;
       }
     }
   }
 
   // 2. Focused chat pane.
-  const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
   if (activeElement && !isOccludingNonChatSurface(activeElement)) {
     const focused = findTargetOwningElement(activeElement, targets);
     if (focused !== null) {
@@ -312,7 +322,7 @@ export function handleChatLocalSearchKeyDown(
   }
 
   const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
-  const inEmbeddedSideChat = activeElement?.closest('[data-embedded-side-chat="true"]') !== null;
+  const inEmbeddedSideChat = Boolean(activeElement?.closest('[data-embedded-side-chat="true"]'));
 
   const command = resolveShortcutCommand(event, keybindings, {
     context: {

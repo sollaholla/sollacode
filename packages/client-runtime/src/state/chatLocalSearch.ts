@@ -1,9 +1,10 @@
-import { redactEndpointHost } from "@t3tools/shared/endpointRedaction";
 import {
   extractInlineSensitiveSegments,
+  findSensitiveEndpointSpans,
   formatRedactedSensitivePlaceholder,
-  isSensitiveRemoteUrl,
 } from "@t3tools/shared/sensitiveTextRedaction";
+
+import { compileLinearRegex, type CompiledLinearRegex } from "./linearRegex.ts";
 
 export const MAX_CHAT_LOCAL_SEARCH_QUERY_LENGTH = 200;
 export const MAX_CHAT_LOCAL_SEARCH_MATCHES = 2_000;
@@ -11,16 +12,10 @@ const MAX_MULTI_TOKEN_QUERY_TOKENS = 10;
 const MAX_MULTI_TOKEN_WINDOW_CHARS = 160;
 const MAX_SUBSEQUENCE_TOKEN_LENGTH = 80;
 const SNIPPET_MAX_CHARS = 96;
-const SNIPPET_MAX_LEAD_CHARS = 20;
+const SNIPPET_MAX_LEAD_CHARS = 18;
 const MARKDOWN_PROJECTION_CACHE_LIMIT = 512;
 const REGEX_TIME_BUDGET_MS = 120;
-const MAX_REGEX_REPETITION_BOUND = 50;
-const MAX_REGEX_UNBOUNDED_QUANTIFIERS = 4;
-const MAX_REGEX_WILDCARD_UNBOUNDED_QUANTIFIERS = 2;
-const SNIPPET_URL_ENDPOINT_RE = /\b(?:https?|wss?):\/\/[^\s<>()"'`[\]]+/gi;
 const SIGNED_ASSET_PATH_RE = /\/api\/assets\//i;
-const HOST_RELATIVE_SIGNED_ASSET_RE =
-  /(?:\/api\/relay\/[^/\s<>()"'`[\]]+)?\/api\/assets\/[^\s<>()"'`[\]?#]+(?:[?#][^\s<>()"'`[\]]*)?/gi;
 
 const markdownProjectionCache = new Map<string, string>();
 
@@ -455,43 +450,14 @@ function redactLinePreservingOffsets(
     readonly replacement: string;
   }> = [];
 
-  // 1a. Full sensitive URLs (credentials, localhost, private hosts, IPs, signed assets).
-  const coveredSpans: Array<{ readonly start: number; readonly end: number }> = [];
-  SNIPPET_URL_ENDPOINT_RE.lastIndex = 0;
-  for (
-    let match = SNIPPET_URL_ENDPOINT_RE.exec(rawLine);
-    match !== null;
-    match = SNIPPET_URL_ENDPOINT_RE.exec(rawLine)
-  ) {
-    const rawUrl = match[0];
-    if (isSensitiveRemoteUrl(rawUrl) || SIGNED_ASSET_PATH_RE.test(rawUrl)) {
-      const start = match.index;
-      const end = start + rawUrl.length;
-      coveredSpans.push({ start, end });
-      replacements.push({ start, end, replacement: redactEndpointHost(rawUrl) });
-    }
+  // 1. Sensitive URLs (any scheme with credentials/private host/IP/localhost),
+  //    SCP authorities, and host-relative `/api/assets/<token>` paths.
+  const endpointSpans = findSensitiveEndpointSpans(rawLine);
+  for (const span of endpointSpans) {
+    replacements.push(span);
   }
 
-  // 1b. Host-relative signed asset paths (`/api/assets/<token>` or `/api/relay/<env>/api/assets/<token>`).
-  if (SIGNED_ASSET_PATH_RE.test(rawLine)) {
-    HOST_RELATIVE_SIGNED_ASSET_RE.lastIndex = 0;
-    for (
-      let match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(rawLine);
-      match !== null;
-      match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(rawLine)
-    ) {
-      const start = match.index;
-      const end = start + match[0].length;
-      const overlapsUrl = coveredSpans.some((span) => start < span.end && end > span.start);
-      if (overlapsUrl) continue;
-      coveredSpans.push({ start, end });
-      replacements.push({ start, end, replacement: redactEndpointHost(match[0]) });
-    }
-  }
-
-  coveredSpans.sort((a, b) => a.start - b.start);
-
-  // 2. Inline emails, IPv4, IPv6, and private hostnames outside already-redacted URLs/assets.
+  // 2. Inline emails, IPv4, IPv6, and private hostnames outside already-redacted endpoints.
   const scanGap = (gapStart: number, gapEnd: number) => {
     if (gapEnd <= gapStart) return;
     const slice = rawLine.slice(gapStart, gapEnd);
@@ -510,7 +476,7 @@ function redactLinePreservingOffsets(
   };
 
   let scanCursor = 0;
-  for (const span of coveredSpans) {
+  for (const span of endpointSpans) {
     if (span.start > scanCursor) {
       scanGap(scanCursor, span.start);
     }
@@ -1109,352 +1075,17 @@ function findFuzzyRowHits(
   return dedupeOverlappingHits(combined).slice(0, maxHits);
 }
 
-type RegexAtomKind =
-  | { readonly kind: "literal"; readonly char: string }
-  | { readonly kind: "digit" }
-  | { readonly kind: "space" }
-  | { readonly kind: "word" }
-  | { readonly kind: "wildcard" }
-  | { readonly kind: "other" };
-
-function areRegexAtomsProvablyDisjoint(a: RegexAtomKind, b: RegexAtomKind): boolean {
-  if (a.kind === "literal" && b.kind === "literal") {
-    return a.char.toLowerCase() !== b.char.toLowerCase();
-  }
-  if (
-    (a.kind === "space" && (b.kind === "word" || b.kind === "digit")) ||
-    (b.kind === "space" && (a.kind === "word" || a.kind === "digit"))
-  ) {
-    return true;
-  }
-  if (a.kind === "literal" && b.kind === "space") return !/\s/.test(a.char);
-  if (b.kind === "literal" && a.kind === "space") return !/\s/.test(b.char);
-  if (a.kind === "literal" && b.kind === "digit") return !/[0-9]/.test(a.char);
-  if (b.kind === "literal" && a.kind === "digit") return !/[0-9]/.test(b.char);
-  return false;
-}
-
-/**
- * Linear-time static ReDoS guard for interactive chat regex search.
- * Rejects backreferences, nested/variable-length/alternation repeating quantifiers
- * (including nested groups like `((a|aa))+` or optional-in-repeat `(a?a)+`),
- * lookaround repetitions, adjacent overlapping unbounded quantifiers (`.*.*`,
- * `a+a+`), and excessive unbounded quantifier chains before `new RegExp()` runs.
- */
-function validateSafeSearchRegex(pattern: string): string | null {
-  interface GroupFrame {
-    hasRepeating: boolean;
-    hasVariableLength: boolean;
-    hasAlternation: boolean;
-    isLookaround: boolean;
-    prevUnboundedAtom: RegexAtomKind | null;
-  }
-  const stack: GroupFrame[] = [
-    {
-      hasRepeating: false,
-      hasVariableLength: false,
-      hasAlternation: false,
-      isLookaround: false,
-      prevUnboundedAtom: null,
-    },
-  ];
-  let inCharClass = false;
-  let charClassNegated = false;
-  let lastClosedGroup: GroupFrame | null = null;
-  let lastWasQuantifier = false;
-  let lastAtom: RegexAtomKind | null = null;
-  let totalUnbounded = 0;
-  let wildcardUnbounded = 0;
-
-  const parseQuantifier = (
-    pos: number,
-  ): {
-    readonly end: number;
-    readonly repeating: boolean;
-    readonly variableLength: boolean;
-    readonly unbounded: boolean;
-    readonly invalidBound: boolean;
-  } | null => {
-    const ch = pattern[pos];
-    if (ch === "*" || ch === "+") {
-      const end = pattern[pos + 1] === "?" ? pos + 2 : pos + 1;
-      return {
-        end,
-        repeating: true,
-        variableLength: true,
-        unbounded: true,
-        invalidBound: false,
-      };
-    }
-    if (ch === "?") {
-      const end = pattern[pos + 1] === "?" ? pos + 2 : pos + 1;
-      return {
-        end,
-        repeating: false,
-        variableLength: true,
-        unbounded: false,
-        invalidBound: false,
-      };
-    }
-    if (ch === "{") {
-      const match = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(pos));
-      if (!match) return null;
-      const min = Number(match[1]);
-      const maxStr = match[2];
-      const max = maxStr === undefined ? min : maxStr === "" ? Infinity : Number(maxStr);
-      const invalidBound =
-        min > MAX_REGEX_REPETITION_BOUND ||
-        (Number.isFinite(max) && max > MAX_REGEX_REPETITION_BOUND) ||
-        max < min;
-      const repeating = max > 1;
-      const variableLength = max !== min;
-      const unbounded = !Number.isFinite(max) || max - min >= 10;
-      const after = pos + match[0].length;
-      const end = pattern[after] === "?" ? after + 1 : after;
-      return { end, repeating, variableLength, unbounded, invalidBound };
-    }
-    return null;
-  };
-
-  const isOptionalNextQuantifier = (pos: number): boolean => {
-    const ch = pattern[pos];
-    return ch === "?" || ch === "*" || pattern.startsWith("{0,", pos);
-  };
-
-  const currentFrame = () => stack[stack.length - 1]!;
-
-  for (let i = 0; i < pattern.length; i += 1) {
-    const ch = pattern[i]!;
-    if (ch === "\\") {
-      const next = pattern[i + 1];
-      if (!inCharClass && next !== undefined && ((next >= "1" && next <= "9") || next === "k")) {
-        return "Backreferences are not supported in chat regex search";
-      }
-      i += 1;
-      if (!inCharClass) {
-        lastClosedGroup = null;
-        lastWasQuantifier = false;
-        if (next === "d") lastAtom = { kind: "digit" };
-        else if (next === "s") lastAtom = { kind: "space" };
-        else if (next === "w") lastAtom = { kind: "word" };
-        else if (next === "D" || next === "S" || next === "W") lastAtom = { kind: "wildcard" };
-        else if (next === "b" || next === "B") {
-          // Zero-width boundary assertions do not separate adjacent unbounded quantifiers.
-          lastAtom = null;
-        } else {
-          lastAtom = next !== undefined ? { kind: "literal", char: next } : { kind: "other" };
-        }
-        // Only non-zero-width required atoms break adjacency unless followed by `?`/`*`/`{0,...}`.
-        if (lastAtom !== null) {
-          const nextQ = parseQuantifier(i + 1);
-          const isOptional = nextQ !== null && isOptionalNextQuantifier(i + 1);
-          const isUnbounded = nextQ !== null && nextQ.unbounded;
-          if (!isOptional && !isUnbounded) {
-            currentFrame().prevUnboundedAtom = null;
-          }
-        }
-      }
-      continue;
-    }
-
-    if (inCharClass) {
-      if (ch === "]") {
-        inCharClass = false;
-        lastClosedGroup = null;
-        lastWasQuantifier = false;
-        lastAtom = charClassNegated ? { kind: "wildcard" } : { kind: "other" };
-        const nextQ = parseQuantifier(i + 1);
-        const isOptional = nextQ !== null && isOptionalNextQuantifier(i + 1);
-        const isUnbounded = nextQ !== null && nextQ.unbounded;
-        if (!isOptional && !isUnbounded) {
-          currentFrame().prevUnboundedAtom = null;
-        }
-      }
-      continue;
-    }
-
-    if (ch === "[") {
-      inCharClass = true;
-      charClassNegated = pattern[i + 1] === "^";
-      lastClosedGroup = null;
-      lastWasQuantifier = false;
-      lastAtom = null;
-      continue;
-    }
-
-    if (ch === "(") {
-      let isLookaround = false;
-      if (pattern[i + 1] === "?") {
-        const prefix = pattern.slice(i + 2, i + 4);
-        if (
-          prefix.startsWith("=") ||
-          prefix.startsWith("!") ||
-          prefix === "<=" ||
-          prefix === "<!"
-        ) {
-          isLookaround = true;
-        }
-      }
-      stack.push({
-        hasRepeating: false,
-        hasVariableLength: false,
-        hasAlternation: false,
-        isLookaround,
-        prevUnboundedAtom: isLookaround ? null : currentFrame().prevUnboundedAtom,
-      });
-      lastClosedGroup = null;
-      lastWasQuantifier = false;
-      lastAtom = null;
-      continue;
-    }
-
-    if (ch === ")") {
-      if (stack.length > 1) {
-        const closed = stack.pop()!;
-        const parent = currentFrame();
-        if (closed.hasRepeating) parent.hasRepeating = true;
-        if (closed.hasVariableLength) parent.hasVariableLength = true;
-        if (closed.hasAlternation) parent.hasAlternation = true;
-        if (closed.prevUnboundedAtom !== null) {
-          parent.prevUnboundedAtom = closed.prevUnboundedAtom;
-        } else if (!closed.isLookaround) {
-          const nextQ = parseQuantifier(i + 1);
-          const isOptional = nextQ !== null && isOptionalNextQuantifier(i + 1);
-          if (!isOptional && !closed.hasVariableLength) {
-            parent.prevUnboundedAtom = null;
-          }
-        }
-        lastClosedGroup = closed;
-      } else {
-        lastClosedGroup = null;
-      }
-      lastWasQuantifier = false;
-      lastAtom = { kind: "other" };
-      continue;
-    }
-
-    if (ch === "|") {
-      const frame = currentFrame();
-      frame.hasAlternation = true;
-      frame.prevUnboundedAtom = null;
-      lastClosedGroup = null;
-      lastWasQuantifier = false;
-      lastAtom = null;
-      continue;
-    }
-
-    const quant = parseQuantifier(i);
-    if (quant !== null) {
-      if (quant.invalidBound) {
-        return "Pattern repetition count is too large for chat regex search";
-      }
-      const frame = currentFrame();
-      if (quant.variableLength) {
-        frame.hasVariableLength = true;
-      }
-      if (quant.repeating) {
-        if (lastWasQuantifier) {
-          return "Pattern is too complex (nested quantifiers)";
-        }
-        if (
-          lastClosedGroup !== null &&
-          (lastClosedGroup.hasRepeating ||
-            lastClosedGroup.hasVariableLength ||
-            lastClosedGroup.hasAlternation)
-        ) {
-          return "Pattern is too complex (nested or ambiguous quantifiers)";
-        }
-        for (const ancestor of stack) {
-          if (ancestor.isLookaround) {
-            return "Pattern is too complex (repeating quantifier inside lookaround)";
-          }
-        }
-        frame.hasRepeating = true;
-      }
-      if (quant.unbounded) {
-        totalUnbounded += 1;
-        const atom: RegexAtomKind = lastAtom ?? { kind: "other" };
-        if (atom.kind === "wildcard") {
-          wildcardUnbounded += 1;
-        }
-        if (
-          totalUnbounded > MAX_REGEX_UNBOUNDED_QUANTIFIERS ||
-          wildcardUnbounded > MAX_REGEX_WILDCARD_UNBOUNDED_QUANTIFIERS
-        ) {
-          return "Pattern is too complex (too many repeating wildcards or quantifiers)";
-        }
-        if (
-          frame.prevUnboundedAtom !== null &&
-          !areRegexAtomsProvablyDisjoint(frame.prevUnboundedAtom, atom)
-        ) {
-          return "Pattern is too complex (adjacent overlapping quantifiers)";
-        }
-        frame.prevUnboundedAtom = atom;
-      }
-      i = quant.end - 1;
-      lastClosedGroup = null;
-      lastWasQuantifier = true;
-      continue;
-    }
-
-    // Anchors `^` / `$` are zero-width and do not break adjacency.
-    if (ch === "^" || ch === "$") {
-      lastClosedGroup = null;
-      lastWasQuantifier = false;
-      lastAtom = null;
-      continue;
-    }
-
-    lastClosedGroup = null;
-    lastWasQuantifier = false;
-    lastAtom = ch === "." ? { kind: "wildcard" } : { kind: "literal", char: ch };
-    const nextQ = parseQuantifier(i + 1);
-    const isOptional = nextQ !== null && isOptionalNextQuantifier(i + 1);
-    const isUnbounded = nextQ !== null && nextQ.unbounded;
-    if (!isOptional && !isUnbounded) {
-      currentFrame().prevUnboundedAtom = null;
-    }
-  }
-
-  return null;
-}
-
 function findRegexRowHits(
   text: string,
-  regex: RegExp,
+  regex: CompiledLinearRegex,
   maxHits: number,
   deadlineMs: number,
 ): { readonly hits: InternalSpanHit[]; readonly timedOut: boolean } {
-  const hits: InternalSpanHit[] = [];
-  regex.lastIndex = 0;
-  let guard = 0;
-  let timedOut = false;
-  const maxIterations = maxHits + 256;
-
-  for (
-    let match = regex.exec(text);
-    match !== null && hits.length < maxHits;
-    match = regex.exec(text)
-  ) {
-    guard += 1;
-    if (guard > maxIterations) break;
-    if (deadlineMs > 0 && (guard & 15) === 0 && performance.now() > deadlineMs) {
-      timedOut = true;
-      break;
-    }
-    const matched = match[0];
-    if (matched.length === 0) {
-      regex.lastIndex += 1;
-      if (regex.lastIndex > text.length) break;
-      continue;
-    }
-    hits.push({
-      start: match.index,
-      end: match.index + matched.length,
-      score: 1,
-    });
-  }
-  return { hits, timedOut };
+  const { hits, timedOut } = regex.findMatches(text, maxHits, deadlineMs);
+  return {
+    hits: hits.map((hit) => ({ start: hit.start, end: hit.end, score: 1 })),
+    timedOut,
+  };
 }
 
 function executeRowSearch(
@@ -1465,7 +1096,7 @@ function executeRowSearch(
     readonly caseSensitive: boolean;
     readonly source: "rendered" | "markdown";
     readonly maxMatches: number;
-    readonly compiledRegex: RegExp | null;
+    readonly compiledRegex: CompiledLinearRegex | null;
     readonly deadlineMs: number;
   },
 ): { readonly matches: ChatLocalSearchMatch[]; readonly truncated: boolean } {
@@ -1570,27 +1201,18 @@ export function searchChatRows(
     };
   }
 
-  let compiledRegex: RegExp | null = null;
+  let compiledRegex: CompiledLinearRegex | null = null;
   if (options.mode === "regex") {
-    const safetyError = validateSafeSearchRegex(query);
-    if (safetyError !== null) {
+    const compiled = compileLinearRegex(query, options.caseSensitive);
+    if (!compiled.ok) {
       return {
         matches: [],
         truncated: false,
-        invalidRegexMessage: safetyError,
+        invalidRegexMessage: compiled.error,
         rawMarkdownFallbackCount: 0,
       };
     }
-    try {
-      compiledRegex = new RegExp(query, options.caseSensitive ? "gu" : "giu");
-    } catch (error) {
-      return {
-        matches: [],
-        truncated: false,
-        invalidRegexMessage: error instanceof Error ? error.message : "Invalid regular expression",
-        rawMarkdownFallbackCount: 0,
-      };
-    }
+    compiledRegex = compiled.regex;
   }
 
   const deadlineMs =

@@ -1,3 +1,5 @@
+import { REDACTED_HOST, redactEndpointHost } from "./endpointRedaction.ts";
+
 const REDACTED_TEXT_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789";
 const IPV4_HOSTNAME_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
 const PRIVATE_HOST_SUFFIX_RE = /\.(?:ts\.net|home\.arpa|local|lan|home|internal|corp|intranet)$/i;
@@ -24,6 +26,118 @@ const INLINE_SENSITIVE_TOKEN_RE = new RegExp(
   "giu",
 );
 const STRICT_EMAIL_RE = /^[^\s@<>()[\],;:"':]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/iu;
+const SCHEME_URL_INLINE_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>()"'`[\]]+/giu;
+const SCP_AUTHORITY_INLINE_RE =
+  /(?<![^\s<>()"'`[\]])[^\s@:/<>()"'`[\]]+@[a-z0-9._-]+:[^\s<>()"'`[\]]+/giu;
+const SIGNED_ASSET_PATH_RE = /\/api\/assets\//iu;
+const HOST_RELATIVE_SIGNED_ASSET_RE =
+  /(?:\/api\/relay\/[^/\s<>()"'`[\]]+)?\/api\/assets\/[^\s<>()"'`[\]?#]+(?:[?#][^\s<>()"'`[\]]*)?/giu;
+
+export interface SensitiveEndpointSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly replacement: string;
+}
+
+function redactScpAuthority(raw: string): string {
+  const colonIdx = raw.indexOf(":");
+  if (colonIdx === -1) return REDACTED_HOST;
+  const pathPart = raw.slice(colonIdx + 1).split(/[?#]/u, 1)[0] ?? "";
+  return `${REDACTED_HOST}:${pathPart}`;
+}
+
+/**
+ * Finds all sensitive endpoint spans inside arbitrary prose or Markdown:
+ * - any `scheme://...` URL (`http`, `https`, `ws`, `wss`, `ssh`, `postgres`, `redis`, etc.)
+ *   carrying credentials, private/localhost/IP hosts, or signed `/api/assets/` segments;
+ * - SCP-like SSH authorities (`user@host:path`);
+ * - host-relative signed asset paths (`/api/assets/<token>` or `/api/relay/<id>/api/assets/<token>`).
+ */
+export function findSensitiveEndpointSpans(text: string): ReadonlyArray<SensitiveEndpointSpan> {
+  if (text.length === 0) return [];
+  const spans: SensitiveEndpointSpan[] = [];
+  const overlapsExisting = (start: number, end: number) =>
+    spans.some((span) => start < span.end && end > span.start);
+
+  if (text.includes("://")) {
+    SCHEME_URL_INLINE_RE.lastIndex = 0;
+    for (
+      let match = SCHEME_URL_INLINE_RE.exec(text);
+      match !== null;
+      match = SCHEME_URL_INLINE_RE.exec(text)
+    ) {
+      const trimmed = match[0].replace(/[.,;!?]+$/u, "");
+      if (trimmed.length === 0) continue;
+      if (isSensitiveRemoteUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
+        const start = match.index;
+        spans.push({
+          start,
+          end: start + trimmed.length,
+          replacement: redactEndpointHost(trimmed),
+        });
+      }
+    }
+  }
+
+  if (text.includes("@") && text.includes(":")) {
+    SCP_AUTHORITY_INLINE_RE.lastIndex = 0;
+    for (
+      let match = SCP_AUTHORITY_INLINE_RE.exec(text);
+      match !== null;
+      match = SCP_AUTHORITY_INLINE_RE.exec(text)
+    ) {
+      const trimmed = match[0].replace(/[.,;!?]+$/u, "");
+      if (trimmed.length === 0) continue;
+      const start = match.index;
+      const end = start + trimmed.length;
+      if (overlapsExisting(start, end)) continue;
+      spans.push({
+        start,
+        end,
+        replacement: redactScpAuthority(trimmed),
+      });
+    }
+  }
+
+  if (SIGNED_ASSET_PATH_RE.test(text)) {
+    HOST_RELATIVE_SIGNED_ASSET_RE.lastIndex = 0;
+    for (
+      let match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(text);
+      match !== null;
+      match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(text)
+    ) {
+      const start = match.index;
+      const end = start + match[0].length;
+      if (overlapsExisting(start, end)) continue;
+      spans.push({
+        start,
+        end,
+        replacement: redactEndpointHost(match[0]),
+      });
+    }
+  }
+
+  if (spans.length > 1) {
+    spans.sort((a, b) => a.start - b.start);
+  }
+  return spans;
+}
+
+/** Replaces sensitive URLs, SCP authorities, and signed asset tokens inline. */
+export function redactSensitiveEndpoints(text: string): string {
+  const spans = findSensitiveEndpointSpans(text);
+  if (spans.length === 0) return text;
+  let out = "";
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start < cursor) continue;
+    if (span.start > cursor) out += text.slice(cursor, span.start);
+    out += span.replacement;
+    cursor = span.end;
+  }
+  if (cursor < text.length) out += text.slice(cursor);
+  return out;
+}
 
 export interface InlineSensitiveSegment {
   readonly text: string;

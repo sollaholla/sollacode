@@ -251,22 +251,37 @@ describe("chatLocalSearchRegistry", () => {
     );
     expect(hasAvailableChatLocalSearchTarget()).toBe(true);
 
-    // 1. Clicking/hovering inside a non-chat right panel (e.g. Diff) must NOT walk up to main.root.
-    diffButton.focus();
+    // 1. Hovering inside a non-chat right panel (e.g. Diff) must NOT steal Cmd+F even when
+    //    focus is on `document.body` OR inside the main chat composer.
+    document.body.focus();
     setChatLocalSearchPointerForTest({ x: 1000, y: 400 });
     mockElementsFromPoint([diffButton, diffPanel, rightHost, main.root, document.body]);
-    expect(resolveChatLocalSearchTarget({ allowFallback: false })).toBeNull();
+    expect(resolveChatLocalSearchTarget({ allowFallback: true })).toBeNull();
     expect(
-      handleChatLocalSearchCaptureKeyDown(modFEvent(diffButton), DEFAULT_RESOLVED_KEYBINDINGS),
+      handleChatLocalSearchCaptureKeyDown(modFEvent(document.body), DEFAULT_RESOLVED_KEYBINDINGS),
     ).toBe(false);
+    expect(
+      handleChatLocalSearchKeyDown(modFEvent(document.body), DEFAULT_RESOLVED_KEYBINDINGS),
+    ).toBe(false);
+    main.input.focus();
+    expect(handleChatLocalSearchKeyDown(modFEvent(main.input), DEFAULT_RESOLVED_KEYBINDINGS)).toBe(
+      false,
+    );
+    diffButton.focus();
     expect(handleChatLocalSearchKeyDown(modFEvent(diffButton), DEFAULT_RESOLVED_KEYBINDINGS)).toBe(
       false,
     );
     expect(openMain).not.toHaveBeenCalled();
 
-    // 2. Hovering/focusing `.thread-terminal-drawer` blocks chat find.
+    // 2. Hovering `.thread-terminal-drawer` blocks chat find even with allowFallback: true and body focus.
+    document.body.focus();
     mockElementsFromPoint([termHeader, terminalDrawer, main.root, document.body]);
     expect(resolveChatLocalSearchTarget({ allowFallback: false })).toBeNull();
+    expect(resolveChatLocalSearchTarget({ allowFallback: true })).toBeNull();
+    expect(
+      handleChatLocalSearchKeyDown(modFEvent(document.body), DEFAULT_RESOLVED_KEYBINDINGS),
+    ).toBe(false);
+    expect(openMain).not.toHaveBeenCalled();
 
     // 3. On macOS, Ctrl+G (Emacs/input cursor cancel) must NOT trigger chat find stepping.
     main.input.focus();
