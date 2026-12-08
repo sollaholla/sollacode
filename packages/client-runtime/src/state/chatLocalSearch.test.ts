@@ -302,4 +302,114 @@ describe("chatLocalSearch", () => {
     expect(prefixExtra.matches).toHaveLength(1);
     expect(prefixExtra.matches[0]?.matchedText).toBe("authent");
   });
+
+  it("blocks nested alternation, optional-in-repeat, and polynomial ReDoS bypasses while keeping normal regexes working", () => {
+    const adversarialText = `${"a".repeat(45)}!`;
+    const row: ChatSearchableRow = {
+      rowIndex: 0,
+      rowId: "redos",
+      kind: "message",
+      rawText: adversarialText,
+      renderedText: adversarialText,
+    };
+
+    for (const pattern of [
+      "((a|aa))+$",
+      "(?:(?:a|aa))+$",
+      "(a?a)+$",
+      "(a{0,1}a)+$",
+      "([a-z]?[a-z])+$",
+      "a+a+a+a+a+a+a+a+a+a+$",
+      ".*.*.*.*.*.*.*.*x",
+      "(a+)(a+)$",
+      "(a+)b?(a+)$",
+      "a{1,200}",
+    ]) {
+      const startedAt = performance.now();
+      const result = searchChatRows([row], pattern, {
+        mode: "regex",
+        caseSensitive: false,
+        markdownSource: false,
+      });
+      expect(result.invalidRegexMessage, pattern).not.toBeNull();
+      expect(result.matches, pattern).toHaveLength(0);
+      expect(performance.now() - startedAt, pattern).toBeLessThan(20);
+    }
+
+    const normalRow: ChatSearchableRow = {
+      rowIndex: 0,
+      rowId: "normal",
+      kind: "message",
+      rawText: "Release v1.2.34 error: timeout https://example.com/docs foo middle bar TODO",
+    };
+    for (const safePattern of [
+      "v\\d+\\.\\d+\\.\\d+",
+      "error:\\s+\\w+",
+      "https?://\\S+",
+      "foo.*bar",
+      "TODO|FIXME",
+    ]) {
+      const result = searchChatRows([normalRow], safePattern, {
+        mode: "regex",
+        caseSensitive: false,
+        markdownSource: false,
+      });
+      expect(result.invalidRegexMessage, safePattern).toBeNull();
+      expect(result.matches.length, safePattern).toBeGreaterThan(0);
+    }
+  });
+
+  it("redacts host-relative signed asset paths, preserves closing quotes on sensitive URLs, keeps snippets mobile-compact, stays O(n) on unmatched brackets, and never splits UTF-16 surrogates", () => {
+    // 1. Host-relative `/api/assets/<token>` without `@`, `:`, or `.` on the line.
+    const assetLine = "Image ![alt](/api/assets/secret-token-xyz123) for TARGET";
+    const assetSnippet = buildChatSearchSnippet(
+      assetLine,
+      assetLine.indexOf("TARGET"),
+      assetLine.indexOf("TARGET") + 6,
+    );
+    const assetCombined = `${assetSnippet.before}${assetSnippet.match}${assetSnippet.after}`;
+    expect(assetCombined).not.toContain("secret-token-xyz123");
+    expect(assetSnippet.match).toBe("TARGET");
+
+    // 2. Quoted sensitive URL preserves closing quote instead of `%22`.
+    const quotedLine = 'See "https://user:pass@10.0.0.1/panel" and TARGET';
+    const quotedSnippet = buildChatSearchSnippet(
+      quotedLine,
+      quotedLine.indexOf("TARGET"),
+      quotedLine.indexOf("TARGET") + 6,
+    );
+    const quotedCombined = `${quotedSnippet.before}${quotedSnippet.match}${quotedSnippet.after}`;
+    expect(quotedCombined).not.toContain("10.0.0.1");
+    expect(quotedCombined).not.toContain("pass");
+    expect(quotedCombined).not.toContain("%22");
+    expect(quotedCombined).toContain('/panel"');
+
+    // 3. Even on <= 110-char lines, lead context before match stays compact for 375px screens.
+    const mediumLine =
+      "Read `src/parser.ts` and `src/engine.ts`, explain the current parser architecture";
+    const compactSnippet = buildChatSearchSnippet(
+      mediumLine,
+      mediumLine.indexOf("current") + "current ".length,
+      mediumLine.indexOf("current") + "current parser".length,
+    );
+    expect(compactSnippet.match).toBe("parser");
+    expect(compactSnippet.before.length).toBeLessThanOrEqual(21);
+    expect(compactSnippet.before.startsWith("…")).toBe(true);
+
+    // 4. Unmatched `[` before trailing `](` stays strictly linear.
+    const bracketStart = performance.now();
+    projectMarkdownToSearchText(`${"[a".repeat(20_000)}](`);
+    expect(performance.now() - bracketStart).toBeLessThan(30);
+
+    // 5. UTF-16 surrogate pairs are never sliced into lone surrogates.
+    const emojiLine = `${"a".repeat(20)}${"🚀".repeat(60)}TARGET${"🚀".repeat(60)}`;
+    const emojiSnippet = buildChatSearchSnippet(
+      emojiLine,
+      emojiLine.indexOf("TARGET"),
+      emojiLine.indexOf("TARGET") + 6,
+    );
+    for (const part of [emojiSnippet.before, emojiSnippet.match, emojiSnippet.after]) {
+      expect(part.isWellFormed()).toBe(true);
+    }
+  });
 });

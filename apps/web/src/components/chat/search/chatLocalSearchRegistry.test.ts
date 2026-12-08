@@ -78,6 +78,7 @@ describe("chatLocalSearchRegistry", () => {
     const main = makePane();
     const rightHost = document.createElement("div");
     rightHost.setAttribute("data-right-panel-host", "true");
+    rightHost.setAttribute("data-preview-panel-mode", "inline");
     const side = makePane({ "data-embedded-side-chat": "true" });
     rightHost.append(side.root);
     main.root.append(rightHost);
@@ -136,6 +137,27 @@ describe("chatLocalSearchRegistry", () => {
     });
     expect(handleChatLocalSearchKeyDown(nextEvent, DEFAULT_RESOLVED_KEYBINDINGS)).toBe(true);
     expect(stepSide).toHaveBeenCalledWith(1);
+
+    // Keyboard-focus Cmd+F and Cmd+Shift+G inside the embedded side chat (even inside
+    // PreviewPanelShell's `[data-preview-panel-mode="inline"]`) still target the side chat.
+    setChatLocalSearchPointerForTest(null);
+    side.input.focus();
+    const focusedFind = modFEvent(side.input);
+    expect(handleChatLocalSearchKeyDown(focusedFind, DEFAULT_RESOLVED_KEYBINDINGS)).toBe(true);
+    expect(focusedFind.defaultPrevented).toBe(true);
+    expect(openSide).toHaveBeenCalledTimes(2);
+    expect(openMain).not.toHaveBeenCalled();
+
+    const prevEvent = new KeyboardEvent("keydown", {
+      key: "g",
+      code: "KeyG",
+      metaKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    expect(handleChatLocalSearchKeyDown(prevEvent, DEFAULT_RESOLVED_KEYBINDINGS)).toBe(true);
+    expect(stepSide).toHaveBeenCalledWith(-1);
   });
 
   it("yields to FilePreviewPanel and modal dialogs when pointer or focus is inside them", () => {
@@ -193,6 +215,7 @@ describe("chatLocalSearchRegistry", () => {
     const main = makePane();
     const rightHost = document.createElement("aside");
     rightHost.setAttribute("data-right-panel-host", "true");
+    rightHost.setAttribute("data-preview-panel-mode", "inline");
     const diffPanel = document.createElement("div");
     const diffButton = document.createElement("button");
     diffPanel.append(diffButton);

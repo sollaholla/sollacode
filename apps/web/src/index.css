@@ -1449,11 +1449,18 @@ body {
   color: #111111;
 }
 
-/* Inset active-row frame painted directly via attribute toggle (preserves solid card
-   surfaces like bg-[var(--card)] and avoids React re-renders across mounted rows). */
-[data-timeline-row-id][data-chat-search-active-row="true"] {
-  box-shadow: inset 0 0 0 1.5px var(--gold-line);
-  border-radius: 0.75rem;
+/* Active-row marker painted via attribute toggle (preserves solid card surfaces
+   and avoids React re-renders across mounted rows). User bubbles receive a tight
+   ring on their bubble surface; full-width rows receive a crisp left accent stripe
+   so outer bottom padding is never boxed. */
+[data-timeline-row-id][data-chat-search-active-row="true"] [data-chat-search-row-surface="true"] {
+  box-shadow: 0 0 0 1.5px var(--gold-500, var(--gold-line));
+}
+
+[data-timeline-row-id][data-chat-search-active-row="true"]:not(
+  :has([data-chat-search-row-surface="true"])
+) {
+  box-shadow: inset 2.5px 0 0 0 var(--gold-500, var(--gold-line));
 }
 
 body {

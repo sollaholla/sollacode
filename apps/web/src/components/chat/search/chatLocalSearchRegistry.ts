@@ -92,7 +92,9 @@ export function setChatLocalSearchPointerForTest(point: { x: number; y: number }
 }
 
 const OCCLUDING_SURFACE_SELECTOR =
-  '[role="dialog"], [aria-modal="true"], [data-command-palette="true"], [data-file-preview-panel], [data-file-find-replace-bar], [data-preview-panel-mode], .thread-terminal-drawer, .xterm';
+  '[role="dialog"], [aria-modal="true"], [data-command-palette="true"], [data-file-preview-panel], [data-file-find-replace-bar], .thread-terminal-drawer, .xterm';
+
+const RIGHT_PANEL_CONTAINER_SELECTOR = "[data-right-panel-host], [data-preview-panel-mode]";
 
 function isOccludingNonChatSurface(element: Element): boolean {
   return (
@@ -105,7 +107,7 @@ function isInsideNonChatRightPanel(
   element: Element,
   targets: ReadonlyArray<ChatLocalSearchTarget>,
 ): boolean {
-  const rightHost = element.closest("[data-right-panel-host]");
+  const rightHost = element.closest(RIGHT_PANEL_CONTAINER_SELECTOR);
   if (!rightHost) return false;
   const owning = findTargetOwningElement(element, targets);
   return owning === null || !owning.embeddedSideChat;
@@ -142,7 +144,7 @@ function findTargetOwningElement(
     if (!target.embeddedSideChat) {
       const nearestSideChat = element.closest('[data-embedded-side-chat="true"]');
       if (nearestSideChat && root.contains(nearestSideChat)) continue;
-      const inRightPanel = element.closest("[data-right-panel-host]");
+      const inRightPanel = element.closest(RIGHT_PANEL_CONTAINER_SELECTOR);
       if (inRightPanel && root.contains(inRightPanel)) continue;
     }
     return target;
@@ -183,7 +185,7 @@ export function resolveChatLocalSearchTarget(options?: {
       // Do not walk past an open right-panel host (Diff, Preview, Plan, Artifacts, Terminal)
       // or an unavailable embedded side chat onto the outer main chat root behind/around it.
       if (
-        el.closest("[data-right-panel-host]") !== null ||
+        el.closest(RIGHT_PANEL_CONTAINER_SELECTOR) !== null ||
         el.closest('[data-embedded-side-chat="true"]') !== null
       ) {
         break;
@@ -309,11 +311,14 @@ export function handleChatLocalSearchKeyDown(
     return true;
   }
 
+  const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
+  const inEmbeddedSideChat = activeElement?.closest('[data-embedded-side-chat="true"]') !== null;
+
   const command = resolveShortcutCommand(event, keybindings, {
     context: {
       terminalFocus: isTerminalFocused(),
       terminalOpen: false,
-      previewFocus: isPreviewFocused(),
+      previewFocus: !inEmbeddedSideChat && isPreviewFocused(),
       previewOpen: false,
     },
   });

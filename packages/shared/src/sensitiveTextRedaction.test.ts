@@ -168,6 +168,12 @@ describe("sensitiveTextRedaction", () => {
         "db:",
         "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
       ],
+      [
+        "123:2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+        "123:",
+        "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+      ],
+      ["db:2001:db8:85a3:0:0:8a2e:192.0.2.1", "db:", "2001:db8:85a3:0:0:8a2e:192.0.2.1"],
       ["host:::ffff:192.0.2.1", "host:", "::ffff:192.0.2.1"],
     ] as const) {
       expect(extractInlineSensitiveSegments(input), input).toEqual([

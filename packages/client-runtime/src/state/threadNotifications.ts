@@ -212,10 +212,14 @@ export function getThreadNotifications(
   );
 }
 
-const URL_ENDPOINT_RE = /\b(?:https?|wss?):\/\/[^\s<>()]+/gi;
+const URL_ENDPOINT_RE = /\b(?:https?|wss?):\/\/[^\s<>()"'`[\]]+/gi;
+const HOST_RELATIVE_SIGNED_ASSET_RE =
+  /(?:\/api\/relay\/[^/\s<>()"'`[\]]+)?\/api\/assets\/[^\s<>()"'`[\]?#]+(?:[?#][^\s<>()"'`[\]]*)?/gi;
 
 export function notificationDisplayText(text: string): string {
-  const withRedactedUrls = text.replace(URL_ENDPOINT_RE, redactEndpointHost);
+  const withRedactedUrls = text
+    .replace(URL_ENDPOINT_RE, redactEndpointHost)
+    .replace(HOST_RELATIVE_SIGNED_ASSET_RE, redactEndpointHost);
   const segments = extractInlineSensitiveSegments(withRedactedUrls);
   if (segments.length === 0 || !segments.some((segment) => segment.sensitive)) {
     return withRedactedUrls;

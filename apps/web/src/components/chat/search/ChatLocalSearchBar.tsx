@@ -334,12 +334,18 @@ export function ChatLocalSearchBar({
               <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] font-semibold text-muted-foreground tabular-nums">
                 L{activeMatch.snippet.lineNumber}
               </span>
-              <span className="min-w-0 truncate text-muted-foreground">
-                {activeMatch.snippet.before}
-                <mark className="rounded-[2px] bg-[#d9a93a] px-0.5 text-[#111111]">
+              <span className="flex min-w-0 flex-1 items-baseline overflow-hidden whitespace-pre text-muted-foreground">
+                {activeMatch.snippet.before.length > 0 ? (
+                  <span className="min-w-0 max-w-[38%] shrink truncate">
+                    {activeMatch.snippet.before}
+                  </span>
+                ) : null}
+                <mark className="shrink-0 rounded-[2px] bg-[#d9a93a] px-0.5 text-[#111111]">
                   {activeMatch.snippet.match}
                 </mark>
-                {activeMatch.snippet.after}
+                {activeMatch.snippet.after.length > 0 ? (
+                  <span className="min-w-0 flex-1 truncate">{activeMatch.snippet.after}</span>
+                ) : null}
               </span>
             </div>
           ) : showMarkdownFallbackHint ? (

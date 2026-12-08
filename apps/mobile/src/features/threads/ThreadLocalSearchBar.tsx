@@ -105,8 +105,19 @@ export function ThreadLocalSearchBar(props: {
 
   useEffect(() => () => onActiveRowIdChange?.(null), [onActiveRowIdChange]);
 
-  // Only scroll on explicit navigation (query/option/mode change or Next/Prev),
-  // never on passive streaming tokens updating `presentedFeed`.
+  // Only scroll on explicit navigation (query/option/mode change, Next/Prev, or
+  // explicit "Expand folded" / "Load earlier" uncovering matches), never on passive streaming.
+  const pendingScrollAfterLoadRef = useRef(false);
+  useEffect(() => {
+    pendingScrollAfterLoadRef.current = false;
+  }, [queryKey]);
+
+  useEffect(() => {
+    if (!pendingScrollAfterLoadRef.current || matchCount === 0) return;
+    pendingScrollAfterLoadRef.current = false;
+    setNavNonce((n) => n + 1);
+  }, [matchCount]);
+
   const scrollTriggerKey = `${queryKey}\u0000${navNonce}`;
   useEffect(() => {
     const match = activeMatchRef.current;
@@ -152,7 +163,7 @@ export function ThreadLocalSearchBar(props: {
       : result.invalidRegexMessage !== null
         ? "Invalid"
         : matchCount === 0
-          ? "0"
+          ? "No matches"
           : `${Math.min(resolvedActiveIndex + 1, matchCount)}/${matchCount}${result.truncated ? "+" : ""}`;
 
   const placeholder =
@@ -351,7 +362,10 @@ export function ThreadLocalSearchBar(props: {
           <Pressable
             accessibilityLabel="Expand folded turns to include in search"
             accessibilityRole="button"
-            onPress={() => onExpandTurnIds(collapsedFoldTurnIds)}
+            onPress={() => {
+              pendingScrollAfterLoadRef.current = true;
+              onExpandTurnIds(collapsedFoldTurnIds);
+            }}
             className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"
           >
             <Text className="text-xs font-t3-medium text-foreground-muted">Expand folded</Text>
@@ -363,7 +377,10 @@ export function ThreadLocalSearchBar(props: {
             accessibilityLabel="Load earlier messages"
             accessibilityRole="button"
             disabled={olderHistoryLoading}
-            onPress={onLoadOlderHistory}
+            onPress={() => {
+              pendingScrollAfterLoadRef.current = true;
+              onLoadOlderHistory();
+            }}
             className="min-h-8 justify-center rounded-full bg-subtle-strong px-2.5 py-1"
           >
             <Text className="text-xs font-t3-medium text-foreground-muted">

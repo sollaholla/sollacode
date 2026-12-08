@@ -733,7 +733,14 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                 onNext={localSearch.nextMatch}
                 onPrevious={localSearch.previousMatch}
                 onClose={localSearch.closeFind}
-                {...(onLoadOlderHistory ? { onLoadOlderHistory } : {})}
+                {...(onLoadOlderHistory
+                  ? {
+                      onLoadOlderHistory: () => {
+                        localSearch.requestScrollOnNextMatch();
+                        onLoadOlderHistory();
+                      },
+                    }
+                  : {})}
               />
             ) : null}
             <LegendList<MessagesTimelineRow>

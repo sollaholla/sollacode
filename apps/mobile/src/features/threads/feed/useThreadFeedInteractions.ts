@@ -274,18 +274,22 @@ export function useThreadFeedInteractions(input: {
     [suspendEndScrollMaintenanceForDisclosure],
   );
 
-  const onEnsureWorkRowExpanded = useCallback((rowId: string) => {
-    setInteractionState((current) => {
-      if (current.expandedWorkRows[rowId]) return current;
-      return {
-        ...current,
-        expandedWorkRows: {
-          ...current.expandedWorkRows,
-          [rowId]: true,
-        },
-      };
-    });
-  }, []);
+  const onEnsureWorkRowExpanded = useCallback(
+    (rowId: string) => {
+      suspendEndScrollMaintenanceForDisclosure(rowId);
+      setInteractionState((current) => {
+        if (current.expandedWorkRows[rowId]) return current;
+        return {
+          ...current,
+          expandedWorkRows: {
+            ...current.expandedWorkRows,
+            [rowId]: true,
+          },
+        };
+      });
+    },
+    [suspendEndScrollMaintenanceForDisclosure],
+  );
 
   const onExpandTurnIds = useCallback(
     (turnIds: readonly TurnId[]) => {

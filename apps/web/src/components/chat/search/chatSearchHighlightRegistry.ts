@@ -213,7 +213,35 @@ export function buildDomHighlightRangesForRow(
   return { matchRanges, activeRanges };
 }
 
-/** Scrolls a matched DOM `Range` comfortably into view inside its scroll container. */
+function scrollRangeHorizontallyIntoView(scrollContainer: HTMLElement, range: Range): void {
+  const startNode = range.startContainer;
+  let ancestor: HTMLElement | null =
+    startNode instanceof HTMLElement ? startNode : startNode.parentElement;
+  while (ancestor && ancestor !== scrollContainer) {
+    if (ancestor.scrollWidth > ancestor.clientWidth + 1) {
+      const overflowX =
+        typeof window !== "undefined" ? window.getComputedStyle(ancestor).overflowX : "";
+      if (overflowX === "auto" || overflowX === "scroll") {
+        const rangeRect = range.getBoundingClientRect();
+        const ancestorRect = ancestor.getBoundingClientRect();
+        if (rangeRect.width > 0 && ancestorRect.width > 0) {
+          const padding = 16;
+          if (
+            rangeRect.left < ancestorRect.left + padding ||
+            rangeRect.right > ancestorRect.right - padding
+          ) {
+            const desiredLeft = ancestorRect.left + (ancestorRect.width - rangeRect.width) / 2;
+            const deltaX = rangeRect.left - desiredLeft;
+            ancestor.scrollLeft = Math.max(0, ancestor.scrollLeft + deltaX);
+          }
+        }
+      }
+    }
+    ancestor = ancestor.parentElement;
+  }
+}
+
+/** Scrolls a matched DOM `Range` comfortably into view inside its vertical and horizontal scroll containers. */
 export function scrollDomRangeIntoView(
   scrollContainer: HTMLElement | null,
   range: Range,
@@ -225,10 +253,10 @@ export function scrollDomRangeIntoView(
   const containerRect = scrollContainer.getBoundingClientRect();
   const visibleTop = containerRect.top + topReservePx;
   const visibleBottom = containerRect.bottom - 36;
-  if (rangeRect.top >= visibleTop && rangeRect.bottom <= visibleBottom) {
-    return;
+  if (rangeRect.top < visibleTop || rangeRect.bottom > visibleBottom) {
+    const desiredTop = containerRect.top + containerRect.height * 0.35;
+    const delta = rangeRect.top - desiredTop;
+    scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + delta);
   }
-  const desiredTop = containerRect.top + containerRect.height * 0.35;
-  const delta = rangeRect.top - desiredTop;
-  scrollContainer.scrollTop = Math.max(0, scrollContainer.scrollTop + delta);
+  scrollRangeHorizontallyIntoView(scrollContainer, range);
 }

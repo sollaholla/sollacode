@@ -678,6 +678,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
         />
       ) : null}
       <div
+        data-chat-search-row-surface="true"
         className={cn(
           senderThreadId
             ? `${SENDER_BUBBLE_CLASS_NAME} max-w-[min(90%,calc(100%-2.625rem))]`

@@ -441,4 +441,16 @@ describe("thread notifications", () => {
       registry.dispose();
     }
   });
+
+  it("redacts host-relative signed asset tokens and preserves closing quotes on sensitive URLs", () => {
+    const assetOut = notificationDisplayText("Preview ![shot](/api/assets/secret-token-xyz123)");
+    expect(assetOut).not.toContain("secret-token-xyz123");
+    expect(assetOut).toContain("/api/assets/•••••");
+
+    const quotedOut = notificationDisplayText('Check "https://user:pass@10.0.0.1/panel" now');
+    expect(quotedOut).not.toContain("10.0.0.1");
+    expect(quotedOut).not.toContain("pass");
+    expect(quotedOut).not.toContain("%22");
+    expect(quotedOut).toContain('/panel" now');
+  });
 });

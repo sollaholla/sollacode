@@ -184,6 +184,7 @@ export interface ChatLocalSearchController {
   readonly toggleRegex: () => void;
   readonly nextMatch: () => void;
   readonly previousMatch: () => void;
+  readonly requestScrollOnNextMatch: () => void;
 }
 
 function clearActiveRowMarkers(viewportElement: HTMLElement | null): void {
@@ -381,8 +382,23 @@ export function useChatLocalSearch({
     });
   }, [embeddedSideChat, openFind, paneId]);
 
-  // Only scroll on explicit navigation (query/option/mode change or Next/Prev/Open),
-  // NEVER on passive streaming tokens updating `rows`.
+  // Only scroll on explicit navigation (query/option/mode change, Next/Prev/Open,
+  // or user-initiated "Load earlier" discovering matches), NEVER on passive streaming.
+  const pendingScrollAfterLoadRef = useRef(false);
+  const requestScrollOnNextMatch = useCallback(() => {
+    pendingScrollAfterLoadRef.current = true;
+  }, []);
+
+  useEffect(() => {
+    pendingScrollAfterLoadRef.current = false;
+  }, [queryOptionsKey]);
+
+  useEffect(() => {
+    if (!pendingScrollAfterLoadRef.current || !isActive || matchCount === 0) return;
+    pendingScrollAfterLoadRef.current = false;
+    setNavNonce((n) => n + 1);
+  }, [isActive, matchCount]);
+
   const navigationTriggerKey = `${isActive ? 1 : 0}\u0000${queryOptionsKey}\u0000${navNonce}`;
   const shouldScrollActiveRangeRef = useRef(false);
 
@@ -547,5 +563,6 @@ export function useChatLocalSearch({
     toggleRegex,
     nextMatch,
     previousMatch,
+    requestScrollOnNextMatch,
   };
 }
