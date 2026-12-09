@@ -727,6 +727,22 @@ export function makeTurnDispatch(
       has: (messageId: string): boolean =>
         snapshotDeliveredMessageIds.has(messageId) || durablyDeliveredMessageIds.has(messageId),
     };
+    // A turn can start and still drop its message: an account or model switch
+    // that replaces the session while the turn is compacting history ends the
+    // turn "before the message reached the SDK". The turn has a provider turn
+    // id, so the probe below would call the message delivered; the failure
+    // record says it was not.
+    const cancelledBeforeDelivery = new Set<string>();
+    for (const activity of thread.activities ?? []) {
+      if (activity.kind !== "provider.turn.start.failed") continue;
+      const payload = activity.payload as {
+        readonly messageId?: unknown;
+        readonly deliveryCancelled?: unknown;
+      } | null;
+      if (payload?.deliveryCancelled === true && typeof payload.messageId === "string") {
+        cancelledBeforeDelivery.add(payload.messageId);
+      }
+    }
     const carried: Array<OrchestrationThread["messages"][number]> = [];
     for (let index = sourceIndex - 1; index >= 0; index -= 1) {
       const candidate = thread.messages[index];
@@ -767,7 +783,12 @@ export function makeTurnDispatch(
         Effect.map(Option.getOrUndefined),
       );
       if (predecessorContext === undefined) break;
-      if (predecessorContext.providerTurnId !== null) break;
+      if (
+        predecessorContext.providerTurnId !== null &&
+        !cancelledBeforeDelivery.has(String(candidate.id))
+      ) {
+        break;
+      }
       carried.unshift(candidate);
     }
     return carried as ReadonlyArray<OrchestrationThread["messages"][number]>;

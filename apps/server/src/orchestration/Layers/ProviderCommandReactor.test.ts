@@ -5165,6 +5165,126 @@ describe("ProviderCommandReactor", () => {
     expect(request.input).not.toContain("Steered and already answered.");
   });
 
+  it.each([
+    { recordsCancelledDelivery: true, carried: true },
+    { recordsCancelledDelivery: false, carried: false },
+  ])(
+    "carries a message whose started turn dropped it before delivery: $recordsCancelledDelivery",
+    async ({ recordsCancelledDelivery, carried }) => {
+      // 2026-12-09: a phone message's turn started (so it had a provider turn
+      // id), compacted history first, and an account switch replaced the
+      // session mid-compaction. The message never reached Claude, and the
+      // switch's "Settings updated" turn did not carry it, because a provider
+      // turn id read as "delivered".
+      const harness = await createHarness({
+        startReactor: false,
+        threadModelSelection: {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "test-model",
+        },
+      });
+      const threadId = ThreadId.make("thread-1");
+      const lostMessageId = asMessageId("user-lost-in-compaction");
+      const followUpMessageId = asMessageId("user-follow-up");
+      const startTurn = (messageId: MessageId, text: string, createdAt: string) =>
+        Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`cmd-lost-${messageId}`),
+            threadId,
+            message: { messageId, role: "user", text, attachments: [] },
+            interactionMode: "default",
+            runtimeMode: "approval-required",
+            createdAt,
+          }),
+        );
+      const setSession = (
+        status: "running" | "ready",
+        activeTurnId: TurnId | null,
+        updatedAt: string,
+      ) =>
+        Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.make(`cmd-lost-session-${status}-${updatedAt}`),
+            threadId,
+            session: {
+              threadId,
+              status,
+              providerName: "claudeAgent",
+              providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+              runtimeMode: "approval-required",
+              activeTurnId,
+              lastError: null,
+              updatedAt,
+            },
+            createdAt: updatedAt,
+          }),
+        );
+      const retireCancelled = async (messageId: MessageId) => {
+        const row = await Effect.runPromise(
+          harness.threadWorkObligations
+            .getByKey({
+              threadId,
+              sourceTurnId: activeTurnWorkSourceId(messageId),
+              kind: "active-turn-recovery",
+            })
+            .pipe(Effect.map(Option.getOrUndefined)),
+        );
+        if (row === undefined) throw new Error(`no obligation for ${messageId}`);
+        await Effect.runPromise(
+          harness.threadWorkObligations.transition({
+            obligationId: row.obligationId,
+            expectedState: row.state,
+            expectedAttempt: row.attempt,
+            state: "cancelled",
+            nextAttemptAt: null,
+            claimedAt: null,
+            leaseExpiresAt: null,
+            blockedReason: null,
+            updatedAt: "2026-01-01T00:00:03.000Z",
+          }),
+        );
+      };
+
+      await startTurn(lostMessageId, "Plan the token expiry demo.", "2026-01-01T00:00:00.000Z");
+      await setSession("running", asTurnId("turn-compacting"), "2026-01-01T00:00:01.000Z");
+      await retireCancelled(lostMessageId);
+      if (recordsCancelledDelivery) {
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.activity.append",
+            commandId: CommandId.make("cmd-lost-failure"),
+            threadId,
+            activity: {
+              id: EventId.make("activity-lost-failure"),
+              tone: "error",
+              kind: "provider.turn.start.failed",
+              summary: "Provider turn start failed",
+              payload: {
+                detail: "Claude turn ended while its history was being compacted.",
+                messageId: lostMessageId,
+                deliveryCancelled: true,
+              },
+              turnId: null,
+              createdAt: "2026-01-01T00:00:02.000Z",
+            },
+            createdAt: "2026-01-01T00:00:02.000Z",
+          }),
+        );
+      }
+      await setSession("ready", null, "2026-01-01T00:00:03.000Z");
+      await startTurn(followUpMessageId, "Carry on.", "2026-01-01T00:00:04.000Z");
+      await harness.startReactor();
+
+      await waitFor(() => harness.sendTurn.mock.calls.length >= 1);
+      const request = harness.sendTurn.mock.calls[0]?.[0] as { input: string };
+      expect(request.input).toContain("Carry on.");
+      if (carried) expect(request.input).toContain("Plan the token expiry demo.");
+      else expect(request.input).not.toContain("Plan the token expiry demo.");
+    },
+  );
+
   it("records carried predecessors as delivered so later turns do not carry them again", async () => {
     // Only the carrying turn's own message gets a native receipt. Its carried
     // predecessors stayed receipt-less, so every later turn in the carry
