@@ -111,6 +111,24 @@ function eqAsciiCi(text: string, pos: number, lowerAscii: number): boolean {
 type GfmTableLineChecker = (pos: number) => boolean;
 const NEVER_GFM_TABLE_LINE: GfmTableLineChecker = () => false;
 
+type EncodedAmpOwnershipChecker = (pos: number) => boolean;
+const ALWAYS_OWN_ENCODED_AMP: EncodedAmpOwnershipChecker = () => true;
+
+/**
+ * Returns true when `text[pipeIdx]` is escaped by an odd run of immediately preceding
+ * backslashes (`\|`, `\\\|`), and false for unescaped or even-backslash pipes (`|`, `\\|`).
+ * Strictly O(1) amortized across a line because distinct pipes scan disjoint `\` runs.
+ */
+function isEscapedPipe(text: string, pipeIdx: number, floor: number = 0): boolean {
+  let backslashes = 0;
+  let i = pipeIdx - 1;
+  while (i >= floor && text.charCodeAt(i) === 92) {
+    backslashes += 1;
+    i -= 1;
+  }
+  return (backslashes & 1) === 1;
+}
+
 /**
  * Returns an O(n)-amortized predicate that classifies whether the line enclosing `pos`
  * is a genuine GFM table row (starts with optional horizontal whitespace / blockquote `>`
@@ -157,13 +175,129 @@ function createGfmTableLineChecker(text: string): GfmTableLineChecker {
     }
     let foundSecondPipe = false;
     for (let i = cur + 1; i < lineEnd; i += 1) {
-      if (text.charCodeAt(i) === 124 && text.charCodeAt(i - 1) !== 92) {
+      if (text.charCodeAt(i) === 124 && !isEscapedPipe(text, i, cur + 1)) {
         foundSecondPipe = true;
         break;
       }
     }
     cachedIsTable = foundSecondPipe;
     return foundSecondPipe;
+  };
+}
+
+/**
+ * Returns an O(n)-amortized predicate deciding whether a percent-encoded URL
+ * starting at `pos` owns a trailing raw `&...` continuation after an encoded
+ * `%3F`/`%23`/`%253F`/`%2523` query or fragment delimiter.
+ *
+ * Returns `true` when `pos` is not preceded by `=`/`%3D`/`%253D`, OR when `pos`
+ * lies inside an enclosing outer URL's pathname (after `scheme://host/` or a
+ * leading `/`, and strictly before any raw `?` or `#` in that enclosing URL).
+ * Returns `false` for genuine outer `?query`/`#fragment` parameters and bare
+ * `key=val&key2=val2` query snippets so sibling outer params like `&state=public`
+ * stay intact.
+ */
+function createEncodedAmpOwnershipChecker(
+  text: string,
+  isGfmTableLine: GfmTableLineChecker,
+): EncodedAmpOwnershipChecker {
+  let cachedStart = -1;
+  let cachedEnd = -1;
+  let cachedFirstPathSlash = -1;
+  let cachedFirstQueryOrHash = -1;
+
+  return (pos: number): boolean => {
+    if (isPrecededByParamEquals(text, pos) === 0) {
+      return true;
+    }
+    if (pos < cachedStart || pos >= cachedEnd) {
+      const stopAtPipe = isGfmTableLine(pos);
+      let tokenStart = pos;
+      while (tokenStart > 0) {
+        const prev = text.charCodeAt(tokenStart - 1);
+        if (isUrlHardStop(prev)) break;
+        if (stopAtPipe && prev === 124 && !isEscapedPipe(text, tokenStart - 1, 0)) break;
+        if (prev === 40 && tokenStart >= 2 && text.charCodeAt(tokenStart - 2) === 93) break;
+        tokenStart -= 1;
+      }
+      let tokenEnd = pos;
+      while (tokenEnd < text.length) {
+        const cur = text.charCodeAt(tokenEnd);
+        if (isUrlHardStop(cur)) break;
+        if (stopAtPipe && cur === 124 && !isEscapedPipe(text, tokenEnd, 0)) break;
+        if (cur === 93 && tokenEnd + 1 < text.length && text.charCodeAt(tokenEnd + 1) === 40) {
+          break;
+        }
+        tokenEnd += 1;
+      }
+
+      let prefixStart = tokenStart;
+      while (prefixStart < tokenEnd) {
+        const c = text.charCodeAt(prefixStart);
+        if (c === 40 || c === 91 || c === 123 || c === 42 || c === 95 || c === 126) {
+          prefixStart += 1;
+          continue;
+        }
+        break;
+      }
+
+      let firstPathSlash = -1;
+      let firstQueryOrHash = -1;
+      const tokenScheme = findNextSchemePrefix(text, prefixStart, tokenEnd);
+      let queryScanStart = prefixStart;
+      if (tokenScheme !== null) {
+        if (tokenScheme.start > prefixStart) {
+          const beforeScheme = text.charCodeAt(tokenScheme.start - 1);
+          if (beforeScheme === 40 || beforeScheme === 91 || beforeScheme === 123) {
+            queryScanStart = tokenScheme.start;
+          }
+        }
+        for (let i = tokenScheme.afterScheme; i < tokenEnd; i += 1) {
+          const c = text.charCodeAt(i);
+          if (c === 47) {
+            firstPathSlash = i;
+            break;
+          }
+          if (c === 63 || c === 35) {
+            break;
+          }
+        }
+      } else if (prefixStart < tokenEnd && text.charCodeAt(prefixStart) === 47) {
+        if (prefixStart + 1 < tokenEnd && text.charCodeAt(prefixStart + 1) === 47) {
+          for (let i = prefixStart + 2; i < tokenEnd; i += 1) {
+            const c = text.charCodeAt(i);
+            if (c === 47) {
+              firstPathSlash = i;
+              break;
+            }
+            if (c === 63 || c === 35) {
+              break;
+            }
+          }
+        } else {
+          firstPathSlash = prefixStart;
+        }
+      }
+
+      for (let i = queryScanStart; i < tokenEnd; i += 1) {
+        const c = text.charCodeAt(i);
+        if (c === 63 || c === 35) {
+          firstQueryOrHash = i;
+          break;
+        }
+      }
+
+      cachedStart = tokenStart;
+      cachedEnd = tokenEnd;
+      cachedFirstPathSlash = firstPathSlash;
+      cachedFirstQueryOrHash = firstQueryOrHash;
+    }
+
+    return (
+      cachedFirstPathSlash !== -1 &&
+      pos > cachedFirstPathSlash &&
+      (cachedFirstQueryOrHash === -1 || pos < cachedFirstQueryOrHash)
+    );
   };
 }
 
@@ -190,7 +324,7 @@ function scanSchemeUrlEnd(
       code === 63 ||
       code === 35 ||
       (stopAtOuterAmp && code === 38) ||
-      (stopAtPipe && code === 124 && (a === afterScheme || text.charCodeAt(a - 1) !== 92))
+      (stopAtPipe && code === 124 && !isEscapedPipe(text, a, 0))
     ) {
       break;
     }
@@ -206,7 +340,7 @@ function scanSchemeUrlEnd(
   while (i < len) {
     const code = text.charCodeAt(i);
     if (isUrlHardStop(code)) break;
-    if (stopAtPipe && code === 124 && (i === afterScheme || text.charCodeAt(i - 1) !== 92)) break;
+    if (stopAtPipe && code === 124 && !isEscapedPipe(text, i, 0)) break;
     if (stopAtOuterAmp && !seenQueryOrHash && code === 38) break;
     if (code === 63 || code === 35) {
       seenQueryOrHash = true;
@@ -514,7 +648,13 @@ function trimPairedTrailingDelimiters(
     else break;
     i -= 1;
   }
-  if (openPipe === 0 && end > minEnd && text[end - 1] === "|" && isGfmTableLine(openerPos)) {
+  if (
+    openPipe === 0 &&
+    end > minEnd &&
+    text[end - 1] === "|" &&
+    !isEscapedPipe(text, end - 1, 0) &&
+    isGfmTableLine(openerPos)
+  ) {
     openPipe = 1;
   }
 
@@ -551,7 +691,7 @@ function trimPairedTrailingDelimiters(
       end -= 1;
       continue;
     }
-    if (ch === "|" && openPipe > 0) {
+    if (ch === "|" && openPipe > 0 && !isEscapedPipe(text, end - 1, 0)) {
       openPipe -= 1;
       end -= 1;
       continue;
@@ -699,7 +839,7 @@ function scanPercentEncodedUrlEnd(
     const code = text.charCodeAt(i);
     if (
       isUrlHardStop(code) ||
-      (stopAtPipe && code === 124 && (i === afterScheme || text.charCodeAt(i - 1) !== 92)) ||
+      (stopAtPipe && code === 124 && !isEscapedPipe(text, i, 0)) ||
       (stopAtOuterAmp && !seenRawQueryOrHash && code === 38)
     ) {
       break;
@@ -771,6 +911,33 @@ function forEachUncoveredGap(
   }
 }
 
+function hasEncodedQueryOrHashInRange(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    if (text.charCodeAt(i) === 37 && isEncodedQueryOrHash(text, i, end)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Redacts any percent-encoded `/api/assets/` segments nested inside an already-redacted
+ * host-relative signed asset path, SCP path, or sensitive URL pathname.
+ */
+function redactNestedEncodedSignedAssets(value: string): string {
+  if (!value.includes("%") || !ENCODED_SIGNED_ASSET_TRIGGER_RE.test(value)) {
+    return value;
+  }
+  const encodedAssetSpans: SensitiveEndpointSpan[] = [];
+  appendEncodedSignedAssetSpans(
+    value,
+    encodedAssetSpans,
+    NEVER_GFM_TABLE_LINE,
+    ALWAYS_OWN_ENCODED_AMP,
+  );
+  return encodedAssetSpans.length > 0 ? applyEndpointSpans(value, encodedAssetSpans) : value;
+}
+
 function redactScpAuthority(raw: string): string {
   const atIdx = raw.indexOf("@");
   if (atIdx === -1) return REDACTED_HOST;
@@ -784,17 +951,12 @@ function redactScpAuthority(raw: string): string {
     colonIdx = raw.indexOf(":", atIdx + 1);
   }
   if (colonIdx === -1) return REDACTED_HOST;
-  let pathPart = (raw.slice(colonIdx + 1).split(/[?#]/u, 1)[0] ?? "").replace(
-    SIGNED_ASSET_SEGMENT_INLINE_RE,
-    `$1${REDACTED_HOST}`,
+  const pathPart = redactNestedEncodedSignedAssets(
+    (raw.slice(colonIdx + 1).split(/[?#]/u, 1)[0] ?? "").replace(
+      SIGNED_ASSET_SEGMENT_INLINE_RE,
+      `$1${REDACTED_HOST}`,
+    ),
   );
-  if (pathPart.includes("%") && ENCODED_SIGNED_ASSET_TRIGGER_RE.test(pathPart)) {
-    const encodedAssetSpans: SensitiveEndpointSpan[] = [];
-    appendEncodedSignedAssetSpans(pathPart, encodedAssetSpans);
-    if (encodedAssetSpans.length > 0) {
-      pathPart = applyEndpointSpans(pathPart, encodedAssetSpans);
-    }
-  }
   return `${REDACTED_HOST}:${pathPart}`;
 }
 
@@ -827,7 +989,7 @@ function forEachTableAwareGap(
         if (isGfmTableLine(segStart)) {
           let cellStart = segStart;
           for (let i = segStart; i < lineEnd; i += 1) {
-            if (text.charCodeAt(i) === 124 && (i === segStart || text.charCodeAt(i - 1) !== 92)) {
+            if (text.charCodeAt(i) === 124 && !isEscapedPipe(text, i, 0)) {
               if (i > cellStart) {
                 visit(cellStart, i);
               }
@@ -970,7 +1132,7 @@ function appendRawSignedAssetSpans(
       spans.push({
         start,
         end,
-        replacement: redactEndpointHost(trimmed),
+        replacement: redactNestedEncodedSignedAssets(redactEndpointHost(trimmed)),
       });
     }
   });
@@ -983,6 +1145,7 @@ function appendEncodedSignedAssetSpans(
   text: string,
   spans: SensitiveEndpointSpan[],
   isGfmTableLine: GfmTableLineChecker = NEVER_GFM_TABLE_LINE,
+  encodedAmpOwns: EncodedAmpOwnershipChecker = ALWAYS_OWN_ENCODED_AMP,
 ): void {
   if (!text.includes("%") || !ENCODED_SIGNED_ASSET_TRIGGER_RE.test(text)) return;
   const priorCount = spans.length;
@@ -996,7 +1159,17 @@ function appendEncodedSignedAssetSpans(
       match = ENCODED_HOST_RELATIVE_SIGNED_ASSET_RE.exec(gap)
     ) {
       const start = gapStart + match.index;
-      const rawEnd = start + match[0].length;
+      let rawEnd = start + match[0].length;
+      if (
+        rawEnd < gapEnd &&
+        text.charCodeAt(rawEnd) === 38 &&
+        encodedAmpOwns(start) &&
+        hasEncodedQueryOrHashInRange(text, start, rawEnd)
+      ) {
+        const stopAtPipe = isGfmTableLine(start);
+        rawEnd = scanPercentEncodedUrlEnd(text, rawEnd, gapEnd, false, stopAtPipe, true);
+        ENCODED_HOST_RELATIVE_SIGNED_ASSET_RE.lastIndex = rawEnd - gapStart;
+      }
       const end = trimPairedTrailingDelimiters(text, start, rawEnd, start, false, isGfmTableLine);
       const trimmed = text.slice(start, end);
       if (trimmed.length === 0) continue;
@@ -1044,6 +1217,7 @@ function appendPercentEncodedSchemeSpans(
   isSensitiveUrl: SensitiveUrlPredicate,
   mode: NestingMode = "top",
   isGfmTableLine: GfmTableLineChecker = NEVER_GFM_TABLE_LINE,
+  encodedAmpOwns: EncodedAmpOwnershipChecker = ALWAYS_OWN_ENCODED_AMP,
 ): void {
   const slice = from === 0 && limit === text.length ? text : text.slice(from, limit);
   if (!slice.includes("%")) return;
@@ -1085,8 +1259,7 @@ function appendPercentEncodedSchemeSpans(
     }
 
     const stopAtPipe = mode === "top" && isGfmTableLine(current.start);
-    const encodedQueryOwnsAmp =
-      mode !== "top" || isPrecededByParamEquals(text, current.start) === 0;
+    const encodedQueryOwnsAmp = mode !== "top" || encodedAmpOwns(current.start);
     const rawEnd = scanPercentEncodedUrlEnd(
       text,
       current.afterScheme,
@@ -1178,6 +1351,7 @@ function appendProtocolRelativeSpans(
   isSensitiveUrl: SensitiveUrlPredicate,
   mode: NestingMode = "top",
   isGfmTableLine: GfmTableLineChecker = NEVER_GFM_TABLE_LINE,
+  encodedAmpOwns: EncodedAmpOwnershipChecker = ALWAYS_OWN_ENCODED_AMP,
 ): void {
   if (!text.includes("//") && !text.includes("%")) return;
   const priorCount = spans.length;
@@ -1309,7 +1483,7 @@ function appendProtocolRelativeSpans(
           segLimit = Math.min(segLimit, spans[rawCursorIdx]!.start - gapStart);
         }
         const stopAtPipe = mode === "top" && isGfmTableLine(absStart);
-        const encodedQueryOwnsAmp = mode !== "top";
+        const encodedQueryOwnsAmp = mode !== "top" || encodedAmpOwns(absStart);
         const rawEnd = scanPercentEncodedUrlEnd(
           gap,
           afterSlashes,
@@ -1471,13 +1645,7 @@ function redactSensitiveUrlWithNestedPaths(
     }
   }
 
-  if (pathname.includes("%") && ENCODED_SIGNED_ASSET_TRIGGER_RE.test(pathname)) {
-    const assetSpans: SensitiveEndpointSpan[] = [];
-    appendEncodedSignedAssetSpans(pathname, assetSpans);
-    if (assetSpans.length > 0) {
-      pathname = applyEndpointSpans(pathname, assetSpans);
-    }
-  }
+  pathname = redactNestedEncodedSignedAssets(pathname);
 
   return `${base.slice(0, pathStart)}${pathname}`;
 }
@@ -1577,6 +1745,7 @@ export function scanSensitiveEndpointSpans(
   if (text.length === 0) return [];
   const spans: SensitiveEndpointSpan[] = [];
   const isGfmTableLine = createGfmTableLineChecker(text);
+  const encodedAmpOwns = createEncodedAmpOwnershipChecker(text, isGfmTableLine);
 
   const hasPercent = text.includes("%");
   if (text.includes("://")) {
@@ -1597,6 +1766,7 @@ export function scanSensitiveEndpointSpans(
           isSensitiveUrl,
           "top",
           isGfmTableLine,
+          encodedAmpOwns,
         );
       }
       const stopAtPipe = isGfmTableLine(start);
@@ -1632,6 +1802,7 @@ export function scanSensitiveEndpointSpans(
             isSensitiveUrl,
             "top",
             isGfmTableLine,
+            encodedAmpOwns,
           );
         }
       }
@@ -1646,6 +1817,7 @@ export function scanSensitiveEndpointSpans(
         isSensitiveUrl,
         "top",
         isGfmTableLine,
+        encodedAmpOwns,
       );
     }
   } else if (hasPercent) {
@@ -1658,14 +1830,15 @@ export function scanSensitiveEndpointSpans(
       isSensitiveUrl,
       "top",
       isGfmTableLine,
+      encodedAmpOwns,
     );
   }
 
-  appendProtocolRelativeSpans(text, spans, isSensitiveUrl, "top", isGfmTableLine);
+  appendProtocolRelativeSpans(text, spans, isSensitiveUrl, "top", isGfmTableLine, encodedAmpOwns);
   appendScpAuthoritySpans(text, spans, isGfmTableLine);
   appendRawSignedAssetSpans(text, spans, isGfmTableLine);
   if (hasPercent) {
-    appendEncodedSignedAssetSpans(text, spans, isGfmTableLine);
+    appendEncodedSignedAssetSpans(text, spans, isGfmTableLine, encodedAmpOwns);
   }
 
   return spans;

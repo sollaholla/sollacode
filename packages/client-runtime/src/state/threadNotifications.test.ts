@@ -288,6 +288,28 @@ describe("thread notifications", () => {
     ).toBe(
       "https://docs.example.com/?q=foo%5E[address hidden]%2D[address hidden]%5E[address hidden]&e=[email hidden]",
     );
+    expect(
+      notificationDisplayText(
+        "/api/assets/SECRET1/foo/api/assets%2FSECRET2 /api/assets/SECRET1/foo/api/assets%252FSECRET2",
+      ),
+    ).toBe("/api/assets/•••••/foo/api/assets/••••• /api/assets/•••••/foo/api/assets/•••••");
+    expect(
+      notificationDisplayText(
+        "https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET https://docs.example.com/proxy/next=http%3A%2F%2F10.0.0.2%23frag&api_key=SUPERSECRET",
+      ),
+    ).toBe(
+      "https://docs.example.com/proxy/a=//•••••/ https://docs.example.com/proxy/next=http://•••••/",
+    );
+    expect(
+      notificationDisplayText(
+        "https://docs.example.com/login?next=%2F%2F10.0.0.2%3Fnext%3D1&state=public\ncol1 | /api/assets/SECRET1|/api/assets%2FSECRET2",
+      ),
+    ).toBe(
+      "https://docs.example.com/login?next=//•••••/&state=public\ncol1 | /api/assets/•••••/api/assets/•••••",
+    );
+    expect(notificationDisplayText("| col1 | /api/assets/SECRET1\\\\|/api/assets%2FSECRET2|")).toBe(
+      "| col1 | /api/assets/•••••|/api/assets/•••••|",
+    );
 
     // Linear-time guard against ReDoS on large pathological non-matching previews.
     notificationDisplayText("warmup");

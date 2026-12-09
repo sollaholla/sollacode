@@ -277,6 +277,22 @@ describe("chatLocalSearch", () => {
         ["10.0.0.1", "10.0.0.2", "SUPERSECRET"],
       ],
       ["https://docs.example.com/?q=foo%5E10.0.0.1%2Dbox.local", ["10.0.0.1", "box.local"]],
+      ["/api/assets/SECRET1/foo/api/assets%2FSECRET2", ["SECRET1", "SECRET2"]],
+      ["/api/assets/SECRET1/foo/api/assets%252FSECRET2", ["SECRET1", "SECRET2"]],
+      ["col1 | /api/assets/SECRET1|/api/assets%2FSECRET2", ["SECRET1", "SECRET2"]],
+      [
+        "https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+        ["10.0.0.2", "SUPERSECRET"],
+      ],
+      [
+        "https://docs.example.com/proxy/a=%2F%2F10.0.0.2%23frag&api_key=SUPERSECRET",
+        ["10.0.0.2", "SUPERSECRET"],
+      ],
+      [
+        "https://docs.example.com/proxy/next=http%3A%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+        ["10.0.0.2", "SUPERSECRET"],
+      ],
+      ["| col1 | /api/assets/SECRET1\\\\|/api/assets%2FSECRET2|", ["SECRET1", "SECRET2"]],
     ] as const) {
       const snp = buildChatSearchSnippet(line, 0, 4);
       const rendered = `${snp.before}${snp.match}${snp.after}`;
@@ -752,9 +768,14 @@ describe("chatLocalSearch", () => {
     expect(compactSnippet.before.length).toBeLessThanOrEqual(19);
     expect(compactSnippet.before.startsWith("…")).toBe(true);
 
-    // 4. Unmatched `[` before trailing `](` stays strictly linear.
+    // 4. Unmatched `[` before trailing `](` and long unclosed backtick runs stay strictly linear + CommonMark-faithful.
+    projectMarkdownToSearchText("warmup `code`");
     const bracketStart = performance.now();
     projectMarkdownToSearchText(`${"[a".repeat(20_000)}](`);
+    const longBackticks = `a ${"`".repeat(24_000)} tail`;
+    expect(projectMarkdownToSearchText(longBackticks)).toBe(longBackticks);
+    expect(projectMarkdownToSearchText("a ```foo``")).toBe("a ```foo``");
+    expect(projectMarkdownToSearchText("a ``foo```bar``")).toBe("a foo```bar");
     expect(performance.now() - bracketStart).toBeLessThan(500);
 
     // 5. UTF-16 surrogate pairs are never sliced into lone surrogates.

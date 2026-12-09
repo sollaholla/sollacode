@@ -299,14 +299,37 @@ export function projectMarkdownToSearchText(markdown: string): string {
   return projected;
 }
 
+function buildBacktickRunIndex(line: string): Map<number, number[]> {
+  const indexByLen = new Map<number, number[]>();
+  let i = 0;
+  const len = line.length;
+  while (i < len) {
+    if (line[i] !== "`") {
+      i += 1;
+      continue;
+    }
+    const start = i;
+    while (i < len && line[i] === "`") i += 1;
+    const runLen = i - start;
+    const positions = indexByLen.get(runLen);
+    if (positions) {
+      positions.push(start);
+    } else {
+      indexByLen.set(runLen, [start]);
+    }
+  }
+  return indexByLen;
+}
+
 function stripInlineMarkdown(line: string, depth: number, stripTablePipes: boolean): string {
   if (depth >= 4 || line.length === 0) return line;
   let result = "";
   let index = 0;
   const len = line.length;
   const parenMap = line.includes("](") ? buildMatchingUrlParenMap(line) : null;
+  const backtickRuns = line.includes("`") ? buildBacktickRunIndex(line) : null;
+  const backtickCursors = backtickRuns !== null ? new Map<number, number>() : null;
   let nextCloseBracket = -2;
-  const unclosedTicks = new Set<number>();
   const unclosedDouble = new Set<string>();
   const unclosedSingle = new Set<string>();
 
@@ -320,20 +343,33 @@ function stripInlineMarkdown(line: string, depth: number, stripTablePipes: boole
       continue;
     }
 
-    // Inline code span: `` `code` `` -> `code`
+    // Inline code span: `` `code` `` -> `code` (exact CommonMark run-length matching in O(n))
     if (ch === "`") {
       let ticks = 1;
       while (index + ticks < len && line[index + ticks] === "`") ticks += 1;
-      if (!unclosedTicks.has(ticks)) {
-        const delimiter = "`".repeat(ticks);
-        const close = line.indexOf(delimiter, index + ticks);
-        if (close !== -1) {
-          result += line.slice(index + ticks, close);
-          index = close + ticks;
-          continue;
+      let close = -1;
+      if (backtickRuns !== null && backtickCursors !== null) {
+        const positions = backtickRuns.get(ticks);
+        if (positions !== undefined) {
+          let cursor = backtickCursors.get(ticks) ?? 0;
+          while (cursor < positions.length && positions[cursor]! <= index) {
+            cursor += 1;
+          }
+          backtickCursors.set(ticks, cursor);
+          if (cursor < positions.length) {
+            close = positions[cursor]!;
+          }
         }
-        unclosedTicks.add(ticks);
       }
+      if (close !== -1) {
+        result += line.slice(index + ticks, close);
+        index = close + ticks;
+        continue;
+      }
+      // Unclosed backtick run stays literal (CommonMark) and skips the full run in O(ticks).
+      result += line.slice(index, index + ticks);
+      index += ticks;
+      continue;
     }
 
     // GFM table cell delimiter outside inline code spans

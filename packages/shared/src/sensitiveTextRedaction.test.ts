@@ -1279,4 +1279,96 @@ describe("sensitiveTextRedaction", () => {
     expect(redactSensitiveTextInline(encTable4k)).not.toContain("SECRET1");
     expect(performance.now() - tableStart).toBeLessThan(1_500);
   });
+
+  it("redacts nested encoded signed assets after raw assets, public-outer pathname encoded queries, and even-backslash GFM table pipes", () => {
+    // Raw signed asset paths followed by single- or double-encoded `/api/assets/` segments must redact both.
+    expect(redactSensitiveEndpoints("/api/assets/SECRET1/foo/api/assets%2FSECRET2")).toBe(
+      "/api/assets/•••••/foo/api/assets/•••••",
+    );
+    expect(redactSensitiveEndpoints("/api/assets/SECRET1/foo/api/assets%252FSECRET2")).toBe(
+      "/api/assets/•••••/foo/api/assets/•••••",
+    );
+    expect(
+      redactSensitiveEndpoints("| col1 | /api/assets/SECRET1/foo/api/assets%2FSECRET2 |"),
+    ).toBe("| col1 | /api/assets/•••••/foo/api/assets/••••• |");
+    expect(redactSensitiveEndpoints("col1 | /api/assets/SECRET1|/api/assets%2FSECRET2")).toBe(
+      "col1 | /api/assets/•••••/api/assets/•••••",
+    );
+    expect(
+      redactSensitiveEndpoints(
+        "/api/assets/SECRET1/foo/api/assets%2FSECRET2%3Ftoken%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("/api/assets/•••••/foo/api/assets/•••••");
+
+    // Encoded sensitive URLs/assets inside a public outer URL's pathname (no raw `?`) strip trailing `&` secrets.
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("https://docs.example.com/proxy/a=//•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/proxy/a=%2F%2F10.0.0.2%23frag&api_key=SUPERSECRET",
+      ),
+    ).toBe("https://docs.example.com/proxy/a=//•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/proxy/next=http%3A%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("https://docs.example.com/proxy/next=http://•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/proxy/a=%2Fapi%2Fassets%2FSECRET1%3Fnext%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("https://docs.example.com/proxy/a=/api/assets/•••••");
+    expect(
+      redactSensitiveEndpoints(
+        "[Why?](https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET)",
+      ),
+    ).toBe("[Why?](https://docs.example.com/proxy/a=//•••••/)");
+
+    // Genuine outer `?query` and `#fragment` parameters still preserve sibling `&state=public`.
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/login?next=http%3A%2F%2F10.0.0.2%3Fnext%3D1&state=public",
+      ),
+    ).toBe("https://docs.example.com/login?next=http://•••••/&state=public");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/login?next=%2F%2F10.0.0.2%3Fnext%3D1&state=public",
+      ),
+    ).toBe("https://docs.example.com/login?next=//•••••/&state=public");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/login?next=%2Fapi%2Fassets%2FSECRET1%3Fnext%3D1&state=public",
+      ),
+    ).toBe("https://docs.example.com/login?next=/api/assets/•••••&state=public");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/login#next=%2F%2F10.0.0.2%3Fnext%3D1&state=public",
+      ),
+    ).toBe("https://docs.example.com/login#next=//•••••/&state=public");
+
+    // Escaped backslash parity before GFM table pipes (`\\|` is a literal backslash + real column pipe).
+    expect(redactSensitiveEndpoints("| col1 | /api/assets/SECRET1\\\\|/api/assets/SECRET2|")).toBe(
+      "| col1 | /api/assets/•••••|/api/assets/•••••|",
+    );
+    expect(
+      redactSensitiveEndpoints("| col1 | /api/assets/SECRET1\\\\|/api/assets%2FSECRET2|"),
+    ).toBe("| col1 | /api/assets/•••••|/api/assets/•••••|");
+    expect(
+      redactSensitiveEndpoints("| col1 | http://10.0.0.1/admin?a=1\\\\\\|secret=SUPERSECRET|col2|"),
+    ).toBe("| col1 | http://•••••/admin|col2|");
+
+    // Linear-time guard for 4,000 encoded pathname redirects & raw+encoded asset tables.
+    redactSensitiveTextInline("warmup https://docs.example.com/proxy/a=%2F%2F10.0.0.2");
+    const t0 = performance.now();
+    const longPublicPath = `https://docs.example.com/proxy/${"a=%2F%2F10.0.0.2&".repeat(4_000)}`;
+    const mixedAssetTable = `| ${"/api/assets/S1/x/api/assets%2FS2|".repeat(4_000)}`;
+    expect(redactSensitiveTextInline(longPublicPath)).not.toContain("10.0.0.2");
+    const redactedTable = redactSensitiveTextInline(mixedAssetTable);
+    expect(redactedTable).not.toContain("S1");
+    expect(redactedTable).not.toContain("S2");
+    expect(performance.now() - t0).toBeLessThan(1_500);
+  });
 });
