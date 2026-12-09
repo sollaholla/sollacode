@@ -510,7 +510,7 @@ function boundCapturedContext(blocks: ReadonlyArray<string>): string {
 
 const MAX_SUPPORTING_BLOCKS_BEFORE_QUESTION = 6;
 const WAITING_ON_YOU_WORDS_RE =
-  /\b(?:wait(?:ing)?|awaiting|standing by|blocked|blockers?|need(?:s|ed)?|require[ds]?|requiring|owe|your\s+(?:turn|call)|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout)\b/iu;
+  /\b(?:wait(?:ing)?|awaiting|standing by|blocked|blockers?|need(?:s|ed)?|require[ds]?|requiring|owe|your\s+(?:turn|call)|over\s+to\s+you|for\s+you|from\s+you|tell\s+me|let\s+me\s+know|ping\s+me|reply|message\s+me|say\s+the\s+word|give\s+me\s+a\s+shout|confirm(?:ation)?|approve|decide|choose|advise)\b/iu;
 /** What a person can owe the agent: "your go-ahead", "your input", "your sign-in". */
 const OWED_BY_YOU = String.raw`(?:input|action|decision|approval|confirmation|reply|response|answer|attention|help|go[- ]ahead|green light|ok(?:ay)?|sign[- ]?(?:in|off)|log[- ]?in)`;
 /** Where a waiting status ends: a separator, the sentence end, or a linking word. */
@@ -547,6 +547,10 @@ const WAITING_ON_YOU_STATUS_RE = new RegExp(
     // needs your go-ahead." Not a relative clause ("anything that needs your
     // decision"), which describes a category rather than a request.
     String.raw`${WAITING_SUBJECT}\s(?<!\b(?:that|which|what|whatever|anything|something|everything)\s)(?:(?:is|are|remains?)\s+(?:still\s+|currently\s+|now\s+)?(?:(?:waiting|blocked)\s+(?:on|for)\s+(?:you\b|your\s+${OWED_BY_YOU})|awaiting\s+your\s+${OWED_BY_YOU})|(?:still\s+)?(?:needs|requires)\s+your\s+${OWED_BY_YOU})${WAITING_STATUS_END}|`,
+    // A request put to the person outright: "**Please confirm:** ...",
+    // "Confirmation needed: ...", "Please approve the plan.", "Please decide
+    // which ...". Past tense ("Confirmed:") and mid-sentence uses do not match.
+    String.raw`(?:please\s+(?:confirm|approve|decide|choose|advise)\b|(?:please\s+)?confirm(?:ation(?:\s+(?:needed|required))?)?(?=(?:\*\*|__)?\s*(?:[:–—-]|$)))(?:\*\*|__)?|`,
     // Direct imperative request ("I need you to ...", "I'll need you to ...")
     String.raw`(?:I|We)(?:['’]ll|\s+will|\s+still|\s+just)?\s+need\s+you\s+to\b(?!(?:\*\*|__)?[ \t]+(?:do\s+nothing|ignore)\b)(?:\*\*|__)?|`,
     // Explicit completion handoff ("Tell me when that's done", "Let me know once you've signed back in")
