@@ -1,0 +1,1422 @@
+import { REDACTED_HOST, redactEndpointHost } from "./endpointRedaction.ts";
+
+export interface SensitiveEndpointSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly replacement: string;
+}
+
+export type SensitiveUrlPredicate = (value: string | null | undefined) => boolean;
+
+export const UNICODE_PROSE_STOP_CLASS = "«»–—‘’“”、。〈〉《》「」『』【】！（），：；？";
+// Percent-encoded ASCII delimiters (excluding `%25` itself and `%2B`/`%2D`/`%2E`).
+export const PCT_DELIM_HEX = "(?:0[9ad]|2[0236789acf]|3[a-f]|40|5[bd]|60|7[b-e])";
+// Percent-encoded URL delimiters that must not be swallowed into an IPv6 `%zone` suffix
+// (keeps `%40`, `%40eth0`, `%400`, and `%2540` Windows/numeric zone IDs intact).
+export const IPV6_ZONE_EXCLUDED_PCT = "(?:0[9ad]|2[0236789acf]|3[a-f]|5[bd]|60|7[b-e])";
+export const INLINE_IPV6_ZONE_PATTERN = String.raw`(?:%(?!(?:25)?${IPV6_ZONE_EXCLUDED_PCT})[0-9a-z](?:[0-9a-z_-]*[0-9a-z-])?(?:\.[0-9a-z](?:[0-9a-z_-]*[0-9a-z-])?)*)?`;
+export const SCP_BRACKETED_IPV6_PATTERN = String.raw`\[[0-9a-f:.]+${INLINE_IPV6_ZONE_PATTERN}\]`;
+export const SCP_LIKE_AUTHORITY_RE = new RegExp(
+  String.raw`^[^/\s@]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[^:/\s]+):`,
+  "i",
+);
+export const SIGNED_ASSET_PATH_RE = /\/api\/assets\//iu;
+
+const SIGNED_ASSET_SEGMENT_INLINE_RE = /(\/api\/assets\/)[^/?#]+/giu;
+const SCP_USER_DELIM = String.raw`\s<>()"'\x60[\]:=,;/?&#*~{}|${UNICODE_PROSE_STOP_CLASS}`;
+const SCP_USER_DELIM_CHAR_RE = new RegExp(String.raw`[${SCP_USER_DELIM}]`, "u");
+const SCP_AUTHORITY_INLINE_RE = new RegExp(
+  String.raw`(?<![^${SCP_USER_DELIM}])[^${SCP_USER_DELIM}@:/]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[a-z0-9._-]+):(?:[^\s<>()"'\x60[\],;&?#:${UNICODE_PROSE_STOP_CLASS}]|:(?!\/\/))+(?:[?#][^\s<>()"'\x60[\],;${UNICODE_PROSE_STOP_CLASS}]+)?`,
+  "giu",
+);
+const HOST_RELATIVE_SIGNED_ASSET_RE = new RegExp(
+  String.raw`(?:\/api\/relay\/[^/\s<>()"'\x60[\]${UNICODE_PROSE_STOP_CLASS}]+)?\/api\/assets\/[^\s<>()"'\x60[\]?#${UNICODE_PROSE_STOP_CLASS}]+(?:[?#][^\s<>()"'\x60[\]${UNICODE_PROSE_STOP_CLASS}]*)?`,
+  "giu",
+);
+const ENCODED_SLASH_PATTERN = String.raw`(?:\/|%(?:25)?2f)`;
+const ENCODED_SIGNED_ASSET_TRIGGER_RE = new RegExp(
+  String.raw`${ENCODED_SLASH_PATTERN}api${ENCODED_SLASH_PATTERN}assets${ENCODED_SLASH_PATTERN}`,
+  "iu",
+);
+const ENCODED_HOST_RELATIVE_SIGNED_ASSET_RE = new RegExp(
+  String.raw`(?:${ENCODED_SLASH_PATTERN}api${ENCODED_SLASH_PATTERN}relay${ENCODED_SLASH_PATTERN}[a-z0-9._-]+)?${ENCODED_SLASH_PATTERN}api${ENCODED_SLASH_PATTERN}assets${ENCODED_SLASH_PATTERN}[^\s<>()"'\x60[\]&?#${UNICODE_PROSE_STOP_CLASS}]+(?:[?#][^\s<>()"'\x60[\]${UNICODE_PROSE_STOP_CLASS}]*)?`,
+  "giu",
+);
+
+const MAX_TABLE_PIPE_LOOKBACK = 256;
+
+export function isUnicodeProseStop(code: number): boolean {
+  return (
+    code === 0x00ab || // «
+    code === 0x00bb || // »
+    code === 0x2013 || // –
+    code === 0x2014 || // —
+    code === 0x2018 || // ‘
+    code === 0x2019 || // ’
+    code === 0x201c || // “
+    code === 0x201d || // ”
+    code === 0x3001 || // 、
+    code === 0x3002 || // 。
+    (code >= 0x3008 && code <= 0x3011) || // 〈〉《》「」『』【】
+    code === 0xff01 || // ！
+    code === 0xff08 || // （
+    code === 0xff09 || // ）
+    code === 0xff0c || // ，
+    code === 0xff1a || // ：
+    code === 0xff1b || // ；
+    code === 0xff1f // ？
+  );
+}
+
+function isUrlHardStop(code: number): boolean {
+  return (
+    code <= 32 ||
+    code === 60 || // <
+    code === 62 || // >
+    code === 34 || // "
+    code === 39 || // '
+    code === 96 || // `
+    code === 0x00a0 ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x3000 ||
+    code === 0xfeff ||
+    isUnicodeProseStop(code)
+  );
+}
+
+function isAsciiAlpha(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiAlnum(code: number): boolean {
+  return isAsciiAlpha(code) || (code >= 48 && code <= 57);
+}
+
+function isSchemeContChar(code: number): boolean {
+  return isAsciiAlnum(code) || code === 43 || code === 45 || code === 46; // + - .
+}
+
+function isHexDigit(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 70) || (code >= 97 && code <= 102);
+}
+
+function eqAsciiCi(text: string, pos: number, lowerAscii: number): boolean {
+  const c = text.charCodeAt(pos);
+  return c === lowerAscii || (lowerAscii >= 97 && lowerAscii <= 122 && c === lowerAscii - 32);
+}
+
+/**
+ * Scans strictly O(n) from right after `scheme://` (or `//`) to find the end of a URL,
+ * preserving balanced `(...)` and `[...]` inside URLs as well as unbalanced
+ * brackets/parens inside userinfo before `@`, while stopping before enclosing
+ * prose/Markdown delimiters (`)`, `]`) and optionally an outer `&` query separator.
+ */
+function scanSchemeUrlEnd(
+  text: string,
+  afterScheme: number,
+  limit: number = text.length,
+  stopAtOuterAmp: boolean = false,
+): number {
+  const len = Math.min(text.length, limit);
+  let lastAt = -1;
+  for (let a = afterScheme; a < len; a += 1) {
+    const code = text.charCodeAt(a);
+    if (
+      isUrlHardStop(code) ||
+      code === 47 ||
+      code === 63 ||
+      code === 35 ||
+      (stopAtOuterAmp && code === 38)
+    ) {
+      break;
+    }
+    if (code === 64) {
+      lastAt = a;
+    }
+  }
+
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let seenQueryOrHash = false;
+  let i = afterScheme;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    if (isUrlHardStop(code)) break;
+    if (stopAtOuterAmp && !seenQueryOrHash && code === 38) break;
+    if (code === 63 || code === 35) {
+      seenQueryOrHash = true;
+    }
+    if (i === lastAt) {
+      // Unbalanced `(` or `[` inside credentials must not swallow closing prose delimiters.
+      parenDepth = 0;
+      bracketDepth = 0;
+      i += 1;
+      continue;
+    }
+    if (code === 40) {
+      parenDepth += 1;
+    } else if (code === 41) {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+      } else if (lastAt === -1 || i > lastAt) {
+        break;
+      }
+    } else if (code === 91) {
+      bracketDepth += 1;
+    } else if (code === 93) {
+      if (bracketDepth > 0) {
+        bracketDepth -= 1;
+      } else if (lastAt === -1 || i > lastAt) {
+        break;
+      }
+    }
+    i += 1;
+  }
+  return i;
+}
+
+/**
+ * Finds the leftmost valid RFC 3986 scheme start within `[walkStart, colonIdx)`.
+ * Treats a preceding `%XX` or double-encoded `%25XX` escape (such as `%3D` `=`,
+ * `%2F` `/`, `%253D`) as a delimiter boundary so nested encoded URLs like
+ * `%3Dhttps%253A%252F%252F10.0.0.1` or `%2Fhttp://10.0.0.1` resolve cleanly.
+ */
+function findSchemeStartInRange(text: string, walkStart: number, colonIdx: number): number {
+  if (walkStart > 0 && text.charCodeAt(walkStart - 1) === 37) {
+    if (
+      walkStart + 4 < colonIdx &&
+      text.charCodeAt(walkStart) === 50 &&
+      text.charCodeAt(walkStart + 1) === 53 &&
+      isHexDigit(text.charCodeAt(walkStart + 2)) &&
+      isHexDigit(text.charCodeAt(walkStart + 3)) &&
+      isAsciiAlpha(text.charCodeAt(walkStart + 4))
+    ) {
+      return walkStart + 4;
+    }
+    if (
+      walkStart + 2 < colonIdx &&
+      isHexDigit(text.charCodeAt(walkStart)) &&
+      isHexDigit(text.charCodeAt(walkStart + 1)) &&
+      isAsciiAlpha(text.charCodeAt(walkStart + 2))
+    ) {
+      return walkStart + 2;
+    }
+  }
+  for (let s = walkStart; s < colonIdx; s += 1) {
+    if (!isAsciiAlpha(text.charCodeAt(s))) continue;
+    const prevCode = s > 0 ? text.charCodeAt(s - 1) : -1;
+    if (s === 0 || !isAsciiAlnum(prevCode)) {
+      return s;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Strictly O(n) scheme prefix finder anchored on native `indexOf("://")` with
+ * backward scan bounded by `searchFrom` (every character visited at most twice).
+ */
+function findNextSchemePrefix(
+  text: string,
+  from: number,
+  limit: number,
+): { readonly start: number; readonly afterScheme: number } | null {
+  let searchFrom = from;
+  while (searchFrom < limit) {
+    const colonIdx = text.indexOf("://", searchFrom);
+    if (colonIdx === -1 || colonIdx + 3 > limit) return null;
+
+    let walkStart = colonIdx;
+    while (walkStart > searchFrom && isSchemeContChar(text.charCodeAt(walkStart - 1))) {
+      walkStart -= 1;
+    }
+    const schemeStart = findSchemeStartInRange(text, walkStart, colonIdx);
+    if (schemeStart !== -1) {
+      return { start: schemeStart, afterScheme: colonIdx + 3 };
+    }
+    searchFrom = colonIdx + 3;
+  }
+  return null;
+}
+
+/**
+ * Matches single-, double-, and partially-encoded scheme separators anchored on `%`:
+ * `%3A%2F%2F`, `%253A%252F%252F`, `%3A//`, `%3A%2F/`, `%3A/%2F`, `:%2F%2F`, `:%2F/`, `:/%2F`.
+ */
+function matchPercentEncodedSchemeSep(
+  text: string,
+  pctIdx: number,
+  searchFrom: number,
+  limit: number,
+): { readonly colonIdx: number; readonly afterScheme: number } | null {
+  const isPct2f = (pos: number): boolean =>
+    pos + 3 <= limit &&
+    text.charCodeAt(pos) === 37 &&
+    eqAsciiCi(text, pos + 1, 50) &&
+    eqAsciiCi(text, pos + 2, 102);
+
+  // %3A followed by (%2F%2F | // | %2F/ | /%2F)
+  if (pctIdx + 3 <= limit && eqAsciiCi(text, pctIdx + 1, 51) && eqAsciiCi(text, pctIdx + 2, 97)) {
+    const afterColon = pctIdx + 3;
+    if (isPct2f(afterColon)) {
+      if (isPct2f(afterColon + 3)) {
+        return { colonIdx: pctIdx, afterScheme: afterColon + 6 };
+      }
+      if (afterColon + 4 <= limit && text.charCodeAt(afterColon + 3) === 47) {
+        return { colonIdx: pctIdx, afterScheme: afterColon + 4 };
+      }
+    } else if (afterColon < limit && text.charCodeAt(afterColon) === 47) {
+      if (afterColon + 2 <= limit && text.charCodeAt(afterColon + 1) === 47) {
+        return { colonIdx: pctIdx, afterScheme: afterColon + 2 };
+      }
+      if (isPct2f(afterColon + 1)) {
+        return { colonIdx: pctIdx, afterScheme: afterColon + 4 };
+      }
+    }
+  }
+
+  // :%2F%2F or :%2F/ (preceded by `:`)
+  if (pctIdx > searchFrom && text.charCodeAt(pctIdx - 1) === 58 && isPct2f(pctIdx)) {
+    if (isPct2f(pctIdx + 3)) {
+      return { colonIdx: pctIdx - 1, afterScheme: pctIdx + 6 };
+    }
+    if (pctIdx + 4 <= limit && text.charCodeAt(pctIdx + 3) === 47) {
+      return { colonIdx: pctIdx - 1, afterScheme: pctIdx + 4 };
+    }
+  }
+
+  // :/%2F (preceded by `:/`)
+  if (
+    pctIdx >= searchFrom + 2 &&
+    text.charCodeAt(pctIdx - 2) === 58 &&
+    text.charCodeAt(pctIdx - 1) === 47 &&
+    isPct2f(pctIdx)
+  ) {
+    return { colonIdx: pctIdx - 2, afterScheme: pctIdx + 3 };
+  }
+
+  // %253A%252F%252F (double-encoded, 15 chars)
+  if (
+    pctIdx + 15 <= limit &&
+    text.charCodeAt(pctIdx + 1) === 50 &&
+    text.charCodeAt(pctIdx + 2) === 53 &&
+    eqAsciiCi(text, pctIdx + 3, 51) &&
+    eqAsciiCi(text, pctIdx + 4, 97) &&
+    text.charCodeAt(pctIdx + 5) === 37 &&
+    text.charCodeAt(pctIdx + 6) === 50 &&
+    text.charCodeAt(pctIdx + 7) === 53 &&
+    eqAsciiCi(text, pctIdx + 8, 50) &&
+    eqAsciiCi(text, pctIdx + 9, 102) &&
+    text.charCodeAt(pctIdx + 10) === 37 &&
+    text.charCodeAt(pctIdx + 11) === 50 &&
+    text.charCodeAt(pctIdx + 12) === 53 &&
+    eqAsciiCi(text, pctIdx + 13, 50) &&
+    eqAsciiCi(text, pctIdx + 14, 102)
+  ) {
+    return { colonIdx: pctIdx, afterScheme: pctIdx + 15 };
+  }
+
+  return null;
+}
+
+function findNextPercentEncodedSchemePrefix(
+  text: string,
+  from: number,
+  limit: number,
+): { readonly start: number; readonly afterScheme: number } | null {
+  let searchFrom = from;
+  while (searchFrom < limit) {
+    const pctIdx = text.indexOf("%", searchFrom);
+    if (pctIdx === -1 || pctIdx >= limit) return null;
+    const sep = matchPercentEncodedSchemeSep(text, pctIdx, searchFrom, limit);
+    if (sep === null) {
+      searchFrom = pctIdx + 1;
+      continue;
+    }
+    const { colonIdx, afterScheme } = sep;
+    let walkStart = colonIdx;
+    while (walkStart > searchFrom && isSchemeContChar(text.charCodeAt(walkStart - 1))) {
+      walkStart -= 1;
+    }
+    const schemeStart = findSchemeStartInRange(text, walkStart, colonIdx);
+    if (schemeStart !== -1) {
+      return { start: schemeStart, afterScheme };
+    }
+    searchFrom = afterScheme;
+  }
+  return null;
+}
+
+function safeDecodeURIComponentBounded(raw: string, maxPasses: number = 2): string {
+  let cur = raw;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    if (!cur.includes("%")) break;
+    try {
+      const next = decodeURIComponent(cur);
+      if (next === cur) break;
+      cur = next;
+    } catch {
+      const next = cur.replace(/%[0-9a-f]{2}/giu, (seq) => {
+        const code = Number.parseInt(seq.slice(1), 16);
+        return code < 0x80 ? String.fromCharCode(code) : seq;
+      });
+      if (next === cur) break;
+      cur = next;
+    }
+  }
+  return cur;
+}
+
+function hasUrlPathQueryOrHash(text: string, start: number, end: number): boolean {
+  for (let j = start; j < end; j += 1) {
+    const ch = text[j];
+    if (ch === "/" || ch === "?" || ch === "#") {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Strips stray non-DNS trailing prose/Markdown/table delimiters off a bare-origin
+ * host (`_` `*` `~` `}` `|` `^` `.` `,` `;` `!` `?` and single `:`).
+ */
+function trimBareOriginTrailingDelimiters(text: string, minEnd: number, rawEnd: number): number {
+  let end = rawEnd;
+  while (end > minEnd) {
+    const ch = text[end - 1];
+    if (
+      ch === "_" ||
+      ch === "*" ||
+      ch === "~" ||
+      ch === "}" ||
+      ch === "|" ||
+      ch === "^" ||
+      ch === "." ||
+      ch === "," ||
+      ch === ";" ||
+      ch === "!" ||
+      ch === "?" ||
+      (ch === ":" && end - 1 > minEnd && text[end - 2] !== ":")
+    ) {
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+  return end;
+}
+
+/**
+ * Trims trailing sentence punctuation (`.,;!?`, and optionally prose `:`) and
+ * paired Markdown/table/brace delimiters (`_`, `*`, `~`, `}`, `|`) matched by
+ * openers before `openerPos` (including table-cell pipes earlier on the same line).
+ */
+function trimPairedTrailingDelimiters(
+  text: string,
+  openerPos: number,
+  rawEnd: number,
+  minEnd: number,
+  trimSingleColon: boolean = false,
+): number {
+  let end = rawEnd;
+  let openUnderscore = 0;
+  let openStar = 0;
+  let openTilde = 0;
+  let openBrace = 0;
+  let openPipe = 0;
+  let i = openerPos - 1;
+  while (i >= 0) {
+    const ch = text[i];
+    if (ch === "_") openUnderscore += 1;
+    else if (ch === "*") openStar += 1;
+    else if (ch === "~") openTilde += 1;
+    else if (ch === "{") openBrace += 1;
+    else if (ch === "|") openPipe += 1;
+    else break;
+    i -= 1;
+  }
+  // Support Markdown table cells with spaces or a label between the opening `|` and trailing URL/asset.
+  if (openPipe === 0 && end > minEnd && text[end - 1] === "|") {
+    const floor = Math.max(0, i - MAX_TABLE_PIPE_LOOKBACK);
+    for (let p = i; p >= floor; p -= 1) {
+      const ch = text[p];
+      if (ch === "\n" || ch === "\r") break;
+      if (ch === "|") {
+        openPipe = 1;
+        break;
+      }
+    }
+  }
+
+  while (end > minEnd) {
+    const ch = text[end - 1];
+    if (
+      ch === "." ||
+      ch === "," ||
+      ch === ";" ||
+      ch === "!" ||
+      ch === "?" ||
+      (trimSingleColon && ch === ":" && end - 1 > minEnd && text[end - 2] !== ":")
+    ) {
+      end -= 1;
+      continue;
+    }
+    if (ch === "_" && openUnderscore > 0) {
+      openUnderscore -= 1;
+      end -= 1;
+      continue;
+    }
+    if (ch === "*" && openStar > 0) {
+      openStar -= 1;
+      end -= 1;
+      continue;
+    }
+    if (ch === "~" && openTilde > 0) {
+      openTilde -= 1;
+      end -= 1;
+      continue;
+    }
+    if (ch === "}" && openBrace > 0) {
+      openBrace -= 1;
+      end -= 1;
+      continue;
+    }
+    if (ch === "|" && openPipe > 0) {
+      openPipe -= 1;
+      end -= 1;
+      continue;
+    }
+    break;
+  }
+
+  return end;
+}
+
+function trimUrlTrailingDelimiters(
+  text: string,
+  urlStart: number,
+  afterScheme: number,
+  rawEnd: number,
+): number {
+  const end = trimPairedTrailingDelimiters(text, urlStart, rawEnd, afterScheme, true);
+  if (afterScheme < end && !hasUrlPathQueryOrHash(text, afterScheme, end)) {
+    return trimBareOriginTrailingDelimiters(text, afterScheme, end);
+  }
+  return end;
+}
+
+function isPrecededByParamEquals(text: string, pos: number): number {
+  if (pos >= 1 && text.charCodeAt(pos - 1) === 61) return 1; // =
+  if (
+    pos >= 3 &&
+    text.charCodeAt(pos - 3) === 37 &&
+    text.charCodeAt(pos - 2) === 51 &&
+    (text.charCodeAt(pos - 1) === 68 || text.charCodeAt(pos - 1) === 100) // %3D / %3d
+  ) {
+    return 3;
+  }
+  if (
+    pos >= 5 &&
+    text.charCodeAt(pos - 5) === 37 &&
+    text.charCodeAt(pos - 4) === 50 &&
+    text.charCodeAt(pos - 3) === 53 &&
+    text.charCodeAt(pos - 2) === 51 &&
+    (text.charCodeAt(pos - 1) === 68 || text.charCodeAt(pos - 1) === 100) // %253D / %253d
+  ) {
+    return 5;
+  }
+  return 0;
+}
+
+/**
+ * Trims a preceding query/fragment parameter key (`&next2=`, `?cb=`, `#r=`,
+ * `&cb%3D`, `&cb%253D`, or direct `&`/`?`/`#`) before `nextStart`, returning the
+ * trimmed segment limit and the raw outer separator (`"&"` | `"?"` | `"#"` | `""`).
+ */
+function trimParamSeparatorBeforeNext(
+  text: string,
+  currentStart: number,
+  nextStart: number,
+): { readonly limit: number; readonly sepChar: string } {
+  const eqLen = isPrecededByParamEquals(text, nextStart);
+  if (eqLen > 0) {
+    let back = nextStart - eqLen - 1;
+    while (back > currentStart) {
+      const ch = text[back];
+      if (ch === "&" || ch === "#" || ch === "?") {
+        return { limit: back, sepChar: ch };
+      }
+      if (ch === "/" || ch === "%") {
+        // Stop walking if we crossed a path slash or encoded delimiter (not an outer raw `&`).
+        break;
+      }
+      back -= 1;
+    }
+    return { limit: nextStart, sepChar: "" };
+  }
+  const prev = nextStart > currentStart ? text[nextStart - 1] : "";
+  if (prev === "&" || prev === "#" || prev === "?") {
+    return { limit: nextStart - 1, sepChar: prev };
+  }
+  return { limit: nextStart, sepChar: "" };
+}
+
+function isEncodedSpaceOrHardStop(text: string, pctIdx: number, limit: number): boolean {
+  if (pctIdx + 3 > limit || text.charCodeAt(pctIdx) !== 37) return false;
+  const h1 = text.charCodeAt(pctIdx + 1);
+  const h2 = text.charCodeAt(pctIdx + 2);
+  const isStopPair = (a: number, b: number): boolean =>
+    (a === 50 && (b === 48 || b === 50)) || // 20 (space), 22 (")
+    (a === 51 && (b === 67 || b === 99 || b === 69 || b === 101)) || // 3C (<), 3E (>)
+    (a === 48 && (b === 57 || b === 65 || b === 97 || b === 68 || b === 100)); // 09, 0A, 0D
+  if (isStopPair(h1, h2)) return true;
+  if (h1 === 50 && h2 === 53 && pctIdx + 5 <= limit) {
+    return isStopPair(text.charCodeAt(pctIdx + 3), text.charCodeAt(pctIdx + 4));
+  }
+  return false;
+}
+
+function isEncodedPathQueryOrHash(text: string, pctIdx: number, limit: number): boolean {
+  if (pctIdx + 3 > limit || text.charCodeAt(pctIdx) !== 37) return false;
+  const h1 = text.charCodeAt(pctIdx + 1);
+  const h2 = text.charCodeAt(pctIdx + 2);
+  if (h1 === 50 && (h2 === 70 || h2 === 102 || h2 === 51)) return true; // %2F, %23
+  if (h1 === 51 && (h2 === 70 || h2 === 102)) return true; // %3F
+  if (h1 === 50 && h2 === 53 && pctIdx + 5 <= limit) {
+    const d1 = text.charCodeAt(pctIdx + 3);
+    const d2 = text.charCodeAt(pctIdx + 4);
+    if (d1 === 50 && (d2 === 70 || d2 === 102 || d2 === 51)) return true;
+    if (d1 === 51 && (d2 === 70 || d2 === 102)) return true;
+  }
+  return false;
+}
+
+function scanPercentEncodedUrlEnd(
+  text: string,
+  afterScheme: number,
+  limit: number,
+  stopAtOuterAmp: boolean = true,
+): number {
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let seenPathQueryOrHash = false;
+  let seenRawQueryOrHash = false;
+  let i = afterScheme;
+  while (i < limit) {
+    const code = text.charCodeAt(i);
+    if (isUrlHardStop(code) || (stopAtOuterAmp && !seenRawQueryOrHash && code === 38)) {
+      break;
+    }
+    if (code === 63 || code === 35) {
+      seenRawQueryOrHash = true;
+      seenPathQueryOrHash = true;
+    } else if (code === 47) {
+      seenPathQueryOrHash = true;
+    } else if (code === 37) {
+      if (!seenPathQueryOrHash && isEncodedSpaceOrHardStop(text, i, limit)) {
+        break;
+      }
+      if (!seenPathQueryOrHash && isEncodedPathQueryOrHash(text, i, limit)) {
+        seenPathQueryOrHash = true;
+      }
+    }
+    if (code === 40) {
+      parenDepth += 1;
+    } else if (code === 41) {
+      if (parenDepth > 0) parenDepth -= 1;
+      else break;
+    } else if (code === 91) {
+      bracketDepth += 1;
+    } else if (code === 93) {
+      if (bracketDepth > 0) bracketDepth -= 1;
+      else break;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+function applyEndpointSpans(text: string, spans: ReadonlyArray<SensitiveEndpointSpan>): string {
+  if (spans.length === 0) return text;
+  let out = "";
+  let pos = 0;
+  for (const span of spans) {
+    if (span.start < pos) continue;
+    if (span.start > pos) out += text.slice(pos, span.start);
+    out += span.replacement;
+    pos = span.end;
+  }
+  if (pos < text.length) out += text.slice(pos);
+  return out;
+}
+
+function forEachUncoveredGap(
+  textLength: number,
+  spans: ReadonlyArray<SensitiveEndpointSpan>,
+  priorCount: number,
+  visit: (gapStart: number, gapEnd: number) => void,
+): void {
+  let gapStart = 0;
+  for (let i = 0; i < priorCount; i += 1) {
+    const prior = spans[i]!;
+    if (prior.start > gapStart) {
+      visit(gapStart, prior.start);
+    }
+    if (prior.end > gapStart) {
+      gapStart = prior.end;
+    }
+  }
+  if (gapStart < textLength) {
+    visit(gapStart, textLength);
+  }
+}
+
+function redactScpAuthority(raw: string): string {
+  const atIdx = raw.indexOf("@");
+  if (atIdx === -1) return REDACTED_HOST;
+  let colonIdx = -1;
+  if (raw[atIdx + 1] === "[") {
+    const closeBracket = raw.indexOf("]", atIdx + 1);
+    if (closeBracket !== -1) {
+      colonIdx = raw.indexOf(":", closeBracket + 1);
+    }
+  } else {
+    colonIdx = raw.indexOf(":", atIdx + 1);
+  }
+  if (colonIdx === -1) return REDACTED_HOST;
+  const pathPart = (raw.slice(colonIdx + 1).split(/[?#]/u, 1)[0] ?? "").replace(
+    SIGNED_ASSET_SEGMENT_INLINE_RE,
+    `$1${REDACTED_HOST}`,
+  );
+  return `${REDACTED_HOST}:${pathPart}`;
+}
+
+/**
+ * Strictly O(n) scanner for SCP-like SSH authorities across uncovered gaps of `text`.
+ */
+function appendScpAuthoritySpans(text: string, spans: SensitiveEndpointSpan[]): void {
+  if (!text.includes("@") || !text.includes(":")) return;
+  const priorCount = spans.length;
+
+  forEachUncoveredGap(text.length, spans, priorCount, (gapStart, gapEnd) => {
+    const gap = gapStart === 0 && gapEnd === text.length ? text : text.slice(gapStart, gapEnd);
+    if (!gap.includes("@") || !gap.includes(":")) return;
+    SCP_AUTHORITY_INLINE_RE.lastIndex = 0;
+    for (
+      let match = SCP_AUTHORITY_INLINE_RE.exec(gap);
+      match !== null;
+      match = SCP_AUTHORITY_INLINE_RE.exec(gap)
+    ) {
+      if (match.index === 0 && gapStart > 0 && !SCP_USER_DELIM_CHAR_RE.test(text[gapStart - 1]!)) {
+        continue;
+      }
+      const start = gapStart + match.index;
+      let matchEnd = start + match[0].length;
+
+      // Clamp before a path-embedded `scheme://` when no `?` or `#` starts earlier.
+      const rawSlice = text.slice(start, matchEnd);
+      const probeSlice = text.slice(start, Math.min(gapEnd, matchEnd + 3));
+      const innerScheme = probeSlice.includes("://")
+        ? findNextSchemePrefix(probeSlice, 0, probeSlice.length)
+        : null;
+      if (innerScheme !== null && innerScheme.start > 0) {
+        const qIdx = rawSlice.indexOf("?");
+        const hashIdx = rawSlice.indexOf("#");
+        const queryOrHash = qIdx === -1 ? hashIdx : hashIdx === -1 ? qIdx : Math.min(qIdx, hashIdx);
+        if (queryOrHash === -1 || innerScheme.start < queryOrHash) {
+          matchEnd = start + innerScheme.start;
+          if (matchEnd > start && matchEnd < start + match[0].length) {
+            SCP_AUTHORITY_INLINE_RE.lastIndex = matchEnd - gapStart;
+          }
+        }
+      }
+
+      let matchStart = start;
+      // First trim outer punctuation & outer paired delimiters (`**`, `.`) so inner `_..._` is exposed.
+      matchEnd = trimPairedTrailingDelimiters(text, matchStart, matchEnd, matchStart);
+      if (text[matchStart] === "_") {
+        const atIdx = text.indexOf("@", matchStart);
+        let leadUnderscore = 0;
+        while (
+          matchStart + leadUnderscore < matchEnd &&
+          text[matchStart + leadUnderscore] === "_"
+        ) {
+          leadUnderscore += 1;
+        }
+        let trailUnderscore = 0;
+        while (
+          matchEnd - trailUnderscore > matchStart + leadUnderscore &&
+          text[matchEnd - 1 - trailUnderscore] === "_"
+        ) {
+          trailUnderscore += 1;
+        }
+        const pairedUnderscore = Math.min(leadUnderscore, trailUnderscore);
+        if (pairedUnderscore > 0 && atIdx !== -1 && matchStart + pairedUnderscore < atIdx) {
+          matchStart += pairedUnderscore;
+          matchEnd -= pairedUnderscore;
+        }
+      }
+
+      const trimmedEnd = trimPairedTrailingDelimiters(text, matchStart, matchEnd, matchStart);
+      const trimmed = text.slice(matchStart, trimmedEnd);
+      if (trimmed.length === 0 || !SCP_LIKE_AUTHORITY_RE.test(trimmed)) continue;
+      spans.push({
+        start: matchStart,
+        end: trimmedEnd,
+        replacement: redactScpAuthority(trimmed),
+      });
+    }
+  });
+
+  if (spans.length > priorCount && priorCount > 0) {
+    spans.sort((a, b) => a.start - b.start);
+  }
+}
+
+function appendRawSignedAssetSpans(text: string, spans: SensitiveEndpointSpan[]): void {
+  if (!SIGNED_ASSET_PATH_RE.test(text)) return;
+  const priorCount = spans.length;
+  let priorIdx = 0;
+  HOST_RELATIVE_SIGNED_ASSET_RE.lastIndex = 0;
+  for (
+    let match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(text);
+    match !== null;
+    match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(text)
+  ) {
+    const start = match.index;
+    const rawEnd = start + match[0].length;
+    const end = trimPairedTrailingDelimiters(text, start, rawEnd, start);
+    const trimmed = text.slice(start, end);
+    if (trimmed.length === 0) continue;
+    while (priorIdx < priorCount && spans[priorIdx]!.end <= start) {
+      priorIdx += 1;
+    }
+    if (priorIdx < priorCount && spans[priorIdx]!.start < end) continue;
+    spans.push({
+      start,
+      end,
+      replacement: redactEndpointHost(trimmed),
+    });
+  }
+  if (spans.length > priorCount && priorCount > 0) {
+    spans.sort((a, b) => a.start - b.start);
+  }
+}
+
+function appendEncodedSignedAssetSpans(text: string, spans: SensitiveEndpointSpan[]): void {
+  if (!text.includes("%") || !ENCODED_SIGNED_ASSET_TRIGGER_RE.test(text)) return;
+  const priorCount = spans.length;
+  let priorIdx = 0;
+  ENCODED_HOST_RELATIVE_SIGNED_ASSET_RE.lastIndex = 0;
+  for (
+    let match = ENCODED_HOST_RELATIVE_SIGNED_ASSET_RE.exec(text);
+    match !== null;
+    match = ENCODED_HOST_RELATIVE_SIGNED_ASSET_RE.exec(text)
+  ) {
+    const start = match.index;
+    const rawEnd = start + match[0].length;
+    const end = trimPairedTrailingDelimiters(text, start, rawEnd, start);
+    const trimmed = text.slice(start, end);
+    if (trimmed.length === 0) continue;
+    while (priorIdx < priorCount && spans[priorIdx]!.end <= start) {
+      priorIdx += 1;
+    }
+    if (priorIdx < priorCount && spans[priorIdx]!.start < end) continue;
+    const decoded = safeDecodeURIComponentBounded(trimmed);
+    if (!SIGNED_ASSET_PATH_RE.test(decoded)) continue;
+    spans.push({
+      start,
+      end,
+      replacement: redactEndpointHost(decoded),
+    });
+  }
+  if (spans.length > priorCount && priorCount > 0) {
+    spans.sort((a, b) => a.start - b.start);
+  }
+}
+
+/**
+ * Strictly O(n) scanner for percent-encoded `scheme%3A%2F%2F...` and partially-encoded
+ * (`%3A//`, `:%2F%2F`, `%3A%2F/`, `:%2F/`, `:/%2F`, `%253A%252F%252F`) URLs inside
+ * `text[from..limit]`, skipping spans in `[priorStart..spans.length)` via a two-pointer cursor.
+ */
+function appendPercentEncodedSchemeSpans(
+  text: string,
+  from: number,
+  limit: number,
+  spans: SensitiveEndpointSpan[],
+  priorStart: number,
+  isSensitiveUrl: SensitiveUrlPredicate,
+  nested: boolean = false,
+): void {
+  const slice = from === 0 && limit === text.length ? text : text.slice(from, limit);
+  if (!slice.includes("%")) return;
+  const matches: Array<{ readonly start: number; readonly afterScheme: number }> = [];
+  let cursor = 0;
+  while (cursor < slice.length) {
+    const found = findNextPercentEncodedSchemePrefix(slice, cursor, slice.length);
+    if (found === null) break;
+    matches.push({
+      start: from + found.start,
+      afterScheme: from + found.afterScheme,
+    });
+    cursor = found.afterScheme;
+  }
+  if (matches.length === 0) return;
+
+  const priorCount = spans.length;
+  let priorIdx = priorStart;
+  let needsSort = false;
+
+  for (let idx = 0; idx < matches.length; idx += 1) {
+    const current = matches[idx]!;
+    while (priorIdx < priorCount && spans[priorIdx]!.end <= current.start) {
+      priorIdx += 1;
+    }
+    if (priorIdx < priorCount && spans[priorIdx]!.start <= current.start) {
+      continue;
+    }
+
+    let segLimit = limit;
+    let sepChar = "";
+    if (idx + 1 < matches.length) {
+      const nextTrim = trimParamSeparatorBeforeNext(text, current.start, matches[idx + 1]!.start);
+      segLimit = nextTrim.limit;
+      sepChar = nextTrim.sepChar;
+    }
+    if (priorIdx < priorCount && spans[priorIdx]!.start < segLimit) {
+      segLimit = spans[priorIdx]!.start;
+    }
+
+    const rawEnd = scanPercentEncodedUrlEnd(text, current.afterScheme, segLimit, true);
+    const trimmedAtOuterAmp = rawEnd < segLimit && text.charCodeAt(rawEnd) === 38;
+    if (rawEnd <= current.afterScheme) continue;
+
+    let end = trimPairedTrailingDelimiters(text, current.start, rawEnd, current.afterScheme, true);
+    let decoded = safeDecodeURIComponentBounded(text.slice(current.start, end));
+    const decodedSchemeIdx = decoded.indexOf("://");
+    if (
+      decodedSchemeIdx !== -1 &&
+      !hasUrlPathQueryOrHash(decoded, decodedSchemeIdx + 3, decoded.length)
+    ) {
+      end = trimBareOriginTrailingDelimiters(text, current.afterScheme, end);
+      decoded = safeDecodeURIComponentBounded(text.slice(current.start, end));
+    }
+
+    if (decoded.length === 0) continue;
+    if (isSensitiveUrl(decoded) || SIGNED_ASSET_PATH_RE.test(decoded)) {
+      let finalEnd = end;
+      let finalDecoded = decoded;
+      const reachedNext = idx + 1 < matches.length && !trimmedAtOuterAmp && rawEnd === segLimit;
+      const hasOwnQueryOrHash = decoded.includes("?") || decoded.includes("#");
+      if (!nested && reachedNext && (hasOwnQueryOrHash || sepChar !== "&")) {
+        const outerLimit =
+          priorIdx < priorCount && spans[priorIdx]!.start < limit ? spans[priorIdx]!.start : limit;
+        const fullRawEnd = scanPercentEncodedUrlEnd(text, current.afterScheme, outerLimit, true);
+        const fullEnd = trimPairedTrailingDelimiters(
+          text,
+          current.start,
+          fullRawEnd,
+          current.afterScheme,
+          true,
+        );
+        if (fullEnd > finalEnd) {
+          finalEnd = fullEnd;
+          finalDecoded = safeDecodeURIComponentBounded(text.slice(current.start, finalEnd));
+          while (idx + 1 < matches.length && matches[idx + 1]!.start < finalEnd) {
+            idx += 1;
+          }
+        }
+      }
+      if (spans.length > priorStart && current.start < spans[spans.length - 1]!.start) {
+        needsSort = true;
+      }
+      spans.push({
+        start: current.start,
+        end: finalEnd,
+        replacement: nested
+          ? redactEndpointHost(finalDecoded)
+          : redactSensitiveUrlWithNestedPaths(finalDecoded, isSensitiveUrl),
+      });
+    }
+  }
+
+  if (needsSort) {
+    const local = spans.splice(priorStart);
+    local.sort((a, b) => a.start - b.start);
+    spans.push(...local);
+  }
+}
+
+/**
+ * Strictly O(n) scanner for protocol-relative redirect parameters (`=//host/...`,
+ * `=%2F%2Fhost/...`, `%3D%2F%2Fhost/...`, `%253D%252F%252Fhost/...`) across
+ * uncovered gaps of `text`.
+ */
+function appendProtocolRelativeSpans(
+  text: string,
+  spans: SensitiveEndpointSpan[],
+  isSensitiveUrl: SensitiveUrlPredicate,
+  nested: boolean = false,
+): void {
+  if (!text.includes("//") && !text.includes("%")) return;
+  const priorCount = spans.length;
+  let needsSort = false;
+
+  const pushSpan = (span: SensitiveEndpointSpan) => {
+    if (spans.length > 0 && span.start < spans[spans.length - 1]!.start) {
+      needsSort = true;
+    }
+    spans.push(span);
+  };
+
+  forEachUncoveredGap(text.length, spans, priorCount, (gapStart, gapEnd) => {
+    const gap = gapStart === 0 && gapEnd === text.length ? text : text.slice(gapStart, gapEnd);
+    const hasRawSlashes = gap.includes("//");
+    const hasPct = gap.includes("%");
+    if (!hasRawSlashes && !hasPct) return;
+
+    const rawStartIdx = spans.length;
+    if (hasRawSlashes) {
+      const rawMatches: number[] = [];
+      let cursor = 0;
+      while (cursor < gap.length) {
+        const idx = gap.indexOf("//", cursor);
+        if (idx === -1) break;
+        if (
+          idx + 2 < gap.length &&
+          gap.charCodeAt(idx + 2) !== 47 &&
+          isPrecededByParamEquals(text, gapStart + idx) > 0
+        ) {
+          rawMatches.push(idx);
+        }
+        cursor = idx + 2;
+      }
+      for (let m = 0; m < rawMatches.length; m += 1) {
+        const idx = rawMatches[m]!;
+        let segLimit = gap.length;
+        let sepChar = "";
+        if (m + 1 < rawMatches.length) {
+          const nextTrim = trimParamSeparatorBeforeNext(gap, idx, rawMatches[m + 1]!);
+          segLimit = nextTrim.limit;
+          sepChar = nextTrim.sepChar;
+        }
+        const rawEnd = scanSchemeUrlEnd(gap, idx + 2, segLimit, true);
+        const trimmedAtOuterAmp = rawEnd < segLimit && gap.charCodeAt(rawEnd) === 38;
+        const trimmedEnd = trimUrlTrailingDelimiters(gap, idx, idx + 2, rawEnd);
+        const candidate = gap.slice(idx, trimmedEnd);
+        if (
+          candidate.length > 2 &&
+          (isSensitiveUrl(`http:${candidate}`) || SIGNED_ASSET_PATH_RE.test(candidate))
+        ) {
+          let finalEnd = trimmedEnd;
+          const reachedNext =
+            m + 1 < rawMatches.length && !trimmedAtOuterAmp && rawEnd === segLimit;
+          const hasOwnQueryOrHash = candidate.includes("?") || candidate.includes("#");
+          if (!nested && reachedNext && (hasOwnQueryOrHash || sepChar !== "&")) {
+            const fullRawEnd = scanSchemeUrlEnd(gap, idx + 2, gap.length, true);
+            const fullTrimmedEnd = trimUrlTrailingDelimiters(gap, idx, idx + 2, fullRawEnd);
+            if (fullTrimmedEnd > finalEnd) {
+              finalEnd = fullTrimmedEnd;
+              while (m + 1 < rawMatches.length && rawMatches[m + 1]! < finalEnd) {
+                m += 1;
+              }
+            }
+          }
+          const finalCandidate = gap.slice(idx, finalEnd);
+          const redacted = nested
+            ? redactEndpointHost(`http:${finalCandidate}`)
+            : redactSensitiveUrlWithNestedPaths(`http:${finalCandidate}`, isSensitiveUrl);
+          pushSpan({
+            start: gapStart + idx,
+            end: gapStart + finalEnd,
+            replacement: redacted.replace(/^http:/u, ""),
+          });
+        }
+      }
+    }
+
+    const rawEndIdx = spans.length;
+    if (hasPct) {
+      const pctMatches: Array<{ readonly pctIdx: number; readonly afterSlashes: number }> = [];
+      let cursor = 0;
+      while (cursor < gap.length) {
+        const pctIdx = gap.indexOf("%", cursor);
+        if (pctIdx === -1) break;
+        let afterSlashes = -1;
+        if (
+          pctIdx + 6 <= gap.length &&
+          eqAsciiCi(gap, pctIdx + 1, 50) &&
+          eqAsciiCi(gap, pctIdx + 2, 102) &&
+          gap.charCodeAt(pctIdx + 3) === 37 &&
+          eqAsciiCi(gap, pctIdx + 4, 50) &&
+          eqAsciiCi(gap, pctIdx + 5, 102)
+        ) {
+          afterSlashes = pctIdx + 6;
+        } else if (
+          pctIdx + 10 <= gap.length &&
+          gap.charCodeAt(pctIdx + 1) === 50 &&
+          gap.charCodeAt(pctIdx + 2) === 53 &&
+          eqAsciiCi(gap, pctIdx + 3, 50) &&
+          eqAsciiCi(gap, pctIdx + 4, 102) &&
+          gap.charCodeAt(pctIdx + 5) === 37 &&
+          gap.charCodeAt(pctIdx + 6) === 50 &&
+          gap.charCodeAt(pctIdx + 7) === 53 &&
+          eqAsciiCi(gap, pctIdx + 8, 50) &&
+          eqAsciiCi(gap, pctIdx + 9, 102)
+        ) {
+          afterSlashes = pctIdx + 10;
+        }
+        if (afterSlashes !== -1 && isPrecededByParamEquals(text, gapStart + pctIdx) > 0) {
+          pctMatches.push({ pctIdx, afterSlashes });
+          cursor = afterSlashes;
+          continue;
+        }
+        cursor = pctIdx + 1;
+      }
+
+      let rawCursorIdx = rawStartIdx;
+      for (let m = 0; m < pctMatches.length; m += 1) {
+        const { pctIdx, afterSlashes } = pctMatches[m]!;
+        const absStart = gapStart + pctIdx;
+        while (rawCursorIdx < rawEndIdx && spans[rawCursorIdx]!.end <= absStart) {
+          rawCursorIdx += 1;
+        }
+        if (rawCursorIdx < rawEndIdx && spans[rawCursorIdx]!.start <= absStart) {
+          continue;
+        }
+        let segLimit = gap.length;
+        let sepChar = "";
+        if (m + 1 < pctMatches.length) {
+          const nextTrim = trimParamSeparatorBeforeNext(gap, pctIdx, pctMatches[m + 1]!.pctIdx);
+          segLimit = nextTrim.limit;
+          sepChar = nextTrim.sepChar;
+        }
+        if (rawCursorIdx < rawEndIdx) {
+          segLimit = Math.min(segLimit, spans[rawCursorIdx]!.start - gapStart);
+        }
+        const rawEnd = scanPercentEncodedUrlEnd(gap, afterSlashes, segLimit, true);
+        const trimmedAtOuterAmp = rawEnd < segLimit && gap.charCodeAt(rawEnd) === 38;
+        let trimmedEnd = trimPairedTrailingDelimiters(gap, pctIdx, rawEnd, afterSlashes, true);
+        let decoded = safeDecodeURIComponentBounded(gap.slice(pctIdx, trimmedEnd));
+        if (decoded.startsWith("//") && !hasUrlPathQueryOrHash(decoded, 2, decoded.length)) {
+          trimmedEnd = trimBareOriginTrailingDelimiters(gap, afterSlashes, trimmedEnd);
+          decoded = safeDecodeURIComponentBounded(gap.slice(pctIdx, trimmedEnd));
+        }
+        if (
+          decoded.startsWith("//") &&
+          decoded.length > 2 &&
+          decoded[2] !== "/" &&
+          (isSensitiveUrl(`http:${decoded}`) || SIGNED_ASSET_PATH_RE.test(decoded))
+        ) {
+          let finalEnd = trimmedEnd;
+          let finalDecoded = decoded;
+          const reachedNext =
+            m + 1 < pctMatches.length && !trimmedAtOuterAmp && rawEnd === segLimit;
+          const hasOwnQueryOrHash = decoded.includes("?") || decoded.includes("#");
+          if (!nested && reachedNext && (hasOwnQueryOrHash || sepChar !== "&")) {
+            const outerLimit =
+              rawCursorIdx < rawEndIdx
+                ? Math.min(gap.length, spans[rawCursorIdx]!.start - gapStart)
+                : gap.length;
+            const fullRawEnd = scanPercentEncodedUrlEnd(gap, afterSlashes, outerLimit, true);
+            const fullEnd = trimPairedTrailingDelimiters(
+              gap,
+              pctIdx,
+              fullRawEnd,
+              afterSlashes,
+              true,
+            );
+            if (fullEnd > finalEnd) {
+              finalEnd = fullEnd;
+              finalDecoded = safeDecodeURIComponentBounded(gap.slice(pctIdx, finalEnd));
+              while (m + 1 < pctMatches.length && pctMatches[m + 1]!.pctIdx < finalEnd) {
+                m += 1;
+              }
+            }
+          }
+          const redacted = nested
+            ? redactEndpointHost(`http:${finalDecoded}`)
+            : redactSensitiveUrlWithNestedPaths(`http:${finalDecoded}`, isSensitiveUrl);
+          pushSpan({
+            start: absStart,
+            end: gapStart + finalEnd,
+            replacement: redacted.replace(/^http:/u, ""),
+          });
+        }
+      }
+    }
+  });
+
+  if (needsSort) {
+    spans.sort((a, b) => a.start - b.start);
+  }
+}
+
+/**
+ * Redacts a sensitive `scheme://...` URL's host/credentials/query/fragment AND
+ * iteratively redacts any nested `scheme://...` URLs, percent-encoded URLs,
+ * protocol-relative redirects, SCP authorities, or encoded `/api/assets/` tokens
+ * embedded inside its preserved pathname in strictly O(L) time.
+ */
+function redactSensitiveUrlWithNestedPaths(
+  rawUrl: string,
+  isSensitiveUrl: SensitiveUrlPredicate,
+): string {
+  const base = redactEndpointHost(rawUrl);
+  const schemeIdx = base.indexOf("://");
+  if (schemeIdx === -1) return base;
+  const pathStart = base.indexOf("/", schemeIdx + 3);
+  if (pathStart === -1) return base;
+  let pathname = base.slice(pathStart);
+  const hasNestedScheme = pathname.includes("://");
+  const hasPercent = pathname.includes("%");
+  const hasSlashes = pathname.includes("//");
+  const hasNestedScp = pathname.includes("@") && pathname.includes(":");
+  if (!hasNestedScheme && !hasPercent && !hasSlashes && !hasNestedScp) return base;
+
+  if (hasNestedScheme) {
+    const schemeSpans: SensitiveEndpointSpan[] = [];
+    const prefixes: Array<{ readonly start: number; readonly afterScheme: number }> = [];
+    let cursor = 0;
+    while (cursor < pathname.length) {
+      const found = findNextSchemePrefix(pathname, cursor, pathname.length);
+      if (found === null) break;
+      prefixes.push(found);
+      cursor = found.afterScheme;
+    }
+    for (let i = 0; i < prefixes.length; i += 1) {
+      const current = prefixes[i]!;
+      const segLimit = i + 1 < prefixes.length ? prefixes[i + 1]!.start : pathname.length;
+      const rawSegEnd = scanSchemeUrlEnd(pathname, current.afterScheme, segLimit);
+      const segEnd = trimUrlTrailingDelimiters(
+        pathname,
+        current.start,
+        current.afterScheme,
+        rawSegEnd,
+      );
+      const candidate = pathname.slice(current.start, segEnd);
+      if (candidate.length <= current.afterScheme - current.start) continue;
+      if (isSensitiveUrl(candidate) || SIGNED_ASSET_PATH_RE.test(candidate)) {
+        schemeSpans.push({
+          start: current.start,
+          end: segEnd,
+          replacement: redactEndpointHost(candidate),
+        });
+      }
+    }
+    if (schemeSpans.length > 0) {
+      pathname = applyEndpointSpans(pathname, schemeSpans);
+    }
+  }
+
+  if (pathname.includes("%")) {
+    const encodedSpans: SensitiveEndpointSpan[] = [];
+    appendPercentEncodedSchemeSpans(
+      pathname,
+      0,
+      pathname.length,
+      encodedSpans,
+      0,
+      isSensitiveUrl,
+      true,
+    );
+    if (encodedSpans.length > 0) {
+      pathname = applyEndpointSpans(pathname, encodedSpans);
+    }
+  }
+
+  if (pathname.includes("//") || pathname.includes("%")) {
+    const protoRelSpans: SensitiveEndpointSpan[] = [];
+    appendProtocolRelativeSpans(pathname, protoRelSpans, isSensitiveUrl, true);
+    if (protoRelSpans.length > 0) {
+      pathname = applyEndpointSpans(pathname, protoRelSpans);
+    }
+  }
+
+  if (pathname.includes("@") && pathname.includes(":")) {
+    const scpSpans: SensitiveEndpointSpan[] = [];
+    appendScpAuthoritySpans(pathname, scpSpans);
+    if (scpSpans.length > 0) {
+      pathname = applyEndpointSpans(pathname, scpSpans);
+    }
+  }
+
+  if (pathname.includes("%") && ENCODED_SIGNED_ASSET_TRIGGER_RE.test(pathname)) {
+    const assetSpans: SensitiveEndpointSpan[] = [];
+    appendEncodedSignedAssetSpans(pathname, assetSpans);
+    if (assetSpans.length > 0) {
+      pathname = applyEndpointSpans(pathname, assetSpans);
+    }
+  }
+
+  return `${base.slice(0, pathStart)}${pathname}`;
+}
+
+/**
+ * Scans disjoint nested `scheme://...` URLs inside a non-sensitive outer URL's
+ * path, query, or fragment in strictly O(rawEnd - afterScheme) time.
+ */
+function collectNestedSensitiveSchemeSpans(
+  text: string,
+  afterScheme: number,
+  rawEnd: number,
+  spans: SensitiveEndpointSpan[],
+  isSensitiveUrl: SensitiveUrlPredicate,
+): void {
+  const outerSlice = text.slice(afterScheme, rawEnd);
+  if (!outerSlice.includes("://")) return;
+  const nestedMatches: Array<{ readonly start: number; readonly afterScheme: number }> = [];
+  let cursor = 0;
+  while (cursor < outerSlice.length) {
+    const found = findNextSchemePrefix(outerSlice, cursor, outerSlice.length);
+    if (found === null) break;
+    nestedMatches.push({
+      start: afterScheme + found.start,
+      afterScheme: afterScheme + found.afterScheme,
+    });
+    cursor = found.afterScheme;
+  }
+  if (nestedMatches.length === 0) return;
+
+  for (let idx = 0; idx < nestedMatches.length; idx += 1) {
+    const current = nestedMatches[idx]!;
+    let segLimit = rawEnd;
+    let sepChar = "";
+    if (idx + 1 < nestedMatches.length) {
+      const nextTrim = trimParamSeparatorBeforeNext(
+        text,
+        current.start,
+        nestedMatches[idx + 1]!.start,
+      );
+      segLimit = nextTrim.limit;
+      sepChar = nextTrim.sepChar;
+    }
+
+    const nestedAfterScheme = current.afterScheme;
+    const nestedEnd = scanSchemeUrlEnd(text, nestedAfterScheme, segLimit, true);
+    const trimmedAtOuterAmp = nestedEnd < segLimit && text.charCodeAt(nestedEnd) === 38;
+
+    const trimmedEnd = trimUrlTrailingDelimiters(
+      text,
+      current.start,
+      current.afterScheme,
+      nestedEnd,
+    );
+    const trimmed = text.slice(current.start, trimmedEnd);
+    if (trimmed.length <= current.afterScheme - current.start) continue;
+    if (isSensitiveUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
+      let finalEnd = trimmedEnd;
+      const reachedNextMatch =
+        idx + 1 < nestedMatches.length && !trimmedAtOuterAmp && nestedEnd === segLimit;
+      const hasOwnQueryOrHash = trimmed.includes("?") || trimmed.includes("#");
+      if (hasOwnQueryOrHash || (reachedNextMatch && sepChar !== "&")) {
+        const stopAtOuterAmp = !hasOwnQueryOrHash && sepChar === "";
+        const fullEnd = scanSchemeUrlEnd(text, nestedAfterScheme, rawEnd, stopAtOuterAmp);
+        const fullTrimmedEnd = trimUrlTrailingDelimiters(
+          text,
+          current.start,
+          current.afterScheme,
+          fullEnd,
+        );
+        if (fullTrimmedEnd > trimmedEnd) {
+          finalEnd = fullTrimmedEnd;
+          while (idx + 1 < nestedMatches.length && nestedMatches[idx + 1]!.start < finalEnd) {
+            idx += 1;
+          }
+        }
+      }
+      spans.push({
+        start: current.start,
+        end: finalEnd,
+        replacement: redactSensitiveUrlWithNestedPaths(
+          text.slice(current.start, finalEnd),
+          isSensitiveUrl,
+        ),
+      });
+    }
+  }
+}
+
+/**
+ * Finds all sensitive endpoint spans inside arbitrary prose or Markdown in strictly O(n) time.
+ */
+export function scanSensitiveEndpointSpans(
+  text: string,
+  isSensitiveUrl: SensitiveUrlPredicate,
+): ReadonlyArray<SensitiveEndpointSpan> {
+  if (text.length === 0) return [];
+  const spans: SensitiveEndpointSpan[] = [];
+
+  const hasPercent = text.includes("%");
+  if (text.includes("://")) {
+    let cursor = 0;
+    let encodedGapStart = 0;
+    const len = text.length;
+    while (cursor < len) {
+      const found = findNextSchemePrefix(text, cursor, len);
+      if (found === null) break;
+      const { start, afterScheme } = found;
+      if (hasPercent && start > encodedGapStart) {
+        appendPercentEncodedSchemeSpans(
+          text,
+          encodedGapStart,
+          start,
+          spans,
+          spans.length,
+          isSensitiveUrl,
+        );
+      }
+      const rawEnd = scanSchemeUrlEnd(text, afterScheme);
+      cursor = Math.max(afterScheme, rawEnd);
+      encodedGapStart = cursor;
+      if (rawEnd <= afterScheme) continue;
+      const trimmedEnd = trimUrlTrailingDelimiters(text, start, afterScheme, rawEnd);
+      const trimmed = text.slice(start, trimmedEnd);
+      if (trimmed.length <= afterScheme - start) continue;
+      if (isSensitiveUrl(trimmed) || SIGNED_ASSET_PATH_RE.test(trimmed)) {
+        spans.push({
+          start,
+          end: trimmedEnd,
+          replacement: redactSensitiveUrlWithNestedPaths(trimmed, isSensitiveUrl),
+        });
+      } else {
+        const nestedStartIdx = spans.length;
+        collectNestedSensitiveSchemeSpans(text, afterScheme, trimmedEnd, spans, isSensitiveUrl);
+        if (hasPercent) {
+          appendPercentEncodedSchemeSpans(
+            text,
+            afterScheme,
+            trimmedEnd,
+            spans,
+            nestedStartIdx,
+            isSensitiveUrl,
+          );
+        }
+      }
+    }
+    if (hasPercent && encodedGapStart < len) {
+      appendPercentEncodedSchemeSpans(
+        text,
+        encodedGapStart,
+        len,
+        spans,
+        spans.length,
+        isSensitiveUrl,
+      );
+    }
+  } else if (hasPercent) {
+    appendPercentEncodedSchemeSpans(text, 0, text.length, spans, 0, isSensitiveUrl);
+  }
+
+  appendProtocolRelativeSpans(text, spans, isSensitiveUrl);
+  appendScpAuthoritySpans(text, spans);
+  appendRawSignedAssetSpans(text, spans);
+  if (hasPercent) {
+    appendEncodedSignedAssetSpans(text, spans);
+  }
+
+  return spans;
+}

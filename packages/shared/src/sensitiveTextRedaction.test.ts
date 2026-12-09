@@ -958,4 +958,127 @@ describe("sensitiveTextRedaction", () => {
     expect(redactSensitiveTextInline(protoRelPublicQ)).toBe(protoRelPublicQ);
     expect(performance.now() - startedAt).toBeLessThan(350);
   });
+
+  it("redacts adjacent encoded inline tokens, path-embedded encoded URLs, nested sensitive path redirects/assets, double-encoded delimiters, mixed slashes, and stays O(n) & stack-safe", () => {
+    // F-01 & F-06: Adjacent emails/IPs/IPv6/private hosts separated by single- and double-encoded delimiters.
+    for (const [input, secrets] of [
+      ["alice@example.com%20bob@example.com", ["alice", "bob"]],
+      ["alice@example.com%20bob%40example.com", ["alice", "bob"]],
+      ["https://docs.example.com/?q=alice@example.com%26cc%3Dbob@example.com", ["alice", "bob"]],
+      [
+        "https://docs.example.com/?q=hello%20_10.0.0.1_%20_fe80::1_%20_box.local_%20_alice@example.com_",
+        ["10.0.0.1", "fe80::1", "box.local", "alice"],
+      ],
+      ["https://docs.example.com/?q=10.0.0.1%20alice@example.com", ["10.0.0.1", "alice"]],
+      ["https://docs.example.com/?q=box.local%20alice@example.com", ["box.local", "alice"]],
+      ["https://docs.example.com/?q=10.0.0.1%26email%3Dalice%40example.com", ["10.0.0.1", "alice"]],
+      ["https://docs.example.com/?q=fe80::1%26email%3Dalice%40example.com", ["fe80::1", "alice"]],
+      [
+        "https://docs.example.com/?q=fe80::1%20alice@example.com",
+        ["fe80::1", "alice", "@example.com"],
+      ],
+      [
+        "https://docs.example.com/?q=foo%252010.0.0.1%2520fe80::1%2520box.local",
+        ["10.0.0.1", "fe80::1", "box.local"],
+      ],
+      [
+        "https://docs.example.com/?q=foo%2520_10.0.0.1_%2520_fe80::1_%2520_box.local_",
+        ["10.0.0.1", "fe80::1", "box.local"],
+      ],
+      [
+        "https://docs.example.com/?q=ip%253D10.0.0.1%2526host%253Dbox.local",
+        ["10.0.0.1", "box.local"],
+      ],
+      ["https://docs.example.com/?q=fe80::1%23alice@example.com", ["fe80::1", "alice"]],
+    ] as const) {
+      const redacted = redactSensitiveTextInline(input);
+      for (const secret of secrets) {
+        expect(redacted, `${input} (${secret})`).not.toContain(secret);
+      }
+    }
+
+    // F-03: Path-embedded percent-encoded URLs strip raw and encoded query values containing `/`.
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/proxy/http%3A%2F%2F10.0.0.1?redirect=/secret/TOKEN",
+      ),
+    ).toBe("https://docs.example.com/proxy/http://•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/proxy/http%3A%2F%2F10.0.0.1%3Fredirect%3D/secret/TOKEN",
+      ),
+    ).toBe("https://docs.example.com/proxy/http://•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/proxy/http%3A%2F%2F10.0.0.1/admin?tok=SECRET",
+      ),
+    ).toBe("https://docs.example.com/proxy/http://•••••/admin");
+
+    // F-04: Encoded sensitive URLs & encoded protocol-relative URLs embedding public URLs in path strip query secrets.
+    expect(
+      redactSensitiveEndpoints(
+        "http%3A%2F%2F10.0.0.1%2Fproxy%2Fhttp%3A%2F%2Fdocs.example.com%3Ftoken%3DSUPERSECRET",
+      ),
+    ).toBe("http://•••••/proxy/http://docs.example.com");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/?next=http%3A%2F%2F10.0.0.1%2Fproxy%2Fhttp%3A%2F%2Fdocs.example.com%3Ftoken%3DSUPERSECRET",
+      ),
+    ).toBe("https://docs.example.com/?next=http://•••••/proxy/http://docs.example.com");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/?a=%2F%2F10.0.0.1%2Fproxy%2Fnext%3D%2F%2Fdocs.example.com%3Ftok%3DSUPERSECRET",
+      ),
+    ).toBe("https://docs.example.com/?a=//•••••/proxy/next=//docs.example.com");
+
+    // F-05: Encoded signed assets strip raw ?/# secrets; sensitive URL pathnames redact nested assets & protocol-relative credentials.
+    expect(redactSensitiveEndpoints("%2Fapi%2Fassets%2FSECRET?sig=TOPSECRET")).toBe(
+      "/api/assets/•••••",
+    );
+    expect(redactSensitiveEndpoints("%2Fapi%2Fassets%2FSECRET#frag=TOPSECRET")).toBe(
+      "/api/assets/•••••",
+    );
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/?asset=%2Fapi%2Fassets%2FSECRET?sig=TOPSECRET",
+      ),
+    ).toBe("https://docs.example.com/?asset=/api/assets/•••••");
+    expect(redactSensitiveEndpoints("http://10.0.0.1/proxy/%2Fapi%2Fassets%2FSECRET")).toBe(
+      "http://•••••/proxy//api/assets/•••••",
+    );
+    expect(
+      redactSensitiveEndpoints("http://10.0.0.1/proxy/next=%2F%2Fadmin%3Apw%40prod-box%2Fpanel"),
+    ).toBe("http://•••••/proxy/next=//•••••/panel");
+    expect(redactSensitiveEndpoints("http://10.0.0.1/proxy/a=//admin:pw@prod-box/secret")).toBe(
+      "http://•••••/proxy/a=//•••••/secret",
+    );
+
+    // F-07 & F-08: Mixed single-slash encoded separators, mixed `/api/assets%2F`, and labeled asymmetric table cells.
+    expect(redactSensitiveEndpoints("http%3A%2F/10.0.0.1/admin?tok=S1")).toBe("http://•••••/admin");
+    expect(redactSensitiveEndpoints("http:%2F/10.0.0.2/admin?tok=S2")).toBe("http://•••••/admin");
+    expect(redactSensitiveEndpoints("http:/%2F10.0.0.3/admin?tok=S3")).toBe("http://•••••/admin");
+    expect(redactSensitiveEndpoints("http%3A/%2F10.0.0.4/admin?tok=S4")).toBe("http://•••••/admin");
+    expect(redactSensitiveEndpoints("/api/assets%2FSECRET")).toBe("/api/assets/•••••");
+    expect(redactSensitiveEndpoints("| Label: http://10.0.0.1/admin?tok=SECRET|")).toBe(
+      "| Label: http://•••••/admin|",
+    );
+    expect(redactSensitiveEndpoints("| Label: /api/assets/SECRET_TOKEN|")).toBe(
+      "| Label: /api/assets/•••••|",
+    );
+    expect(redactSensitiveEndpoints("| Label: https://docs.example.com/guide|")).toBe(
+      "| Label: https://docs.example.com/guide|",
+    );
+
+    // F-02 & stack-safety guard: repeated nested paths & chained protocol-relative paths stay strictly O(n) and non-recursive.
+    const t0 = performance.now();
+    const nestedPriv = `https://docs.example.com/?q=${"a=http://10.0.0.1/http://10.0.0.2&".repeat(2_500)}`;
+    const nestedPub = `https://docs.example.com/?q=${"a=http://10.0.0.1/http://docs.example.com&".repeat(2_500)}`;
+    const nestedProtoPath = `https://10.0.0.1${"/p/a=//10.0.0.2".repeat(2_500)}`;
+    const nestedEncProtoPath = `https://10.0.0.1${"/p/a=%2F%2F10.0.0.2".repeat(2_500)}`;
+    expect(redactSensitiveTextInline(nestedPriv)).not.toContain("10.0.0.1");
+    expect(redactSensitiveTextInline(nestedPub)).not.toContain("10.0.0.1");
+    expect(redactSensitiveTextInline(nestedProtoPath)).not.toContain("10.0.0.2");
+    expect(redactSensitiveTextInline(nestedEncProtoPath)).not.toContain("10.0.0.2");
+    expect(performance.now() - t0).toBeLessThan(350);
+  });
 });

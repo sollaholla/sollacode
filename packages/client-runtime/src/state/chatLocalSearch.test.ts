@@ -253,6 +253,13 @@ describe("chatLocalSearch", () => {
       ["http%3A%2F%2Flocalhost%3A5733%2Fcb%3Fcode%3DSECRET", ["localhost", "SECRET"]],
       ["http%3A%2F%2F%5Bfe80%3A%3A1%5D%3A5733%2Fcb", ["fe80"]],
       ["Connect to fe80::1%40 or fe80::1%40eth0", ["fe80"]],
+      ["alice@example.com%20bob@example.com", ["alice", "bob"]],
+      ["https://docs.example.com/?q=10.0.0.1%20alice@example.com", ["10.0.0.1", "alice"]],
+      ["https://docs.example.com/?q=fe80::1%26email%3Dalice%40example.com", ["fe80::1", "alice"]],
+      [
+        "https://docs.example.com/proxy/http%3A%2F%2F10.0.0.1?redirect=/secret/TOKEN",
+        ["10.0.0.1", "TOKEN"],
+      ],
     ] as const) {
       const snp = buildChatSearchSnippet(line, 0, 4);
       const rendered = `${snp.before}${snp.match}${snp.after}`;
