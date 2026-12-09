@@ -10,6 +10,7 @@ import {
 import { stripAgentStopToken } from "@t3tools/shared/agentMode";
 import {
   extractInlineSensitiveSegments,
+  isInlineEmailToken,
   redactSensitiveEndpoints,
 } from "@t3tools/shared/sensitiveTextRedaction";
 import * as Option from "effect/Option";
@@ -223,10 +224,7 @@ export function notificationDisplayText(text: string): string {
   return segments
     .map((segment) => {
       if (!segment.sensitive) return segment.text;
-      return (segment.text.includes("@") || /%40/iu.test(segment.text)) &&
-        !segment.text.startsWith("[")
-        ? "[email hidden]"
-        : "[address hidden]";
+      return isInlineEmailToken(segment.text) ? "[email hidden]" : "[address hidden]";
     })
     .join("");
 }

@@ -846,4 +846,116 @@ describe("sensitiveTextRedaction", () => {
     expect(redactSensitiveTextInline(denseEncodedQuery)).toBe(denseEncodedQuery);
     expect(performance.now() - t0).toBeLessThan(250);
   });
+
+  it("handles IPv6 %40 zone IDs, hybrid/partial encoded URLs, protocol-relative redirects, encoded assets, double-encoded %2520/%2540, CJK/leading Unicode stops, and O(n) SCP+encoded interleaving", () => {
+    // IPv6 addresses with %40 / %2540 zone IDs must redact as addresses, never dropped as malformed emails.
+    for (const v6 of ["fe80::1%40", "fe80::1%40eth0", "fe80::1%400", "fe80::1%2540"]) {
+      expect(containsInlineSensitiveText(`Connect to ${v6}`), v6).toBe(true);
+      expect(redactSensitiveTextInline(`Connect to ${v6}`), v6).not.toContain("fe80");
+    }
+
+    // Partially-encoded and hybrid percent-encoded URLs must strip raw ?query and #fragment secrets.
+    expect(redactSensitiveEndpoints("http:%2F%2F10.0.0.1/callback?token=SUPERSECRET")).toBe(
+      "http://•••••/callback",
+    );
+    expect(redactSensitiveEndpoints("http%3A//10.0.0.1:5733/callback?token=SUPERSECRET")).toBe(
+      "http://•••••:5733/callback",
+    );
+    expect(redactSensitiveEndpoints("http:%2F%2F10.0.0.1/callback#access_token=SUPERSECRET")).toBe(
+      "http://•••••/callback",
+    );
+    expect(redactSensitiveEndpoints("http%3A%2F%2F10.0.0.1%2Fcallback?token=SUPERSECRET")).toBe(
+      "http://•••••/callback",
+    );
+    expect(
+      redactSensitiveEndpoints(
+        "https://auth.example.com/goto/http%3A//10.0.0.1/admin?token=SUPERSECRET",
+      ),
+    ).toBe("https://auth.example.com/goto/http://•••••/admin");
+
+    // %20_-prefixed emphasized inline tokens, protocol-relative redirects, encoded signed assets, and %2540 emails.
+    const pctUnderscore = redactSensitiveTextInline(
+      "foo%20_10.0.0.1_ bar%20_mybox.local_ baz%20_fe80::1_",
+    );
+    expect(pctUnderscore).not.toContain("10.0.0.1");
+    expect(pctUnderscore).not.toContain("mybox.local");
+    expect(pctUnderscore).not.toContain("fe80::1");
+
+    expect(
+      redactSensitiveEndpoints(
+        "https://auth.example.com/login?next=%2F%2Fadmin%3Apw%40prod-box%2Fpanel%3Ftoken%3DSECRET",
+      ),
+    ).toBe("https://auth.example.com/login?next=//•••••/panel");
+    expect(
+      redactSensitiveEndpoints(
+        "https://auth.example.com/login?next=//admin:pw@prod-box/panel?token=SECRET",
+      ),
+    ).toBe("https://auth.example.com/login?next=//•••••/panel");
+    expect(
+      redactSensitiveEndpoints("https://auth.example.com/login?a=%2F%2F192.168.1.50&b=//10.0.0.1"),
+    ).toBe("https://auth.example.com/login?a=//•••••/&b=//•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "https://auth.example.com/login?next=%2Fapi%2Fassets%2FSECRET_TOKEN&ok=1",
+      ),
+    ).toBe("https://auth.example.com/login?next=/api/assets/•••••&ok=1");
+    expect(
+      redactSensitiveEndpoints(
+        "https://auth.example.com/login?next=%252Fapi%252Fassets%252FSECRET_TOKEN&ok=1",
+      ),
+    ).toBe("https://auth.example.com/login?next=/api/assets/•••••&ok=1");
+    expect(
+      redactSensitiveTextInline(
+        "https://auth.example.com/?next=https%3A%2F%2Fapp.example.com%3Femail%3Dalice%2540example.com",
+      ),
+    ).not.toContain("alice");
+
+    // Public protocol-relative redirects, JS comments, and double-encoded %2520 bare-origin public URLs stay untouched.
+    for (const safe of [
+      "https://auth.example.com/login?next=//docs.example.com/guide",
+      "https://auth.example.com/login?next=%2F%2Fdocs.example.com%2Fguide",
+      "// normal code comment",
+      "https://auth.example.com/?r=https%253A%252F%252Fdocs.example.com%2520hello",
+    ]) {
+      expect(redactSensitiveEndpoints(safe), safe).toBe(safe);
+      expect(redactSensitiveTextInline(safe), safe).toBe(safe);
+    }
+    expect(
+      redactSensitiveEndpoints("https://auth.example.com/?r=http%253A%252F%252F10.0.0.1%2520hello"),
+    ).toBe("https://auth.example.com/?r=http://•••••/%2520hello");
+
+    // Leading Unicode quote/bracket wrappers, CJK stops, nested italic SCP, and asymmetric table cells.
+    for (const raw of [
+      "“http://prod-box”",
+      "「http://prod-box」",
+      "«http://intranet»",
+      "“ssh://github.com/org/repo”",
+    ]) {
+      expect(isSensitiveRemoteUrl(raw), raw).toBe(true);
+    }
+    expect(isSensitiveRemoteUrl("“https://docs.example.com”")).toBe(false);
+    expect(redactSensitiveEndpoints("「git@prod-box:org/repo」")).toBe("「•••••:org/repo」");
+    expect(
+      redactSensitiveEndpoints("「/api/assets/SECRET_TOKEN」 /api/assets/SECRET_TOKEN。"),
+    ).toBe("「/api/assets/•••••」 /api/assets/•••••。");
+    expect(redactSensitiveEndpoints("**_git@prod-box:org/repo_**")).toBe("**_•••••:org/repo_**");
+    expect(redactSensitiveEndpoints("_git@prod-box:org/repo_.")).toBe("_•••••:org/repo_.");
+    expect(redactSensitiveEndpoints("_git@prod-box:org/repo?tok=S_.")).toBe("_•••••:org/repo_.");
+    expect(redactSensitiveEndpoints("| Priv | http://10.0.0.1/admin?tok=S|")).toBe(
+      "| Priv | http://•••••/admin|",
+    );
+    expect(redactSensitiveEndpoints("| Asset | /api/assets/SECRET|")).toBe(
+      "| Asset | /api/assets/•••••|",
+    );
+
+    // Strictly O(n) timing guard on interleaved SCP+percent-encoded URLs and protocol-relative query runs.
+    const startedAt = performance.now();
+    const scpEncoded = "a@b:x/http%3A%2F%2F10.0.0.1/".repeat(4_000);
+    const protoRelRun = "a=//10.0.0.1&b=%2F%2F192.168.1.50&".repeat(3_000);
+    const protoRelPublicQ = "a=//docs.example.com?".repeat(4_000);
+    expect(redactSensitiveTextInline(scpEncoded)).not.toContain("10.0.0.1");
+    expect(redactSensitiveTextInline(protoRelRun)).not.toContain("10.0.0.1");
+    expect(redactSensitiveTextInline(protoRelPublicQ)).toBe(protoRelPublicQ);
+    expect(performance.now() - startedAt).toBeLessThan(350);
+  });
 });

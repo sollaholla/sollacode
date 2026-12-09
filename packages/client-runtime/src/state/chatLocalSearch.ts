@@ -2,6 +2,7 @@ import {
   extractInlineSensitiveSegments,
   findSensitiveEndpointSpans,
   formatRedactedSensitivePlaceholder,
+  mayContainSensitiveText,
 } from "@t3tools/shared/sensitiveTextRedaction";
 
 import { compileLinearRegex, type CompiledLinearRegex } from "./linearRegex.ts";
@@ -15,7 +16,6 @@ const SNIPPET_MAX_CHARS = 96;
 const SNIPPET_MAX_LEAD_CHARS = 18;
 const MARKDOWN_PROJECTION_CACHE_LIMIT = 512;
 const REGEX_TIME_BUDGET_MS = 120;
-const SIGNED_ASSET_PATH_RE = /\/api\/assets\//i;
 
 const markdownProjectionCache = new Map<string, string>();
 
@@ -448,14 +448,7 @@ function prepareRedactedLine(
   lineStart: number,
   lineEnd: number,
 ): PreparedRedactedLine {
-  // Fast path: emails require `@`, IPv6/URLs require `:`, IPv4/private hosts require `.`,
-  // and host-relative signed asset links contain `/api/assets/`.
-  if (
-    !rawLine.includes("@") &&
-    !rawLine.includes(":") &&
-    !rawLine.includes(".") &&
-    !SIGNED_ASSET_PATH_RE.test(rawLine)
-  ) {
+  if (!mayContainSensitiveText(rawLine)) {
     return { lineStart, lineEnd, safeLine: rawLine, segments: [] };
   }
   const replacements: Array<{

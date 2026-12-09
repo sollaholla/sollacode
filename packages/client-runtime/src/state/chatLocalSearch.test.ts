@@ -242,6 +242,24 @@ describe("chatLocalSearch", () => {
     expect(renderedEncoded).not.toContain("prod-box");
     expect(renderedEncoded).not.toContain("SUPERSECRET");
     expect(renderedEncoded).not.toContain("10.0.0.1");
+
+    // Standalone percent-encoded URLs (containing no literal `@`, `:`, `.`, or `/api/assets/`)
+    // and IPv6 %40 zone IDs must also be redacted in search snippets.
+    for (const [line, secrets] of [
+      [
+        "http%3A%2F%2Fadmin%3Apw%40prod-box%2Fpanel%3Ftoken%3DSUPERSECRET",
+        ["admin", "prod-box", "SUPERSECRET"],
+      ],
+      ["http%3A%2F%2Flocalhost%3A5733%2Fcb%3Fcode%3DSECRET", ["localhost", "SECRET"]],
+      ["http%3A%2F%2F%5Bfe80%3A%3A1%5D%3A5733%2Fcb", ["fe80"]],
+      ["Connect to fe80::1%40 or fe80::1%40eth0", ["fe80"]],
+    ] as const) {
+      const snp = buildChatSearchSnippet(line, 0, 4);
+      const rendered = `${snp.before}${snp.match}${snp.after}`;
+      for (const secret of secrets) {
+        expect(rendered, `${line} (${secret})`).not.toContain(secret);
+      }
+    }
   });
 
   it("executes catastrophic ReDoS patterns in linear time without hanging and rejects unsupported backreferences/lookarounds", () => {

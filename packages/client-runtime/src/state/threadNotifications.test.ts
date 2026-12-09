@@ -240,6 +240,16 @@ describe("thread notifications", () => {
         "Email **alice@example.com** and _alice@example.com_ for release_1.0.0.0",
       ),
     ).toBe("Email **[email hidden]** and _[email hidden]_ for release_1.0.0.0");
+    expect(notificationDisplayText("Connect to fe80::1%40 or fe80::1%40eth0 or fe80::1%400")).toBe(
+      "Connect to [address hidden] or [address hidden] or [address hidden]",
+    );
+    expect(
+      notificationDisplayText(
+        "メール：alice@example.com 「alice@example.com」 https://auth.example.com/?next=https%3A%2F%2Fapp.example.com%3Femail%3Dalice%2540example.com",
+      ),
+    ).toBe(
+      "メール：[email hidden] 「[email hidden]」 https://auth.example.com/?next=https%3A%2F%2Fapp.example.com%3Femail%3D[email hidden]",
+    );
 
     // Linear-time guard against ReDoS on large pathological non-matching previews.
     const startedAt = performance.now();
