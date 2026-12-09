@@ -276,6 +276,18 @@ describe("thread notifications", () => {
         "http://10.0.0.1/proxy/http%3A%2F%2F10.0.0.2%3Fnext%3Dhttp%3A%2F%2Fdocs.example.com%2Fcb%26api_key%3DSUPERSECRET git@prod-box:/api/assets%2FSECRET_TOKEN",
       ),
     ).toBe("http://•••••/proxy/http://•••••/ •••••:/api/assets/•••••");
+    expect(
+      notificationDisplayText(
+        "| col1 | /api/assets/SECRET1|/api/assets%2FSECRET2|\necho ok | curl http://10.0.0.1/admin?a=1|secret=SUPERSECRET",
+      ),
+    ).toBe("| col1 | /api/assets/•••••|/api/assets/•••••|\necho ok | curl http://•••••/admin");
+    expect(
+      notificationDisplayText(
+        "https://docs.example.com/?q=foo%5E10.0.0.1%2Dbox.local%5Efe80::1&e=first%2Dlast@example.com",
+      ),
+    ).toBe(
+      "https://docs.example.com/?q=foo%5E[address hidden]%2D[address hidden]%5E[address hidden]&e=[email hidden]",
+    );
 
     // Linear-time guard against ReDoS on large pathological non-matching previews.
     notificationDisplayText("warmup");

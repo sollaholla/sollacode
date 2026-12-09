@@ -1186,5 +1186,97 @@ describe("sensitiveTextRedaction", () => {
     expect(redactSensitiveEndpoints("https://docs.example.com/path?a=1|b=2")).toBe(
       "https://docs.example.com/path?a=1|b=2",
     );
+
+    // Multi-column compact GFM tables redact every signed asset, SCP, and URL column without skipping or quadratic blowup.
+    expect(
+      redactSensitiveEndpoints(
+        "| col1 | /api/assets/SECRET1|/api/assets/SECRET2|/api/assets/SECRET3|",
+      ),
+    ).toBe("| col1 | /api/assets/•••••|/api/assets/•••••|/api/assets/•••••|");
+    expect(
+      redactSensitiveEndpoints(
+        "| col1 | /api/assets%2FSECRET1|/api/assets%2FSECRET2|/api/assets%2FSECRET3|",
+      ),
+    ).toBe("| col1 | /api/assets/•••••|/api/assets/•••••|/api/assets/•••••|");
+    expect(
+      redactSensitiveEndpoints(
+        "| col1 | /api/assets/SECRET1|http://10.0.0.1/x?t=S2|/api/assets/SECRET3|",
+      ),
+    ).toBe("| col1 | /api/assets/•••••|http://•••••/x|/api/assets/•••••|");
+    expect(
+      redactSensitiveEndpoints(
+        "| col1 | /api/relay/env1/api/assets/SECRET1|/api/relay/env2/api/assets%2FSECRET2|",
+      ),
+    ).toBe("| col1 | /api/relay/env1/api/assets/•••••|/api/relay/env2/api/assets/•••••|");
+    expect(
+      redactSensitiveEndpoints("| col1 | http://10.0.0.1/admin?a=1\\|secret=SUPERSECRET|col2|"),
+    ).toBe("| col1 | http://•••••/admin|col2|");
+
+    // Non-table shell pipelines & pipe-delimited logs must NOT truncate URLs at `|`, while >256-char GFM table cells still preserve columns.
+    expect(
+      redactSensitiveEndpoints("echo ok | curl http://10.0.0.1/admin?a=1|secret=SUPERSECRET"),
+    ).toBe("echo ok | curl http://•••••/admin");
+    expect(
+      redactSensitiveEndpoints(
+        "2026-12-08 | INFO | GET https://user:pw@prod.example.com/cb?a=1|token=SUPERSECRET",
+      ),
+    ).toBe("2026-12-08 | INFO | GET https://•••••/cb");
+    expect(
+      redactSensitiveEndpoints("echo ok | curl http://admin:p|w@10.0.0.1/admin?tok=SECRET"),
+    ).toBe("echo ok | curl http://•••••/admin");
+    const longCell = "a".repeat(260);
+    expect(
+      redactSensitiveEndpoints(`| col1 | ${longCell} http://10.0.0.1/admin?tok=SECRET|second_col|`),
+    ).toBe(`| col1 | ${longCell} http://•••••/admin|second_col|`);
+    expect(
+      redactSensitiveEndpoints("> | Priv | http://10.0.0.1/admin?tok=SECRET|second_col|"),
+    ).toBe("> | Priv | http://•••••/admin|second_col|");
+
+    // Nested `%3F` + raw `&` inside sensitive outer pathnames and standalone/path encoded URLs strip trailing secrets.
+    expect(
+      redactSensitiveEndpoints(
+        "http://10.0.0.1/proxy/http%3A%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("http://•••••/proxy/http://•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "http://10.0.0.1/proxy/a=%2F%2F10.0.0.2%3Fnext=1&api_key=SUPERSECRET",
+      ),
+    ).toBe("http://•••••/proxy/a=//•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/proxy/http%3A%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("https://docs.example.com/proxy/http://•••••/");
+
+    // Encoded `%5E` (`^`) and `%2D` (`-`) delimit inline IPs/private hosts/IPv6 without swallowing into zone IDs or breaking emails/versions.
+    for (const [input, secrets] of [
+      [
+        "https://docs.example.com/?q=foo%5E10.0.0.1%5Ebox.local%5Efe80::1",
+        ["10.0.0.1", "box.local", "fe80::1"],
+      ],
+      [
+        "https://docs.example.com/?q=foo%2D10.0.0.1%2Dbox.local%2Dfe80::1",
+        ["10.0.0.1", "box.local", "fe80::1"],
+      ],
+      ["fe80::1%5E10.0.0.1 fe80::1%2D10.0.0.1", ["fe80::1", "10.0.0.1"]],
+    ] as const) {
+      const redacted = redactSensitiveTextInline(input);
+      for (const secret of secrets) {
+        expect(redacted, `${input} (${secret})`).not.toContain(secret);
+      }
+    }
+    expect(redactSensitiveTextInline("v1%2E2.3.4.5")).toBe("v1%2E2.3.4.5");
+    expect(redactSensitiveTextInline("first%2Dlast@example.com")).not.toContain("first");
+    expect(redactSensitiveTextInline("first%2Dlast@example.com")).not.toContain("last");
+
+    // Linear-time guard for 4,000-column compact GFM tables of raw/encoded signed assets.
+    redactSensitiveTextInline("warmup | /api/assets/x|");
+    const tableStart = performance.now();
+    const rawTable4k = `| ${"/api/assets/SECRET1|".repeat(4_000)}`;
+    const encTable4k = `| ${"/api/assets%2FSECRET1|".repeat(4_000)}`;
+    expect(redactSensitiveTextInline(rawTable4k)).not.toContain("SECRET1");
+    expect(redactSensitiveTextInline(encTable4k)).not.toContain("SECRET1");
+    expect(performance.now() - tableStart).toBeLessThan(1_500);
   });
 });

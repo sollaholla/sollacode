@@ -267,6 +267,16 @@ describe("chatLocalSearch", () => {
       ["git@prod-box:/api/assets%2FSECRET_TOKEN", ["prod-box", "SECRET_TOKEN"]],
       ["http://10.0.0.1/proxy/next=%2F/admin:pw@prod-box/panel", ["10.0.0.1", "admin", "prod-box"]],
       ["https://docs.example.com/?q=corp%5C10.0.0.1%2Bbox.local", ["10.0.0.1", "box.local"]],
+      [
+        "| col1 | /api/assets/SECRET1|/api/assets/SECRET2|/api/assets%2FSECRET3|",
+        ["SECRET1", "SECRET2", "SECRET3"],
+      ],
+      ["echo ok | curl http://10.0.0.1/admin?a=1|secret=SUPERSECRET", ["10.0.0.1", "SUPERSECRET"]],
+      [
+        "http://10.0.0.1/proxy/http%3A%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+        ["10.0.0.1", "10.0.0.2", "SUPERSECRET"],
+      ],
+      ["https://docs.example.com/?q=foo%5E10.0.0.1%2Dbox.local", ["10.0.0.1", "box.local"]],
     ] as const) {
       const snp = buildChatSearchSnippet(line, 0, 4);
       const rendered = `${snp.before}${snp.match}${snp.after}`;
