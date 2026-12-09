@@ -42,6 +42,10 @@ it("relaunches macOS from the installed bundle path, not a name, id, or recycled
   expect(script).toContain('--settings "$settings_path"');
   expect(script).toContain('/usr/bin/open -n "$app" --args --auto-resume "$launch_marker"');
   expect(script).toContain('"$exe" --auto-resume "$launch_marker"');
+  // Both launches start from an empty environment, never the agent's.
+  expect(script).toContain("local -a clean_env=(/usr/bin/env -i ");
+  expect(script).toContain('"${clean_env[@]}" /usr/bin/open -n "$app"');
+  expect(script).toMatch(/"\$\{clean_env\[@\]\}" [^\n]*\/usr\/bin\/nohup "\$exe"/);
   const rollback = script.slice(script.indexOf("rollback() {"));
   expect(rollback.indexOf("stop_marked_launch")).toBeGreaterThan(0);
   expect(rollback.indexOf("stop_marked_launch")).toBeLessThan(

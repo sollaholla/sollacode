@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  claudeConfigDirEnvironment,
   claudeSessionProxyEnvironment,
   restoreInheritedClaudeEnvironment,
 } from "./claudeEnvironment.ts";
@@ -103,5 +104,53 @@ describe("Claude session environment inheritance", () => {
     const env = { ...inherited };
     restoreInheritedClaudeEnvironment(env);
     expect(env.ANTHROPIC_BASE_URL).toBe(inherited.ANTHROPIC_BASE_URL);
+  });
+
+  // An agent on one Claude account installed an update; the relaunched app
+  // kept that account's folder and session handles (2026-12-08).
+  it.each([undefined, "/Users/me/.claude-custom"])(
+    "gives a relaunched app back its own Claude folder (%s)",
+    (appConfigDir) => {
+      const appEnv = { CLAUDE_CONFIG_DIR: appConfigDir, PATH: "/bin" };
+      const agentEnv = {
+        ...appEnv,
+        ...claudeConfigDirEnvironment(appEnv, "/Users/me/.claude-accounts/claude_account_3"),
+        CLAUDECODE: "1",
+        CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
+        CLAUDE_CODE_SESSION_ID: "dead-session",
+        CLAUDE_CODE_CHILD_SESSION: "1",
+        CLAUDE_CODE_MESSAGING_SOCKET: "/tmp/cc-socks/1.sock",
+        CLAUDE_CODE_MESSAGING_TOKEN: "token",
+        CLAUDE_PID: "85838",
+        CLAUDE_EFFORT: "high",
+        CLAUDE_CODE_MAX_RETRIES: "0",
+        SOLLA_THREAD_ID: "thread-1",
+      };
+      // A second agent launched from inside the first keeps the app's folder.
+      const nestedEnv = {
+        ...agentEnv,
+        ...claudeConfigDirEnvironment(agentEnv, "/Users/me/.claude-accounts/claude_account_2"),
+      };
+      for (const env of [agentEnv, nestedEnv]) {
+        restoreInheritedClaudeEnvironment(env);
+        const expected: Record<string, string> = { PATH: "/bin" };
+        if (appConfigDir !== undefined) expected.CLAUDE_CONFIG_DIR = appConfigDir;
+        expect(env).toEqual(expected);
+      }
+    },
+  );
+
+  it("keeps a person's own Claude settings when no Claude session launched it", () => {
+    const env = {
+      CLAUDE_CONFIG_DIR: "/Users/me/.claude-work",
+      CLAUDE_CODE_MAX_RETRIES: "0",
+      CLAUDE_EFFORT: "high",
+    };
+    restoreInheritedClaudeEnvironment(env);
+    expect(env).toEqual({
+      CLAUDE_CONFIG_DIR: "/Users/me/.claude-work",
+      CLAUDE_CODE_MAX_RETRIES: "0",
+      CLAUDE_EFFORT: "high",
+    });
   });
 });

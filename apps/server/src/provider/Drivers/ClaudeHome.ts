@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import type { ClaudeSettings } from "@t3tools/contracts";
+import { claudeConfigDirEnvironment } from "@t3tools/shared/claudeEnvironment";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { scrubServerProcessEnv } from "@t3tools/shared/processEnv";
 import * as Effect from "effect/Effect";
@@ -24,7 +25,8 @@ export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function
   config: Pick<ClaudeSettings, "homePath">,
   baseEnv?: NodeJS.ProcessEnv,
 ): Effect.fn.Return<NodeJS.ProcessEnv, never, Path.Path> {
-  const resolvedBaseEnv = scrubServerProcessEnv(baseEnv ?? process.env);
+  const sourceEnv = baseEnv ?? process.env;
+  const resolvedBaseEnv = scrubServerProcessEnv(sourceEnv);
   const homePath = config.homePath.trim();
   if (homePath.length === 0) return resolvedBaseEnv;
   const resolvedHomePath = yield* resolveClaudeHomePath(config);
@@ -35,8 +37,9 @@ export const makeClaudeEnvironment = Effect.fn("makeClaudeEnvironment")(function
     // ($HOME/Library/Keychains), so the spawned CLI can't find its stored
     // OAuth credentials and reports "Not logged in". CLAUDE_CONFIG_DIR points
     // Claude Code at its config dir directly while leaving HOME (and the
-    // keychain) intact.
-    CLAUDE_CONFIG_DIR: resolvedHomePath,
+    // keychain) intact. The tag beside it lets a Solla launched from this
+    // session restore the app's own folder.
+    ...claudeConfigDirEnvironment(sourceEnv, resolvedHomePath),
   };
 });
 
@@ -184,12 +187,51 @@ async function linkSharedFile(name: string, layout: ResolvedShadowLayout) {
   await createLink(target, link, "file");
 }
 
+// The folder an account folder links its shared entries into, or undefined
+// when `folder` is not one. Two entries must agree: a person's own shared
+// folder may link `projects` alone somewhere else, such as another disk.
+async function linkedSharedParent(folder: string): Promise<string | undefined> {
+  const parents = await Promise.all(
+    ["projects", "todos"].map(async (name) => {
+      const link = NodePath.join(folder, name);
+      if (!(await lstatOrUndefined(link))?.isSymbolicLink()) return undefined;
+      return NodePath.dirname(NodePath.resolve(folder, await NodeFSP.readlink(link)));
+    }),
+  );
+  return parents[0] !== undefined && parents[0] === parents[1] ? parents[0] : undefined;
+}
+
+/**
+ * The folder that really holds the shared files. The configured one can be
+ * an account's own folder, reached through a CLAUDE_CONFIG_DIR the app
+ * inherited from an agent running on that account. Linking the other
+ * accounts into it looped them through each other, and the account itself
+ * failed to load (2026-12-08). Its links lead to the real folder; a loop or
+ * a chain that never ends falls back to `~/.claude`, the CLI's default.
+ */
+async function resolveSharedConfigRoot(sharedConfigPath: string): Promise<string> {
+  const visited = new Set([sharedConfigPath]);
+  let current = sharedConfigPath;
+  for (;;) {
+    const parent = await linkedSharedParent(current).catch(() => undefined);
+    if (parent === undefined) return current;
+    if (visited.has(parent) || visited.size >= 4) {
+      return NodePath.join(NodeOS.homedir(), ".claude");
+    }
+    visited.add(parent);
+    current = parent;
+  }
+}
+
 /** Create the account folder and link what its login shares with the others. */
 export const materializeClaudeShadowHome = Effect.fn("materializeClaudeShadowHome")(function* (
   layout: ClaudeHomeLayout,
 ): Effect.fn.Return<void, ClaudeShadowHomeError> {
-  const { sharedConfigPath, shadowConfigPath } = layout;
+  const { shadowConfigPath } = layout;
   if (shadowConfigPath === undefined) return;
+  const sharedConfigPath = yield* Effect.promise(() =>
+    resolveSharedConfigRoot(layout.sharedConfigPath),
+  );
   if (shadowConfigPath === sharedConfigPath) {
     return yield* new ClaudeShadowHomeError({
       detail: `Claude account folder '${shadowConfigPath}' must be different from the shared config folder.`,

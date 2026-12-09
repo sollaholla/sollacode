@@ -302,14 +302,22 @@ launch_solla_code_app() {
   if [[ -x "$lsregister" ]]; then
     "$lsregister" -f "$app" >/dev/null 2>&1 || true
   fi
+  # Start it the way the Dock would, with none of this script's environment.
+  # `open -n` hands the caller's environment to the new app, and this script
+  # usually runs under an agent: its Claude account folder, session id and
+  # socket became the relaunched app's own, which broke that account for
+  # every chat (2026-12-08). Launch Services fills in TMPDIR and SHELL.
+  local -a clean_env=(/usr/bin/env -i "HOME=$HOME" "USER=${USER:-}" "LOGNAME=${LOGNAME:-}"
+    "PATH=/usr/bin:/bin:/usr/sbin:/sbin")
+  [[ -n "${LANG:-}" ]] && clean_env+=("LANG=$LANG")
   # Path as the thing to open, not `-a` / `-b`. Those look up a name or id.
-  if /usr/bin/env -u ELECTRON_RUN_AS_NODE /usr/bin/open -n "$app" --args --auto-resume "$launch_marker"; then
+  if "${clean_env[@]}" /usr/bin/open -n "$app" --args --auto-resume "$launch_marker"; then
     return 0
   fi
   print "open failed for $app; launching the installed executable directly"
   # Disown immediately: this installer exits after the health check, and a
   # child of the script would otherwise die with it.
-  /usr/bin/env -u ELECTRON_RUN_AS_NODE /usr/bin/nohup "$exe" --auto-resume "$launch_marker" >/dev/null 2>&1 &!
+  "${clean_env[@]}" "TMPDIR=${TMPDIR:-/tmp/}" "SHELL=${SHELL:-/bin/zsh}" /usr/bin/nohup "$exe" --auto-resume "$launch_marker" >/dev/null 2>&1 &!
   return 0
 }
 

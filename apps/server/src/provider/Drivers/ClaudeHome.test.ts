@@ -164,6 +164,57 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         ),
       );
 
+      // An app relaunched by an agent inherits that agent's CLAUDE_CONFIG_DIR,
+      // one account's folder, as the shared one (2026-12-08).
+      it.effect("links through an account folder given as the shared folder", () =>
+        withFolders(({ shared, account }) =>
+          Effect.gen(function* () {
+            yield* materializeClaudeShadowHome({
+              sharedConfigPath: shared,
+              shadowConfigPath: account,
+            });
+            const other = `${account}-other`;
+
+            yield* materializeClaudeShadowHome({
+              sharedConfigPath: account,
+              shadowConfigPath: other,
+            });
+            // The account's own folder handed back to it is no longer fatal.
+            yield* materializeClaudeShadowHome({
+              sharedConfigPath: account,
+              shadowConfigPath: account,
+            });
+
+            for (const folder of [account, other]) {
+              expect(yield* Effect.promise(() => NodeFSP.readlink(`${folder}/projects`))).toBe(
+                `${shared}/projects`,
+              );
+            }
+          }),
+        ),
+      );
+
+      it.effect("keeps a shared folder whose conversations alone live elsewhere", () =>
+        withFolders(({ shared, account }) =>
+          Effect.gen(function* () {
+            const elsewhere = `${shared}-disk/projects`;
+            yield* Effect.promise(async () => {
+              await NodeFSP.mkdir(elsewhere, { recursive: true });
+              await NodeFSP.symlink(elsewhere, `${shared}/projects`);
+            });
+
+            yield* materializeClaudeShadowHome({
+              sharedConfigPath: shared,
+              shadowConfigPath: account,
+            });
+
+            expect(yield* Effect.promise(() => NodeFSP.readlink(`${account}/todos`))).toBe(
+              `${shared}/todos`,
+            );
+          }),
+        ),
+      );
+
       it.effect("refuses an account folder that is the shared folder", () =>
         withFolders(({ shared }) =>
           Effect.gen(function* () {
