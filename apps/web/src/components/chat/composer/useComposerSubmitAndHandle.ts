@@ -103,12 +103,6 @@ export interface UseComposerSubmitAndHandleParams {
   setIsComposerFocused: React.Dispatch<React.SetStateAction<boolean>>;
   isComposerModelPickerOpen: boolean;
   setIsComposerModelPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setNoSlopDialogState: React.Dispatch<
-    React.SetStateAction<{
-      readonly open: boolean;
-      readonly initialRole: string;
-    }>
-  >;
   composerEditorRef: React.RefObject<ComposerPromptEditorHandle | null>;
   composerFormRef: React.RefObject<HTMLFormElement | null>;
   composerBlurFrameRef: React.RefObject<number | null>;
@@ -251,7 +245,6 @@ export function useComposerSubmitAndHandle(
     setIsComposerFocused,
     isComposerModelPickerOpen,
     setIsComposerModelPickerOpen,
-    setNoSlopDialogState,
     composerEditorRef,
     composerFormRef,
     composerBlurFrameRef,
@@ -760,7 +753,6 @@ export function useComposerSubmitAndHandle(
     setComposerCursor,
     setComposerTrigger,
     setIsComposerModelPickerOpen,
-    setNoSlopDialogState,
     readComposerSnapshot,
     syncEditorTextPresence,
     insertComposerDraftTerminalContext,

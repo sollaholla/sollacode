@@ -15,7 +15,7 @@ import {
   type BackgroundSendInterruption,
 } from "@t3tools/shared/heldMessages";
 import { formatEditedMessagePrompt, makeEditedMessageId } from "@t3tools/shared/messageEdit";
-import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
+import { parsePerfectSlashCommand, perfectRequestMessage } from "@t3tools/shared/perfect";
 import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import {
   parseSideChatSlashCommand,
@@ -96,23 +96,17 @@ export function useComposerDraftActions(input: {
         Alert.alert("Give the side chat a task", "For example: /sidechat check the failing tests");
         return null;
       }
-      const noSlopFields =
-        promptOverride || isEmptyDraft ? null : parseNoSlopSlashCommand(trimmedDraftText);
-      if (noSlopFields === "") {
-        Alert.alert(
-          "Say which field(s) to audit",
-          "For example: /noslop UI/UX design, programming",
-        );
-        return null;
-      }
+      // A bare `/perfect` works on the thread's recent work.
+      const perfectRequest =
+        promptOverride || isEmptyDraft ? null : parsePerfectSlashCommand(trimmedDraftText);
       const text = promptOverride
         ? promptOverride
         : isEmptyDraft
           ? RESUME_PROMPT
           : sideChatTask !== null
             ? sideChatRequestMessage(sideChatTask)
-            : noSlopFields !== null
-              ? noSlopRequestMessage(noSlopFields)
+            : perfectRequest !== null
+              ? perfectRequestMessage(perfectRequest)
               : trimmedDraftText;
 
       const metadata = makeQueuedMessageMetadata();

@@ -54,7 +54,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isInterrupting,
     hasQueuedSendNow,
     isPromotingQueued,
-    environmentUnavailable,
     activePendingApproval,
     pendingApprovals,
     pendingUserInputs,
@@ -77,7 +76,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     keybindings,
     terminalOpen,
     gitCwd,
-    onSend,
     onPushToTalkToggle,
     activeProviderAccountSwitch,
     onSwitchProviderAccount,
@@ -142,8 +140,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setModelRestrictionsOpen,
     isComposerModelPickerOpen,
     setIsComposerModelPickerOpen,
-    noSlopDialogState,
-    handleNoSlopOpenChange,
     composerCursor,
     composerTrigger,
     isComposerApprovalState,
@@ -247,12 +243,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         activeThreadId={activeThreadId}
         modelRestrictionsOpen={modelRestrictionsOpen}
         onModelRestrictionsOpenChange={setModelRestrictionsOpen}
-        noSlopDialogState={noSlopDialogState}
-        onNoSlopOpenChange={handleNoSlopOpenChange}
-        environmentUnavailable={environmentUnavailable}
-        noProviderAvailable={model.noProviderAvailable}
-        projectSelectionRequired={projectSelectionRequired}
-        onSend={onSend}
       />
       <ComposerSurfaceShell
         composerSurfaceRef={composerSurfaceRef}

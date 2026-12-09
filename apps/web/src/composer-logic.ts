@@ -10,7 +10,7 @@ export type ComposerSlashCommand =
   | "refresh-plan"
   | "action"
   | "sidechat"
-  | "noslop";
+  | "perfect";
 
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
@@ -338,7 +338,7 @@ export function detectComposerTrigger(text: string, cursorInput: number): Compos
 
 export function parseStandaloneComposerSlashCommand(
   text: string,
-): Exclude<ComposerSlashCommand, "model" | "action" | "sidechat" | "noslop"> | null {
+): Exclude<ComposerSlashCommand, "model" | "action" | "sidechat" | "perfect"> | null {
   // "refresh-plan" is listed before "plan" so the alternation cannot match the
   // shorter name first and read `/refresh-plan` as a mode switch.
   const match = /^\/(refresh-plan|plan|default)\s*$/i.exec(text.trim());

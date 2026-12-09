@@ -63,12 +63,6 @@ export interface UseComposerImperativeHandleParams {
   readonly setComposerCursor: Dispatch<SetStateAction<number>>;
   readonly setComposerTrigger: Dispatch<SetStateAction<ComposerTrigger | null>>;
   readonly setIsComposerModelPickerOpen: Dispatch<SetStateAction<boolean>>;
-  readonly setNoSlopDialogState: Dispatch<
-    SetStateAction<{
-      readonly open: boolean;
-      readonly initialRole: string;
-    }>
-  >;
   readonly readComposerSnapshot: () => ComposerSnapshot;
   readonly syncEditorTextPresence: (nextPrompt: string) => void;
   readonly insertComposerDraftTerminalContext: (
@@ -114,7 +108,6 @@ export function useComposerImperativeHandle(params: UseComposerImperativeHandleP
     setComposerCursor,
     setComposerTrigger,
     setIsComposerModelPickerOpen,
-    setNoSlopDialogState,
     readComposerSnapshot,
     syncEditorTextPresence,
     insertComposerDraftTerminalContext,
@@ -173,9 +166,6 @@ export function useComposerImperativeHandle(params: UseComposerImperativeHandleP
         setIsComposerModelPickerOpen((open) => !open);
       },
       isModelPickerOpen: () => isComposerModelPickerOpen,
-      openNoSlopDialog: (initialRole = "") => {
-        setNoSlopDialogState({ open: true, initialRole });
-      },
       readSnapshot: () => {
         return readComposerSnapshot();
       },
@@ -283,7 +273,6 @@ export function useComposerImperativeHandle(params: UseComposerImperativeHandleP
       setComposerCursor,
       setComposerTrigger,
       setIsComposerModelPickerOpen,
-      setNoSlopDialogState,
       setPrompt,
       syncEditorTextPresence,
     ],

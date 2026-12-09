@@ -26,7 +26,7 @@ import {
   parseSideChatSlashCommand,
   sideChatRequestMessage,
 } from "@t3tools/shared/sollaFeatureMentions";
-import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
+import { parsePerfectSlashCommand, perfectRequestMessage } from "@t3tools/shared/perfect";
 import { prependWaitingOnYouReply } from "@t3tools/shared/agentAttentionFollowUp";
 
 import { parseStandaloneComposerSlashCommand } from "../../composer-logic";
@@ -486,13 +486,9 @@ export function useChatViewSendActions(
       );
       return;
     }
-    // Bare `/noslop` opens the configuration UI; `/noslop <fields>` expands directly.
-    const noSlopFields =
-      promptOverride === undefined ? parseNoSlopSlashCommand(slashCommandPrompt) : null;
-    if (noSlopFields === "") {
-      composerRef.current?.openNoSlopDialog();
-      return;
-    }
+    // `/perfect <request>` sends at once; a bare `/perfect` works on the thread's recent work.
+    const perfectRequest =
+      promptOverride === undefined ? parsePerfectSlashCommand(slashCommandPrompt) : null;
     const isEmptyResumeSend =
       promptOverride === undefined &&
       sendOptions?.allowEmptyResume === true &&
@@ -509,8 +505,8 @@ export function useChatViewSendActions(
             ? projectActionRequestMessage(actionRequest)
             : sideChatTask !== null
               ? sideChatRequestMessage(sideChatTask)
-              : noSlopFields !== null
-                ? noSlopRequestMessage(noSlopFields)
+              : perfectRequest !== null
+                ? perfectRequestMessage(perfectRequest)
                 : draftPrompt;
     const sendScope = composerSendScopeRef.current;
     const ownsComposer = () =>

@@ -5,7 +5,7 @@ import {
 } from "./composerReferences.ts";
 
 export type ComposerTriggerKind = "path" | "slash-command" | "slash-model" | "skill";
-export type ComposerSlashCommand = "model" | "plan" | "default" | "noslop";
+export type ComposerSlashCommand = "model" | "plan" | "default" | "perfect";
 
 export interface ComposerTrigger {
   kind: ComposerTriggerKind;
@@ -140,7 +140,7 @@ export function detectComposerTrigger(
 
 export function parseStandaloneComposerSlashCommand(
   text: string,
-): Exclude<ComposerSlashCommand, "model" | "noslop"> | null {
+): Exclude<ComposerSlashCommand, "model" | "perfect"> | null {
   const match = /^\/(plan|default)\s*$/i.exec(text.trim());
   if (!match) {
     return null;

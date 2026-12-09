@@ -111,7 +111,6 @@ export interface ChatComposerHandle {
   openModelPicker: () => void;
   toggleModelPicker: () => void;
   isModelPickerOpen: () => boolean;
-  openNoSlopDialog: (initialRole?: string) => void;
   readSnapshot: () => {
     value: string;
     cursor: number;

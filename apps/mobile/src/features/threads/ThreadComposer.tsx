@@ -9,7 +9,6 @@ import {
   type RuntimeMode,
   type ServerConfig as T3ServerConfig,
 } from "@t3tools/contracts";
-import { parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
 import { memo, useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import { Platform, useColorScheme, View } from "react-native";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
@@ -28,7 +27,6 @@ import { serverEnvironment } from "../../state/server";
 import { useScaledTextRole } from "../settings/appearance/useScaledTextRole";
 import { ModelPolicyModal } from "../settings/ModelPolicyModal";
 import { ComposerCommandPopover } from "./ComposerCommandPopover";
-import { NoSlopModal } from "./NoSlopModal";
 import {
   COMPOSER_LAYOUT_TRANSITION,
   composerConnectionStatus,
@@ -162,9 +160,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
 
   const currentModelSelection = props.selectedThread.modelSelection;
   const [modelPolicyOpen, setModelPolicyOpen] = useState(false);
-  const [noSlopModalOpen, setNoSlopModalOpen] = useState(false);
   const openModelPolicy = useCallback(() => setModelPolicyOpen(true), []);
-  const openNoSlopModal = useCallback(() => setNoSlopModalOpen(true), []);
 
   const policySettings =
     useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId)) ??
@@ -208,7 +204,6 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     needsPolicyParentThreads,
     onChangeDraftMessage: props.onChangeDraftMessage,
     onUpdateInteractionMode: props.onUpdateInteractionMode,
-    onOpenNoSlopModal: openNoSlopModal,
   });
 
   const {
@@ -231,7 +226,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     onOpenModelPolicy: openModelPolicy,
   });
 
-  const { draftMessage, hasQueuedSendNow, onPromoteQueuedMessages, onSendMessage } = props;
+  const { hasQueuedSendNow, onPromoteQueuedMessages, onSendMessage } = props;
 
   const submitWithOptions = useCallback(
     async (allowEmptyResume: boolean) => {
@@ -246,10 +241,6 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         return;
       }
       if (submitAction === null) return;
-      if (parseNoSlopSlashCommand(draftMessage.trim()) === "") {
-        setNoSlopModalOpen(true);
-        return;
-      }
       const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
       if (inFlightThreadIdsRef.current.has(threadKey)) return;
       inFlightThreadIdsRef.current.add(threadKey);
@@ -265,26 +256,11 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
       selectedModelBlocked,
       hasContent,
       hasQueuedSendNow,
-      draftMessage,
       onPromoteQueuedMessages,
       onSendMessage,
       props.environmentId,
       props.selectedThread.id,
     ],
-  );
-  const submitNoSlopPrompt = useCallback(
-    async (prompt: string) => {
-      if (selectedModelBlocked) return;
-      const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
-      if (inFlightThreadIdsRef.current.has(threadKey)) return;
-      inFlightThreadIdsRef.current.add(threadKey);
-      try {
-        await onSendMessage({ promptOverride: prompt });
-      } finally {
-        inFlightThreadIdsRef.current.delete(threadKey);
-      }
-    },
-    [selectedModelBlocked, onSendMessage, props.environmentId, props.selectedThread.id],
   );
   const handleKeyboardSubmit = useCallback(() => submitWithOptions(false), [submitWithOptions]);
   const handleSendPress = useCallback(
@@ -315,18 +291,6 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
         parentThreadId={props.selectedThread.sideChatParentThreadId}
         visible={modelPolicyOpen}
         onClose={() => setModelPolicyOpen(false)}
-      />
-      <NoSlopModal
-        visible={noSlopModalOpen}
-        disabledReason={
-          selectedModelBlocked
-            ? "This model is blocked. Choose an allowed model or change Model restrictions."
-            : null
-        }
-        onClose={() => setNoSlopModalOpen(false)}
-        onSubmit={(prompt) => {
-          void submitNoSlopPrompt(prompt);
-        }}
       />
       <Animated.View
         className="relative w-full self-center"

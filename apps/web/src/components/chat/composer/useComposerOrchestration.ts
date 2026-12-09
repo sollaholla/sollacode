@@ -134,10 +134,6 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     detectComposerTrigger(draft.prompt, draft.prompt.length),
   );
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
-  const [noSlopDialogState, setNoSlopDialogState] = useState<{
-    readonly open: boolean;
-    readonly initialRole: string;
-  }>({ open: false, initialRole: "" });
 
   const isComposerApprovalState = activePendingApproval !== null;
   const hasPendingComposerCard = activePendingApproval !== null || pendingUserInputs.length > 0;
@@ -224,16 +220,8 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     setIsComposerModelPickerOpen(true);
   }, []);
 
-  const handleOpenNoSlopDialog = useCallback((initialRole: string) => {
-    setNoSlopDialogState({ open: true, initialRole });
-  }, []);
-
   const handleOpenModelRestrictions = useCallback(() => {
     setModelRestrictionsOpen(true);
-  }, []);
-
-  const handleNoSlopOpenChange = useCallback((open: boolean) => {
-    setNoSlopDialogState((current) => ({ ...current, open }));
   }, []);
 
   const menu = useComposerCommandMenu({
@@ -250,7 +238,6 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     applyPromptReplacement: editing.applyPromptReplacement,
     handleInteractionModeChange,
     onOpenModelPicker: handleOpenModelPicker,
-    onOpenNoSlopDialog: handleOpenNoSlopDialog,
   });
 
   const submit = useComposerSubmitAndHandle({
@@ -300,7 +287,6 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     setIsComposerFocused,
     isComposerModelPickerOpen,
     setIsComposerModelPickerOpen,
-    setNoSlopDialogState,
     composerEditorRef,
     composerFormRef,
     composerBlurFrameRef,
@@ -407,8 +393,6 @@ export function useComposerOrchestration(params: UseComposerOrchestrationParams)
     setModelRestrictionsOpen,
     isComposerModelPickerOpen,
     setIsComposerModelPickerOpen,
-    noSlopDialogState,
-    handleNoSlopOpenChange,
     composerCursor,
     composerTrigger,
     isComposerApprovalState,

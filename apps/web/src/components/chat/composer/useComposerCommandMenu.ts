@@ -63,7 +63,6 @@ export interface UseComposerCommandMenuParams {
   ) => boolean;
   handleInteractionModeChange: (mode: ProviderInteractionMode) => void;
   onOpenModelPicker: () => void;
-  onOpenNoSlopDialog: (initialRole: string) => void;
 }
 
 export interface UseComposerCommandMenuResult {
@@ -103,7 +102,6 @@ export function useComposerCommandMenu(
     applyPromptReplacement,
     handleInteractionModeChange,
     onOpenModelPicker,
-    onOpenNoSlopDialog,
   } = params;
 
   const refreshThreadPlanCommand = useAtomCommand(threadEnvironment.refreshPlan, "plan refresh");
@@ -335,12 +333,12 @@ export function useComposerCommandMenu(
           description: "Ask the agent to create a side chat for a task",
         },
         {
-          id: "slash:noslop",
+          id: "slash:perfect",
           type: "slash-command",
-          command: "noslop",
-          label: "/noslop",
+          command: "perfect",
+          label: "/perfect",
           description:
-            "Configure reviewer role and target for an autonomous perfectionist audit until grade A",
+            "Do a request to grade A, checked by expert reviewers the agent picks, e.g. /perfect polish the settings page",
         },
       ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
       const providerSlashCommandItems = (selectedProviderStatus?.slashCommands ?? [])
@@ -518,7 +516,11 @@ export function useComposerCommandMenu(
           }
           return;
         }
-        if (item.command === "action" || item.command === "sidechat") {
+        if (
+          item.command === "action" ||
+          item.command === "sidechat" ||
+          item.command === "perfect"
+        ) {
           const applied = applyPromptReplacement(
             trigger.rangeStart,
             trigger.rangeEnd,
@@ -527,17 +529,6 @@ export function useComposerCommandMenu(
           );
           if (applied) {
             setComposerHighlightedItemId(null);
-          }
-          return;
-        }
-        if (item.command === "noslop") {
-          const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
-            expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
-            focusEditorAfterReplace: false,
-          });
-          if (applied) {
-            setComposerHighlightedItemId(null);
-            onOpenNoSlopDialog("");
           }
           return;
         }
@@ -609,7 +600,6 @@ export function useComposerCommandMenu(
       environmentId,
       handleInteractionModeChange,
       onOpenModelPicker,
-      onOpenNoSlopDialog,
       refreshThreadPlanCommand,
       resolveActiveComposerTrigger,
     ],

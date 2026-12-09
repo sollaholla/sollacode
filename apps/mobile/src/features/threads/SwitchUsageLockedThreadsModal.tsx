@@ -40,7 +40,7 @@ const STATUS_LABEL: Record<SwitchCandidateStatus, string> = {
 const STATUS_BADGE: Record<SwitchCandidateStatus, string> = {
   paused: "rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-400",
   working:
-    "rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-400",
+    "rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] text-emerald-800 dark:text-emerald-400",
   idle: "rounded-full bg-card-alt px-2 py-0.5 text-[11px] text-foreground-muted",
 };
 

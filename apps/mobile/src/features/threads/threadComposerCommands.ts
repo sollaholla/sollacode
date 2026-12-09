@@ -81,11 +81,11 @@ const BUILT_IN_SLASH_COMMANDS = [
     description: "Ask the agent to create a side chat for a task",
   },
   {
-    id: "cmd:noslop",
+    id: "cmd:perfect",
     type: "slash-command" as const,
-    command: "noslop",
-    label: "/noslop",
-    description: "Configure role and target for audit until grade A",
+    command: "perfect",
+    label: "/perfect",
+    description: "Do a request to grade A, checked by expert reviewers the agent picks",
   },
 ] as const;
 
@@ -337,14 +337,12 @@ export function useThreadComposerCommands(input: {
   readonly needsPolicyParentThreads: boolean;
   readonly onChangeDraftMessage: (value: string) => void;
   readonly onUpdateInteractionMode: (interactionMode: ProviderInteractionMode) => void;
-  readonly onOpenNoSlopModal: () => void;
 }) {
   const {
     draftMessage,
     environmentId,
     needsPolicyParentThreads,
     onChangeDraftMessage,
-    onOpenNoSlopModal,
     onUpdateInteractionMode,
     projectCwd,
     selectedProviderStatus,
@@ -442,19 +440,6 @@ export function useThreadComposerCommands(input: {
     (item: ComposerCommandItem) => {
       if (!composerTrigger) return;
 
-      if (item.type === "slash-command" && item.command === "noslop") {
-        const result = replaceTextRange(
-          draftMessage,
-          composerTrigger.rangeStart,
-          composerTrigger.rangeEnd,
-          "",
-        );
-        setComposerSelection({ start: result.cursor, end: result.cursor });
-        onChangeDraftMessage(result.text);
-        onOpenNoSlopModal();
-        return;
-      }
-
       if (
         item.type === "slash-command" &&
         (item.command === "plan" || item.command === "default")
@@ -501,13 +486,7 @@ export function useThreadComposerCommands(input: {
       setComposerSelection({ start: result.cursor, end: result.cursor });
       onChangeDraftMessage(result.text);
     },
-    [
-      composerTrigger,
-      draftMessage,
-      onChangeDraftMessage,
-      onOpenNoSlopModal,
-      onUpdateInteractionMode,
-    ],
+    [composerTrigger, draftMessage, onChangeDraftMessage, onUpdateInteractionMode],
   );
 
   return {

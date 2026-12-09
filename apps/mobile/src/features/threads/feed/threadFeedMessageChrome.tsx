@@ -561,6 +561,7 @@ const AUTOMATIC_MESSAGE_SYMBOL: Record<AutomaticMessageKind, AppSymbolName> = {
   "artifact-revision": "shippingbox",
   "browser-tab-cleanup": "safari",
   "no-slop": "eye",
+  perfect: "eye",
   "project-action": "play",
   "project-check": "exclamationmark.triangle",
   "project-storage-cleanup": "internaldrive",

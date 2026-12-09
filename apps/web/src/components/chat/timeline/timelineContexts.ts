@@ -149,6 +149,7 @@ export const AUTOMATIC_MESSAGE_CHIP_ICON: Record<AutomaticMessageKind, typeof Fa
   "artifact-revision": PackageIcon,
   "browser-tab-cleanup": GlobeIcon,
   "no-slop": EyeIcon,
+  perfect: EyeIcon,
   "project-action": PlayIcon,
   "project-check": CircleAlertIcon,
   "project-storage-cleanup": HardDriveIcon,

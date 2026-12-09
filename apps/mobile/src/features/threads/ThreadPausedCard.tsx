@@ -17,7 +17,7 @@ function UsageLeft(props: { readonly percentLeft: number | null }) {
     <Text
       className={
         props.percentLeft === 0
-          ? "text-xs text-destructive"
+          ? "text-xs text-danger-foreground"
           : "text-xs tabular-nums text-foreground-muted"
       }
     >

@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useThemeColor } from "../../lib/useThemeColor";
 import { useFontFamily } from "../../lib/useFontFamily";
 
-import { noSlopRequestMessage, parseNoSlopSlashCommand } from "@t3tools/shared/noSlop";
+import { parsePerfectSlashCommand, perfectRequestMessage } from "@t3tools/shared/perfect";
 import {
   parseSideChatSlashCommand,
   sideChatRequestMessage,
@@ -28,7 +28,6 @@ import { AndroidScreenHeader } from "../../components/AndroidScreenHeader";
 import { ComposerAttachmentStrip } from "../../components/ComposerAttachmentStrip";
 import { ControlPill, ControlPillMenu } from "../../components/ControlPill";
 import { ProviderIcon } from "../../components/ProviderIcon";
-import { NoSlopModal } from "./NoSlopModal";
 import { ComposerSurface } from "./ThreadComposer";
 
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
@@ -74,7 +73,6 @@ export function NewTaskDraftScreen(props: {
   const promptInputRef = useRef<ComposerEditorHandle>(null);
   const loadedBranchesProjectKeyRef = useRef<string | null>(null);
   const [isComposerFocused, setIsComposerFocused] = useState(false);
-  const [noSlopModalOpen, setNoSlopModalOpen] = useState(false);
 
   const requestedInitialProjectAvailable = Boolean(
     props.initialProjectRef?.environmentId &&
@@ -318,17 +316,13 @@ export function NewTaskDraftScreen(props: {
       Alert.alert("Give the side chat a task", "For example: /sidechat check the failing tests");
       return;
     }
-    const noSlopFields = overrideText ? null : parseNoSlopSlashCommand(rawInitialMessageText);
-    if (noSlopFields === "") {
-      setNoSlopModalOpen(true);
-      return;
-    }
+    const perfectRequest = overrideText ? null : parsePerfectSlashCommand(rawInitialMessageText);
     const initialMessageText = overrideText
       ? overrideText
       : sideChatTask !== null
         ? sideChatRequestMessage(sideChatTask)
-        : noSlopFields !== null
-          ? noSlopRequestMessage(noSlopFields)
+        : perfectRequest !== null
+          ? perfectRequestMessage(perfectRequest)
           : rawInitialMessageText;
 
     const editingPendingTask = flow.editingPendingTask;
@@ -553,23 +547,12 @@ export function NewTaskDraftScreen(props: {
     />
   );
 
-  const noSlopModal = (
-    <NoSlopModal
-      visible={noSlopModalOpen}
-      onClose={() => setNoSlopModalOpen(false)}
-      onSubmit={(prompt) => {
-        void handleStart(prompt);
-      }}
-    />
-  );
-
   if (isAndroid) {
     // The draft is a thread that doesn't exist yet, so it mirrors the thread
     // page: in-screen header, empty feed canvas above, and the same floating
     // composer chrome as ThreadComposer (collapsed pill → expanded card).
     return (
       <View className="flex-1 bg-screen">
-        {noSlopModal}
         <NativeStackScreenOptions options={{ headerShown: false }} />
         <AndroidScreenHeader title="New Thread" onBack={() => navigation.goBack()} />
 
@@ -646,7 +629,6 @@ export function NewTaskDraftScreen(props: {
 
   return (
     <View className="flex-1 bg-sheet">
-      {noSlopModal}
       <NativeStackScreenOptions options={{ title: selectedProject.title }} />
 
       <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1">

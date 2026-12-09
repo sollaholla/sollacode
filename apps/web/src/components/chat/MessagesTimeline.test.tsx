@@ -14,7 +14,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { AGENT_CONTINUE_PROMPT } from "../../agentMode";
 import { RESUME_PROMPT } from "../../resumePrompt";
 import { formatEditedMessagePrompt, makeEditedMessageId } from "@t3tools/shared/messageEdit";
-import { noSlopRequestMessage } from "@t3tools/shared/noSlop";
+import { perfectRequestMessage } from "@t3tools/shared/perfect";
 import { USER_INPUT_RESPONSE_PREFIX } from "@t3tools/shared/userMessagePresentation";
 
 const assetUrlStateCalls = vi.hoisted(() => [] as Array<unknown>);
@@ -2150,19 +2150,19 @@ describe("MessagesTimeline", () => {
     );
   });
 
-  it("renders a /noslop prompt as a collapsed chip by default and keeps attached images visible", () => {
+  it("renders a /perfect prompt as a collapsed chip by default and keeps attached images visible", () => {
     const markup = renderToStaticMarkup(
       <MessagesTimeline
         {...buildProps()}
         timelineEntries={[
           {
-            id: "msg-noslop-1",
+            id: "msg-perfect-1",
             kind: "message",
             createdAt: MESSAGE_CREATED_AT,
             message: {
-              id: MessageId.make("msg-noslop-1"),
+              id: MessageId.make("msg-perfect-1"),
               role: "user",
-              text: noSlopRequestMessage("UI/UX design, programming"),
+              text: perfectRequestMessage("Polish the settings page"),
               turnId: null,
               createdAt: MESSAGE_CREATED_AT,
               updatedAt: MESSAGE_CREATED_AT,
@@ -2182,9 +2182,9 @@ describe("MessagesTimeline", () => {
         ]}
       />,
     );
-    expect(markup).toContain("No slop: UI/UX design, programming");
+    expect(markup).toContain("Perfect: Polish the settings page");
     expect(markup).toContain('aria-expanded="false"');
-    expect(markup).not.toContain("Iterate until you receive an A.");
+    expect(markup).not.toContain("Iterate until every reviewer gives an A.");
     expect(markup).toContain('aria-label="Preview screen.png"');
   });
 

@@ -379,6 +379,10 @@
       "types": "./src/sollaToolUpdate.ts",
       "import": "./src/sollaToolUpdate.ts"
     },
+    "./perfect": {
+      "types": "./src/perfect.ts",
+      "import": "./src/perfect.ts"
+    },
     "./noSlop": {
       "types": "./src/noSlop.ts",
       "import": "./src/noSlop.ts"
