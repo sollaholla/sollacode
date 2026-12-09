@@ -8,8 +8,8 @@ const HIGHLIGHT_MATCH_NAME = "chat-find-match";
 const HIGHLIGHT_ACTIVE_NAME = "chat-find-active";
 
 interface PaneHighlightBucket {
-  readonly matches: ReadonlyArray<Range>;
-  readonly active: ReadonlyArray<Range>;
+  readonly matches: ReadonlyArray<AbstractRange>;
+  readonly active: ReadonlyArray<AbstractRange>;
 }
 
 const highlightsByPane = new Map<string, PaneHighlightBucket>();
@@ -25,9 +25,10 @@ function getCssHighlights(): HighlightRegistryLike | null {
   return candidate && typeof candidate.set === "function" ? candidate : null;
 }
 
-function createHighlightObject(ranges: ReadonlyArray<Range>): unknown {
-  const HighlightCtor = (globalThis as unknown as { Highlight?: new (...args: Range[]) => unknown })
-    .Highlight;
+function createHighlightObject(ranges: ReadonlyArray<AbstractRange>): unknown {
+  const HighlightCtor = (
+    globalThis as unknown as { Highlight?: new (...args: AbstractRange[]) => unknown }
+  ).Highlight;
   if (typeof HighlightCtor !== "function") return null;
   return new HighlightCtor(...ranges);
 }
@@ -36,8 +37,8 @@ function syncDocumentHighlights(): void {
   const registry = getCssHighlights();
   if (!registry) return;
 
-  const allMatches: Range[] = [];
-  const allActive: Range[] = [];
+  const allMatches: AbstractRange[] = [];
+  const allActive: AbstractRange[] = [];
   for (const bucket of highlightsByPane.values()) {
     for (const range of bucket.matches) allMatches.push(range);
     for (const range of bucket.active) allActive.push(range);
@@ -60,8 +61,8 @@ function syncDocumentHighlights(): void {
 
 export function setChatSearchHighlightsForPane(
   paneId: string,
-  matches: ReadonlyArray<Range>,
-  active: ReadonlyArray<Range>,
+  matches: ReadonlyArray<AbstractRange>,
+  active: ReadonlyArray<AbstractRange>,
 ): void {
   if (matches.length === 0 && active.length === 0) {
     highlightsByPane.delete(paneId);
@@ -118,35 +119,62 @@ function collectSearchableTextNodes(root: Element): {
   return { nodes, text: parts.join("") };
 }
 
-function buildRangeFromDomOffsets(
+/** Index of the text node whose `[start, end)` contains `offset`, or -1. O(log N). */
+function findNodeIndexContaining(nodes: ReadonlyArray<IndexedTextNode>, offset: number): number {
+  let low = 0;
+  let high = nodes.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const entry = nodes[mid]!;
+    if (offset < entry.start) high = mid - 1;
+    else if (offset >= entry.end) low = mid + 1;
+    else return mid;
+  }
+  return -1;
+}
+
+function resolveDomOffsets(
   nodes: ReadonlyArray<IndexedTextNode>,
   startOffset: number,
   endOffset: number,
-): Range | null {
+): StaticRangeInit | null {
   if (endOffset <= startOffset || nodes.length === 0) return null;
-  let startNode: Text | null = null;
-  let startLocal = 0;
-  let endNode: Text | null = null;
-  let endLocal = 0;
+  const startIndex = findNodeIndexContaining(nodes, startOffset);
+  // The end offset is exclusive, so it lives in the node containing its last character.
+  const endIndex = findNodeIndexContaining(nodes, endOffset - 1);
+  if (startIndex === -1 || endIndex === -1) return null;
+  const startEntry = nodes[startIndex]!;
+  const endEntry = nodes[endIndex]!;
+  return {
+    startContainer: startEntry.node,
+    startOffset: startOffset - startEntry.start,
+    endContainer: endEntry.node,
+    endOffset: endOffset - endEntry.start,
+  };
+}
 
-  for (const entry of nodes) {
-    if (startNode === null && startOffset >= entry.start && startOffset < entry.end) {
-      startNode = entry.node;
-      startLocal = startOffset - entry.start;
-    }
-    if (endOffset > entry.start && endOffset <= entry.end) {
-      endNode = entry.node;
-      endLocal = endOffset - entry.start;
-      break;
-    }
-  }
-
-  if (!startNode || !endNode) return null;
+/** A live `Range`: needed where layout is read (`getBoundingClientRect`) for scrolling. */
+function createLiveRange(bounds: StaticRangeInit): Range | null {
   try {
     const range = document.createRange();
-    range.setStart(startNode, startLocal);
-    range.setEnd(endNode, endLocal);
+    range.setStart(bounds.startContainer, bounds.startOffset);
+    range.setEnd(bounds.endContainer, bounds.endOffset);
     return range;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Inactive matches only feed CSS Custom Highlights, which accept `StaticRange`. Static
+ * ranges are not tracked by the document, so thousands of them cost nothing on each DOM
+ * mutation of a streaming chat, unlike live `Range`s. Falls back to a live range where
+ * `StaticRange` is missing.
+ */
+function createPaintOnlyRange(bounds: StaticRangeInit): AbstractRange | null {
+  if (typeof StaticRange !== "function") return createLiveRange(bounds);
+  try {
+    return new StaticRange(bounds);
   } catch {
     return null;
   }
@@ -156,6 +184,64 @@ function compactContextChars(value: string): string {
   return value.replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
+/**
+ * How many occurrences of a needle are scored around the cursor. Matches arrive in
+ * document order, so the right occurrence is almost always the first one at or after
+ * the cursor; the window only absorbs drift from Markdown source that has no DOM text
+ * (link hrefs, fences). Bounding it keeps a row with thousands of hits linear instead
+ * of scoring every occurrence for every match.
+ */
+const CONTEXT_WINDOW_FORWARD = 32;
+const CONTEXT_WINDOW_BACKWARD = 8;
+const CONTEXT_CHARS = 24;
+const CONTEXT_SLICE = 64;
+
+function scoreOccurrence(
+  foldedDom: string,
+  occurrence: number,
+  needleLength: number,
+  targetBefore: string,
+  targetAfter: string,
+): number {
+  let score = 0;
+  if (targetBefore.length > 0) {
+    const domBefore = compactContextChars(
+      foldedDom.slice(Math.max(0, occurrence - CONTEXT_SLICE), occurrence),
+    );
+    let matched = 0;
+    while (
+      matched < targetBefore.length &&
+      matched < domBefore.length &&
+      targetBefore[targetBefore.length - 1 - matched] === domBefore[domBefore.length - 1 - matched]
+    ) {
+      matched += 1;
+    }
+    score += matched;
+  }
+  if (targetAfter.length > 0) {
+    const afterStart = occurrence + needleLength;
+    const domAfter = compactContextChars(
+      foldedDom.slice(afterStart, Math.min(foldedDom.length, afterStart + CONTEXT_SLICE)),
+    );
+    let matched = 0;
+    while (
+      matched < targetAfter.length &&
+      matched < domAfter.length &&
+      targetAfter[matched] === domAfter[matched]
+    ) {
+      matched += 1;
+    }
+    score += matched;
+  }
+  return score;
+}
+
+/**
+ * Picks the DOM occurrence of `needle` whose surrounding text best matches the
+ * Markdown snippet context. Candidates are visited nearest-first (forward from the
+ * cursor, then backward), so the first candidate with a perfect context score wins
+ * immediately and ties keep the nearest forward occurrence.
+ */
 function findBestContextualDomOccurrence(
   foldedDom: string,
   needle: string,
@@ -163,76 +249,41 @@ function findBestContextualDomOccurrence(
   beforeContext: string,
   afterContext: string,
 ): number {
-  const occurrences: number[] = [];
-  let pos = 0;
-  while (pos <= foldedDom.length - needle.length && occurrences.length < 2_000) {
-    const idx = foldedDom.indexOf(needle, pos);
-    if (idx === -1) break;
-    occurrences.push(idx);
-    pos = idx + Math.max(1, needle.length);
+  const step = Math.max(1, needle.length);
+  const forward: number[] = [];
+  for (
+    let idx = foldedDom.indexOf(needle, minCursor);
+    idx !== -1 && forward.length < CONTEXT_WINDOW_FORWARD;
+    idx = foldedDom.indexOf(needle, idx + step)
+  ) {
+    forward.push(idx);
   }
-  if (occurrences.length === 2_000 && minCursor > occurrences[occurrences.length - 1]!) {
-    let tailPos = minCursor;
-    let tailCount = 0;
-    while (tailPos <= foldedDom.length - needle.length && tailCount < 256) {
-      const idx = foldedDom.indexOf(needle, tailPos);
-      if (idx === -1) break;
-      occurrences.push(idx);
-      tailPos = idx + Math.max(1, needle.length);
-      tailCount += 1;
-    }
+  const backward: number[] = [];
+  for (
+    let idx = minCursor > 0 ? foldedDom.lastIndexOf(needle, minCursor - 1) : -1;
+    idx !== -1 && backward.length < CONTEXT_WINDOW_BACKWARD;
+    idx = idx > 0 ? foldedDom.lastIndexOf(needle, idx - 1) : -1
+  ) {
+    backward.push(idx);
   }
-  if (occurrences.length === 0) return -1;
-  if (occurrences.length === 1) return occurrences[0]!;
+  const candidates = forward.concat(backward);
+  if (candidates.length <= 1) return candidates[0] ?? -1;
 
-  const targetBefore = compactContextChars(beforeContext).slice(-24);
-  const targetAfter = compactContextChars(afterContext).slice(0, 24);
-  if (targetBefore.length === 0 && targetAfter.length === 0) {
-    const next = occurrences.find((occ) => occ >= minCursor);
-    return next ?? occurrences[0]!;
-  }
+  const targetBefore = compactContextChars(beforeContext).slice(-CONTEXT_CHARS);
+  const targetAfter = compactContextChars(afterContext).slice(0, CONTEXT_CHARS);
+  if (targetBefore.length === 0 && targetAfter.length === 0) return candidates[0]!;
 
-  let bestIdx = occurrences[0]!;
+  const perfectScore = targetBefore.length + targetAfter.length;
+  let bestIdx = candidates[0]!;
   let bestScore = -1;
-  let bestDistance = Number.POSITIVE_INFINITY;
-
-  for (const occ of occurrences) {
-    let score = 0;
-    if (targetBefore.length > 0) {
-      const domBefore = compactContextChars(foldedDom.slice(Math.max(0, occ - 64), occ));
-      let matched = 0;
-      while (
-        matched < targetBefore.length &&
-        matched < domBefore.length &&
-        targetBefore[targetBefore.length - 1 - matched] ===
-          domBefore[domBefore.length - 1 - matched]
-      ) {
-        matched += 1;
-      }
-      score += matched;
-    }
-    if (targetAfter.length > 0) {
-      const domAfter = compactContextChars(
-        foldedDom.slice(occ + needle.length, Math.min(foldedDom.length, occ + needle.length + 64)),
-      );
-      let matched = 0;
-      while (
-        matched < targetAfter.length &&
-        matched < domAfter.length &&
-        targetAfter[matched] === domAfter[matched]
-      ) {
-        matched += 1;
-      }
-      score += matched;
-    }
-    const distance = occ >= minCursor ? occ - minCursor : foldedDom.length + (minCursor - occ);
-    if (score > bestScore || (score === bestScore && distance < bestDistance)) {
+  for (const occurrence of candidates) {
+    const score = scoreOccurrence(foldedDom, occurrence, needle.length, targetBefore, targetAfter);
+    if (score > bestScore) {
       bestScore = score;
-      bestDistance = distance;
-      bestIdx = occ;
+      bestIdx = occurrence;
+      if (score === perfectScore) break;
     }
   }
-
   return bestIdx;
 }
 
@@ -247,7 +298,7 @@ export function buildDomHighlightRangesForRow(
   activeMatchId: string | null,
   caseSensitive: boolean,
 ): {
-  readonly matchRanges: Range[];
+  readonly matchRanges: AbstractRange[];
   readonly activeRanges: Range[];
 } {
   if (rowMatches.length === 0) return { matchRanges: [], activeRanges: [] };
@@ -255,7 +306,7 @@ export function buildDomHighlightRangesForRow(
   if (nodes.length === 0 || text.length === 0) return { matchRanges: [], activeRanges: [] };
 
   const foldedDom = caseSensitive ? text : foldTextPreservingLength(text);
-  const matchRanges: Range[] = [];
+  const matchRanges: AbstractRange[] = [];
   const activeRanges: Range[] = [];
   let cursor = 0;
 
@@ -304,10 +355,15 @@ export function buildDomHighlightRangesForRow(
       if (foundAt === -1) continue;
 
       const foundEnd = foundAt + needle.length;
-      const range = buildRangeFromDomOffsets(nodes, foundAt, foundEnd);
-      if (range) {
-        if (isActive) activeRanges.push(range);
-        else matchRanges.push(range);
+      const bounds = resolveDomOffsets(nodes, foundAt, foundEnd);
+      if (bounds) {
+        if (isActive) {
+          const range = createLiveRange(bounds);
+          if (range) activeRanges.push(range);
+        } else {
+          const range = createPaintOnlyRange(bounds);
+          if (range) matchRanges.push(range);
+        }
       }
       spanCursor = foundEnd;
       if (firstSpanEnd === -1) firstSpanEnd = foundEnd;

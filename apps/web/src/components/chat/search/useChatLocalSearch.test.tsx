@@ -436,4 +436,59 @@ describe("useChatLocalSearch post-load scroll lifecycle", () => {
       ),
     ).toBe("3");
   });
+
+  it("highlights a 2,000-match Markdown row in linear time and keeps every match on its own line", () => {
+    // happy-dom has no StaticRange; browsers do, and inactive matches use it so they are
+    // not live ranges the document must update on every streaming mutation.
+    class TestStaticRange {
+      readonly startContainer: Node;
+      readonly startOffset: number;
+      readonly endContainer: Node;
+      readonly endOffset: number;
+      constructor(init: StaticRangeInit) {
+        this.startContainer = init.startContainer;
+        this.startOffset = init.startOffset;
+        this.endContainer = init.endContainer;
+        this.endOffset = init.endOffset;
+      }
+    }
+    vi.stubGlobal("StaticRange", TestStaticRange);
+    const count = 2_000;
+    const lines = Array.from({ length: count }, (_, idx) => `Row ${idx + 1}: \`engine\` ok`);
+    const result = searchChatRows(
+      [{ rowIndex: 0, rowId: "msg-2k", kind: "message", rawText: lines.join("\n") }],
+      "engine",
+      { mode: "exact", caseSensitive: false, markdownSource: true },
+    );
+    expect(result.matches).toHaveLength(count);
+
+    const rowEl = document.createElement("div");
+    rowEl.innerHTML = lines
+      .map((_, idx) => `<p data-row="${idx + 1}">Row ${idx + 1}: <code>engine</code> ok</p>`)
+      .join("");
+    container.append(rowEl);
+
+    const rowOf = (range: AbstractRange) =>
+      range.startContainer.parentElement?.closest("[data-row]")?.getAttribute("data-row");
+
+    for (const activeIndex of [0, 999, count - 1]) {
+      const startedAt = performance.now();
+      const { matchRanges, activeRanges } = buildDomHighlightRangesForRow(
+        rowEl,
+        result.matches,
+        result.matches[activeIndex]!.id,
+        false,
+      );
+      const elapsedMs = performance.now() - startedAt;
+
+      expect(activeRanges).toHaveLength(1);
+      expect(rowOf(activeRanges[0]!)).toBe(String(activeIndex + 1));
+      expect(matchRanges).toHaveLength(count - 1);
+      expect(matchRanges.every((range) => range instanceof TestStaticRange)).toBe(true);
+      // Each inactive range must sit on a distinct line: no two matches collapse onto one hit.
+      expect(new Set(matchRanges.map(rowOf)).size).toBe(count - 1);
+      // The quadratic version took over 5 s here; linear work stays far below this bound.
+      expect(elapsedMs).toBeLessThan(250);
+    }
+  });
 });

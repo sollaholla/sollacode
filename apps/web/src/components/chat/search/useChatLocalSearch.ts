@@ -512,7 +512,7 @@ export function useChatLocalSearch({
     let rafId: number | null = null;
     const syncHighlights = () => {
       rafId = null;
-      const allMatchRanges: Range[] = [];
+      const allMatchRanges: AbstractRange[] = [];
       const allActiveRanges: Range[] = [];
       let activeRowScrollRange: Range | null = null;
 
