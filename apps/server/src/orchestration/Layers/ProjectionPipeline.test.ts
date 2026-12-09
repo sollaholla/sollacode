@@ -7952,6 +7952,95 @@ engineLayer("OrchestrationProjectionPipeline via engine dispatch", (it) => {
       }),
   );
 
+  it.effect("files a turn under the account it will run on, not a failed session's", () =>
+    Effect.gen(function* () {
+      const engine = yield* OrchestrationEngineService;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project-moved-off-signin");
+      const threadId = ThreadId.make("thread-moved-off-signin");
+      const expired = ProviderInstanceId.make("claude_expired");
+      const assigned = ProviderInstanceId.make("claude_assigned");
+      const at = (second: number) => `2026-01-01T00:00:${String(second).padStart(2, "0")}.000Z`;
+
+      yield* engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("cmd-moved-off-signin-project"),
+        projectId,
+        title: "Moved Off Sign-in",
+        workspaceRoot: "/tmp/project-moved-off-signin",
+        defaultModelSelection: { instanceId: expired, model: "claude-opus-5-5" },
+        createdAt: at(0),
+      });
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("cmd-moved-off-signin-thread"),
+        threadId,
+        projectId,
+        title: "Moved Off Sign-in",
+        modelSelection: { instanceId: expired, model: "claude-opus-5-5" },
+        interactionMode: "default",
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: null,
+        createdAt: at(0),
+      });
+      const setSession = (status: "error" | "running", second: number) =>
+        engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make(`cmd-moved-off-signin-session-${status}`),
+          threadId,
+          session: {
+            threadId,
+            status,
+            providerName: "claudeAgent",
+            providerInstanceId: expired,
+            runtimeMode: "full-access",
+            activeTurnId: null,
+            lastError: status === "error" ? "Failed to authenticate" : null,
+            updatedAt: at(second),
+          },
+          createdAt: at(second),
+        });
+      const send = (id: string, second: number) =>
+        engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-moved-off-signin-${id}`),
+          threadId,
+          message: {
+            messageId: MessageId.make(`message-moved-off-signin-${id}`),
+            role: "user",
+            text: id,
+            attachments: [],
+          },
+          interactionMode: "default",
+          runtimeMode: "full-access",
+          createdAt: at(second),
+        });
+      const filedUnder = (id: string) =>
+        sql<{ readonly providerInstanceId: string }>`
+          SELECT provider_instance_id AS "providerInstanceId"
+          FROM thread_work_obligations
+          WHERE source_turn_id = ${`turn-start:message-moved-off-signin-${id}`}
+        `.pipe(Effect.map((rows) => rows[0]?.providerInstanceId));
+
+      // The session failed on its expired sign-in, then the chat was moved.
+      yield* setSession("error", 1);
+      yield* engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-moved-off-signin-move"),
+        threadId,
+        modelSelection: { instanceId: assigned, model: "claude-opus-5-5" },
+      });
+      yield* send("after-move", 2);
+      assert.equal(yield* filedUnder("after-move"), assigned);
+
+      // Work already running stays on its session's account.
+      yield* setSession("running", 3);
+      yield* send("while-running", 4);
+      assert.equal(yield* filedUnder("while-running"), expired);
+    }),
+  );
+
   it.effect("atomically replaces active turn work with an authentication pause", () =>
     Effect.gen(function* () {
       const engine = yield* OrchestrationEngineService;

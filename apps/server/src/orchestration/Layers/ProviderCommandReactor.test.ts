@@ -12714,6 +12714,81 @@ describe("ProviderCommandReactor", () => {
     });
   });
 
+  it.each([
+    {
+      name: "another account",
+      assigned: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    },
+    {
+      name: "another effort on the same account",
+      assigned: createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-sonnet-4-6", [
+        { id: "effort", value: "max" },
+      ]),
+    },
+  ])("runs a turn that names no model on an assignment saved to $name", async ({ assigned }) => {
+    const harness = await createHarness({
+      threadModelSelection: createModelSelection(
+        ProviderInstanceId.make("claudeAgent"),
+        "claude-sonnet-4-6",
+        [{ id: "effort", value: "medium" }],
+      ),
+    });
+    const threadId = ThreadId.make("thread-1");
+    const now = "2026-01-01T00:00:00.000Z";
+    const send = (id: string, text: string) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`cmd-saved-assignment-${id}`),
+          threadId,
+          message: {
+            messageId: asMessageId(`user-message-saved-assignment-${id}`),
+            role: "user",
+            text,
+            attachments: [],
+          },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt: now,
+        }),
+      );
+
+    await send("1", "first");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect(harness.startSession.mock.calls).toHaveLength(1);
+
+    // Settings saves the assignment and starts nothing; the live session
+    // is still the one it replaced.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("cmd-saved-assignment-save"),
+        threadId,
+        modelSelection: assigned,
+      }),
+    );
+    await send("2", "second");
+
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    expect(harness.startSession.mock.calls).toHaveLength(2);
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+      providerInstanceId: assigned.instanceId,
+      modelSelection: assigned,
+    });
+
+    // Once the session runs on the assignment, later sends reuse it. The
+    // real ProviderService stops a thread's session on any other instance
+    // when it starts one; this mock keeps both, so drop the replaced one.
+    const replaced = harness.runtimeSessions.findIndex(
+      (session) =>
+        session.threadId === threadId && session.providerInstanceId !== assigned.instanceId,
+    );
+    if (replaced >= 0) harness.runtimeSessions.splice(replaced, 1);
+    await send("3", "third");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 3);
+    expect(harness.startSession.mock.calls).toHaveLength(2);
+  });
+
   it("restarts claude after metadata advances before a fast-mode settings turn", async () => {
     const harness = await createHarness({
       threadModelSelection: {

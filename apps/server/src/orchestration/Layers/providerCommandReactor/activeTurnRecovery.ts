@@ -1,4 +1,5 @@
 import { providerTextOf } from "../../messageSender.ts";
+import { threadNextTurnInstanceId } from "@t3tools/shared/threadAssignment";
 import { hasBackgroundHeldSelection, isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isProjectStorageCleanupMessageId } from "@t3tools/shared/automaticMessages";
 import { MessageId, ThreadId } from "@t3tools/contracts";
@@ -386,8 +387,13 @@ export function makeActiveTurnRecovery(
         };
       }
 
+      // Check the account this delivery will run on, not the one the work
+      // row was filed under: the chat may have moved off that account (its
+      // sign-in expired, say) since the message was queued.
+      const deliveryInstanceId =
+        context.payload.modelSelection?.instanceId ?? threadNextTurnInstanceId(thread);
       const provider = (yield* providerRegistry.getProviders).find(
-        (candidate) => candidate.instanceId === obligation.providerInstanceId,
+        (candidate) => candidate.instanceId === deliveryInstanceId,
       );
       if (provider?.auth.status === "unauthenticated") {
         return {

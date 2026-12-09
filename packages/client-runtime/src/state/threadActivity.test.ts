@@ -754,6 +754,76 @@ describe("findUsageLockedSwitchTargets", () => {
       ["idle-opus", "idle"],
     ]);
   });
+
+  it("reads a chat Settings already moved by its saved assignment, not its idle session", () => {
+    const configs = new Map<EnvironmentId, ServerConfig>([
+      [
+        macEnv,
+        makeConfig(macEnv, "Studio Mac", [
+          makeProvider("claude_2", "claudeAgent", ["claude-opus-5-5"]),
+          makeProvider("claude_3", "claudeAgent", ["claude-opus-5-5"]),
+        ]),
+      ],
+    ]);
+    const onClaude3 = (
+      id: string,
+      status: NonNullable<EnvironmentThreadShell["session"]>["status"],
+    ) => ({
+      threadId: ThreadId.make(id),
+      status,
+      providerName: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make("claude_3"),
+      runtimeMode: "full-access" as const,
+      activeTurnId: status === "running" ? TurnId.make(`turn-${id}`) : null,
+      lastError: null,
+      updatedAt: "2026-12-09T20:55:00.000Z",
+    });
+    const claude2 = { instanceId: ProviderInstanceId.make("claude_2"), model: "claude-opus-5-5" };
+
+    const targets = findUsageLockedSwitchTargets({
+      sourceEnvironmentId: macEnv,
+      excludeThreadId: ThreadId.make("current"),
+      targetSelection: claude2,
+      threads: [
+        makeShell(macEnv, "current", { session: onClaude3("current", "ready") }),
+        // Moved by Settings, still holding an idle Claude 3 session: its next
+        // turn runs on Claude 2, so it is not offered again.
+        makeShell(macEnv, "moved-idle", {
+          modelSelection: claude2,
+          session: onClaude3("moved-idle", "ready"),
+        }),
+        // Moved, but its running turn is still on Claude 3.
+        makeShell(macEnv, "moved-working", {
+          modelSelection: claude2,
+          session: onClaude3("moved-working", "running"),
+        }),
+        // Paused on Claude 3's usage limit after being moved: saving the
+        // assignment did not resume it, so it is still offered.
+        makeShell(macEnv, "moved-paused", {
+          modelSelection: claude2,
+          session: {
+            ...onClaude3("moved-paused", "error"),
+            lastError: "You've hit your usage limit",
+          },
+        }),
+        makeShell(macEnv, "still-claude-3", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claude_3"),
+            model: "claude-opus-5-5",
+          },
+          session: onClaude3("still-claude-3", "ready"),
+        }),
+      ],
+      configsByEnvironment: configs,
+      match: { kind: "similar-config", driver: "claudeAgent", modelClass: "claude-opus" },
+    });
+
+    expect(targets.map((target) => [target.thread.id, target.status])).toEqual([
+      ["moved-working", "working"],
+      ["moved-paused", "paused"],
+      ["still-claude-3", "idle"],
+    ]);
+  });
 });
 
 describe("thoughtExcerpt", () => {

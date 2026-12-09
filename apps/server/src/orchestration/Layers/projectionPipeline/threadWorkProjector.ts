@@ -1,4 +1,5 @@
 import { type ThreadId, type TurnId } from "@t3tools/contracts";
+import { threadNextTurnInstanceId } from "@t3tools/shared/threadAssignment";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import {
@@ -309,8 +310,10 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
         occurredAt: input.occurredAt,
       });
       const kind = "agent-continuation" as const;
-      const providerInstanceId =
-        session.value.providerInstanceId ?? thread.value.modelSelection.instanceId;
+      const providerInstanceId = threadNextTurnInstanceId({
+        modelSelection: thread.value.modelSelection,
+        session: session.value,
+      });
       yield* threadWorkObligationRepository.insert({
         obligationId: threadWorkObligationId({
           threadId: input.threadId,
@@ -440,11 +443,16 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
         const session = yield* projectionThreadSessionRepository.getByThreadId({
           threadId: event.payload.threadId,
         });
+        // File the work under the account the turn will run on. A failed or
+        // idle session can still sit on an account the chat has since been
+        // moved off; filing under it parked a message sent after the move
+        // behind that account's expired sign-in, forever (2026-12-09).
         const providerInstanceId =
           event.payload.modelSelection?.instanceId ??
-          (Option.isSome(session) && session.value.providerInstanceId !== null
-            ? session.value.providerInstanceId
-            : thread.value.modelSelection.instanceId);
+          threadNextTurnInstanceId({
+            modelSelection: thread.value.modelSelection,
+            session: Option.getOrNull(session),
+          });
         yield* threadWorkObligationRepository.insert({
           obligationId: threadWorkObligationId({
             threadId: event.payload.threadId,

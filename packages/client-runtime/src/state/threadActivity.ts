@@ -30,6 +30,9 @@ import {
   isUsageLockedPauseReason,
   type ThreadPauseReason,
 } from "@t3tools/shared/threadPause";
+import { threadNextTurnInstanceId } from "@t3tools/shared/threadAssignment";
+
+export { threadNextTurnInstanceId };
 import {
   isStalePendingRequestFailureDetail,
   isStaleUserInputFailureDetail,
@@ -406,6 +409,18 @@ function resolveRemoteTargetForEnvironment(input: {
 }
 
 /**
+ * The account a bulk switch reads a chat as being on. A chat paused on a usage
+ * limit is on the account it stopped on: a saved assignment does not resume
+ * it, so it must stay listed until it is. Every other chat is on the account
+ * its next turn runs on, which is its saved assignment once it is idle.
+ */
+function switchSourceInstanceId(thread: EnvironmentThreadShell): string {
+  return isThreadUsageLocked(thread)
+    ? (thread.session?.providerInstanceId ?? thread.modelSelection.instanceId)
+    : threadNextTurnInstanceId(thread);
+}
+
+/**
  * Finds every other non-archived chat currently paused on a usage or credit
  * limit across all connected environments that support bulk resume and can run
  * the chosen target model (respecting per-thread model access policies).
@@ -494,7 +509,7 @@ export function findUsageLockedSwitchTargets(input: {
     const resolved = resolveForEnv(thread.environmentId);
     if (!resolved) continue;
 
-    const threadInstanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+    const threadInstanceId = switchSourceInstanceId(thread);
     if (input.match !== undefined) {
       const threadDriver = resolved.config.providers.find(
         (entry) => entry.instanceId === threadInstanceId,
@@ -583,8 +598,7 @@ export function formatUsageLockedSwitchChoices(input: {
       input.configsByEnvironment.get(target.environmentId)?.providers ??
       input.fallbackProviders ??
       [];
-    const instanceId =
-      target.thread.session?.providerInstanceId ?? target.thread.modelSelection.instanceId;
+    const instanceId = switchSourceInstanceId(target.thread);
     const provider = envProviders.find((entry) => entry.instanceId === instanceId);
     const providerLabel = provider
       ? (input.formatProviderLabel?.(provider) ?? provider.displayName ?? provider.driver)

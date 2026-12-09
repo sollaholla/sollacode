@@ -7,6 +7,10 @@
       "types": "./src/toolFileReferences.ts",
       "import": "./src/toolFileReferences.ts"
     },
+    "./threadAssignment": {
+      "types": "./src/threadAssignment.ts",
+      "import": "./src/threadAssignment.ts"
+    },
     "./colorContrast": {
       "types": "./src/colorContrast.ts",
       "import": "./src/colorContrast.ts"

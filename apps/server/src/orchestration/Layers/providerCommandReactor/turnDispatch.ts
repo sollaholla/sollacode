@@ -24,6 +24,7 @@ import { buildVoiceTranscriptTurnInput } from "../../voiceTranscriptContext.ts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -64,6 +65,33 @@ import {
 } from "../ProviderCommandReactor.logic.ts";
 import type { ProviderCommandReactorBase } from "./reactorBase.ts";
 import type { SessionLifecycle } from "./sessionLifecycle.ts";
+
+/**
+ * Which model a turn runs on when it does not name one itself.
+ *
+ * Settings and the bulk switch save a chat's assignment with
+ * `thread.meta.update` and start nothing, so the chat's provider session can
+ * still be on the account or model that assignment replaced. A turn that names
+ * no model (a plain send, a released queued message) used to reuse that
+ * session. On 2026-12-09 a side chat moved off a Claude account that was out
+ * of usage kept running on that account, and two minutes later it paused for
+ * usage. Such a turn now carries the saved assignment, exactly as if the person
+ * had picked it in the composer, so the usual switch path applies: native
+ * resume or a hand-off summary.
+ */
+export function savedAssignmentForTurn(input: {
+  /** The newest assignment: the reactor's recorded choice, else the thread's. */
+  readonly assigned: ModelSelection;
+  /** The instance the chat's session runs on, or last ran on. */
+  readonly currentInstanceId: string;
+  /** The selection the live session was started with, when known. */
+  readonly sessionSelection: ModelSelection | undefined;
+}): ModelSelection | undefined {
+  if (input.assigned.instanceId !== input.currentInstanceId) return input.assigned;
+  if (input.sessionSelection !== undefined && !Equal.equals(input.sessionSelection, input.assigned))
+    return input.assigned;
+  return undefined;
+}
 
 export function makeTurnDispatch(
   base: ProviderCommandReactorBase,
@@ -176,7 +204,6 @@ export function makeTurnDispatch(
         new Error(`Thread '${input.threadId}' was not found in read model.`),
       );
     }
-    yield* checkModelPolicy(input.threadId, input.modelSelection ?? thread.modelSelection);
     const activeSessionBeforeStart = yield* providerService
       .listSessions()
       .pipe(
@@ -186,14 +213,23 @@ export function makeTurnDispatch(
       activeSessionBeforeStart?.providerInstanceId ??
       thread.session?.providerInstanceId ??
       thread.modelSelection.instanceId;
-    const requestedInstanceId = input.modelSelection?.instanceId;
+    const modelSelection =
+      input.modelSelection ??
+      (input.liveSteerTarget === undefined
+        ? savedAssignmentForTurn({
+            assigned: threadModelSelections.get(input.threadId) ?? thread.modelSelection,
+            currentInstanceId,
+            sessionSelection: providerSessionModelSelections.get(thread.id),
+          })
+        : undefined);
+    yield* checkModelPolicy(input.threadId, modelSelection ?? thread.modelSelection);
+    const requestedInstanceId = modelSelection?.instanceId;
     const instanceChanged =
       requestedInstanceId !== undefined && requestedInstanceId !== currentInstanceId;
     const modelChangedOnSameInstance =
-      input.modelSelection !== undefined &&
+      modelSelection !== undefined &&
       !instanceChanged &&
-      input.modelSelection.model !==
-        (activeSessionBeforeStart?.model ?? thread.modelSelection.model);
+      modelSelection.model !== (activeSessionBeforeStart?.model ?? thread.modelSelection.model);
     const sessionModelSwitchBeforeStart =
       activeSessionBeforeStart === undefined
         ? "in-session"
@@ -248,7 +284,7 @@ export function makeTurnDispatch(
       instanceChanged &&
       (yield* resumeCursorAcrossInstances(input.threadId, requestedInstanceId)) !== undefined;
     if ((instanceChanged && !continuesNativeSession) || shouldHandoffForModelRestart) {
-      const requestedModelSelection = input.modelSelection;
+      const requestedModelSelection = modelSelection;
       if (requestedModelSelection === undefined) {
         return yield* Effect.die(
           new Error("Provider switch was requested without a model selection."),
@@ -431,14 +467,14 @@ export function makeTurnDispatch(
           pendingContextRecovery: activeSessionBeforeStart?.pendingContextRecovery,
         }
       : yield* ensureSessionForThread(input.threadId, input.createdAt, {
-          ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+          ...(modelSelection !== undefined ? { modelSelection } : {}),
           pendingTurnStart: true,
           recoverResumeTimeout: true,
         });
     const pendingContextRecovery: ProviderPendingContextRecovery | undefined =
       ensuredSession.pendingContextRecovery;
     if (pendingContextRecovery !== undefined && input.liveSteerTarget === undefined) {
-      const effectiveModelSelection = input.modelSelection ?? thread.modelSelection;
+      const effectiveModelSelection = modelSelection ?? thread.modelSelection;
       const desiredInfo = yield* providerService.getInstanceInfo(
         effectiveModelSelection.instanceId,
       );
@@ -477,8 +513,8 @@ export function makeTurnDispatch(
             : requestText,
       });
     }
-    if (input.modelSelection !== undefined) {
-      threadModelSelections.set(input.threadId, input.modelSelection);
+    if (modelSelection !== undefined) {
+      threadModelSelections.set(input.threadId, modelSelection);
     }
     const normalizedInput = yield* boundProviderInputForTransport({
       threadId: input.threadId,
@@ -507,16 +543,16 @@ export function makeTurnDispatch(
           : (yield* providerService.getCapabilities(activeSession.providerInstanceId))
               .sessionModelSwitch;
     const requestedModelSelection =
-      input.modelSelection ?? threadModelSelections.get(input.threadId) ?? thread.modelSelection;
+      modelSelection ?? threadModelSelections.get(input.threadId) ?? thread.modelSelection;
     const modelForTurn =
-      sessionModelSwitch === "unsupported" && input.modelSelection === undefined
+      sessionModelSwitch === "unsupported" && modelSelection === undefined
         ? activeSession?.model !== undefined
           ? {
               ...requestedModelSelection,
               model: activeSession.model,
             }
           : requestedModelSelection
-        : input.modelSelection;
+        : modelSelection;
     const {
       autoCompactionThresholdPercentage,
       claudeTokenOptimizerEnabled,

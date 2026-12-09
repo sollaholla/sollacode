@@ -14,6 +14,7 @@ import { isPausedFailedSession } from "@t3tools/shared/threadPause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -188,7 +189,7 @@ export const makePausedThreadResumer = Effect.gen(function* () {
       if (Option.isNone(shell)) continue;
       const { archivedAt, session, modelSelection: current } = shell.value;
       if (archivedAt !== null || session?.activeTurnId != null) continue;
-      if (JSON.stringify(current) === JSON.stringify(modelSelection)) continue;
+      if (Equal.equals(current, modelSelection)) continue;
       yield* engine.dispatch({
         type: "thread.meta.update",
         commandId: commandId(),
