@@ -92,6 +92,10 @@ import {
   type TerminalLaunchContext,
   type ThreadPlanCatalogEntry,
 } from "./chatViewTypes";
+import {
+  recordWebPageLifecycleEvent,
+  recordWebPageThreadReady,
+} from "../../browser/webPageLifecycle";
 import { useChatViewEnvironmentAndBannerState } from "./useChatViewEnvironmentAndBannerState";
 import { useChatViewMobileViewport } from "./useChatViewMobileViewport";
 import { useChatViewRightPanelAndPreviewState } from "./useChatViewRightPanelAndPreviewState";
@@ -151,6 +155,23 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
         : props.threadSyncPhase
       : null;
   const threadDetailLoading = threadSyncPhase === "loading";
+  // iPhone crash checkpoints: which chat opened, and how much it held once
+  // loaded. A WebKit memory kill leaves only the last checkpoint behind.
+  const recordsPageLoad = routeKind === "server" && !embeddedSideChat;
+  useEffect(() => {
+    if (recordsPageLoad) recordWebPageLifecycleEvent("thread-open");
+  }, [environmentId, recordsPageLoad, threadId]);
+  const recordedReadyKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!recordsPageLoad || threadSyncPhase !== null || routeServerThreadDetail === null) return;
+    const key = `${environmentId}:${threadId}`;
+    if (recordedReadyKeyRef.current === key) return;
+    recordedReadyKeyRef.current = key;
+    recordWebPageThreadReady({
+      messages: routeServerThreadDetail.messages.length,
+      activities: routeServerThreadDetail.activities.length,
+    });
+  }, [environmentId, recordsPageLoad, routeServerThreadDetail, threadId, threadSyncPhase]);
   // Only the no-detail phase blocks submission. Once the bounded snapshot is
   // present, the server remains authoritative for the command even while this
   // client applies replay events. Holding the composer through that replay

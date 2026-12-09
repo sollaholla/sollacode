@@ -3,6 +3,7 @@ import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
 import { PanelLeftCloseIcon, PanelLeftIcon } from "lucide-react";
 import * as React from "react";
+import { recordWebPageLifecycleEvent } from "~/browser/webPageLifecycle";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
@@ -95,6 +96,7 @@ function Sidebar({
     wasMobileOpenRef.current = openMobile;
 
     if (!wasOpen && openMobile) {
+      recordWebPageLifecycleEvent("sidebar-open");
       cleanupMobileFocusRestoreRef.current?.();
       cleanupMobileFocusRestoreRef.current = null;
       const active = document.activeElement;

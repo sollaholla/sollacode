@@ -17,6 +17,9 @@ export const WebPageLifecycleEvent = Schema.Literals([
   "history-edge-touchcancel",
   "history-back-image",
   "image-open",
+  "sidebar-open",
+  "thread-open",
+  "thread-ready",
   "history-back-call",
   "history-back-settings",
   "offline",
@@ -45,6 +48,13 @@ export const WebPageMemorySample = Schema.Struct({
   /** Width × height of every loaded image in the document, in millions of pixels. */
   decodedMegapixels: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
   domNodes: Count,
+  /**
+   * The chat on screen when it last finished loading: messages and activity
+   * records held for it. A long chat's data lives in script memory, which the
+   * image and DOM counts above cannot see.
+   */
+  threadMessages: Schema.optionalKey(Count),
+  threadActivities: Schema.optionalKey(Count),
 });
 export type WebPageMemorySample = typeof WebPageMemorySample.Type;
 

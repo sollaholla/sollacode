@@ -19,8 +19,21 @@ type HistoryNavigation = EventTarget & {
 
 let recordCurrentPage: ((event: WebPageLifecycleEvent) => void) | undefined;
 
+/** What the chat on screen holds; carried on every memory sample until the next chat opens. */
+let openThreadLoad: { readonly messages: number; readonly activities: number } | null = null;
+
 export function recordWebPageLifecycleEvent(event: WebPageLifecycleEvent): void {
+  if (event === "thread-open") openThreadLoad = null;
   recordCurrentPage?.(event);
+}
+
+/** A chat finished its first load: remember its size, then record the event. */
+export function recordWebPageThreadReady(load: {
+  readonly messages: number;
+  readonly activities: number;
+}): void {
+  openThreadLoad = { messages: load.messages, activities: load.activities };
+  recordCurrentPage?.("thread-ready");
 }
 
 function readCheckpoint(getStorage: () => Storage): WebPageCheckpoint | null {
@@ -66,6 +79,9 @@ export function sampleWebPageMemory(document: Document, elapsedMs: number): WebP
     images,
     decodedMegapixels: Math.round(pixels / 100_000) / 10,
     domNodes: document.getElementsByTagName("*").length,
+    ...(openThreadLoad === null
+      ? {}
+      : { threadMessages: openThreadLoad.messages, threadActivities: openThreadLoad.activities }),
   };
 }
 
