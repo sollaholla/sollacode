@@ -19,6 +19,7 @@ import {
 } from "@t3tools/shared/modelAccessPolicy";
 import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
 import type { EnvironmentThreadShell } from "./models.ts";
+import type { SwitchCandidateStatus } from "./threadActivity.ts";
 
 import { selectModelWithHighEffort } from "./modelSelection.ts";
 
@@ -479,4 +480,29 @@ export function describeThreadAssignmentOutcome(
   if (outcome.failed > 0) parts.push(`${outcome.failed} could not be updated.`);
   if (unchanged > 0) parts.push(`${unchanged} unchanged.`);
   return parts.join(" ");
+}
+
+function countLabel(count: number, one: string, many: string) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+/** One line on what a bulk switch does to the ticked chats, by state. */
+export function describeBulkSwitchEffect(
+  chosen: ReadonlyArray<{ readonly status?: SwitchCandidateStatus | undefined }>,
+): string {
+  const count = (status: SwitchCandidateStatus) =>
+    chosen.filter((thread) => (thread.status ?? "paused") === status).length;
+  const parts: string[] = [];
+  const paused = count("paused");
+  const working = count("working");
+  const idle = count("idle");
+  if (paused > 0)
+    parts.push(`${countLabel(paused, "paused chat resumes", "paused chats resume")} one at a time`);
+  if (working > 0)
+    parts.push(`${countLabel(working, "working chat switches", "working chats switch")} now`);
+  if (idle > 0)
+    parts.push(
+      `${countLabel(idle, "idle chat switches", "idle chats switch")} on its next message`,
+    );
+  return parts.length === 0 ? "No other chats selected." : `${parts.join(", ")}.`;
 }

@@ -3,8 +3,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
+import { describeBulkSwitchEffect } from "@t3tools/client-runtime/state/thread-provider-assignments";
+
 import {
-  describeBulkSwitchEffect,
   SwitchUsageLockedThreadsDialog,
   type UsageLockedThreadChoice,
 } from "./SwitchUsageLockedThreadsDialog";

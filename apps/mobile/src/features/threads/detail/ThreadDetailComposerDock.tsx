@@ -23,6 +23,16 @@ import { ThreadComposer } from "../ThreadComposer";
 import { ThreadPausedCard } from "../ThreadPausedCard";
 import type { ThreadDetailScreenProps, ThreadDetailSyncPhase } from "./types";
 
+/** The provider the chat stopped on, for the paused card's title. */
+function pausedProviderLabel(screenProps: ThreadDetailScreenProps): string {
+  const thread = screenProps.selectedThread;
+  const instanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+  const provider = screenProps.serverConfig?.providers.find(
+    (entry) => entry.instanceId === instanceId,
+  );
+  return provider ? (provider.displayName ?? provider.driver) : "The provider";
+}
+
 export interface ThreadDetailComposerDockProps {
   readonly screenProps: ThreadDetailScreenProps;
   readonly isFocused: boolean;
@@ -120,31 +130,28 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
           ) : null}
         </View>
 
-        {canResumeFailedThreadSession(screenProps.selectedThread) ? (
+        {canResumeFailedThreadSession(screenProps.selectedThread) && screenProps.pauseDraft ? (
           <ThreadPausedCard
             lastError={screenProps.selectedThread.session?.lastError ?? ""}
-            providers={screenProps.serverConfig?.providers ?? []}
-            currentInstanceId={screenProps.selectedThread.modelSelection.instanceId}
-            currentModel={screenProps.selectedThread.modelSelection.model}
+            providerLabel={pausedProviderLabel(screenProps)}
+            draft={screenProps.pauseDraft}
             resuming={screenProps.isResumingSession}
             disabled={
               screenProps.connectionStateLabel !== "connected" || screenProps.activeThreadBusy
             }
-            onResume={(modelSelection) => void screenProps.onResumeSession(modelSelection)}
+            onStageProvider={(instanceId) => screenProps.stagePausedProvider?.(instanceId)}
+            onStageModel={(model) => screenProps.stagePausedModel?.(model)}
+            onStageEffort={(effort) => screenProps.stagePausedEffort?.(effort)}
+            onUndoStaged={() => screenProps.undoPausedStaged?.()}
             onResetSession={
               screenProps.onResetSession ? () => void screenProps.onResetSession!() : undefined
-            }
-            onSwitchModel={
-              screenProps.onSwitchPausedModel
-                ? (modelSelection) => void screenProps.onSwitchPausedModel!(modelSelection)
-                : undefined
             }
             otherPausedCount={
               screenProps.serverConfig?.environment.capabilities.pausedThreadBulkResume === true
                 ? screenProps.otherPausedThreadCount
                 : 0
             }
-            onResumeAll={() => void screenProps.onResumeAllPaused()}
+            onResume={() => void screenProps.onResumeAllPaused()}
           />
         ) : null}
 

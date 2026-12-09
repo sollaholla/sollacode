@@ -9,6 +9,7 @@ import {
   type BulkSelection,
 } from "@t3tools/client-runtime/state/bulk-selection";
 import type { SwitchCandidateStatus } from "@t3tools/client-runtime/state/thread-activity";
+import { describeBulkSwitchEffect } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { SearchIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -56,25 +57,6 @@ const STATUS_BADGE: Record<SwitchCandidateStatus, string> = {
 
 function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
-}
-
-/** One line on what Switch does to the ticked chats, by state. */
-export function describeBulkSwitchEffect(
-  chosen: ReadonlyArray<Pick<UsageLockedThreadChoice, "status">>,
-): string {
-  const count = (status: SwitchCandidateStatus) =>
-    chosen.filter((thread) => (thread.status ?? "paused") === status).length;
-  const parts: string[] = [];
-  const paused = count("paused");
-  const working = count("working");
-  const idle = count("idle");
-  if (paused > 0)
-    parts.push(`${plural(paused, "paused chat resumes", "paused chats resume")} one at a time`);
-  if (working > 0)
-    parts.push(`${plural(working, "working chat switches", "working chats switch")} now`);
-  if (idle > 0)
-    parts.push(`${plural(idle, "idle chat switches", "idle chats switch")} on its next message`);
-  return parts.length === 0 ? "No other chats selected." : `${parts.join(", ")}.`;
 }
 
 /**

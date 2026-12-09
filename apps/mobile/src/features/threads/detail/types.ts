@@ -1,4 +1,5 @@
 import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
+import type { ThreadPauseDraftView } from "@t3tools/client-runtime/state/thread-pause-choices";
 import type { EnvironmentThreadStatus } from "@t3tools/client-runtime/state/threads";
 import type {
   ApprovalRequestId,
@@ -108,7 +109,12 @@ export interface ThreadDetailScreenProps {
   readonly composerInteractionMode: ProviderInteractionMode | null;
   readonly onResumeSession: (modelSelection?: ModelSelection) => Promise<void>;
   readonly onResetSession?: () => Promise<void>;
-  readonly onSwitchPausedModel?: (modelSelection: ModelSelection) => Promise<void>;
+  /** The paused card's staged choice; null when the chat is not paused. */
+  readonly pauseDraft?: ThreadPauseDraftView | null;
+  readonly stagePausedProvider?: (instanceId: string) => void;
+  readonly stagePausedModel?: (model: string) => void;
+  readonly stagePausedEffort?: (effort: string) => void;
+  readonly undoPausedStaged?: () => void;
   /** Other chats in this environment stopped on the same model. */
   readonly otherPausedThreadCount: number;
   readonly onResumeAllPaused: () => Promise<void>;
@@ -120,6 +126,8 @@ export interface ThreadDetailScreenProps {
   readonly onStopResumingThreads?: () => Promise<void>;
   readonly onDismissBulkResume?: () => void;
   readonly pendingUsageLockedSwitch?: {
+    readonly kind: "usage-locked" | "similar-config";
+    readonly sourceLabel?: string;
     readonly targetModelName: string;
     readonly threads: ReadonlyArray<MobileUsageLockedThreadChoice>;
     readonly mode: "before-switch" | "after-switch";

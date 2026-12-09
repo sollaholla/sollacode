@@ -249,6 +249,8 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
           props.pendingUsageLockedSwitch != null &&
           props.pendingUsageLockedSwitch.threads.length > 0
         }
+        kind={props.pendingUsageLockedSwitch?.kind ?? "usage-locked"}
+        sourceLabel={props.pendingUsageLockedSwitch?.sourceLabel ?? null}
         targetModelName={props.pendingUsageLockedSwitch?.targetModelName ?? ""}
         threads={props.pendingUsageLockedSwitch?.threads ?? []}
         mode={props.pendingUsageLockedSwitch?.mode ?? "before-switch"}

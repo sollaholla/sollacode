@@ -2,122 +2,157 @@ import {
   classifyThreadPause,
   describeThreadPause,
 } from "@t3tools/client-runtime/state/thread-activity";
-import {
-  pauseAccountChoices,
-  pauseModelChoices,
-} from "@t3tools/client-runtime/state/thread-pause-choices";
-import type { ModelSelection, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import type { ThreadPauseDraftView } from "@t3tools/client-runtime/state/thread-pause-choices";
 import { useNavigation } from "@react-navigation/native";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { AppText as Text } from "../../components/AppText";
 
-function Choice(props: {
-  readonly label: string;
-  readonly primary?: boolean;
+type Field = "provider" | "model" | "effort";
+
+function UsageLeft(props: { readonly percentLeft: number | null }) {
+  if (props.percentLeft === null) return null;
+  return (
+    <Text
+      className={
+        props.percentLeft === 0
+          ? "text-xs text-destructive"
+          : "text-xs tabular-nums text-foreground-muted"
+      }
+    >
+      {props.percentLeft === 0 ? "Out of usage" : `${props.percentLeft}% left`}
+    </Text>
+  );
+}
+
+/**
+ * One staged choice: a caption over the current value. A changed field is
+ * marked, so the person sees what Resume will change before pressing it.
+ */
+function StagedField(props: {
+  readonly caption: string;
+  readonly value: string;
+  readonly changed: boolean;
+  readonly open: boolean;
   readonly disabled: boolean;
   readonly onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={props.label}
+      accessibilityLabel={`${props.caption}: ${props.value}${props.changed ? ", changed" : ""}`}
+      accessibilityState={{ expanded: props.open, disabled: props.disabled }}
       disabled={props.disabled}
       onPress={props.onPress}
       className={
-        props.primary === true
-          ? "min-h-11 flex-1 items-center justify-center rounded-lg bg-primary px-3"
-          : "min-h-11 flex-1 items-center justify-center rounded-lg border border-border px-3"
+        props.open
+          ? "min-h-11 min-w-0 flex-1 justify-center rounded-lg border border-foreground/40 bg-screen px-2.5 py-1.5"
+          : props.changed
+            ? "min-h-11 min-w-0 flex-1 justify-center rounded-lg border border-primary/60 px-2.5 py-1.5 active:opacity-70"
+            : "min-h-11 min-w-0 flex-1 justify-center rounded-lg border border-border px-2.5 py-1.5 active:opacity-70"
       }
+    >
+      <Text className="text-[11px] text-foreground-muted" numberOfLines={1}>
+        {props.caption}
+        {props.changed ? <Text className="text-[11px] text-primary"> · changed</Text> : null}
+      </Text>
+      <Text className="font-t3-semibold text-sm text-foreground" numberOfLines={1}>
+        {props.value}
+      </Text>
+    </Pressable>
+  );
+}
+
+function OptionRow(props: {
+  readonly label: string;
+  readonly selected: boolean;
+  readonly disabled: boolean;
+  readonly trailing?: ReactNode;
+  readonly onPress: () => void;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="radio"
+      accessibilityLabel={props.label}
+      accessibilityState={{ checked: props.selected, disabled: props.disabled }}
+      disabled={props.disabled}
+      onPress={props.onPress}
+      className="min-h-11 flex-row items-center gap-2 border-b border-border/50 px-1 active:opacity-70"
     >
       <Text
         className={
-          props.primary === true
-            ? "font-t3-bold text-sm text-primary-foreground"
-            : "font-t3-bold text-sm text-foreground"
+          props.selected
+            ? "min-w-0 flex-1 font-t3-semibold text-sm text-foreground"
+            : "min-w-0 flex-1 text-sm text-foreground"
         }
         numberOfLines={1}
       >
         {props.label}
       </Text>
+      {props.trailing}
+      <Text className="w-4 text-center text-sm text-primary">{props.selected ? "✓" : ""}</Text>
     </Pressable>
   );
 }
 
 /**
  * What a thread shows when its provider stopped. Nothing was lost and nothing
- * moves on its own: the person resumes, picks another model or account,
- * inspects the provider error details, resets the session, or dismisses.
+ * moves on its own: Provider, Model and Effort only stage a choice (the
+ * composer draft), and Resume is the one action that applies it. With a
+ * changed choice, Resume first offers the chats on the same provider and
+ * model class.
  */
 export function ThreadPausedCard(props: {
   readonly lastError: string;
-  readonly providers: ReadonlyArray<ServerProvider>;
-  readonly currentInstanceId: ProviderInstanceId | null;
-  readonly currentModel: string | null;
+  readonly providerLabel: string;
+  readonly draft: ThreadPauseDraftView;
   readonly resuming: boolean;
   readonly disabled: boolean;
-  readonly onResume: (modelSelection?: ModelSelection) => void;
-  readonly onSwitchModel?: (modelSelection: ModelSelection) => void;
+  readonly onStageProvider: (instanceId: string) => void;
+  readonly onStageModel: (model: string) => void;
+  readonly onStageEffort: (effort: string) => void;
+  readonly onUndoStaged: () => void;
   readonly onResetSession?: () => void;
-  /** Other chats stopped on this model, which Resume all brings back with this one. */
+  /** Other chats stopped on this model, which Resume brings back with this one. */
   readonly otherPausedCount: number;
-  readonly onResumeAll: () => void;
+  readonly onResume: () => void;
 }) {
   const navigation = useNavigation();
-  const [activePicker, setActivePicker] = useState<"none" | "model" | "account">("none");
+  const [openField, setOpenField] = useState<Field | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
 
   useEffect(() => {
-    setActivePicker("none");
+    setOpenField(null);
     setDetailsOpen(false);
   }, [props.lastError]);
-
-  const current = props.providers.find((entry) => entry.instanceId === props.currentInstanceId);
-  const title = describeThreadPause(
-    classifyThreadPause(props.lastError),
-    current?.displayName ?? "The provider",
-  );
-  const labelOf = (provider: ServerProvider) => provider.displayName ?? provider.driver;
-  const modelGroups = useMemo(
-    () =>
-      pauseModelChoices({
-        providers: props.providers,
-        summaries: [],
-        currentInstanceId: props.currentInstanceId,
-        currentModel: props.currentModel,
-        labelOf,
-        nowMs: Date.now(),
-      }),
-    [props.currentInstanceId, props.currentModel, props.providers],
-  );
-  const accountChoices = useMemo(
-    () =>
-      pauseAccountChoices({
-        providers: props.providers,
-        summaries: [],
-        current,
-        currentModel: props.currentModel,
-        labelOf,
-        nowMs: Date.now(),
-      }),
-    [current, props.currentModel, props.providers],
-  );
 
   if (dismissedError !== null && dismissedError === props.lastError) {
     return null;
   }
 
+  const { draft } = props;
   const blocked = props.disabled || props.resuming;
-  const applySelection = (selection: ModelSelection) => {
-    setActivePicker("none");
-    if (props.onSwitchModel) props.onSwitchModel(selection);
-    else props.onResume(selection);
+  const title = describeThreadPause(classifyThreadPause(props.lastError), props.providerLabel);
+  const toggle = (field: Field) => setOpenField((open) => (open === field ? null : field));
+  const pick = (stage: () => void) => {
+    stage();
+    setOpenField(null);
   };
+  const resumeLabel = props.resuming
+    ? "Resuming…"
+    : draft.changed.any
+      ? "Switch & resume"
+      : props.otherPausedCount > 0
+        ? `Resume ${props.otherPausedCount + 1} chats`
+        : "Resume";
 
   return (
-    <View className="mx-4 mb-3 gap-2 rounded-xl border border-border bg-card p-3">
+    <View
+      accessibilityLabel="Chat paused"
+      className="mx-4 mb-3 gap-2.5 rounded-xl border border-border bg-card p-3"
+    >
       <View className="flex-row items-start justify-between gap-2">
         <View className="min-w-0 flex-1">
           <Text className="font-t3-bold text-sm text-foreground">{title}</Text>
@@ -136,99 +171,133 @@ export function ThreadPausedCard(props: {
         </Pressable>
       </View>
 
-      {activePicker === "model" ? (
-        <ScrollView className="max-h-56" keyboardShouldPersistTaps="handled">
-          {modelGroups.map((group) => (
-            <View key={group.instanceId} className="pb-2">
-              <Text className="pb-1 text-xs text-foreground-muted">{group.label}</Text>
-              {group.models.map((choice) => (
-                <Pressable
-                  key={choice.model}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Resume on ${choice.name}`}
-                  disabled={blocked}
-                  className="min-h-11 justify-center"
-                  onPress={() =>
-                    applySelection({ instanceId: choice.instanceId, model: choice.model })
-                  }
-                >
-                  <Text className="text-sm text-foreground">{choice.name}</Text>
-                </Pressable>
-              ))}
-            </View>
-          ))}
-        </ScrollView>
-      ) : null}
-
-      {activePicker === "account" ? (
-        <ScrollView className="max-h-56" keyboardShouldPersistTaps="handled">
-          {accountChoices.map((choice) => (
-            <Pressable
-              key={choice.instanceId}
-              accessibilityRole="button"
-              accessibilityLabel={`Switch to ${choice.label}`}
-              disabled={blocked}
-              className="min-h-11 justify-center"
-              onPress={() => applySelection({ instanceId: choice.instanceId, model: choice.model })}
-            >
-              <Text className="text-sm text-foreground">{choice.label}</Text>
-            </Pressable>
-          ))}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Manage accounts in Settings"
-            disabled={props.disabled}
-            className="min-h-11 justify-center border-t border-border/60"
-            onPress={() => {
-              setActivePicker("none");
-              navigation.navigate("SettingsSheet", { screen: "Settings" });
-            }}
-          >
-            <Text className="text-sm text-foreground-muted">Sign in to another account…</Text>
-          </Pressable>
-        </ScrollView>
-      ) : null}
-
-      <View className="flex-row gap-2">
-        <Choice
-          label={activePicker === "model" ? "Cancel" : "Switch model"}
-          disabled={props.disabled || modelGroups.length === 0}
-          onPress={() =>
-            setActivePicker((currentPicker) => (currentPicker === "model" ? "none" : "model"))
-          }
+      <View accessibilityLabel="Resume with" className="flex-row gap-1.5">
+        <StagedField
+          caption="Provider"
+          value={draft.provider?.label ?? "Choose"}
+          changed={draft.changed.provider}
+          open={openField === "provider"}
+          disabled={props.disabled || draft.providers.length === 0}
+          onPress={() => toggle("provider")}
         />
-        <Choice
-          label={activePicker === "account" ? "Cancel" : "Switch account"}
-          disabled={props.disabled}
-          onPress={() => {
-            if (accountChoices.length > 0) {
-              setActivePicker((currentPicker) =>
-                currentPicker === "account" ? "none" : "account",
-              );
-              return;
-            }
-            navigation.navigate("SettingsSheet", { screen: "Settings" });
-          }}
+        <StagedField
+          caption="Model"
+          value={draft.model?.name ?? "Choose"}
+          changed={draft.changed.model}
+          open={openField === "model"}
+          disabled={props.disabled || draft.models.length === 0}
+          onPress={() => toggle("model")}
         />
-        <Choice
-          label={props.resuming ? "Resuming…" : "Resume"}
-          primary
-          disabled={blocked}
-          onPress={() => props.onResumeAll()}
+        <StagedField
+          caption="Effort"
+          value={draft.efforts.length === 0 ? "Default" : (draft.effort?.label ?? "Default")}
+          changed={draft.changed.effort}
+          open={openField === "effort"}
+          disabled={props.disabled || draft.efforts.length === 0}
+          onPress={() => toggle("effort")}
         />
       </View>
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: detailsOpen }}
-        hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
-        onPress={() => setDetailsOpen((open) => !open)}
-        className="self-start py-1 active:opacity-70"
-      >
-        <Text className="text-xs font-t3-medium text-foreground-muted">
-          {detailsOpen ? "Hide details" : "Details"}
-        </Text>
-      </Pressable>
+      {openField !== null ? (
+        <ScrollView
+          accessibilityRole="radiogroup"
+          className="max-h-60 rounded-lg border border-border/70 bg-screen px-2"
+          keyboardShouldPersistTaps="handled"
+        >
+          {openField === "provider" ? (
+            <>
+              {draft.providers.map((provider) => (
+                <OptionRow
+                  key={provider.instanceId}
+                  label={provider.paused ? `${provider.label} (paused)` : provider.label}
+                  selected={provider.instanceId === draft.provider?.instanceId}
+                  disabled={props.disabled}
+                  trailing={<UsageLeft percentLeft={provider.percentLeft} />}
+                  onPress={() => pick(() => props.onStageProvider(provider.instanceId))}
+                />
+              ))}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Sign in to another account"
+                disabled={props.disabled}
+                onPress={() => {
+                  setOpenField(null);
+                  navigation.navigate("SettingsSheet", { screen: "Settings" });
+                }}
+                className="min-h-11 justify-center px-1 active:opacity-70"
+              >
+                <Text className="text-sm text-foreground-muted">Sign in to another account…</Text>
+              </Pressable>
+            </>
+          ) : null}
+          {openField === "model"
+            ? draft.models.map((model) => (
+                <OptionRow
+                  key={model.model}
+                  label={model.name}
+                  selected={model.model === draft.model?.model}
+                  disabled={props.disabled}
+                  trailing={<UsageLeft percentLeft={model.percentLeft} />}
+                  onPress={() => pick(() => props.onStageModel(model.model))}
+                />
+              ))
+            : null}
+          {openField === "effort"
+            ? draft.efforts.map((effort) => (
+                <OptionRow
+                  key={effort.id}
+                  label={effort.label}
+                  selected={effort.id === draft.effort?.id}
+                  disabled={props.disabled}
+                  onPress={() => pick(() => props.onStageEffort(effort.id))}
+                />
+              ))
+            : null}
+        </ScrollView>
+      ) : null}
+
+      <View className="flex-row items-center gap-2">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: detailsOpen }}
+          hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+          onPress={() => setDetailsOpen((open) => !open)}
+          className="py-1 active:opacity-70"
+        >
+          <Text className="font-t3-medium text-xs text-foreground-muted">
+            {detailsOpen ? "Hide details" : "Details"}
+          </Text>
+        </Pressable>
+        <View className="flex-1" />
+        {draft.changed.any ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Undo the staged change"
+            disabled={blocked}
+            onPress={() => {
+              setOpenField(null);
+              props.onUndoStaged();
+            }}
+            className="min-h-11 items-center justify-center rounded-lg border border-border px-3 active:opacity-70"
+          >
+            <Text className="font-t3-semibold text-sm text-foreground">Undo</Text>
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={resumeLabel}
+          disabled={blocked}
+          onPress={() => {
+            setOpenField(null);
+            props.onResume();
+          }}
+          className="min-h-11 items-center justify-center rounded-lg bg-primary px-4 active:opacity-80 disabled:opacity-50"
+        >
+          <Text className="font-t3-bold text-sm text-primary-foreground" numberOfLines={1}>
+            {resumeLabel}
+          </Text>
+        </Pressable>
+      </View>
 
       {detailsOpen ? (
         <View className="gap-2 rounded-lg border border-border/70 bg-screen p-2.5">
