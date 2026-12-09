@@ -20,6 +20,20 @@ const provider = (
 ): ServerProvider => ({ instanceId, auth: { status } }) as unknown as ServerProvider;
 
 describe("isProviderAuthenticationPauseActive", () => {
+  it("lets a send go when another signed-in provider is picked for it", () => {
+    const base = {
+      sessionStatus: "error",
+      sessionLastError: AUTH_ERROR,
+      providerAuthStatus: "unauthenticated",
+    } as const;
+    expect(
+      isProviderAuthenticationPauseActive({ ...base, stagedProviderAuthStatus: "authenticated" }),
+    ).toBe(false);
+    expect(
+      isProviderAuthenticationPauseActive({ ...base, stagedProviderAuthStatus: "unauthenticated" }),
+    ).toBe(true);
+  });
+
   it("pauses while the provider is still signed out", () => {
     expect(
       isProviderAuthenticationPauseActive({

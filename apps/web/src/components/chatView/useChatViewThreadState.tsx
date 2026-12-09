@@ -508,10 +508,19 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
       activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId ?? null,
     providers: activeThreadEnvironmentProviders,
   });
+  const pausedProviderInstanceId =
+    activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId ?? null;
   const activeProviderAuthenticationPaused = isProviderAuthenticationPauseActive({
     sessionStatus: activeThread?.session?.status,
     sessionLastError: activeThread?.session?.lastError,
     providerAuthStatus: activeThreadProviderAuthStatus,
+    stagedProviderAuthStatus:
+      composerActiveProvider !== null && composerActiveProvider !== pausedProviderInstanceId
+        ? resolveThreadProviderAuthStatus({
+            instanceId: composerActiveProvider,
+            providers: activeThreadEnvironmentProviders,
+          })
+        : null,
   });
   // Only this client's own failures are errors. A provider's lands on the
   // session, and the thread shows it as a pause.

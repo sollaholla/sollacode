@@ -34,6 +34,11 @@ import { useNotificationHighlight } from "../../state/threadNotifications";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { ChatComposerHandle } from "./ChatComposer";
+import {
+  clearPendingAnswerDraft,
+  readPendingAnswerDraft,
+  writePendingAnswerDraft,
+} from "./pendingAnswerDrafts";
 
 const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 const selectAskFewerQuestions = (settings: { readonly askFewerQuestions: boolean }) =>
@@ -127,6 +132,38 @@ export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
   }, [pendingUserInputs]);
 
   const activePendingUserInput = pendingUserInputs[0] ?? null;
+  // Bring back an answer typed before a reload, then keep the stored copy in
+  // step with what is typed.
+  const activePendingRequestId = activePendingUserInput?.requestId ?? null;
+  useEffect(() => {
+    if (activeThreadId === null || activePendingRequestId === null) return;
+    const stored = readPendingAnswerDraft<Record<string, PendingUserInputDraftAnswer>>(
+      environmentId,
+      activeThreadId,
+      activePendingRequestId,
+    );
+    if (stored === null) return;
+    setPendingUserInputAnswersByRequestId((existing) =>
+      existing[activePendingRequestId] !== undefined
+        ? existing
+        : { ...existing, [activePendingRequestId]: stored },
+    );
+  }, [activePendingRequestId, activeThreadId, environmentId]);
+  const activeTypedAnswers =
+    activePendingRequestId === null
+      ? undefined
+      : pendingUserInputAnswersByRequestId[activePendingRequestId];
+  useEffect(() => {
+    if (activeThreadId === null || activePendingRequestId === null) return;
+    if (activeTypedAnswers === undefined) return;
+    writePendingAnswerDraft(
+      environmentId,
+      activeThreadId,
+      activePendingRequestId,
+      activeTypedAnswers,
+    );
+  }, [activePendingRequestId, activeThreadId, activeTypedAnswers, environmentId]);
+
   const callDraft = useMemo(
     () =>
       activePendingUserInput
@@ -217,14 +254,18 @@ export function useChatPendingRequests(input: UseChatPendingRequestsInput) {
           answers,
         },
       });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
+      if (result._tag === "Success") {
+        clearPendingAnswerDraft(environmentId, activeThreadId, requestId);
+      } else {
+        // An interrupted send is usually a dropped link, not a choice. Silence
+        // here read as "sent" while the answer never arrived (2026-12-09).
+        const error = isAtomCommandInterrupted(result) ? null : squashAtomCommandFailure(result);
         setThreadErrorRef.current(
           activeThreadId,
-          error instanceof Error ? error.message : "Failed to submit user input.",
+          error instanceof Error
+            ? `Your answer was not sent: ${error.message} It is still in the card; press Submit again.`
+            : "Your answer may not have been sent. It is still in the card; press Submit again if the question is still showing.",
         );
-      }
-      if (result._tag === "Failure") {
         setRespondingUserInputRequestIds((existing) => existing.filter((id) => id !== requestId));
       }
       return result;
