@@ -102,7 +102,13 @@ describe("chat view wiring", () => {
     // `isProviderAuthenticationFailure` directly here is exactly the latch
     // that left the user unable to send after signing back in.
     const source = NodeFS.readFileSync(
-      NodePath.join(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "..", "ChatView.tsx"),
+      // The chat view's thread state moved out of ChatView.tsx on 2026-12-06.
+      NodePath.join(
+        NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
+        "..",
+        "chatView",
+        "useChatViewThreadState.tsx",
+      ),
       "utf8",
     );
     expect(source).toContain("isProviderAuthenticationPauseActive({");

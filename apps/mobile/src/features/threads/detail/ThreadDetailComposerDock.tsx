@@ -157,10 +157,10 @@ export function ThreadDetailComposerDock(props: ThreadDetailComposerDockProps) {
               >
                 {screenProps.activeBulkResume.count === 1
                   ? screenProps.activeBulkResume.mode === "switch"
-                    ? "1 other chat switches next"
+                    ? "Switched 1 other chat"
                     : "1 other chat resumes next"
                   : screenProps.activeBulkResume.mode === "switch"
-                    ? `${screenProps.activeBulkResume.count} other chats switch next`
+                    ? `Switched ${screenProps.activeBulkResume.count} other chats`
                     : `${screenProps.activeBulkResume.count} other chats resume next`}
               </Text>
               <Pressable

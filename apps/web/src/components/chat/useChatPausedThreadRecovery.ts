@@ -100,6 +100,68 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
   const stopResumingThreads = useAtomCommand(orchestrationEnvironment.stopResumingThreads, {
     reportFailure: false,
   });
+  /**
+   * The queue toast's Stop. It closes the toast and says what Stop did: it
+   * used to stay up with no answer, so a person pressed it nine times running
+   * (2026-12-08) and never learned the first press had worked.
+   */
+  const showResumeQueueToast = useCallback(
+    (toast: {
+      readonly title: string;
+      readonly description: string;
+      readonly environmentIds: ReadonlyArray<EnvironmentId>;
+      readonly switched: boolean;
+    }) => {
+      const toastId = toastManager.add(
+        stackedThreadToast({
+          type: "info",
+          title: toast.title,
+          description: toast.description,
+          actionProps: {
+            children: "Stop",
+            onClick: () => {
+              toastManager.close(toastId);
+              void (async () => {
+                const results = await Promise.all(
+                  toast.environmentIds.map((targetEnvironmentId) =>
+                    stopResumingThreads({ environmentId: targetEnvironmentId, input: {} }),
+                  ),
+                );
+                const failed = results.some((result) => result._tag === "Failure");
+                const stopped = results.some(
+                  (result) => result._tag === "Success" && result.value.stopped,
+                );
+                toastManager.add(
+                  stackedThreadToast(
+                    failed
+                      ? {
+                          type: "error",
+                          title: "Could not stop",
+                          description: "The other chats may still restart.",
+                        }
+                      : stopped
+                        ? {
+                            type: "success",
+                            title: "Stopped",
+                            description: toast.switched
+                              ? "The rest keep the new choice and stay paused until you open them."
+                              : "The rest stay paused until you open them.",
+                          }
+                        : {
+                            type: "info",
+                            title: "Nothing left to stop",
+                            description: "Every chat in the queue had already restarted.",
+                          },
+                  ),
+                );
+              })();
+            },
+          },
+        }),
+      );
+    },
+    [stopResumingThreads],
+  );
   const allServerConfigs = useAtomValue(environmentServerConfigsAtom);
 
   const [pendingUsageLockedSwitch, setPendingUsageLockedSwitch] =
@@ -193,31 +255,24 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
         return;
       }
       const switching = modelSelection !== undefined;
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title:
-            threadIds.length === 1
-              ? switching
-                ? "1 other chat switches next"
-                : "1 other chat resumes next"
-              : switching
-                ? `${threadIds.length} other chats switch next`
-                : `${threadIds.length} other chats resume next`,
-          description: "One at a time, once this chat replies.",
-          actionProps: {
-            children: "Stop",
-            onClick: () => void stopResumingThreads({ environmentId, input: {} }),
-          },
-        }),
-      );
+      const chats = threadIds.length === 1 ? "1 other chat" : `${threadIds.length} other chats`;
+      showResumeQueueToast({
+        title: switching
+          ? `Switched ${chats}`
+          : `${chats} resume${threadIds.length === 1 ? "s" : ""} next`,
+        description: switching
+          ? "They restart one at a time, once this chat replies."
+          : "One at a time, once this chat replies.",
+        environmentIds: [environmentId],
+        switched: switching,
+      });
     },
     [
       activeServerThread,
       environmentId,
       resumePausedThreadsOnServer,
       setComposerDraftModelSelection,
-      stopResumingThreads,
+      showResumeQueueToast,
     ],
   );
 
@@ -257,32 +312,20 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
         );
         return;
       }
-      const targetEnvs = batches.map((group) => group.environmentId);
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title:
-            choices.length === 1
-              ? "1 other chat switches next"
-              : `${choices.length} other chats switch next`,
-          description: "One at a time, stopping if a provider refuses again.",
-          actionProps: {
-            children: "Stop",
-            onClick: () => {
-              for (const targetEnvId of targetEnvs) {
-                void stopResumingThreads({ environmentId: targetEnvId, input: {} });
-              }
-            },
-          },
-        }),
-      );
+      showResumeQueueToast({
+        title:
+          choices.length === 1 ? "Switched 1 other chat" : `Switched ${choices.length} other chats`,
+        description: "They restart one at a time, stopping if a provider refuses again.",
+        environmentIds: batches.map((group) => group.environmentId),
+        switched: true,
+      });
     },
     [
       activeServerThread,
       environmentId,
       resumePausedThreadsOnServer,
       setComposerDraftModelSelection,
-      stopResumingThreads,
+      showResumeQueueToast,
     ],
   );
 
