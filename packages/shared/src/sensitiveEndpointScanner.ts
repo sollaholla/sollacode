@@ -9,13 +9,17 @@ export interface SensitiveEndpointSpan {
 export type SensitiveUrlPredicate = (value: string | null | undefined) => boolean;
 
 export const UNICODE_PROSE_STOP_CLASS = "«»–—‘’“”、。〈〉《》「」『』【】！（），：；？";
-// Percent-encoded ASCII delimiters (excluding `%25` itself and `%2B`/`%2D`/`%2E`).
-export const PCT_DELIM_HEX = "(?:0[9ad]|2[0236789acf]|3[a-f]|40|5[bd]|60|7[b-e])";
+// Percent-encoded ASCII delimiters for inline email local-part boundaries (adds `%5C` `\`,
+// keeps `%25` itself and `%2B`/`%2D`/`%2E` excluded so `alice%2Btag@example.com` stays intact).
+export const PCT_EMAIL_DELIM_HEX = "(?:0[9ad]|2[0236789acf]|3[a-f]|40|5[bcd]|60|7[b-e])";
+// Percent-encoded ASCII delimiters for inline IPv4/IPv6/private-host boundaries (also includes
+// `%21` `!`, `%24` `$`, `%2B` `+`, `%5C` `\`; keeps `%2D`/`%2E` excluded for labels & versions).
+export const PCT_HOST_DELIM_HEX = "(?:0[9ad]|2[012346789abcf]|3[a-f]|40|5[bcd]|60|7[b-e])";
 // Percent-encoded URL delimiters that must not be swallowed into an IPv6 `%zone` suffix
 // (keeps `%40`, `%40eth0`, `%400`, and `%2540` Windows/numeric zone IDs intact).
-export const IPV6_ZONE_EXCLUDED_PCT = "(?:0[9ad]|2[0236789acf]|3[a-f]|5[bd]|60|7[b-e])";
+const IPV6_ZONE_EXCLUDED_PCT = "(?:0[9ad]|2[012346789abcf]|3[a-f]|5[bcd]|60|7[b-e])";
 export const INLINE_IPV6_ZONE_PATTERN = String.raw`(?:%(?!(?:25)?${IPV6_ZONE_EXCLUDED_PCT})[0-9a-z](?:[0-9a-z_-]*[0-9a-z-])?(?:\.[0-9a-z](?:[0-9a-z_-]*[0-9a-z-])?)*)?`;
-export const SCP_BRACKETED_IPV6_PATTERN = String.raw`\[[0-9a-f:.]+${INLINE_IPV6_ZONE_PATTERN}\]`;
+const SCP_BRACKETED_IPV6_PATTERN = String.raw`\[[0-9a-f:.]+${INLINE_IPV6_ZONE_PATTERN}\]`;
 export const SCP_LIKE_AUTHORITY_RE = new RegExp(
   String.raw`^[^/\s@]+@(?:${SCP_BRACKETED_IPV6_PATTERN}|[^:/\s]+):`,
   "i",
@@ -106,17 +110,37 @@ function eqAsciiCi(text: string, pos: number, lowerAscii: number): boolean {
   return c === lowerAscii || (lowerAscii >= 97 && lowerAscii <= 122 && c === lowerAscii - 32);
 }
 
+function hasTablePipeEarlierOnLine(text: string, pos: number): boolean {
+  const floor = Math.max(0, pos - MAX_TABLE_PIPE_LOOKBACK);
+  for (let p = pos - 1; p >= floor; p -= 1) {
+    const code = text.charCodeAt(p);
+    if (code === 10 || code === 13) return false; // \n, \r
+    if (code === 124) return true; // |
+  }
+  return false;
+}
+
+function clampAtUnescapedPipe(text: string, start: number, end: number): number {
+  for (let i = start; i < end; i += 1) {
+    if (text.charCodeAt(i) === 124 && (i === start || text.charCodeAt(i - 1) !== 92)) {
+      return i;
+    }
+  }
+  return end;
+}
+
 /**
  * Scans strictly O(n) from right after `scheme://` (or `//`) to find the end of a URL,
  * preserving balanced `(...)` and `[...]` inside URLs as well as unbalanced
  * brackets/parens inside userinfo before `@`, while stopping before enclosing
- * prose/Markdown delimiters (`)`, `]`) and optionally an outer `&` query separator.
+ * prose/Markdown delimiters (`)`, `]`), optional outer `&`, and GFM table pipes `|`.
  */
 function scanSchemeUrlEnd(
   text: string,
   afterScheme: number,
   limit: number = text.length,
   stopAtOuterAmp: boolean = false,
+  stopAtPipe: boolean = false,
 ): number {
   const len = Math.min(text.length, limit);
   let lastAt = -1;
@@ -127,7 +151,8 @@ function scanSchemeUrlEnd(
       code === 47 ||
       code === 63 ||
       code === 35 ||
-      (stopAtOuterAmp && code === 38)
+      (stopAtOuterAmp && code === 38) ||
+      (stopAtPipe && code === 124 && (a === afterScheme || text.charCodeAt(a - 1) !== 92))
     ) {
       break;
     }
@@ -143,6 +168,7 @@ function scanSchemeUrlEnd(
   while (i < len) {
     const code = text.charCodeAt(i);
     if (isUrlHardStop(code)) break;
+    if (stopAtPipe && code === 124 && (i === afterScheme || text.charCodeAt(i - 1) !== 92)) break;
     if (stopAtOuterAmp && !seenQueryOrHash && code === 38) break;
     if (code === 63 || code === 35) {
       seenQueryOrHash = true;
@@ -240,9 +266,53 @@ function findNextSchemePrefix(
   return null;
 }
 
+/** Matches `:` (1), `%3A` (3), or `%253A` (5) case-insensitively; returns matched length or 0. */
+function matchEncodedColonLen(text: string, pos: number, limit: number): number {
+  if (pos >= limit) return 0;
+  const c = text.charCodeAt(pos);
+  if (c === 58) return 1;
+  if (c === 37) {
+    if (pos + 3 <= limit && text.charCodeAt(pos + 1) === 51 && eqAsciiCi(text, pos + 2, 97)) {
+      return 3;
+    }
+    if (
+      pos + 5 <= limit &&
+      text.charCodeAt(pos + 1) === 50 &&
+      text.charCodeAt(pos + 2) === 53 &&
+      text.charCodeAt(pos + 3) === 51 &&
+      eqAsciiCi(text, pos + 4, 97)
+    ) {
+      return 5;
+    }
+  }
+  return 0;
+}
+
+/** Matches `/` (1), `%2F` (3), or `%252F` (5) case-insensitively; returns matched length or 0. */
+function matchEncodedSlashLen(text: string, pos: number, limit: number): number {
+  if (pos >= limit) return 0;
+  const c = text.charCodeAt(pos);
+  if (c === 47) return 1;
+  if (c === 37) {
+    if (pos + 3 <= limit && text.charCodeAt(pos + 1) === 50 && eqAsciiCi(text, pos + 2, 102)) {
+      return 3;
+    }
+    if (
+      pos + 5 <= limit &&
+      text.charCodeAt(pos + 1) === 50 &&
+      text.charCodeAt(pos + 2) === 53 &&
+      text.charCodeAt(pos + 3) === 50 &&
+      eqAsciiCi(text, pos + 4, 102)
+    ) {
+      return 5;
+    }
+  }
+  return 0;
+}
+
 /**
- * Matches single-, double-, and partially-encoded scheme separators anchored on `%`:
- * `%3A%2F%2F`, `%253A%252F%252F`, `%3A//`, `%3A%2F/`, `%3A/%2F`, `:%2F%2F`, `:%2F/`, `:/%2F`.
+ * Matches all single-, double-, and mixed-encoded scheme separators anchored on `%`
+ * (every non-raw combination of `: | %3A | %253A` followed by two `/ | %2F | %252F`).
  */
 function matchPercentEncodedSchemeSep(
   text: string,
@@ -250,71 +320,39 @@ function matchPercentEncodedSchemeSep(
   searchFrom: number,
   limit: number,
 ): { readonly colonIdx: number; readonly afterScheme: number } | null {
-  const isPct2f = (pos: number): boolean =>
-    pos + 3 <= limit &&
-    text.charCodeAt(pos) === 37 &&
-    eqAsciiCi(text, pos + 1, 50) &&
-    eqAsciiCi(text, pos + 2, 102);
-
-  // %3A followed by (%2F%2F | // | %2F/ | /%2F)
-  if (pctIdx + 3 <= limit && eqAsciiCi(text, pctIdx + 1, 51) && eqAsciiCi(text, pctIdx + 2, 97)) {
-    const afterColon = pctIdx + 3;
-    if (isPct2f(afterColon)) {
-      if (isPct2f(afterColon + 3)) {
-        return { colonIdx: pctIdx, afterScheme: afterColon + 6 };
-      }
-      if (afterColon + 4 <= limit && text.charCodeAt(afterColon + 3) === 47) {
-        return { colonIdx: pctIdx, afterScheme: afterColon + 4 };
-      }
-    } else if (afterColon < limit && text.charCodeAt(afterColon) === 47) {
-      if (afterColon + 2 <= limit && text.charCodeAt(afterColon + 1) === 47) {
-        return { colonIdx: pctIdx, afterScheme: afterColon + 2 };
-      }
-      if (isPct2f(afterColon + 1)) {
-        return { colonIdx: pctIdx, afterScheme: afterColon + 4 };
+  // 1. `%3A` or `%253A` followed by two (raw or single/double encoded) slashes.
+  const colonLen = matchEncodedColonLen(text, pctIdx, limit);
+  if (colonLen > 1) {
+    const s1 = matchEncodedSlashLen(text, pctIdx + colonLen, limit);
+    if (s1 > 0) {
+      const s2 = matchEncodedSlashLen(text, pctIdx + colonLen + s1, limit);
+      if (s2 > 0) {
+        return { colonIdx: pctIdx, afterScheme: pctIdx + colonLen + s1 + s2 };
       }
     }
   }
 
-  // :%2F%2F or :%2F/ (preceded by `:`)
-  if (pctIdx > searchFrom && text.charCodeAt(pctIdx - 1) === 58 && isPct2f(pctIdx)) {
-    if (isPct2f(pctIdx + 3)) {
-      return { colonIdx: pctIdx - 1, afterScheme: pctIdx + 6 };
-    }
-    if (pctIdx + 4 <= limit && text.charCodeAt(pctIdx + 3) === 47) {
-      return { colonIdx: pctIdx - 1, afterScheme: pctIdx + 4 };
+  // 2. Raw `:` followed by encoded 1st slash (`%2F` | `%252F`) and any 2nd slash.
+  if (pctIdx > searchFrom && text.charCodeAt(pctIdx - 1) === 58) {
+    const s1 = matchEncodedSlashLen(text, pctIdx, limit);
+    if (s1 > 1) {
+      const s2 = matchEncodedSlashLen(text, pctIdx + s1, limit);
+      if (s2 > 0) {
+        return { colonIdx: pctIdx - 1, afterScheme: pctIdx + s1 + s2 };
+      }
     }
   }
 
-  // :/%2F (preceded by `:/`)
+  // 3. Raw `:/` followed by encoded 2nd slash (`%2F` | `%252F`).
   if (
     pctIdx >= searchFrom + 2 &&
     text.charCodeAt(pctIdx - 2) === 58 &&
-    text.charCodeAt(pctIdx - 1) === 47 &&
-    isPct2f(pctIdx)
+    text.charCodeAt(pctIdx - 1) === 47
   ) {
-    return { colonIdx: pctIdx - 2, afterScheme: pctIdx + 3 };
-  }
-
-  // %253A%252F%252F (double-encoded, 15 chars)
-  if (
-    pctIdx + 15 <= limit &&
-    text.charCodeAt(pctIdx + 1) === 50 &&
-    text.charCodeAt(pctIdx + 2) === 53 &&
-    eqAsciiCi(text, pctIdx + 3, 51) &&
-    eqAsciiCi(text, pctIdx + 4, 97) &&
-    text.charCodeAt(pctIdx + 5) === 37 &&
-    text.charCodeAt(pctIdx + 6) === 50 &&
-    text.charCodeAt(pctIdx + 7) === 53 &&
-    eqAsciiCi(text, pctIdx + 8, 50) &&
-    eqAsciiCi(text, pctIdx + 9, 102) &&
-    text.charCodeAt(pctIdx + 10) === 37 &&
-    text.charCodeAt(pctIdx + 11) === 50 &&
-    text.charCodeAt(pctIdx + 12) === 53 &&
-    eqAsciiCi(text, pctIdx + 13, 50) &&
-    eqAsciiCi(text, pctIdx + 14, 102)
-  ) {
-    return { colonIdx: pctIdx, afterScheme: pctIdx + 15 };
+    const s2 = matchEncodedSlashLen(text, pctIdx, limit);
+    if (s2 > 1) {
+      return { colonIdx: pctIdx - 2, afterScheme: pctIdx + s2 };
+    }
   }
 
   return null;
@@ -598,6 +636,7 @@ function scanPercentEncodedUrlEnd(
   afterScheme: number,
   limit: number,
   stopAtOuterAmp: boolean = true,
+  stopAtPipe: boolean = false,
 ): number {
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -606,7 +645,11 @@ function scanPercentEncodedUrlEnd(
   let i = afterScheme;
   while (i < limit) {
     const code = text.charCodeAt(i);
-    if (isUrlHardStop(code) || (stopAtOuterAmp && !seenRawQueryOrHash && code === 38)) {
+    if (
+      isUrlHardStop(code) ||
+      (stopAtPipe && code === 124 && (i === afterScheme || text.charCodeAt(i - 1) !== 92)) ||
+      (stopAtOuterAmp && !seenRawQueryOrHash && code === 38)
+    ) {
       break;
     }
     if (code === 63 || code === 35) {
@@ -686,10 +729,17 @@ function redactScpAuthority(raw: string): string {
     colonIdx = raw.indexOf(":", atIdx + 1);
   }
   if (colonIdx === -1) return REDACTED_HOST;
-  const pathPart = (raw.slice(colonIdx + 1).split(/[?#]/u, 1)[0] ?? "").replace(
+  let pathPart = (raw.slice(colonIdx + 1).split(/[?#]/u, 1)[0] ?? "").replace(
     SIGNED_ASSET_SEGMENT_INLINE_RE,
     `$1${REDACTED_HOST}`,
   );
+  if (pathPart.includes("%") && ENCODED_SIGNED_ASSET_TRIGGER_RE.test(pathPart)) {
+    const encodedAssetSpans: SensitiveEndpointSpan[] = [];
+    appendEncodedSignedAssetSpans(pathPart, encodedAssetSpans);
+    if (encodedAssetSpans.length > 0) {
+      pathPart = applyEndpointSpans(pathPart, encodedAssetSpans);
+    }
+  }
   return `${REDACTED_HOST}:${pathPart}`;
 }
 
@@ -714,6 +764,13 @@ function appendScpAuthoritySpans(text: string, spans: SensitiveEndpointSpan[]): 
       }
       const start = gapStart + match.index;
       let matchEnd = start + match[0].length;
+      if (hasTablePipeEarlierOnLine(text, start)) {
+        const pipeEnd = clampAtUnescapedPipe(text, start, matchEnd);
+        if (pipeEnd < matchEnd) {
+          matchEnd = pipeEnd;
+          SCP_AUTHORITY_INLINE_RE.lastIndex = Math.max(match.index + 1, matchEnd - gapStart);
+        }
+      }
 
       // Clamp before a path-embedded `scheme://` when no `?` or `#` starts earlier.
       const rawSlice = text.slice(start, matchEnd);
@@ -786,7 +843,10 @@ function appendRawSignedAssetSpans(text: string, spans: SensitiveEndpointSpan[])
     match = HOST_RELATIVE_SIGNED_ASSET_RE.exec(text)
   ) {
     const start = match.index;
-    const rawEnd = start + match[0].length;
+    let rawEnd = start + match[0].length;
+    if (hasTablePipeEarlierOnLine(text, start)) {
+      rawEnd = clampAtUnescapedPipe(text, start, rawEnd);
+    }
     const end = trimPairedTrailingDelimiters(text, start, rawEnd, start);
     const trimmed = text.slice(start, end);
     if (trimmed.length === 0) continue;
@@ -816,7 +876,10 @@ function appendEncodedSignedAssetSpans(text: string, spans: SensitiveEndpointSpa
     match = ENCODED_HOST_RELATIVE_SIGNED_ASSET_RE.exec(text)
   ) {
     const start = match.index;
-    const rawEnd = start + match[0].length;
+    let rawEnd = start + match[0].length;
+    if (hasTablePipeEarlierOnLine(text, start)) {
+      rawEnd = clampAtUnescapedPipe(text, start, rawEnd);
+    }
     const end = trimPairedTrailingDelimiters(text, start, rawEnd, start);
     const trimmed = text.slice(start, end);
     if (trimmed.length === 0) continue;
@@ -837,10 +900,26 @@ function appendEncodedSignedAssetSpans(text: string, spans: SensitiveEndpointSpa
   }
 }
 
+type NestingMode = "top" | "nested" | "flat";
+
+function redactByNestingMode(
+  rawUrl: string,
+  mode: NestingMode,
+  isSensitiveUrl: SensitiveUrlPredicate,
+): string {
+  if (mode === "top") {
+    return redactSensitiveUrlWithNestedPaths(rawUrl, isSensitiveUrl, "nested");
+  }
+  if (mode === "nested") {
+    return redactSensitiveUrlWithNestedPaths(rawUrl, isSensitiveUrl, "flat");
+  }
+  return redactEndpointHost(rawUrl);
+}
+
 /**
- * Strictly O(n) scanner for percent-encoded `scheme%3A%2F%2F...` and partially-encoded
- * (`%3A//`, `:%2F%2F`, `%3A%2F/`, `:%2F/`, `:/%2F`, `%253A%252F%252F`) URLs inside
- * `text[from..limit]`, skipping spans in `[priorStart..spans.length)` via a two-pointer cursor.
+ * Strictly O(n) scanner for percent-encoded and mixed-encoded `scheme://...` URLs
+ * inside `text[from..limit]`, skipping spans in `[priorStart..spans.length)` via a
+ * two-pointer cursor.
  */
 function appendPercentEncodedSchemeSpans(
   text: string,
@@ -849,7 +928,7 @@ function appendPercentEncodedSchemeSpans(
   spans: SensitiveEndpointSpan[],
   priorStart: number,
   isSensitiveUrl: SensitiveUrlPredicate,
-  nested: boolean = false,
+  mode: NestingMode = "top",
 ): void {
   const slice = from === 0 && limit === text.length ? text : text.slice(from, limit);
   if (!slice.includes("%")) return;
@@ -890,7 +969,8 @@ function appendPercentEncodedSchemeSpans(
       segLimit = spans[priorIdx]!.start;
     }
 
-    const rawEnd = scanPercentEncodedUrlEnd(text, current.afterScheme, segLimit, true);
+    const stopAtPipe = mode === "top" && hasTablePipeEarlierOnLine(text, current.start);
+    const rawEnd = scanPercentEncodedUrlEnd(text, current.afterScheme, segLimit, true, stopAtPipe);
     const trimmedAtOuterAmp = rawEnd < segLimit && text.charCodeAt(rawEnd) === 38;
     if (rawEnd <= current.afterScheme) continue;
 
@@ -911,10 +991,16 @@ function appendPercentEncodedSchemeSpans(
       let finalDecoded = decoded;
       const reachedNext = idx + 1 < matches.length && !trimmedAtOuterAmp && rawEnd === segLimit;
       const hasOwnQueryOrHash = decoded.includes("?") || decoded.includes("#");
-      if (!nested && reachedNext && (hasOwnQueryOrHash || sepChar !== "&")) {
+      if (mode !== "flat" && reachedNext && (hasOwnQueryOrHash || sepChar !== "&")) {
         const outerLimit =
           priorIdx < priorCount && spans[priorIdx]!.start < limit ? spans[priorIdx]!.start : limit;
-        const fullRawEnd = scanPercentEncodedUrlEnd(text, current.afterScheme, outerLimit, true);
+        const fullRawEnd = scanPercentEncodedUrlEnd(
+          text,
+          current.afterScheme,
+          outerLimit,
+          true,
+          stopAtPipe,
+        );
         const fullEnd = trimPairedTrailingDelimiters(
           text,
           current.start,
@@ -936,9 +1022,7 @@ function appendPercentEncodedSchemeSpans(
       spans.push({
         start: current.start,
         end: finalEnd,
-        replacement: nested
-          ? redactEndpointHost(finalDecoded)
-          : redactSensitiveUrlWithNestedPaths(finalDecoded, isSensitiveUrl),
+        replacement: redactByNestingMode(finalDecoded, mode, isSensitiveUrl),
       });
     }
   }
@@ -952,14 +1036,14 @@ function appendPercentEncodedSchemeSpans(
 
 /**
  * Strictly O(n) scanner for protocol-relative redirect parameters (`=//host/...`,
- * `=%2F%2Fhost/...`, `%3D%2F%2Fhost/...`, `%253D%252F%252Fhost/...`) across
- * uncovered gaps of `text`.
+ * `=%2F%2Fhost/...`, `=%2F/host/...`, `=/%2Fhost/...`, `%3D%2F%2Fhost/...`,
+ * `%253D%252F%252Fhost/...`) across uncovered gaps of `text`.
  */
 function appendProtocolRelativeSpans(
   text: string,
   spans: SensitiveEndpointSpan[],
   isSensitiveUrl: SensitiveUrlPredicate,
-  nested: boolean = false,
+  mode: NestingMode = "top",
 ): void {
   if (!text.includes("//") && !text.includes("%")) return;
   const priorCount = spans.length;
@@ -1003,7 +1087,8 @@ function appendProtocolRelativeSpans(
           segLimit = nextTrim.limit;
           sepChar = nextTrim.sepChar;
         }
-        const rawEnd = scanSchemeUrlEnd(gap, idx + 2, segLimit, true);
+        const stopAtPipe = mode === "top" && hasTablePipeEarlierOnLine(text, gapStart + idx);
+        const rawEnd = scanSchemeUrlEnd(gap, idx + 2, segLimit, true, stopAtPipe);
         const trimmedAtOuterAmp = rawEnd < segLimit && gap.charCodeAt(rawEnd) === 38;
         const trimmedEnd = trimUrlTrailingDelimiters(gap, idx, idx + 2, rawEnd);
         const candidate = gap.slice(idx, trimmedEnd);
@@ -1015,8 +1100,8 @@ function appendProtocolRelativeSpans(
           const reachedNext =
             m + 1 < rawMatches.length && !trimmedAtOuterAmp && rawEnd === segLimit;
           const hasOwnQueryOrHash = candidate.includes("?") || candidate.includes("#");
-          if (!nested && reachedNext && (hasOwnQueryOrHash || sepChar !== "&")) {
-            const fullRawEnd = scanSchemeUrlEnd(gap, idx + 2, gap.length, true);
+          if (mode !== "flat" && reachedNext && (hasOwnQueryOrHash || sepChar !== "&")) {
+            const fullRawEnd = scanSchemeUrlEnd(gap, idx + 2, gap.length, true, stopAtPipe);
             const fullTrimmedEnd = trimUrlTrailingDelimiters(gap, idx, idx + 2, fullRawEnd);
             if (fullTrimmedEnd > finalEnd) {
               finalEnd = fullTrimmedEnd;
@@ -1026,9 +1111,7 @@ function appendProtocolRelativeSpans(
             }
           }
           const finalCandidate = gap.slice(idx, finalEnd);
-          const redacted = nested
-            ? redactEndpointHost(`http:${finalCandidate}`)
-            : redactSensitiveUrlWithNestedPaths(`http:${finalCandidate}`, isSensitiveUrl);
+          const redacted = redactByNestingMode(`http:${finalCandidate}`, mode, isSensitiveUrl);
           pushSpan({
             start: gapStart + idx,
             end: gapStart + finalEnd,
@@ -1045,32 +1128,26 @@ function appendProtocolRelativeSpans(
       while (cursor < gap.length) {
         const pctIdx = gap.indexOf("%", cursor);
         if (pctIdx === -1) break;
+        let startPos = -1;
         let afterSlashes = -1;
-        if (
-          pctIdx + 6 <= gap.length &&
-          eqAsciiCi(gap, pctIdx + 1, 50) &&
-          eqAsciiCi(gap, pctIdx + 2, 102) &&
-          gap.charCodeAt(pctIdx + 3) === 37 &&
-          eqAsciiCi(gap, pctIdx + 4, 50) &&
-          eqAsciiCi(gap, pctIdx + 5, 102)
-        ) {
-          afterSlashes = pctIdx + 6;
-        } else if (
-          pctIdx + 10 <= gap.length &&
-          gap.charCodeAt(pctIdx + 1) === 50 &&
-          gap.charCodeAt(pctIdx + 2) === 53 &&
-          eqAsciiCi(gap, pctIdx + 3, 50) &&
-          eqAsciiCi(gap, pctIdx + 4, 102) &&
-          gap.charCodeAt(pctIdx + 5) === 37 &&
-          gap.charCodeAt(pctIdx + 6) === 50 &&
-          gap.charCodeAt(pctIdx + 7) === 53 &&
-          eqAsciiCi(gap, pctIdx + 8, 50) &&
-          eqAsciiCi(gap, pctIdx + 9, 102)
-        ) {
-          afterSlashes = pctIdx + 10;
+        const s1 = matchEncodedSlashLen(gap, pctIdx, gap.length);
+        if (s1 > 1) {
+          const s2 = matchEncodedSlashLen(gap, pctIdx + s1, gap.length);
+          if (s2 > 0) {
+            startPos = pctIdx;
+            afterSlashes = pctIdx + s1 + s2;
+          } else if (pctIdx > 0 && gap.charCodeAt(pctIdx - 1) === 47) {
+            // Raw `/` immediately before encoded `%2F` or `%252F` (`=/%2F...`, `=/%252F...`).
+            startPos = pctIdx - 1;
+            afterSlashes = pctIdx + s1;
+          }
         }
-        if (afterSlashes !== -1 && isPrecededByParamEquals(text, gapStart + pctIdx) > 0) {
-          pctMatches.push({ pctIdx, afterSlashes });
+        if (
+          startPos !== -1 &&
+          afterSlashes !== -1 &&
+          isPrecededByParamEquals(text, gapStart + startPos) > 0
+        ) {
+          pctMatches.push({ pctIdx: startPos, afterSlashes });
           cursor = afterSlashes;
           continue;
         }
@@ -1097,7 +1174,8 @@ function appendProtocolRelativeSpans(
         if (rawCursorIdx < rawEndIdx) {
           segLimit = Math.min(segLimit, spans[rawCursorIdx]!.start - gapStart);
         }
-        const rawEnd = scanPercentEncodedUrlEnd(gap, afterSlashes, segLimit, true);
+        const stopAtPipe = mode === "top" && hasTablePipeEarlierOnLine(text, absStart);
+        const rawEnd = scanPercentEncodedUrlEnd(gap, afterSlashes, segLimit, true, stopAtPipe);
         const trimmedAtOuterAmp = rawEnd < segLimit && gap.charCodeAt(rawEnd) === 38;
         let trimmedEnd = trimPairedTrailingDelimiters(gap, pctIdx, rawEnd, afterSlashes, true);
         let decoded = safeDecodeURIComponentBounded(gap.slice(pctIdx, trimmedEnd));
@@ -1116,12 +1194,18 @@ function appendProtocolRelativeSpans(
           const reachedNext =
             m + 1 < pctMatches.length && !trimmedAtOuterAmp && rawEnd === segLimit;
           const hasOwnQueryOrHash = decoded.includes("?") || decoded.includes("#");
-          if (!nested && reachedNext && (hasOwnQueryOrHash || sepChar !== "&")) {
+          if (mode !== "flat" && reachedNext && (hasOwnQueryOrHash || sepChar !== "&")) {
             const outerLimit =
               rawCursorIdx < rawEndIdx
                 ? Math.min(gap.length, spans[rawCursorIdx]!.start - gapStart)
                 : gap.length;
-            const fullRawEnd = scanPercentEncodedUrlEnd(gap, afterSlashes, outerLimit, true);
+            const fullRawEnd = scanPercentEncodedUrlEnd(
+              gap,
+              afterSlashes,
+              outerLimit,
+              true,
+              stopAtPipe,
+            );
             const fullEnd = trimPairedTrailingDelimiters(
               gap,
               pctIdx,
@@ -1137,9 +1221,7 @@ function appendProtocolRelativeSpans(
               }
             }
           }
-          const redacted = nested
-            ? redactEndpointHost(`http:${finalDecoded}`)
-            : redactSensitiveUrlWithNestedPaths(`http:${finalDecoded}`, isSensitiveUrl);
+          const redacted = redactByNestingMode(`http:${finalDecoded}`, mode, isSensitiveUrl);
           pushSpan({
             start: absStart,
             end: gapStart + finalEnd,
@@ -1159,11 +1241,13 @@ function appendProtocolRelativeSpans(
  * Redacts a sensitive `scheme://...` URL's host/credentials/query/fragment AND
  * iteratively redacts any nested `scheme://...` URLs, percent-encoded URLs,
  * protocol-relative redirects, SCP authorities, or encoded `/api/assets/` tokens
- * embedded inside its preserved pathname in strictly O(L) time.
+ * embedded inside its preserved pathname with depth strictly bounded to `<= 2`
+ * and O(L) runtime.
  */
 function redactSensitiveUrlWithNestedPaths(
   rawUrl: string,
   isSensitiveUrl: SensitiveUrlPredicate,
+  innerMode: "nested" | "flat" = "nested",
 ): string {
   const base = redactEndpointHost(rawUrl);
   const schemeIdx = base.indexOf("://");
@@ -1221,7 +1305,7 @@ function redactSensitiveUrlWithNestedPaths(
       encodedSpans,
       0,
       isSensitiveUrl,
-      true,
+      innerMode,
     );
     if (encodedSpans.length > 0) {
       pathname = applyEndpointSpans(pathname, encodedSpans);
@@ -1230,7 +1314,7 @@ function redactSensitiveUrlWithNestedPaths(
 
   if (pathname.includes("//") || pathname.includes("%")) {
     const protoRelSpans: SensitiveEndpointSpan[] = [];
-    appendProtocolRelativeSpans(pathname, protoRelSpans, isSensitiveUrl, true);
+    appendProtocolRelativeSpans(pathname, protoRelSpans, isSensitiveUrl, innerMode);
     if (protoRelSpans.length > 0) {
       pathname = applyEndpointSpans(pathname, protoRelSpans);
     }
@@ -1369,7 +1453,8 @@ export function scanSensitiveEndpointSpans(
           isSensitiveUrl,
         );
       }
-      const rawEnd = scanSchemeUrlEnd(text, afterScheme);
+      const stopAtPipe = hasTablePipeEarlierOnLine(text, start);
+      const rawEnd = scanSchemeUrlEnd(text, afterScheme, len, false, stopAtPipe);
       cursor = Math.max(afterScheme, rawEnd);
       encodedGapStart = cursor;
       if (rawEnd <= afterScheme) continue;

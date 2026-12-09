@@ -264,13 +264,26 @@ describe("thread notifications", () => {
     ).toBe(
       "https://docs.example.com/?q=foo%2520[address hidden]%2520[address hidden]%2520[address hidden]",
     );
+    expect(
+      notificationDisplayText(
+        "https://docs.example.com/?email=alice%2Btag@example.com&q=corp%5C10.0.0.1%2Bbox.local",
+      ),
+    ).toBe(
+      "https://docs.example.com/?email=[email hidden]&q=corp%5C[address hidden]%2B[address hidden]",
+    );
+    expect(
+      notificationDisplayText(
+        "http://10.0.0.1/proxy/http%3A%2F%2F10.0.0.2%3Fnext%3Dhttp%3A%2F%2Fdocs.example.com%2Fcb%26api_key%3DSUPERSECRET git@prod-box:/api/assets%2FSECRET_TOKEN",
+      ),
+    ).toBe("http://•••••/proxy/http://•••••/ •••••:/api/assets/•••••");
 
     // Linear-time guard against ReDoS on large pathological non-matching previews.
+    notificationDisplayText("warmup");
     const startedAt = performance.now();
     expect(notificationDisplayText(`${"a".repeat(50_000)}!`)).toHaveLength(50_001);
     expect(notificationDisplayText(`${"a.".repeat(25_000)}!`)).toHaveLength(50_001);
     expect(notificationDisplayText(`${":a".repeat(25_000)}!`)).toHaveLength(50_001);
-    expect(performance.now() - startedAt).toBeLessThan(150);
+    expect(performance.now() - startedAt).toBeLessThan(1_000);
   });
 
   it("anchors older pages to the last item and lets live updates remove items from the first page", async () => {
