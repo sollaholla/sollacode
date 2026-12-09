@@ -7,6 +7,7 @@ import {
 import { recordPreviousThreadTitle } from "@t3tools/shared/threadTitleAliases";
 import {
   AGENT_BUILDER_THREAD_ID,
+  ORCHESTRATOR_THREAD_TITLE,
   type OrchestrationCommand,
   type OrchestrationEvent,
   type OrchestrationReadModel,
@@ -687,11 +688,20 @@ export const decideLifecycleCommand = Effect.fn("decideLifecycleCommand")(functi
           ? thread.branch
           : command.branch;
       const occurredAt = yield* nowIso;
+      // The orchestrator keeps its name. A client's first message used to
+      // retitle it after that message, and a connected computer's orchestrator
+      // then showed up in other lists under a name nobody could find. The rest
+      // of the update (its model, say) still applies; only putting the name
+      // back is allowed.
+      const title =
+        isOrchestratorThreadId(command.threadId) && command.title !== ORCHESTRATOR_THREAD_TITLE
+          ? undefined
+          : command.title;
       const previousTitles =
-        command.title !== undefined
+        title !== undefined
           ? recordPreviousThreadTitle({
               currentTitle: thread.title,
-              nextTitle: command.title,
+              nextTitle: title,
               previousTitles: thread.previousTitles,
             })
           : undefined;
@@ -705,7 +715,7 @@ export const decideLifecycleCommand = Effect.fn("decideLifecycleCommand")(functi
         type: "thread.meta-updated",
         payload: {
           threadId: command.threadId,
-          ...(command.title !== undefined ? { title: command.title } : {}),
+          ...(title !== undefined ? { title } : {}),
           ...(previousTitles !== undefined && previousTitles.length > 0 ? { previousTitles } : {}),
           ...(command.isSideChat !== undefined ? { isSideChat: command.isSideChat } : {}),
           ...(command.modelSelection !== undefined

@@ -38,7 +38,11 @@ import {
 import { modelClassOf } from "./modelClass.ts";
 import { selectModelWithHighEffort } from "./modelSelection.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
-import { assignableProvider, providerAllowedForThread } from "./threadProviderAssignments.ts";
+import {
+  assignableProvider,
+  isBulkSwitchableThread,
+  providerAllowedForThread,
+} from "./threadProviderAssignments.ts";
 
 function inputActivityRequestId(activity: { readonly payload: unknown }): string | null {
   const payload = activity.payload;
@@ -191,6 +195,9 @@ export function otherThreadsPausedOn<
   T extends {
     readonly id: string;
     readonly archivedAt?: string | null | undefined;
+    readonly isSideChat?: boolean | undefined;
+    readonly sideChatParentThreadId?: string | null | undefined;
+    readonly projectId?: string | undefined;
     readonly modelSelection: { readonly instanceId: string; readonly model: string };
     readonly session?:
       | {
@@ -211,10 +218,12 @@ export function otherThreadsPausedOn<
     readonly model?: string | null | undefined;
   },
 ): ReadonlyArray<T> {
+  const byId = new Map(threads.map((thread) => [String(thread.id), thread]));
   return threads.filter((thread) => {
     if (thread.id === paused.threadId) return false;
     if (!canResumeFailedThreadSession(thread)) return false;
     if ((thread.archivedAt ?? null) !== null) return false;
+    if (!isBulkSwitchableThread(thread, { getThread: (id) => byId.get(id) })) return false;
     const threadInstanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
     if (threadInstanceId !== paused.instanceId) return false;
     if (paused.model != null && thread.modelSelection.model !== paused.model) return false;
@@ -469,6 +478,13 @@ export function findUsageLockedSwitchTargets(input: {
     }
     const threadKey = `${thread.environmentId}:${thread.id}`;
     if (input.excludeKeys?.has(threadKey)) continue;
+    if (
+      !isBulkSwitchableThread(thread, {
+        getThread: (id) => threadsByEnvAndId.get(`${thread.environmentId}:${id}`),
+      })
+    ) {
+      continue;
+    }
     if (input.match === undefined) {
       if (!isThreadUsageLocked(thread)) continue;
     } else if ((thread.archivedAt ?? null) !== null) {

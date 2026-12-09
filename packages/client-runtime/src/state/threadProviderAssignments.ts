@@ -1,3 +1,4 @@
+import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { isAgentBuilderThreadId, isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { isProviderAvailable } from "@t3tools/shared/providerDriver";
 import {
@@ -23,11 +24,12 @@ import type { SwitchCandidateStatus } from "./threadActivity.ts";
 
 import { selectModelWithHighEffort } from "./modelSelection.ts";
 
-type AssignableThreadCandidate = Pick<
-  EnvironmentThreadShell,
-  "id" | "archivedAt" | "isSideChat" | "sideChatParentThreadId"
-> & {
-  readonly projectId?: EnvironmentThreadShell["projectId"];
+type AssignableThreadCandidate = {
+  readonly id: string;
+  readonly archivedAt?: string | null | undefined;
+  readonly isSideChat?: boolean | undefined;
+  readonly sideChatParentThreadId?: string | null | undefined;
+  readonly projectId?: string | undefined;
 };
 
 /**
@@ -67,6 +69,24 @@ export function isAssignableThread(
     return false;
   }
   return true;
+}
+
+/**
+ * Chats a bulk switch may offer or move alongside the one in view: the
+ * assignable chats, minus the built-in orchestrator. The orchestrator keeps its
+ * own model, is reached from its pinned row rather than any chat list, and a
+ * connected computer's orchestrator is not visible here at all, so offering it
+ * showed the person a chat they could not find anywhere.
+ */
+export function isBulkSwitchableThread(
+  thread: AssignableThreadCandidate,
+  options: {
+    readonly getThread: (id: string) => AssignableThreadCandidate | undefined;
+    readonly liveAgentThreadIds?: ReadonlySet<string> | null;
+  },
+): boolean {
+  if (isOrchestratorThreadId(String(thread.id))) return false;
+  return isAssignableThread(thread, options);
 }
 
 export function assignableProvider(provider: ServerProvider): boolean {

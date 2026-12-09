@@ -1,6 +1,8 @@
 import {
+  AGENT_BUILDER_THREAD_ID,
   EnvironmentId,
   EventId,
+  ORCHESTRATOR_THREAD_ID,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -307,6 +309,26 @@ describe("otherThreadsPausedOn", () => {
         paused,
       ).map(({ id }) => id),
     ).toEqual(["reaped-pause"]);
+  });
+
+  it("leaves out the orchestrator, Agent Builder, and side chats whose main chat is gone", () => {
+    expect(
+      otherThreadsPausedOn(
+        [
+          thread(ORCHESTRATOR_THREAD_ID),
+          thread(AGENT_BUILDER_THREAD_ID),
+          thread("orphan-side", { isSideChat: true, sideChatParentThreadId: "gone" }),
+          thread("archived-parent", { archivedAt: "2026-11-01T00:00:00.000Z" }),
+          thread("side-of-archived", {
+            isSideChat: true,
+            sideChatParentThreadId: "archived-parent",
+          }),
+          thread("listed-side", { isSideChat: true, sideChatParentThreadId: "a" }),
+          thread("a"),
+        ],
+        paused,
+      ).map(({ id }) => id),
+    ).toEqual(["listed-side", "a"]);
   });
 
   it("matches every paused model on the same provider instance when model is omitted", () => {
@@ -709,6 +731,14 @@ describe("findUsageLockedSwitchTargets", () => {
           session: session("sonnet", "claude_2", "ready"),
         }),
         makeShell(macEnv, "archived-opus", { archivedAt: "2026-11-30T07:00:00.000Z" }),
+        makeShell(macEnv, ORCHESTRATOR_THREAD_ID, {
+          session: session(ORCHESTRATOR_THREAD_ID, "claude_2", "ready"),
+        }),
+        makeShell(macEnv, "orphan-side-opus", {
+          isSideChat: true,
+          sideChatParentThreadId: ThreadId.make("deleted-main"),
+          session: session("orphan-side-opus", "claude_2", "ready"),
+        }),
         makeShell(macEnv, "already-codex", {
           modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" },
           session: session("already-codex", "codex", "ready"),
