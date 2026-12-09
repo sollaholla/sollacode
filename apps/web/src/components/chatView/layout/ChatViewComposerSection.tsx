@@ -198,19 +198,17 @@ export function ChatViewComposerSection({
     onSend,
     onApplyComposerSettings,
     threadPause,
-    pausedInstanceId,
-    pausedModel,
-    pausedProviderIsClaude,
     onResumePausedClicked,
-    switchPausedThreadModel,
-    switchPausedThreadAccount,
+    stagePausedProvider,
+    stagePausedModel,
+    stagePausedEffort,
+    undoPausedStaged,
     onInterrupt,
     onImplementPlanInNewThread,
     addClaudeAccount,
     removeClaudeAccount,
     manageProviderAccounts,
     onProviderModelSelect,
-    renderClaudeAccounts,
     renderUsageClaudeAccounts,
     onEnvModeChange,
     onStartFromOriginChange,
@@ -418,26 +416,10 @@ export function ChatViewComposerSection({
               resuming={isResumeIncompleteTurnBusy}
               disabled={activeEnvironmentUnavailable || isWorking}
               onResume={onResumePausedClicked}
-              onSwitchModel={switchPausedThreadModel}
-              onSwitchAccount={switchPausedThreadAccount}
-              {...(pausedProviderIsClaude
-                ? {
-                    renderAccounts: (close: () => void) =>
-                      renderClaudeAccounts({
-                        activeInstanceId: pausedInstanceId,
-                        activeModel: pausedModel,
-                        onUseAccount: (instanceId, model) =>
-                          switchPausedThreadAccount({
-                            instanceId,
-                            model,
-                            label: "",
-                            percentLeft: null,
-                          }),
-                        onSwitchUser: () => threadPause.onSignInAnother?.(),
-                        close,
-                      }),
-                  }
-                : {})}
+              onStageProvider={stagePausedProvider}
+              onStageModel={stagePausedModel}
+              onStageEffort={stagePausedEffort}
+              onUndoStaged={undoPausedStaged}
               onDismiss={dismissThreadError}
               onResetSession={() => void resetFailedThreadSession()}
               {...(hostRepairErrorKey && hostRepairStartedErrorKey !== hostRepairErrorKey
@@ -579,7 +561,10 @@ export function ChatViewComposerSection({
                     onRemoveProviderAccount={removeClaudeAccount}
                     onShowProviderAccountSwitch={showProviderAccountSwitch}
                     onManageProviderAccounts={manageProviderAccounts}
-                    onApplySettings={onApplyComposerSettings}
+                    onApplySettings={
+                      // While paused, Apply is the card's Resume: one action, one path.
+                      threadPause !== null ? () => onResumePausedClicked() : onApplyComposerSettings
+                    }
                     onPromoteQueued={() => void promoteQueuedMessagesNow()}
                     onInterrupt={onInterrupt}
                     onImplementPlanInNewThread={onImplementPlanInNewThread}

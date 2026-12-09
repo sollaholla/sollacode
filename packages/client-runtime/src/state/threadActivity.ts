@@ -35,6 +35,7 @@ import {
   isStaleUserInputFailureDetail,
 } from "@t3tools/shared/pendingRequests";
 
+import { modelClassOf } from "./modelClass.ts";
 import { selectModelWithHighEffort } from "./modelSelection.ts";
 import type { EnvironmentThreadShell } from "./models.ts";
 import { assignableProvider, providerAllowedForThread } from "./threadProviderAssignments.ts";
@@ -305,13 +306,46 @@ export function otherUsageLockedThreads<
   return [...preferred, ...rest];
 }
 
+/** Where a chat stands when a bulk switch is offered for it. */
+export type SwitchCandidateStatus = "paused" | "working" | "idle";
+
+export function switchCandidateStatus(thread: {
+  readonly session?:
+    | {
+        readonly status: string;
+        readonly activeTurnId?: string | null | undefined;
+        readonly lastError?: string | null | undefined;
+      }
+    | null
+    | undefined;
+  readonly pendingWork?: unknown;
+}): SwitchCandidateStatus {
+  if (canResumeFailedThreadSession(thread)) return "paused";
+  const session = thread.session;
+  return session?.status === "running" && (session.activeTurnId ?? null) !== null
+    ? "working"
+    : "idle";
+}
+
 export interface UsageLockedSwitchTarget {
   readonly environmentId: EnvironmentId;
   readonly thread: EnvironmentThreadShell;
   readonly targetSelection: ModelSelection;
   /** Non-null when this chat lives on another connected computer. */
   readonly environmentLabel: string | null;
+  readonly status: SwitchCandidateStatus;
 }
+
+/**
+ * Which chats a switch is offered for. By default only chats paused on a usage or
+ * credit limit; `similar-config` offers every chat on the same provider kind and
+ * model class (see `modelClassOf`), whatever its state.
+ */
+export type SwitchCandidateMatch = {
+  readonly kind: "similar-config";
+  readonly driver: string;
+  readonly modelClass: string;
+};
 
 function resolveRemoteTargetForEnvironment(input: {
   readonly config: ServerConfig;
@@ -378,6 +412,7 @@ export function findUsageLockedSwitchTargets(input: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly configsByEnvironment: ReadonlyMap<EnvironmentId, ServerConfig>;
   readonly excludeKeys?: ReadonlySet<string> | undefined;
+  readonly match?: SwitchCandidateMatch | undefined;
 }): ReadonlyArray<UsageLockedSwitchTarget> {
   const sourceConfig = input.configsByEnvironment.get(input.sourceEnvironmentId);
   const targetDriver =
@@ -434,12 +469,27 @@ export function findUsageLockedSwitchTargets(input: {
     }
     const threadKey = `${thread.environmentId}:${thread.id}`;
     if (input.excludeKeys?.has(threadKey)) continue;
-    if (!isThreadUsageLocked(thread)) continue;
+    if (input.match === undefined) {
+      if (!isThreadUsageLocked(thread)) continue;
+    } else if ((thread.archivedAt ?? null) !== null) {
+      continue;
+    }
 
     const resolved = resolveForEnv(thread.environmentId);
     if (!resolved) continue;
 
     const threadInstanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+    if (input.match !== undefined) {
+      const threadDriver = resolved.config.providers.find(
+        (entry) => entry.instanceId === threadInstanceId,
+      )?.driver;
+      if (
+        threadDriver !== input.match.driver ||
+        modelClassOf(thread.modelSelection.model) !== input.match.modelClass
+      ) {
+        continue;
+      }
+    }
     if (
       threadInstanceId === resolved.selection.instanceId &&
       thread.modelSelection.model === resolved.selection.model
@@ -465,6 +515,7 @@ export function findUsageLockedSwitchTargets(input: {
         thread.environmentId === input.sourceEnvironmentId
           ? null
           : resolved.config.environment.label,
+      status: switchCandidateStatus(thread),
     };
 
     if (thread.environmentId === input.sourceEnvironmentId) {
@@ -488,6 +539,11 @@ export interface UsageLockedSwitchChoice {
   readonly targetSelection: ModelSelection;
   readonly title: string;
   readonly currentModelLabel: string;
+  readonly status: SwitchCandidateStatus;
+  readonly projectId: EnvironmentThreadShell["projectId"];
+  /** Non-null when this chat lives on another connected computer. */
+  readonly environmentLabel: string | null;
+  readonly updatedAt: string;
 }
 
 export interface UsageLockedEnvironmentBatch {
@@ -530,6 +586,10 @@ export function formatUsageLockedSwitchChoices(input: {
       currentModelLabel: target.environmentLabel
         ? `${target.environmentLabel} · ${baseLabel}`
         : baseLabel,
+      status: target.status,
+      projectId: target.thread.projectId,
+      environmentLabel: target.environmentLabel,
+      updatedAt: target.thread.updatedAt,
     };
   });
 }

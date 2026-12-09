@@ -27,6 +27,14 @@
       "types": "./src/state/threadPauseChoices.ts",
       "default": "./src/state/threadPauseChoices.ts"
     },
+    "./state/model-class": {
+      "types": "./src/state/modelClass.ts",
+      "default": "./src/state/modelClass.ts"
+    },
+    "./state/bulk-selection": {
+      "types": "./src/state/bulkSelection.ts",
+      "default": "./src/state/bulkSelection.ts"
+    },
     "./state/image-markup": {
       "types": "./src/state/imageMarkup.ts",
       "default": "./src/state/imageMarkup.ts"

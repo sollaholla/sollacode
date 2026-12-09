@@ -7,11 +7,11 @@ import {
   type ScopedThreadRef,
   type ServerProvider,
   type ThreadId,
-  type UnifiedSettings,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import { modelClassOf } from "@t3tools/client-runtime/state/model-class";
 import {
   classifyThreadPause,
   describeThreadPause,
@@ -20,31 +20,33 @@ import {
   groupUsageLockedChoicesByEnvironment,
   isUsageLockedPauseReason,
   otherThreadsPausedOn,
+  type SwitchCandidateMatch,
 } from "@t3tools/client-runtime/state/thread-activity";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-
-import type { DraftId } from "../../composerDraftStore";
 import {
-  resolveAppModelSelectionForInstance,
-  selectAppModelWithHighEffort,
-} from "../../modelSelection";
+  applyThreadAssignments,
+  describeThreadAssignmentOutcome,
+} from "@t3tools/client-runtime/state/thread-provider-assignments";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { useComposerDraftModelState, type DraftId } from "../../composerDraftStore";
+import { newMessageId } from "../../lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
-import { readThreadShells, useThreadShellsWhen } from "../../state/entities";
+import { readThreadShell, readThreadShells, useThreadShellsWhen } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { environmentServerConfigsAtom } from "../../state/server";
+import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { Thread } from "../../types";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import type { ChatComposerHandle } from "./ChatComposer";
 import { deriveProviderUsageSummaries, providerUsageName } from "./ProviderUsageBar";
 import type { UsageLockedThreadChoice } from "./SwitchUsageLockedThreadsDialog";
 import {
+  describeThreadPauseDraft,
   formatThreadPauseReset,
-  pauseAccountChoices,
-  pauseModelChoices,
   pauseResetAt,
-  type ThreadPauseAccountChoice,
-  type ThreadPauseModelChoice,
+  stageThreadPauseEffort,
+  stageThreadPauseModel,
+  stageThreadPauseProvider,
 } from "./threadPauseChoices";
 
 export type PendingUsageLockedChoice = UsageLockedThreadChoice & {
@@ -54,7 +56,14 @@ export type PendingUsageLockedChoice = UsageLockedThreadChoice & {
 };
 
 export interface PendingUsageLockedSwitchState {
+  /**
+   * `usage-locked`: other chats paused on a usage limit. `similar-config`: every
+   * chat on the same provider kind and model class as this one, whatever its state.
+   */
+  readonly kind: "usage-locked" | "similar-config";
   readonly targetModelName: string;
+  /** What the listed chats share, such as "Claude · Opus". Shown for similar-config. */
+  readonly sourceLabel?: string;
   readonly threads: ReadonlyArray<PendingUsageLockedChoice>;
   readonly mode: "before-switch" | "after-switch";
   readonly applyThisChat?: () => void;
@@ -127,6 +136,7 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
         | undefined,
       nextSelection: ModelSelection,
       excludeKeys?: ReadonlySet<string>,
+      match?: SwitchCandidateMatch,
     ): ReadonlyArray<PendingUsageLockedChoice> => {
       if (!sourceThread) return [];
       const sourceInstanceId =
@@ -139,6 +149,7 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
         threads: readThreadShells(),
         configsByEnvironment: allServerConfigs,
         ...(excludeKeys ? { excludeKeys } : {}),
+        ...(match ? { match } : {}),
       });
       return formatUsageLockedSwitchChoices({
         targets,
@@ -275,6 +286,77 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
     ],
   );
 
+  const updateThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
+    reportFailure: false,
+  });
+  const startThreadTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+
+  /**
+   * Moves the chosen similar chats to the new selection. Paused ones resume one at a
+   * time behind this chat; working ones hand their running turn over at once; the
+   * rest only save it, so their next message uses it. Nothing stopped is started.
+   */
+  const applySimilarConfigChoices = useCallback(
+    async (choices: ReadonlyArray<PendingUsageLockedChoice>) => {
+      if (choices.length === 0) return;
+      const paused = choices.filter((choice) => choice.status === "paused");
+      const others = choices.filter((choice) => choice.status !== "paused");
+      if (paused.length > 0) await resumeUsageLockedChoices(paused);
+      if (others.length === 0) return;
+      const rows = others.flatMap((choice) => {
+        const row = readThreadShell({
+          environmentId: choice.environmentId,
+          threadId: choice.threadId,
+        });
+        return row ? [{ row, selection: choice.targetSelection }] : [];
+      });
+      const outcome = await applyThreadAssignments(rows, {
+        save: async (row, selection) =>
+          (
+            await updateThreadMetadata({
+              environmentId: row.environmentId,
+              input: { threadId: row.id, modelSelection: selection },
+            })
+          )._tag === "Success",
+        switchRunningTurn: async (row, request) =>
+          (
+            await startThreadTurn({
+              environmentId: row.environmentId,
+              input: {
+                threadId: row.id,
+                message: {
+                  messageId: request.messageId,
+                  role: "user",
+                  text: request.text,
+                  attachments: [],
+                },
+                modelSelection: request.modelSelection,
+                runtimeMode: request.runtimeMode,
+                interactionMode: request.interactionMode,
+                expectedActiveTurnId: request.expectedActiveTurnId,
+              },
+            })
+          )._tag === "Success",
+        latest: (row) =>
+          readThreadShell({ environmentId: row.environmentId, threadId: row.id }) ?? undefined,
+        newId: newMessageId,
+        // Every row comes from one host or another; each must guard its own turns.
+        serverGuardsRunningTurn: rows.every(
+          ({ row }) =>
+            allServerConfigs.get(row.environmentId)?.environment.capabilities
+              .turnStartActiveTurnGuard === true,
+        ),
+      });
+      toastManager.add(
+        stackedThreadToast({
+          type: outcome.failed > 0 ? "error" : "success",
+          title: describeThreadAssignmentOutcome(outcome, 0),
+        }),
+      );
+    },
+    [allServerConfigs, resumeUsageLockedChoices, startThreadTurn, updateThreadMetadata],
+  );
+
   return {
     pendingUsageLockedSwitch,
     setPendingUsageLockedSwitch,
@@ -282,6 +364,7 @@ export function useChatUsageLockedBulkResume(input: UseChatUsageLockedBulkResume
     findUsageLockedSwitchCandidates,
     resumeOthersBehindThisChat,
     resumeUsageLockedChoices,
+    applySimilarConfigChoices,
   };
 }
 
@@ -294,13 +377,11 @@ export interface UseChatPausedThreadCardInput {
   readonly composerDraftTarget: ScopedThreadRef | DraftId;
   readonly threadActivities: ReadonlyArray<OrchestrationThreadActivity>;
   readonly providerStatuses: ReadonlyArray<ServerProvider>;
-  readonly settings: UnifiedSettings;
   readonly canResumeTogether: boolean;
   readonly resumableSessionFailure: boolean;
   readonly activeProviderAuthenticationPaused: boolean;
   readonly dismissedServerError: string | null;
   readonly unsentMessageId: string | null;
-  readonly composerRef: RefObject<ChatComposerHandle | null>;
   readonly requestProviderAccountSwitch: (instanceId: ProviderInstanceId) => void;
   readonly onResumeIncompleteTurn: (modelSelection?: ModelSelection) => void;
   readonly sendUnsentMessageAgain: (
@@ -329,6 +410,7 @@ export interface UseChatPausedThreadCardInput {
     sourceThread: Thread | null | undefined,
     nextSelection: ModelSelection,
     excludeKeys?: ReadonlySet<string>,
+    match?: SwitchCandidateMatch,
   ) => ReadonlyArray<PendingUsageLockedChoice>;
   readonly resumeOthersBehindThisChat: (
     threadIds: ReadonlyArray<ThreadId>,
@@ -337,8 +419,13 @@ export interface UseChatPausedThreadCardInput {
 }
 
 /**
- * Derives the paused-thread recovery card (model/account switches, reset ETA,
- * sibling paused chats) and handles resuming after manual choices or sign-in.
+ * Derives the paused-thread card and resumes it.
+ *
+ * The card's provider, model and effort pickers only stage a choice: they write the
+ * composer draft, so the composer and the card always show the same thing, and
+ * nothing is sent. Resume (or the composer's Apply) is the one action that moves
+ * the chat. Signing in to another account does not resume either. With a changed
+ * choice, Resume first offers every chat on the same provider kind and model class.
  */
 export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
   const {
@@ -349,13 +436,11 @@ export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
     composerDraftTarget,
     threadActivities,
     providerStatuses,
-    settings,
     canResumeTogether,
     resumableSessionFailure,
     activeProviderAuthenticationPaused,
     dismissedServerError,
     unsentMessageId,
-    composerRef,
     requestProviderAccountSwitch,
     onResumeIncompleteTurn,
     sendUnsentMessageAgain,
@@ -375,14 +460,32 @@ export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
       ? (activeThread?.session?.lastError ?? null)
       : null;
 
-  const signInResumeRef = useRef<{ instanceId: string; account: string | null } | null>(null);
   const usageByAccountKey = useProviderUsageStore((store) => store.byAccountKey);
   const pausedInstanceId =
     activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId ?? null;
   const pausedModel = activeThread?.modelSelection.model ?? null;
+  const pausedProvider = providerStatuses.find((entry) => entry.instanceId === pausedInstanceId);
+
+  /** What the chat stopped on, on the instance it actually ran. */
+  const pausedSelection = useMemo<ModelSelection | null>(() => {
+    if (!activeThread || pausedInstanceId === null) return null;
+    return activeThread.modelSelection.instanceId === pausedInstanceId
+      ? activeThread.modelSelection
+      : { ...activeThread.modelSelection, instanceId: pausedInstanceId as ProviderInstanceId };
+  }, [activeThread, pausedInstanceId]);
+
+  const composerModelState = useComposerDraftModelState(composerDraftTarget);
+  const stagedSelection = useMemo<ModelSelection | null>(() => {
+    const active = composerModelState.activeProvider;
+    const fromComposer =
+      active === null ? undefined : composerModelState.modelSelectionByProvider[active];
+    return fromComposer ?? pausedSelection;
+  }, [composerModelState, pausedSelection]);
 
   const threadPause = useMemo(() => {
-    if (pausedFailure === null) return null;
+    if (pausedFailure === null || pausedSelection === null || stagedSelection === null) {
+      return null;
+    }
     const nowMs = Date.now();
     const summaries = deriveProviderUsageSummaries(
       providerStatuses,
@@ -391,52 +494,82 @@ export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
       nowMs,
       environmentId,
     );
-    const current = providerStatuses.find((entry) => entry.instanceId === pausedInstanceId);
     const reason = classifyThreadPause(pausedFailure);
     const resetAt = isUsageLockedPauseReason(reason)
       ? pauseResetAt(
-          summaries.find((summary) => summary.provider === current)?.windows ?? [],
+          summaries.find((summary) => summary.provider === pausedProvider)?.windows ?? [],
           nowMs,
         )
       : null;
-    const choices = {
-      providers: providerStatuses,
-      summaries,
-      currentModel: pausedModel,
-      labelOf: providerUsageName,
-      nowMs,
-    };
     return {
-      title: describeThreadPause(reason, current ? providerUsageName(current) : "The provider"),
+      title: describeThreadPause(
+        reason,
+        pausedProvider ? providerUsageName(pausedProvider) : "The provider",
+      ),
       note:
         resetAt === null
           ? null
           : `This chat is paused. Usage comes back ${formatThreadPauseReset(resetAt, nowMs)}.`,
       detail: pausedFailure,
-      modelGroups: pauseModelChoices({ ...choices, currentInstanceId: pausedInstanceId }),
-      accounts: pauseAccountChoices({ ...choices, current }),
-      ...(current?.supportsAccountSwitch === true
-        ? {
-            onSignInAnother: () => {
-              signInResumeRef.current = {
-                instanceId: current.instanceId,
-                account: current.auth.email ?? current.auth.label ?? null,
-              };
-              requestProviderAccountSwitch(current.instanceId);
-            },
-          }
+      draft: describeThreadPauseDraft({
+        providers: providerStatuses,
+        summaries,
+        labelOf: providerUsageName,
+        nowMs,
+        paused: pausedSelection,
+        draft: stagedSelection,
+      }),
+      ...(pausedProvider?.supportsAccountSwitch === true
+        ? { onSignInAnother: () => requestProviderAccountSwitch(pausedProvider.instanceId) }
         : {}),
     };
   }, [
     environmentId,
     pausedFailure,
-    pausedInstanceId,
-    pausedModel,
+    pausedProvider,
+    pausedSelection,
     providerStatuses,
     requestProviderAccountSwitch,
+    stagedSelection,
     threadActivities,
     usageByAccountKey,
   ]);
+
+  const stage = useCallback(
+    (selection: ModelSelection) =>
+      setComposerDraftModelSelection(composerDraftTarget, selection, { replaceOptions: true }),
+    [composerDraftTarget, setComposerDraftModelSelection],
+  );
+  const stageProvider = useCallback(
+    (instanceId: string) => {
+      const provider = providerStatuses.find((entry) => entry.instanceId === instanceId);
+      if (provider && stagedSelection) stage(stageThreadPauseProvider(stagedSelection, provider));
+    },
+    [providerStatuses, stage, stagedSelection],
+  );
+  const stageModel = useCallback(
+    (model: string) => {
+      if (!stagedSelection) return;
+      const provider = providerStatuses.find(
+        (entry) => entry.instanceId === stagedSelection.instanceId,
+      );
+      if (provider) stage(stageThreadPauseModel(stagedSelection, provider, model));
+    },
+    [providerStatuses, stage, stagedSelection],
+  );
+  const stageEffort = useCallback(
+    (effort: string) => {
+      if (!stagedSelection) return;
+      const provider = providerStatuses.find(
+        (entry) => entry.instanceId === stagedSelection.instanceId,
+      );
+      stage(stageThreadPauseEffort(stagedSelection, provider, effort));
+    },
+    [providerStatuses, stage, stagedSelection],
+  );
+  const undoStaged = useCallback(() => {
+    if (pausedSelection) stage(pausedSelection);
+  }, [pausedSelection, stage]);
 
   const resumePausedThread = useCallback(
     (modelSelection?: ModelSelection) => {
@@ -498,158 +631,48 @@ export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
     pausedThreadShells,
   ]);
 
-  const otherAccountPausedThreads = useMemo(() => {
-    if (!canResumeTogether || !activeServerThread || !pausedInstanceId) return [];
-    return otherThreadsPausedOn(
-      pausedThreadShells.filter((thread) => thread.environmentId === environmentId),
-      { threadId: activeServerThread.id, instanceId: pausedInstanceId },
-    );
-  }, [activeServerThread, canResumeTogether, environmentId, pausedInstanceId, pausedThreadShells]);
-
-  const resolvePausedSwitchSelection = useCallback(
-    (choice: ThreadPauseModelChoice | ThreadPauseAccountChoice): ModelSelection | null => {
-      if (!activeThread) return null;
-      const model = resolveAppModelSelectionForInstance(
-        choice.instanceId,
-        settings,
-        providerStatuses,
-        choice.model,
-      );
-      if (!model) return null;
-      return selectAppModelWithHighEffort(
-        activeThread.modelSelection,
-        { instanceId: choice.instanceId, model },
-        providerStatuses,
-      );
-    },
-    [activeThread, providerStatuses, settings],
-  );
-
-  const applyPausedModelSelection = useCallback(
-    (selection: ModelSelection) => {
-      setComposerDraftModelSelection(composerDraftTarget, selection, { replaceOptions: true });
-      resumePausedThread(selection);
-    },
-    [composerDraftTarget, resumePausedThread, setComposerDraftModelSelection],
-  );
-
   const onResumePausedClicked = useCallback(() => {
-    const composerSelection = composerRef.current?.getSendContext().selectedModelSelection;
-    if (
-      activeServerThread &&
-      composerSelection &&
-      (composerSelection.instanceId !== activeServerThread.modelSelection.instanceId ||
-        composerSelection.model !== activeServerThread.modelSelection.model ||
-        (activeServerThread.session?.providerInstanceId != null &&
-          composerSelection.instanceId !== activeServerThread.session.providerInstanceId))
-    ) {
-      const candidates = findUsageLockedSwitchCandidates(activeServerThread, composerSelection);
-      if (candidates.length > 0) {
-        setPendingUsageLockedSwitch({
-          targetModelName: describeModelSelectionName(composerSelection),
-          threads: candidates,
-          mode: "before-switch",
-          applyThisChat: () => resumePausedThread(composerSelection),
-        });
-        return;
-      }
-      resumePausedThread(composerSelection);
+    if (!threadPause || !stagedSelection) return;
+    if (!threadPause.draft.changed.any) {
+      resumePausedThread();
+      void resumeOthersBehindThisChat(otherPausedThreads.map((thread) => thread.id));
       return;
     }
-    resumePausedThread();
-    void resumeOthersBehindThisChat(otherPausedThreads.map((thread) => thread.id));
+    const selection = stagedSelection;
+    const candidates =
+      pausedProvider && pausedModel
+        ? findUsageLockedSwitchCandidates(activeServerThread, selection, undefined, {
+            kind: "similar-config",
+            driver: pausedProvider.driver,
+            modelClass: modelClassOf(pausedModel),
+          })
+        : [];
+    if (candidates.length === 0) {
+      resumePausedThread(selection);
+      return;
+    }
+    setPendingUsageLockedSwitch({
+      kind: "similar-config",
+      targetModelName: describeModelSelectionName(selection),
+      sourceLabel: `${providerUsageName(pausedProvider!)} · ${describeModelSelectionName(
+        pausedSelection ?? selection,
+      )}`,
+      threads: candidates,
+      mode: "before-switch",
+      applyThisChat: () => resumePausedThread(selection),
+    });
   }, [
     activeServerThread,
-    composerRef,
     describeModelSelectionName,
     findUsageLockedSwitchCandidates,
     otherPausedThreads,
+    pausedModel,
+    pausedProvider,
+    pausedSelection,
     resumeOthersBehindThisChat,
     resumePausedThread,
     setPendingUsageLockedSwitch,
-  ]);
-
-  const switchPausedThreadModel = useCallback(
-    (choice: ThreadPauseModelChoice) => {
-      const selection = resolvePausedSwitchSelection(choice);
-      if (selection === null) return;
-      const candidates = findUsageLockedSwitchCandidates(activeServerThread, selection);
-      if (candidates.length > 0) {
-        setPendingUsageLockedSwitch({
-          targetModelName: choice.name || describeModelSelectionName(selection),
-          threads: candidates,
-          mode: "before-switch",
-          applyThisChat: () => applyPausedModelSelection(selection),
-        });
-        return;
-      }
-      applyPausedModelSelection(selection);
-    },
-    [
-      activeServerThread,
-      applyPausedModelSelection,
-      describeModelSelectionName,
-      findUsageLockedSwitchCandidates,
-      resolvePausedSwitchSelection,
-      setPendingUsageLockedSwitch,
-    ],
-  );
-
-  const switchPausedThreadAccount = useCallback(
-    (choice: ThreadPauseAccountChoice) => {
-      const selection = resolvePausedSwitchSelection(choice);
-      if (selection === null) return;
-      applyPausedModelSelection(selection);
-      void resumeOthersBehindThisChat(
-        otherAccountPausedThreads.map((thread) => thread.id),
-        selection,
-      );
-      const excludeKeys = new Set(
-        otherAccountPausedThreads.map((thread) => `${environmentId}:${thread.id}`),
-      );
-      const remaining = findUsageLockedSwitchCandidates(activeServerThread, selection, excludeKeys);
-      if (remaining.length > 0) {
-        setPendingUsageLockedSwitch({
-          targetModelName: describeModelSelectionName(selection),
-          threads: remaining,
-          mode: "after-switch",
-        });
-      }
-    },
-    [
-      activeServerThread,
-      applyPausedModelSelection,
-      describeModelSelectionName,
-      environmentId,
-      findUsageLockedSwitchCandidates,
-      otherAccountPausedThreads,
-      resolvePausedSwitchSelection,
-      resumeOthersBehindThisChat,
-      setPendingUsageLockedSwitch,
-    ],
-  );
-
-  const pausedProvider = providerStatuses.find((entry) => entry.instanceId === pausedInstanceId);
-  const pausedProviderIsClaude = pausedProvider?.driver === "claudeAgent";
-  const pausedAccount = pausedProvider?.auth.email ?? pausedProvider?.auth.label ?? null;
-
-  useEffect(() => {
-    const waiting = signInResumeRef.current;
-    if (waiting === null) return;
-    if (threadPause === null || waiting.instanceId !== pausedInstanceId) {
-      signInResumeRef.current = null;
-      return;
-    }
-    if (pausedAccount === null || pausedAccount === waiting.account) return;
-    signInResumeRef.current = null;
-    resumePausedThread();
-    void resumeOthersBehindThisChat(otherAccountPausedThreads.map((thread) => thread.id));
-  }, [
-    otherAccountPausedThreads,
-    pausedAccount,
-    pausedInstanceId,
-    resumeOthersBehindThisChat,
-    resumePausedThread,
+    stagedSelection,
     threadPause,
   ]);
 
@@ -657,11 +680,11 @@ export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
     threadPause,
     pausedInstanceId,
     pausedModel,
-    pausedProviderIsClaude,
     otherPausedThreads,
-    otherAccountPausedThreads,
     onResumePausedClicked,
-    switchPausedThreadModel,
-    switchPausedThreadAccount,
+    stageProvider,
+    stageModel,
+    stageEffort,
+    undoStaged,
   };
 }

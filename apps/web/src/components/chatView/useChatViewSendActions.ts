@@ -957,6 +957,7 @@ export function useChatViewSendActions(
         );
         if (candidates.length > 0) {
           setPendingUsageLockedSwitch({
+            kind: "usage-locked",
             targetModelName: describeModelSelectionName(ctxSelectedModelSelection),
             threads: candidates,
             mode: "after-switch",

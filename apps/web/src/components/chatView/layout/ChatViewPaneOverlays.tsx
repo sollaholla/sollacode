@@ -89,8 +89,12 @@ export function ChatViewPaneOverlays({
     collapseOverviewPanel,
     expandOverviewPanel,
   } = rightPanel;
-  const { pendingUsageLockedSwitch, setPendingUsageLockedSwitch, resumeUsageLockedChoices } =
-    actions;
+  const {
+    pendingUsageLockedSwitch,
+    setPendingUsageLockedSwitch,
+    resumeUsageLockedChoices,
+    applySimilarConfigChoices,
+  } = actions;
 
   return (
     <>
@@ -195,7 +199,9 @@ export function ChatViewPaneOverlays({
 
       <SwitchUsageLockedThreadsDialog
         open={pendingUsageLockedSwitch !== null && pendingUsageLockedSwitch.threads.length > 0}
+        kind={pendingUsageLockedSwitch?.kind ?? "usage-locked"}
         targetModelName={pendingUsageLockedSwitch?.targetModelName ?? ""}
+        sourceLabel={pendingUsageLockedSwitch?.sourceLabel ?? null}
         threads={pendingUsageLockedSwitch?.threads ?? []}
         mode={pendingUsageLockedSwitch?.mode ?? "before-switch"}
         onClose={() => setPendingUsageLockedSwitch(null)}
@@ -207,7 +213,9 @@ export function ChatViewPaneOverlays({
           if (selectedIds.length > 0) {
             const selectedSet = new Set(selectedIds);
             const chosen = pending.threads.filter((thread) => selectedSet.has(thread.id));
-            void resumeUsageLockedChoices(chosen);
+            void (pending.kind === "similar-config"
+              ? applySimilarConfigChoices(chosen)
+              : resumeUsageLockedChoices(chosen));
           }
         }}
       />

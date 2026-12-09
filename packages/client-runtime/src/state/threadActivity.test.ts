@@ -653,6 +653,77 @@ describe("findUsageLockedSwitchTargets", () => {
       },
     ]);
   });
+
+  it("offers every chat on the same provider kind and model class, whatever its state", () => {
+    const configs = new Map<EnvironmentId, ServerConfig>([
+      [
+        macEnv,
+        makeConfig(macEnv, "Studio Mac", [
+          makeProvider("claude_2", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
+          makeProvider("claude_3", "claudeAgent", ["claude-opus-4-1", "claude-opus-5-5"]),
+          makeProvider("codex", "codex", ["gpt-6"]),
+        ]),
+      ],
+    ]);
+    const session = (
+      id: string,
+      instanceId: string,
+      status: NonNullable<EnvironmentThreadShell["session"]>["status"],
+      overrides: Partial<NonNullable<EnvironmentThreadShell["session"]>> = {},
+    ) => ({
+      threadId: ThreadId.make(id),
+      status,
+      providerName: "claudeAgent",
+      providerInstanceId: ProviderInstanceId.make(instanceId),
+      runtimeMode: "full-access" as const,
+      activeTurnId: null,
+      lastError: null,
+      updatedAt: "2026-11-30T06:20:00.000Z",
+      ...overrides,
+    });
+
+    const targets = findUsageLockedSwitchTargets({
+      sourceEnvironmentId: macEnv,
+      excludeThreadId: ThreadId.make("current"),
+      targetSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" },
+      threads: [
+        makeShell(macEnv, "current"),
+        makeShell(macEnv, "paused-opus"),
+        makeShell(macEnv, "working-old-opus", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claude_3"),
+            model: "claude-opus-4-1",
+          },
+          session: session("working-old-opus", "claude_3", "running", {
+            activeTurnId: TurnId.make("turn-1"),
+          }),
+        }),
+        makeShell(macEnv, "idle-opus", {
+          session: session("idle-opus", "claude_2", "ready"),
+        }),
+        makeShell(macEnv, "sonnet", {
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claude_2"),
+            model: "claude-sonnet-5-5",
+          },
+          session: session("sonnet", "claude_2", "ready"),
+        }),
+        makeShell(macEnv, "archived-opus", { archivedAt: "2026-11-30T07:00:00.000Z" }),
+        makeShell(macEnv, "already-codex", {
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6" },
+          session: session("already-codex", "codex", "ready"),
+        }),
+      ],
+      configsByEnvironment: configs,
+      match: { kind: "similar-config", driver: "claudeAgent", modelClass: "claude-opus" },
+    });
+
+    expect(targets.map((target) => [target.thread.id, target.status])).toEqual([
+      ["paused-opus", "paused"],
+      ["working-old-opus", "working"],
+      ["idle-opus", "idle"],
+    ]);
+  });
 });
 
 describe("thoughtExcerpt", () => {
@@ -917,24 +988,32 @@ describe("shared pending approvals and user inputs", () => {
           thread: threadA,
           targetSelection: targetLocal,
           environmentLabel: null,
+          status: "paused",
         },
         {
           environmentId: remoteEnv,
           thread: threadC,
           targetSelection: targetRemote,
           environmentLabel: "Build Box",
+          status: "paused",
         },
         {
           environmentId: localEnv,
           thread: threadB,
           targetSelection: targetLocal,
           environmentLabel: null,
+          status: "paused",
         },
       ],
       configsByEnvironment,
     });
 
-    expect(choices).toEqual([
+    expect(choices.map((choice) => [choice.status, choice.environmentLabel])).toEqual([
+      ["paused", null],
+      ["paused", "Build Box"],
+      ["paused", null],
+    ]);
+    expect(choices).toMatchObject([
       {
         id: `${localEnv}:${threadA.id}`,
         environmentId: localEnv,

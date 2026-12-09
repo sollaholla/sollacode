@@ -365,6 +365,7 @@ export function useChatViewTurnLifecycleActions(
         const candidates = findUsageLockedSwitchCandidates(activeServerThread, nextSelection);
         if (candidates.length > 0) {
           setPendingUsageLockedSwitch({
+            kind: "usage-locked",
             targetModelName: describeModelSelectionName(nextSelection),
             threads: candidates,
             mode: "before-switch",
