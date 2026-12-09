@@ -117,6 +117,32 @@ describe("iOS web page lifecycle diagnostics", () => {
     ]);
   });
 
+  it("keeps the last and largest memory sample so a page killed for memory leaves evidence", () => {
+    vi.useFakeTimers();
+    try {
+      dispose = installWebPageLifecycle(window, "0.1.1012");
+      const big = document.createElement("img");
+      Object.defineProperties(big, {
+        complete: { value: true },
+        naturalWidth: { value: 2000 },
+        naturalHeight: { value: 1500 },
+      });
+      document.body.append(big);
+      recordWebPageLifecycleEvent("image-open");
+      big.remove();
+      vi.advanceTimersByTime(15_000);
+      dispose();
+
+      dispose = installWebPageLifecycle(window, "0.1.1012");
+      const report = decodeReport(String(fetchReport.mock.calls.at(-1)?.[1]?.body));
+      expect(report.previous?.events.at(-1)?.kind).toBe("image-open");
+      expect(report.previous?.memory?.peak).toMatchObject({ images: 1, decodedMegapixels: 3 });
+      expect(report.previous?.memory?.last).toMatchObject({ images: 0, decodedMegapixels: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("ignores benign Safari ResizeObserver loop errors while recording real script errors", () => {
     dispose = installWebPageLifecycle(window, "0.1.1012");
     window.dispatchEvent(

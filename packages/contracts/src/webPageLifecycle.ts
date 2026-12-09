@@ -16,6 +16,7 @@ export const WebPageLifecycleEvent = Schema.Literals([
   "history-edge-uncancelable",
   "history-edge-touchcancel",
   "history-back-image",
+  "image-open",
   "history-back-call",
   "history-back-settings",
   "offline",
@@ -31,6 +32,21 @@ export const WebPageLifecycleEvent = Schema.Literals([
 export type WebPageLifecycleEvent = typeof WebPageLifecycleEvent.Type;
 
 const EventElapsedMs = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/**
+ * What the page held in memory at one moment. iOS WebKit exposes no heap size, so
+ * this counts what usually decides a WebContent kill on a phone: decoded image
+ * pixels (4 bytes each) and DOM size. Counts only: no URLs or text.
+ */
+export const WebPageMemorySample = Schema.Struct({
+  elapsedMs: EventElapsedMs,
+  images: Count,
+  /** Width × height of every loaded image in the document, in millions of pixels. */
+  decodedMegapixels: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  domNodes: Count,
+});
+export type WebPageMemorySample = typeof WebPageMemorySample.Type;
 
 export const WebPageCheckpoint = Schema.Struct({
   version: Schema.String.check(Schema.isPattern(/^\d{1,6}\.\d{1,6}\.\d{1,6}$/u)),
@@ -48,6 +64,10 @@ export const WebPageCheckpoint = Schema.Struct({
       }),
     ]),
   ).check(Schema.isMaxLength(WEB_PAGE_LIFECYCLE_MAX_EVENTS)),
+  /** The latest and the largest sample this page took. */
+  memory: Schema.optionalKey(
+    Schema.Struct({ last: WebPageMemorySample, peak: WebPageMemorySample }),
+  ),
 });
 export type WebPageCheckpoint = typeof WebPageCheckpoint.Type;
 

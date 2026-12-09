@@ -326,6 +326,10 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   );
 
   useEffect(() => {
+    if (fullScreenMobile) recordWebPageLifecycleEvent("image-open");
+  }, [fullScreenMobile]);
+
+  useEffect(() => {
     if (!fullScreenMobile) return;
 
     if (currentMobileImageViewerHistoryEntry() !== mobileHistoryEntryId) {
