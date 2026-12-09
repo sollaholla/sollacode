@@ -446,6 +446,7 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           <div
             className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-red-500/35 bg-red-500/10 px-2.5 py-1 font-medium text-red-600 text-xs dark:text-red-400"
             data-agent-stop-badge="true"
+            data-chat-search-ignore="true"
             role="status"
           >
             <CircleStopIcon aria-hidden="true" className="size-3.5" />
@@ -499,7 +500,10 @@ function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           </div>
         ) : null}
         {row.showAssistantMeta ? (
-          <div className="mt-0.5 sm:mt-1.5 flex items-center gap-1 sm:gap-2 max-md:-ml-1.5 pointer-coarse:-ml-1.5 text-xs tabular-nums">
+          <div
+            className="mt-0.5 sm:mt-1.5 flex items-center gap-1 sm:gap-2 max-md:-ml-1.5 pointer-coarse:-ml-1.5 text-xs tabular-nums"
+            data-chat-search-ignore="true"
+          >
             <AssistantCopyButton row={row} />
             {!row.message.streaming && (
               <Tooltip>

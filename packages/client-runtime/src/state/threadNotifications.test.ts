@@ -310,6 +310,25 @@ describe("thread notifications", () => {
     expect(notificationDisplayText("| col1 | /api/assets/SECRET1\\\\|/api/assets%2FSECRET2|")).toBe(
       "| col1 | /api/assets/•••••|/api/assets/•••••|",
     );
+    expect(
+      notificationDisplayText(
+        "https://docs.example.com/a?x=1,https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET href=/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe(
+      "https://docs.example.com/a?x=1,https://docs.example.com/proxy/a=//•••••/ href=/proxy/a=//•••••/",
+    );
+    expect(
+      notificationDisplayText(
+        "https://docs.example.com/foo,next=%2F%2F10.0.0.2%3Fnext%3D1&state=public a=https://docs.example.com/foo&next=%2F%2F10.0.0.2%3Fnext%3D1&state=public",
+      ),
+    ).toBe(
+      "https://docs.example.com/foo,next=//•••••/&state=public a=https://docs.example.com/foo&next=//•••••/&state=public",
+    );
+    expect(
+      notificationDisplayText(
+        "/api/assets/SECRET1/doc%23v2.pdf git@10.0.0.1:/api/assets/SECRET1/foo/api/assets%2FSECRET2%3Ft%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("/api/assets/•••••/doc%23v2.pdf •••••:/api/assets/•••••/foo/api/assets/•••••");
 
     // Linear-time guard against ReDoS on large pathological non-matching previews.
     notificationDisplayText("warmup");

@@ -152,6 +152,79 @@ function buildRangeFromDomOffsets(
   }
 }
 
+function compactContextChars(value: string): string {
+  return value.replace(/[^0-9a-zA-Z\u00C0-\u024F\u3040-\u9FFF]+/gu, "");
+}
+
+function findBestContextualDomOccurrence(
+  foldedDom: string,
+  needle: string,
+  minCursor: number,
+  beforeContext: string,
+  afterContext: string,
+): number {
+  const occurrences: number[] = [];
+  let pos = 0;
+  while (pos <= foldedDom.length - needle.length && occurrences.length < 64) {
+    const idx = foldedDom.indexOf(needle, pos);
+    if (idx === -1) break;
+    occurrences.push(idx);
+    pos = idx + Math.max(1, needle.length);
+  }
+  if (occurrences.length === 0) return -1;
+  if (occurrences.length === 1) return occurrences[0]!;
+
+  const targetBefore = compactContextChars(beforeContext).slice(-24);
+  const targetAfter = compactContextChars(afterContext).slice(0, 24);
+  if (targetBefore.length === 0 && targetAfter.length === 0) {
+    const next = occurrences.find((occ) => occ >= minCursor);
+    return next ?? occurrences[0]!;
+  }
+
+  let bestIdx = occurrences[0]!;
+  let bestScore = -1;
+  let bestDistance = Number.POSITIVE_INFINITY;
+
+  for (const occ of occurrences) {
+    let score = 0;
+    if (targetBefore.length > 0) {
+      const domBefore = compactContextChars(foldedDom.slice(Math.max(0, occ - 64), occ));
+      let matched = 0;
+      while (
+        matched < targetBefore.length &&
+        matched < domBefore.length &&
+        targetBefore[targetBefore.length - 1 - matched] ===
+          domBefore[domBefore.length - 1 - matched]
+      ) {
+        matched += 1;
+      }
+      score += matched;
+    }
+    if (targetAfter.length > 0) {
+      const domAfter = compactContextChars(
+        foldedDom.slice(occ + needle.length, Math.min(foldedDom.length, occ + needle.length + 64)),
+      );
+      let matched = 0;
+      while (
+        matched < targetAfter.length &&
+        matched < domAfter.length &&
+        targetAfter[matched] === domAfter[matched]
+      ) {
+        matched += 1;
+      }
+      score += matched;
+    }
+    const distance = occ >= minCursor ? occ - minCursor : foldedDom.length + (minCursor - occ);
+    if (score > bestScore || (score === bestScore && distance < bestDistance)) {
+      bestScore = score;
+      bestDistance = distance;
+      bestIdx = occ;
+    }
+  }
+
+  return bestIdx;
+}
+
 /**
  * Resolves DOM `Range` objects for every search match inside a single mounted
  * timeline row, seamlessly spanning inline Markdown elements (`<strong>`,
@@ -179,19 +252,43 @@ export function buildDomHighlightRangesForRow(
     const isActive = match.id === activeMatchId;
     let spanCursor = cursor;
     let firstSpanEnd = -1;
+    const isMarkdown = match.source === "markdown";
+    const beforeContext = isMarkdown
+      ? (() => {
+          const raw = projectMarkdownToSearchText(match.snippet.before.replace(/^…/u, ""));
+          return caseSensitive ? raw : foldTextPreservingLength(raw);
+        })()
+      : "";
+    const afterContext = isMarkdown
+      ? (() => {
+          const raw = projectMarkdownToSearchText(match.snippet.after.replace(/…$/u, ""));
+          return caseSensitive ? raw : foldTextPreservingLength(raw);
+        })()
+      : "";
 
-    for (const span of match.spans) {
-      const candidateText =
-        match.source === "markdown"
-          ? projectMarkdownToSearchText(span.text).trim() || span.text
-          : span.text;
+    for (let spanIdx = 0; spanIdx < match.spans.length; spanIdx += 1) {
+      const span = match.spans[spanIdx]!;
+      const candidateText = isMarkdown
+        ? projectMarkdownToSearchText(span.text).trim() || span.text
+        : span.text;
       if (candidateText.length === 0) continue;
       const needle = caseSensitive ? candidateText : foldTextPreservingLength(candidateText);
 
-      let foundAt = foldedDom.indexOf(needle, spanCursor);
-      if (foundAt === -1 && spanCursor > 0) {
-        // Fallback from start of row if whitespace normalization shifted earlier cursor.
-        foundAt = foldedDom.indexOf(needle, 0);
+      let foundAt = -1;
+      if (isMarkdown && spanIdx === 0) {
+        foundAt = findBestContextualDomOccurrence(
+          foldedDom,
+          needle,
+          spanCursor,
+          beforeContext,
+          match.spans.length === 1 ? afterContext : "",
+        );
+      } else {
+        foundAt = foldedDom.indexOf(needle, spanCursor);
+        if (foundAt === -1 && spanCursor > 0) {
+          // Fallback from start of row if whitespace normalization shifted earlier cursor.
+          foundAt = foldedDom.indexOf(needle, 0);
+        }
       }
       if (foundAt === -1) continue;
 

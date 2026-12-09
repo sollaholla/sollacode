@@ -211,20 +211,23 @@ export function projectMarkdownToSearchText(markdown: string): string {
   let inFence: { readonly marker: string; readonly length: number } | null = null;
   for (let i = 0; i < lines.length; i += 1) {
     const rawLine = lines[i]!;
-    const trimmed = rawLine.trimStart();
-    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
     if (fenceMatch) {
       const markerChar = fenceMatch[1]![0]!;
       const markerLen = fenceMatch[1]!.length;
+      const info = rawLine.slice(fenceMatch[0].length);
       if (inFence === null) {
-        inFence = { marker: markerChar, length: markerLen };
-        skipLineFlags[i] = 1;
-        continue;
-      }
-      if (
+        // CommonMark §4.5: backtick code fence info strings cannot contain backticks
+        // (so standalone inline code spans like ```` ```inline code``` ```` stay inline).
+        if (markerChar !== "`" || !info.includes("`")) {
+          inFence = { marker: markerChar, length: markerLen };
+          skipLineFlags[i] = 1;
+          continue;
+        }
+      } else if (
         inFence.marker === markerChar &&
         markerLen >= inFence.length &&
-        trimmed.slice(markerLen).trim().length === 0
+        info.trim().length === 0
       ) {
         inFence = null;
         skipLineFlags[i] = 1;
@@ -404,20 +407,30 @@ function stripInlineMarkdown(line: string, depth: number, stripTablePipes: boole
       }
     }
 
-    // Double markers: `**`, `__`, `~~`
+    // Double markers: `**`, `__`, `~~` (and triple `***` / `___` bold+italic)
     if (
       (ch === "*" || ch === "_" || ch === "~") &&
       index + 1 < len &&
       line[index + 1] === ch &&
       !unclosedDouble.has(ch)
     ) {
-      const close = line.indexOf(ch + ch, index + 2);
+      let close = line.indexOf(ch + ch, index + 2);
       if (close === -1) {
         unclosedDouble.add(ch);
       } else if (close > index + 2) {
+        if (
+          (ch === "*" || ch === "_") &&
+          line[index + 2] === ch &&
+          close + 2 < len &&
+          line[close + 2] === ch &&
+          close > index + 3
+        ) {
+          close += 1;
+        }
         const prevChar = index > 0 ? line[index - 1]! : " ";
         const nextAfterClose = close + 2 < len ? line[close + 2]! : " ";
-        const isSnakeCase = ch === "_" && /\w/.test(prevChar) && /\w/.test(nextAfterClose);
+        const isSnakeCase =
+          ch === "_" && (/[A-Za-z0-9_]/.test(prevChar) || /[A-Za-z0-9]/.test(nextAfterClose));
         if (!isSnakeCase) {
           result += stripInlineMarkdown(line.slice(index + 2, close), depth + 1, stripTablePipes);
           index = close + 2;
@@ -426,12 +439,12 @@ function stripInlineMarkdown(line: string, depth: number, stripTablePipes: boole
       }
     }
 
-    // Single emphasis markers `*text*` or `_text_` (never break snake_case)
+    // Single emphasis markers `*text*` or `_text_` (never break snake_case or `__` runs)
     if ((ch === "*" || ch === "_") && !unclosedSingle.has(ch)) {
       const prevChar = index > 0 ? line[index - 1]! : " ";
       const nextChar = index + 1 < len ? line[index + 1]! : " ";
       const canOpen =
-        nextChar !== " " && nextChar !== "\t" && (ch === "*" || !/[A-Za-z0-9]/.test(prevChar));
+        nextChar !== " " && nextChar !== "\t" && (ch === "*" || !/[A-Za-z0-9_]/.test(prevChar));
       if (canOpen) {
         const close = line.indexOf(ch, index + 1);
         if (close === -1) {
@@ -442,7 +455,7 @@ function stripInlineMarkdown(line: string, depth: number, stripTablePipes: boole
           const canClose =
             beforeClose !== " " &&
             beforeClose !== "\t" &&
-            (ch === "*" || !/[A-Za-z0-9]/.test(afterClose));
+            (ch === "*" || !/[A-Za-z0-9_]/.test(afterClose));
           if (canClose) {
             result += stripInlineMarkdown(line.slice(index + 1, close), depth + 1, stripTablePipes);
             index = close + 1;

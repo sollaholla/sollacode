@@ -37,13 +37,18 @@ const HOST_RELATIVE_SIGNED_ASSET_RE = new RegExp(
   String.raw`(?:\/api\/relay\/[^/\s<>()"'\x60[\]${UNICODE_PROSE_STOP_CLASS}]+)?\/api\/assets\/[^\s<>()"'\x60[\]?#${UNICODE_PROSE_STOP_CLASS}]+(?:[?#][^\s<>()"'\x60[\]${UNICODE_PROSE_STOP_CLASS}]*)?`,
   "giu",
 );
-const ENCODED_SLASH_PATTERN = String.raw`(?:\/|%(?:25)?2f)`;
-const ENCODED_SIGNED_ASSET_TRIGGER_RE = new RegExp(
-  String.raw`${ENCODED_SLASH_PATTERN}api${ENCODED_SLASH_PATTERN}assets${ENCODED_SLASH_PATTERN}`,
-  "iu",
-);
+const RAW_OR_ENCODED_SLASH_PATTERN = String.raw`(?:\/|%(?:25)?2f)`;
+const STRICT_ENCODED_SLASH_PATTERN = String.raw`%(?:25)?2f`;
+/**
+ * Matches `/api/assets/` ONLY when at least one of its three slashes is
+ * percent-encoded (`%2F` or `%252F`), so an already-redacted raw `/api/assets/•••••/`
+ * prefix is never re-matched and percent-decoded when the remaining path contains
+ * literal `%20`, `%23`, `%2F`, etc.
+ */
+const STRICT_ENCODED_SIGNED_ASSET_PREFIX = String.raw`(?:${STRICT_ENCODED_SLASH_PATTERN}api${RAW_OR_ENCODED_SLASH_PATTERN}assets${RAW_OR_ENCODED_SLASH_PATTERN}|\/api${STRICT_ENCODED_SLASH_PATTERN}assets${RAW_OR_ENCODED_SLASH_PATTERN}|\/api\/assets${STRICT_ENCODED_SLASH_PATTERN})`;
+const ENCODED_SIGNED_ASSET_TRIGGER_RE = new RegExp(STRICT_ENCODED_SIGNED_ASSET_PREFIX, "iu");
 const ENCODED_HOST_RELATIVE_SIGNED_ASSET_RE = new RegExp(
-  String.raw`(?:${ENCODED_SLASH_PATTERN}api${ENCODED_SLASH_PATTERN}relay${ENCODED_SLASH_PATTERN}[a-z0-9._-]+)?${ENCODED_SLASH_PATTERN}api${ENCODED_SLASH_PATTERN}assets${ENCODED_SLASH_PATTERN}[^\s<>()"'\x60[\]&?#${UNICODE_PROSE_STOP_CLASS}]+(?:[?#][^\s<>()"'\x60[\]${UNICODE_PROSE_STOP_CLASS}]*)?`,
+  String.raw`(?:${RAW_OR_ENCODED_SLASH_PATTERN}api${RAW_OR_ENCODED_SLASH_PATTERN}relay${RAW_OR_ENCODED_SLASH_PATTERN}[a-z0-9._-]+)?${STRICT_ENCODED_SIGNED_ASSET_PREFIX}[^\s<>()"'\x60[\]&?#${UNICODE_PROSE_STOP_CLASS}]+(?:[?#][^\s<>()"'\x60[\]${UNICODE_PROSE_STOP_CLASS}]*)?`,
   "giu",
 );
 
@@ -185,14 +190,29 @@ function createGfmTableLineChecker(text: string): GfmTableLineChecker {
   };
 }
 
+function isAmpContextListStop(code: number): boolean {
+  return (
+    code === 44 || // ,
+    code === 59 || // ;
+    code === 41 || // )
+    code === 93 || // ]
+    code === 125 // }
+  );
+}
+
+function isLeadingAttrKeyChar(code: number): boolean {
+  return isAsciiAlnum(code) || code === 45 || code === 46 || code === 95; // - . _
+}
+
 /**
  * Returns an O(n)-amortized predicate deciding whether a percent-encoded URL
  * starting at `pos` owns a trailing raw `&...` continuation after an encoded
  * `%3F`/`%23`/`%253F`/`%2523` query or fragment delimiter.
  *
  * Returns `true` when `pos` is not preceded by `=`/`%3D`/`%253D`, OR when `pos`
- * lies inside an enclosing outer URL's pathname (after `scheme://host/` or a
- * leading `/`, and strictly before any raw `?` or `#` in that enclosing URL).
+ * lies inside an enclosing outer URL's pathname (direct `scheme://host/...`,
+ * `/...`, `//host/...`, or leading `attr=<url>` like `href=/proxy/...` with no
+ * preceding `&`, `?`, or `#`).
  * Returns `false` for genuine outer `?query`/`#fragment` parameters and bare
  * `key=val&key2=val2` query snippets so sibling outer params like `&state=public`
  * stay intact.
@@ -204,7 +224,7 @@ function createEncodedAmpOwnershipChecker(
   let cachedStart = -1;
   let cachedEnd = -1;
   let cachedFirstPathSlash = -1;
-  let cachedFirstQueryOrHash = -1;
+  let cachedFirstStop = -1;
 
   return (pos: number): boolean => {
     if (isPrecededByParamEquals(text, pos) === 0) {
@@ -215,19 +235,22 @@ function createEncodedAmpOwnershipChecker(
       let tokenStart = pos;
       while (tokenStart > 0) {
         const prev = text.charCodeAt(tokenStart - 1);
-        if (isUrlHardStop(prev)) break;
+        if (isUrlHardStop(prev) || isAmpContextListStop(prev)) break;
         if (stopAtPipe && prev === 124 && !isEscapedPipe(text, tokenStart - 1, 0)) break;
-        if (prev === 40 && tokenStart >= 2 && text.charCodeAt(tokenStart - 2) === 93) break;
+        if (
+          prev === 40 &&
+          tokenStart >= 2 &&
+          (text.charCodeAt(tokenStart - 2) === 63 || text.charCodeAt(tokenStart - 2) === 35)
+        ) {
+          break;
+        }
         tokenStart -= 1;
       }
       let tokenEnd = pos;
       while (tokenEnd < text.length) {
         const cur = text.charCodeAt(tokenEnd);
-        if (isUrlHardStop(cur)) break;
+        if (isUrlHardStop(cur) || isAmpContextListStop(cur)) break;
         if (stopAtPipe && cur === 124 && !isEscapedPipe(text, tokenEnd, 0)) break;
-        if (cur === 93 && tokenEnd + 1 < text.length && text.charCodeAt(tokenEnd + 1) === 40) {
-          break;
-        }
         tokenEnd += 1;
       }
 
@@ -241,48 +264,58 @@ function createEncodedAmpOwnershipChecker(
         break;
       }
 
-      let firstPathSlash = -1;
-      let firstQueryOrHash = -1;
-      const tokenScheme = findNextSchemePrefix(text, prefixStart, tokenEnd);
-      let queryScanStart = prefixStart;
-      if (tokenScheme !== null) {
-        if (tokenScheme.start > prefixStart) {
-          const beforeScheme = text.charCodeAt(tokenScheme.start - 1);
-          if (beforeScheme === 40 || beforeScheme === 91 || beforeScheme === 123) {
-            queryScanStart = tokenScheme.start;
-          }
+      // Check for a leading `key=<url>` prefix (`href=/proxy/...` or `a=https://...`).
+      // When present, a raw `&` after the leading key terminates that param value so
+      // `a=https://docs.example.com/foo&next=...&state=public` stays a bare query string,
+      // while `href=/proxy/a=...&api_key=SECRET` (no `&` before `pos`) still strips `&api_key`.
+      let urlStart = prefixStart;
+      let startedWithParamKey = false;
+      {
+        let k = prefixStart;
+        while (k < tokenEnd && isLeadingAttrKeyChar(text.charCodeAt(k))) {
+          k += 1;
         }
+        if (k > prefixStart && k < tokenEnd && text.charCodeAt(k) === 61) {
+          urlStart = k + 1;
+          startedWithParamKey = true;
+        }
+      }
+
+      let firstPathSlash = -1;
+      let firstStop = -1;
+      const tokenScheme = findNextSchemePrefix(text, urlStart, tokenEnd);
+      if (tokenScheme !== null && tokenScheme.start === urlStart) {
         for (let i = tokenScheme.afterScheme; i < tokenEnd; i += 1) {
           const c = text.charCodeAt(i);
           if (c === 47) {
             firstPathSlash = i;
             break;
           }
-          if (c === 63 || c === 35) {
+          if (c === 63 || c === 35 || (startedWithParamKey && c === 38)) {
             break;
           }
         }
-      } else if (prefixStart < tokenEnd && text.charCodeAt(prefixStart) === 47) {
-        if (prefixStart + 1 < tokenEnd && text.charCodeAt(prefixStart + 1) === 47) {
-          for (let i = prefixStart + 2; i < tokenEnd; i += 1) {
+      } else if (urlStart < tokenEnd && text.charCodeAt(urlStart) === 47) {
+        if (urlStart + 1 < tokenEnd && text.charCodeAt(urlStart + 1) === 47) {
+          for (let i = urlStart + 2; i < tokenEnd; i += 1) {
             const c = text.charCodeAt(i);
             if (c === 47) {
               firstPathSlash = i;
               break;
             }
-            if (c === 63 || c === 35) {
+            if (c === 63 || c === 35 || (startedWithParamKey && c === 38)) {
               break;
             }
           }
         } else {
-          firstPathSlash = prefixStart;
+          firstPathSlash = urlStart;
         }
       }
 
-      for (let i = queryScanStart; i < tokenEnd; i += 1) {
+      for (let i = urlStart; i < tokenEnd; i += 1) {
         const c = text.charCodeAt(i);
-        if (c === 63 || c === 35) {
-          firstQueryOrHash = i;
+        if (c === 63 || c === 35 || (startedWithParamKey && c === 38)) {
+          firstStop = i;
           break;
         }
       }
@@ -290,13 +323,13 @@ function createEncodedAmpOwnershipChecker(
       cachedStart = tokenStart;
       cachedEnd = tokenEnd;
       cachedFirstPathSlash = firstPathSlash;
-      cachedFirstQueryOrHash = firstQueryOrHash;
+      cachedFirstStop = firstStop;
     }
 
     return (
       cachedFirstPathSlash !== -1 &&
       pos > cachedFirstPathSlash &&
-      (cachedFirstQueryOrHash === -1 || pos < cachedFirstQueryOrHash)
+      (cachedFirstStop === -1 || pos < cachedFirstStop)
     );
   };
 }
@@ -1015,6 +1048,7 @@ function appendScpAuthoritySpans(
   text: string,
   spans: SensitiveEndpointSpan[],
   isGfmTableLine: GfmTableLineChecker = NEVER_GFM_TABLE_LINE,
+  encodedAmpOwns: EncodedAmpOwnershipChecker = ALWAYS_OWN_ENCODED_AMP,
 ): void {
   if (!text.includes("@") || !text.includes(":")) return;
   const priorCount = spans.length;
@@ -1033,6 +1067,17 @@ function appendScpAuthoritySpans(
       }
       const start = gapStart + match.index;
       let matchEnd = start + match[0].length;
+      if (
+        matchEnd < gapEnd &&
+        text.charCodeAt(matchEnd) === 38 &&
+        encodedAmpOwns(start) &&
+        hasEncodedQueryOrHashInRange(text, start, matchEnd) &&
+        ENCODED_SIGNED_ASSET_TRIGGER_RE.test(text.slice(start, matchEnd))
+      ) {
+        const stopAtPipe = isGfmTableLine(start);
+        matchEnd = scanPercentEncodedUrlEnd(text, matchEnd, gapEnd, false, stopAtPipe, true);
+        SCP_AUTHORITY_INLINE_RE.lastIndex = matchEnd - gapStart;
+      }
 
       // Clamp before a path-embedded `scheme://` when no `?` or `#` starts earlier.
       const rawSlice = text.slice(start, matchEnd);
@@ -1835,7 +1880,7 @@ export function scanSensitiveEndpointSpans(
   }
 
   appendProtocolRelativeSpans(text, spans, isSensitiveUrl, "top", isGfmTableLine, encodedAmpOwns);
-  appendScpAuthoritySpans(text, spans, isGfmTableLine);
+  appendScpAuthoritySpans(text, spans, isGfmTableLine, encodedAmpOwns);
   appendRawSignedAssetSpans(text, spans, isGfmTableLine);
   if (hasPercent) {
     appendEncodedSignedAssetSpans(text, spans, isGfmTableLine, encodedAmpOwns);

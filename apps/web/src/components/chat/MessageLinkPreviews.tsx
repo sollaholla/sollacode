@@ -264,6 +264,7 @@ export const MessageLinkPreviews = memo(function MessageLinkPreviews(props: {
     <div
       className="mt-2 sm:mt-2.5 flex flex-wrap gap-1.5 sm:gap-2"
       data-message-link-previews="true"
+      data-chat-search-ignore="true"
       aria-label="Referenced links"
     >
       {props.links.map((link) => (

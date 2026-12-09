@@ -163,6 +163,7 @@ export function ResultFileReferences(props: {
           : "px-2 py-1.5 sm:py-2"
       }
       data-result-summary={props.standalone ? "references" : undefined}
+      data-chat-search-ignore="true"
       aria-label="Referenced files"
     >
       <p className="mb-1.5 sm:mb-2 text-[11px] font-medium text-muted-foreground">

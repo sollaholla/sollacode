@@ -48,6 +48,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
     <div
       className="mt-3 rounded-[10px] border border-[var(--line)] bg-surface-row p-2"
       data-changed-files-state={expanded ? "expanded" : "collapsed"}
+      data-chat-search-ignore="true"
     >
       <div
         className={cn(

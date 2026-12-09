@@ -544,6 +544,7 @@ export function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "me
 
   const messageFooter = (
     <div
+      data-chat-search-ignore="true"
       className={
         row.message.senderThreadId
           ? "mt-1.5 sm:mt-2 flex w-full flex-wrap items-center justify-start gap-x-2 gap-y-1 text-xs tabular-nums"

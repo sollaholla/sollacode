@@ -1360,12 +1360,78 @@ describe("sensitiveTextRedaction", () => {
       redactSensitiveEndpoints("| col1 | http://10.0.0.1/admin?a=1\\\\\\|secret=SUPERSECRET|col2|"),
     ).toBe("| col1 | http://•••••/admin|col2|");
 
-    // Linear-time guard for 4,000 encoded pathname redirects & raw+encoded asset tables.
+    // Comma/paren/attribute-separated URLs strip trailing `&` secrets in pathnames while preserving bare query sibling params.
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/a?x=1,https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("https://docs.example.com/a?x=1,https://docs.example.com/proxy/a=//•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "(https://docs.example.com/a?x=1),(https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET)",
+      ),
+    ).toBe("(https://docs.example.com/a?x=1),(https://docs.example.com/proxy/a=//•••••/)");
+    expect(
+      redactSensitiveEndpoints(
+        "[a](/p?x=1),https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("[a](/p?x=1),https://docs.example.com/proxy/a=//•••••/");
+    expect(
+      redactSensitiveEndpoints("href=/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET"),
+    ).toBe("href=/proxy/a=//•••••/");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/foo,next=%2F%2F10.0.0.2%3Fnext%3D1&state=public",
+      ),
+    ).toBe("https://docs.example.com/foo,next=//•••••/&state=public");
+    expect(
+      redactSensitiveEndpoints(
+        "a=https://docs.example.com/foo&next=%2F%2F10.0.0.2%3Fnext%3D1&state=public",
+      ),
+    ).toBe("a=https://docs.example.com/foo&next=//•••••/&state=public");
+
+    // Raw `/api/assets/` paths containing literal `%23`/`%20`/`%2F` must not be re-matched, decoded, or truncated.
+    expect(redactSensitiveEndpoints("/api/assets/SECRET1/doc%23v2.pdf")).toBe(
+      "/api/assets/•••••/doc%23v2.pdf",
+    );
+    expect(
+      redactSensitiveEndpoints("https://10.0.0.1/api/assets/SECRET1/file%20name%231.png"),
+    ).toBe("https://•••••/api/assets/•••••/file%20name%231.png");
+    expect(redactSensitiveEndpoints("git@10.0.0.1:/api/assets/SECRET1/doc%23v2.pdf")).toBe(
+      "•••••:/api/assets/•••••/doc%23v2.pdf",
+    );
+    expect(redactSensitiveEndpoints("/api/assets/SECRET1/hello%20world.png")).toBe(
+      "/api/assets/•••••/hello%20world.png",
+    );
+    expect(redactSensitiveEndpoints("/api/assets/SECRET1/a%2Fb.png")).toBe(
+      "/api/assets/•••••/a%2Fb.png",
+    );
+
+    // SCP authorities carrying encoded signed assets with `%3F` + raw `&` strip trailing secrets while preserving outer query params.
+    expect(
+      redactSensitiveEndpoints(
+        "git@10.0.0.1:/api/assets/SECRET1/foo/api/assets%2FSECRET2%3Ft%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe("•••••:/api/assets/•••••/foo/api/assets/•••••");
+    expect(
+      redactSensitiveEndpoints(
+        "https://docs.example.com/?repo=git@10.0.0.1:/api/assets%2FSECRET2%3Ft%3D1&state=public",
+      ),
+    ).toBe("https://docs.example.com/?repo=•••••:/api/assets/•••••&state=public");
+
+    // Linear-time guard for 4,000 encoded pathname redirects, comma-separated URLs & raw+encoded asset tables.
     redactSensitiveTextInline("warmup https://docs.example.com/proxy/a=%2F%2F10.0.0.2");
     const t0 = performance.now();
     const longPublicPath = `https://docs.example.com/proxy/${"a=%2F%2F10.0.0.2&".repeat(4_000)}`;
+    const commaUrls4k =
+      "https://docs.example.com/a?x=1,https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=S,".repeat(
+        2_000,
+      );
     const mixedAssetTable = `| ${"/api/assets/S1/x/api/assets%2FS2|".repeat(4_000)}`;
     expect(redactSensitiveTextInline(longPublicPath)).not.toContain("10.0.0.2");
+    const redactedComma = redactSensitiveTextInline(commaUrls4k);
+    expect(redactedComma).not.toContain("10.0.0.2");
+    expect(redactedComma).not.toContain("api_key=S");
     const redactedTable = redactSensitiveTextInline(mixedAssetTable);
     expect(redactedTable).not.toContain("S1");
     expect(redactedTable).not.toContain("S2");

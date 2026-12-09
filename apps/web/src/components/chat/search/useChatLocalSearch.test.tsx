@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import type { LegendListRef } from "@legendapp/list/react";
+import { searchChatRows } from "@t3tools/client-runtime/state/chat-local-search";
 import { MessageId, TurnId } from "@t3tools/contracts";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -13,6 +14,7 @@ import {
   deriveMessagesTimelineRows,
   type MessagesTimelineRow,
 } from "../MessagesTimeline.logic";
+import { buildDomHighlightRangesForRow } from "./chatSearchHighlightRegistry";
 import { type ChatLocalSearchController, useChatLocalSearch } from "./useChatLocalSearch";
 
 function makeMessageRow(id: string, text: string, streaming = false): MessagesTimelineRow {
@@ -300,5 +302,56 @@ describe("useChatLocalSearch post-load scroll lifecycle", () => {
     expect(afterRows.some((row) => row.kind === "turn-fold" && !row.expanded)).toBe(false);
     expect(afterRows.some((row) => row.kind === "work-toggle" && !row.expanded)).toBe(false);
     expect(afterRows.some((row) => row.kind === "work" && row.id === "act-1")).toBe(true);
+  });
+
+  it("ignores data-chat-search-ignore chrome and aligns Markdown highlights onto the matching body cell", () => {
+    const rawMarkdown = [
+      "Updated [engine.ts](src/engine.ts) for rounding.",
+      "",
+      "| Fix | File |",
+      "| --- | --- |",
+      "| 5% branch | `src/engine.ts` |",
+    ].join("\n");
+
+    const mdResult = searchChatRows(
+      [{ rowIndex: 0, rowId: "msg-2", kind: "message", rawText: rawMarkdown }],
+      "engine",
+      { mode: "exact", caseSensitive: false, markdownSource: true },
+    );
+    // Raw Markdown has 3 matches: link label, link href, and table cell.
+    expect(mdResult.matches).toHaveLength(3);
+    const tableMatch = mdResult.matches[2]!;
+    expect(tableMatch.snippet.lineNumber).toBe(5);
+
+    const rowEl = document.createElement("div");
+    rowEl.innerHTML = [
+      '<div class="body">',
+      '<p>Updated <a href="src/engine.ts">engine.ts</a> for rounding.</p>',
+      "<table><tbody><tr><td>5% branch</td><td><code>src/engine.ts</code></td></tr></tbody></table>",
+      "</div>",
+      '<section data-result-summary="references" data-chat-search-ignore="true" aria-label="Referenced files">',
+      "<p>Referenced files · 1</p>",
+      '<a href="src/engine.ts"><span>engine.ts</span></a>',
+      "</section>",
+      '<div data-chat-search-ignore="true"><p>engine timestamp</p></div>',
+    ].join("");
+    container.append(rowEl);
+
+    const { matchRanges, activeRanges } = buildDomHighlightRangesForRow(
+      rowEl,
+      mdResult.matches,
+      tableMatch.id,
+      false,
+    );
+
+    expect(activeRanges).toHaveLength(1);
+    const activeNode = activeRanges[0]!.startContainer;
+    const activeEl = activeNode.parentElement;
+    expect(activeEl?.tagName).toBe("CODE");
+    expect(activeEl?.textContent).toBe("src/engine.ts");
+    expect(activeEl?.closest("[data-chat-search-ignore]")).toBeNull();
+    for (const range of [...matchRanges, ...activeRanges]) {
+      expect(range.startContainer.parentElement?.closest("[data-chat-search-ignore]")).toBeNull();
+    }
   });
 });
