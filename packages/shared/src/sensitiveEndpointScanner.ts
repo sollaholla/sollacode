@@ -48,7 +48,7 @@ const STRICT_ENCODED_SLASH_PATTERN = String.raw`%(?:25)?2f`;
 const STRICT_ENCODED_SIGNED_ASSET_PREFIX = String.raw`(?:${STRICT_ENCODED_SLASH_PATTERN}api${RAW_OR_ENCODED_SLASH_PATTERN}assets${RAW_OR_ENCODED_SLASH_PATTERN}|\/api${STRICT_ENCODED_SLASH_PATTERN}assets${RAW_OR_ENCODED_SLASH_PATTERN}|\/api\/assets${STRICT_ENCODED_SLASH_PATTERN})`;
 const ENCODED_SIGNED_ASSET_TRIGGER_RE = new RegExp(STRICT_ENCODED_SIGNED_ASSET_PREFIX, "iu");
 const ENCODED_HOST_RELATIVE_SIGNED_ASSET_RE = new RegExp(
-  String.raw`(?:${RAW_OR_ENCODED_SLASH_PATTERN}api${RAW_OR_ENCODED_SLASH_PATTERN}relay${RAW_OR_ENCODED_SLASH_PATTERN}[a-z0-9._-]+)?${STRICT_ENCODED_SIGNED_ASSET_PREFIX}[^\s<>()"'\x60[\]&?#${UNICODE_PROSE_STOP_CLASS}]+(?:[?#][^\s<>()"'\x60[\]${UNICODE_PROSE_STOP_CLASS}]*)?`,
+  String.raw`(?:${RAW_OR_ENCODED_SLASH_PATTERN}api${RAW_OR_ENCODED_SLASH_PATTERN}relay${RAW_OR_ENCODED_SLASH_PATTERN}[a-z0-9._-]+)?${STRICT_ENCODED_SIGNED_ASSET_PREFIX}[^\s<>()"'\x60[\],;&?#${UNICODE_PROSE_STOP_CLASS}]+(?:[?#][^\s<>()"'\x60[\],;${UNICODE_PROSE_STOP_CLASS}]*)?`,
   "giu",
 );
 
@@ -200,8 +200,80 @@ function isAmpContextListStop(code: number): boolean {
   );
 }
 
-function isLeadingAttrKeyChar(code: number): boolean {
+/** Returns true when `text[closeIdx]` (`]`) closes a bracketed IPv6 literal (`@[::1]` or `//[::1]`). */
+function isBracketedIpv6Close(text: string, closeIdx: number): boolean {
+  let hasColon = false;
+  const floor = Math.max(0, closeIdx - 64);
+  for (let i = closeIdx - 1; i >= floor; i -= 1) {
+    const c = text.charCodeAt(i);
+    if (c === 91) {
+      // Preceded by `@` (SCP) or `//` (URL authority)
+      if (i > 0 && text.charCodeAt(i - 1) === 64) return hasColon;
+      if (i >= 2 && text.charCodeAt(i - 1) === 47 && text.charCodeAt(i - 2) === 47) {
+        return hasColon;
+      }
+      return false;
+    }
+    if (c === 58) {
+      hasColon = true;
+      continue;
+    }
+    if (!isAsciiAlnum(c) && c !== 46 && c !== 37 && c !== 45 && c !== 95) {
+      return false;
+    }
+  }
+  return false;
+}
+
+function isLeadingWrapperIdentChar(code: number): boolean {
   return isAsciiAlnum(code) || code === 45 || code === 46 || code === 95; // - . _
+}
+
+function isLeadingAttrKeyChar(code: number): boolean {
+  return isLeadingWrapperIdentChar(code) || code === 58; // + : (e.g. xlink:href=)
+}
+
+/**
+ * Matches an SCP-like authority (`user@host:` or `user@[ipv6]:`) starting at
+ * `start` within `[start, end)` and returns the index of the path-introducing `:`,
+ * or `-1` if `text[start..end)` does not start with an SCP authority.
+ */
+function findLeadingScpColon(text: string, start: number, end: number): number {
+  let i = start;
+  while (i < end) {
+    const c = text.charCodeAt(i);
+    if (c === 64) break; // @
+    if (c === 47 || c === 63 || c === 35 || c === 38 || c === 58 || c === 61) return -1;
+    i += 1;
+  }
+  if (i === start || i >= end || text.charCodeAt(i) !== 64) return -1;
+  const hostStart = i + 1;
+  if (hostStart >= end) return -1;
+  if (text.charCodeAt(hostStart) === 91) {
+    const closeBracket = text.indexOf("]", hostStart + 1);
+    if (closeBracket === -1 || closeBracket + 1 >= end) return -1;
+    if (text.charCodeAt(closeBracket + 1) !== 58) return -1;
+    if (
+      closeBracket + 3 < end &&
+      text.charCodeAt(closeBracket + 2) === 47 &&
+      text.charCodeAt(closeBracket + 3) === 47
+    ) {
+      return -1;
+    }
+    return closeBracket + 1;
+  }
+  let h = hostStart;
+  while (h < end) {
+    const c = text.charCodeAt(h);
+    if (c === 58) break; // :
+    if (!isAsciiAlnum(c) && c !== 45 && c !== 46 && c !== 95) return -1;
+    h += 1;
+  }
+  if (h === hostStart || h >= end || text.charCodeAt(h) !== 58) return -1;
+  if (h + 2 < end && text.charCodeAt(h + 1) === 47 && text.charCodeAt(h + 2) === 47) {
+    return -1;
+  }
+  return h;
 }
 
 /**
@@ -211,8 +283,8 @@ function isLeadingAttrKeyChar(code: number): boolean {
  *
  * Returns `true` when `pos` is not preceded by `=`/`%3D`/`%253D`, OR when `pos`
  * lies inside an enclosing outer URL's pathname (direct `scheme://host/...`,
- * `/...`, `//host/...`, or leading `attr=<url>` like `href=/proxy/...` with no
- * preceding `&`, `?`, or `#`).
+ * `/...`, `//host/...`, SCP `user@host:...`, or wrapped by `attr=`, `fn(`,
+ * `arr[`, `obj{`, `label:` with no preceding `&`, `?`, or `#`).
  * Returns `false` for genuine outer `?query`/`#fragment` parameters and bare
  * `key=val&key2=val2` query snippets so sibling outer params like `&state=public`
  * stay intact.
@@ -235,7 +307,13 @@ function createEncodedAmpOwnershipChecker(
       let tokenStart = pos;
       while (tokenStart > 0) {
         const prev = text.charCodeAt(tokenStart - 1);
-        if (isUrlHardStop(prev) || isAmpContextListStop(prev)) break;
+        if (isUrlHardStop(prev)) break;
+        if (
+          isAmpContextListStop(prev) &&
+          !(prev === 93 && isBracketedIpv6Close(text, tokenStart - 1))
+        ) {
+          break;
+        }
         if (stopAtPipe && prev === 124 && !isEscapedPipe(text, tokenStart - 1, 0)) break;
         if (
           prev === 40 &&
@@ -249,41 +327,87 @@ function createEncodedAmpOwnershipChecker(
       let tokenEnd = pos;
       while (tokenEnd < text.length) {
         const cur = text.charCodeAt(tokenEnd);
-        if (isUrlHardStop(cur) || isAmpContextListStop(cur)) break;
+        if (isUrlHardStop(cur)) break;
+        if (isAmpContextListStop(cur) && !(cur === 93 && isBracketedIpv6Close(text, tokenEnd))) {
+          break;
+        }
         if (stopAtPipe && cur === 124 && !isEscapedPipe(text, tokenEnd, 0)) break;
         tokenEnd += 1;
       }
 
-      let prefixStart = tokenStart;
-      while (prefixStart < tokenEnd) {
-        const c = text.charCodeAt(prefixStart);
-        if (c === 40 || c === 91 || c === 123 || c === 42 || c === 95 || c === 126) {
-          prefixStart += 1;
+      // Peel up to 8 outer syntax wrappers (`(`, `[`, `{`, `*`, `_`, `~`, `:`, `attr=`,
+      // `xlink:href=`, `fn(`, `arr[`, `obj{`, `label:`) to locate the enclosing URL/SCP start.
+      let urlStart = tokenStart;
+      let startedWithParamKey = false;
+      for (let step = 0; step < 8 && urlStart < tokenEnd; step += 1) {
+        let next = urlStart;
+        while (next < tokenEnd) {
+          const c = text.charCodeAt(next);
+          if (c === 40 || c === 91 || c === 123 || c === 42 || c === 95 || c === 126 || c === 58) {
+            next += 1;
+            continue;
+          }
+          break;
+        }
+        if (next > urlStart) {
+          urlStart = next;
+          continue;
+        }
+
+        const schemeHere = findNextSchemePrefix(text, urlStart, Math.min(tokenEnd, urlStart + 32));
+        if (
+          (schemeHere !== null && schemeHere.start === urlStart) ||
+          text.charCodeAt(urlStart) === 47 ||
+          findLeadingScpColon(text, urlStart, tokenEnd) !== -1
+        ) {
+          break;
+        }
+
+        let k = urlStart;
+        while (k < tokenEnd && isLeadingAttrKeyChar(text.charCodeAt(k))) {
+          k += 1;
+        }
+        if (k > urlStart && k < tokenEnd) {
+          const delim = text.charCodeAt(k);
+          if (delim === 61) {
+            urlStart = k + 1;
+            startedWithParamKey = true;
+            continue;
+          }
+          if (delim === 40 || delim === 91 || delim === 123) {
+            urlStart = k + 1;
+            continue;
+          }
+        }
+
+        let cIdx = urlStart;
+        while (cIdx < tokenEnd && isLeadingWrapperIdentChar(text.charCodeAt(cIdx))) {
+          cIdx += 1;
+        }
+        if (
+          cIdx > urlStart &&
+          cIdx < tokenEnd &&
+          text.charCodeAt(cIdx) === 58 &&
+          !(
+            cIdx + 2 < tokenEnd &&
+            text.charCodeAt(cIdx + 1) === 47 &&
+            text.charCodeAt(cIdx + 2) === 47
+          )
+        ) {
+          urlStart = cIdx + 1;
           continue;
         }
         break;
       }
 
-      // Check for a leading `key=<url>` prefix (`href=/proxy/...` or `a=https://...`).
-      // When present, a raw `&` after the leading key terminates that param value so
-      // `a=https://docs.example.com/foo&next=...&state=public` stays a bare query string,
-      // while `href=/proxy/a=...&api_key=SECRET` (no `&` before `pos`) still strips `&api_key`.
-      let urlStart = prefixStart;
-      let startedWithParamKey = false;
-      {
-        let k = prefixStart;
-        while (k < tokenEnd && isLeadingAttrKeyChar(text.charCodeAt(k))) {
-          k += 1;
-        }
-        if (k > prefixStart && k < tokenEnd && text.charCodeAt(k) === 61) {
-          urlStart = k + 1;
-          startedWithParamKey = true;
-        }
-      }
-
       let firstPathSlash = -1;
       let firstStop = -1;
       const tokenScheme = findNextSchemePrefix(text, urlStart, tokenEnd);
+      const scpColon =
+        tokenScheme !== null && tokenScheme.start === urlStart
+          ? -1
+          : findLeadingScpColon(text, urlStart, tokenEnd);
+
       if (tokenScheme !== null && tokenScheme.start === urlStart) {
         for (let i = tokenScheme.afterScheme; i < tokenEnd; i += 1) {
           const c = text.charCodeAt(i);
@@ -310,6 +434,8 @@ function createEncodedAmpOwnershipChecker(
         } else {
           firstPathSlash = urlStart;
         }
+      } else if (scpColon !== -1) {
+        firstPathSlash = scpColon;
       }
 
       for (let i = urlStart; i < tokenEnd; i += 1) {
@@ -865,6 +991,7 @@ function scanPercentEncodedUrlEnd(
 ): number {
   let parenDepth = 0;
   let bracketDepth = 0;
+  let braceDepth = 0;
   let seenPathQueryOrHash = false;
   let seenRawQueryOrHash = false;
   let i = afterScheme;
@@ -872,6 +999,8 @@ function scanPercentEncodedUrlEnd(
     const code = text.charCodeAt(i);
     if (
       isUrlHardStop(code) ||
+      code === 44 || // ,
+      code === 59 || // ;
       (stopAtPipe && code === 124 && !isEscapedPipe(text, i, 0)) ||
       (stopAtOuterAmp && !seenRawQueryOrHash && code === 38)
     ) {
@@ -902,6 +1031,11 @@ function scanPercentEncodedUrlEnd(
       bracketDepth += 1;
     } else if (code === 93) {
       if (bracketDepth > 0) bracketDepth -= 1;
+      else break;
+    } else if (code === 123) {
+      braceDepth += 1;
+    } else if (code === 125) {
+      if (braceDepth > 0) braceDepth -= 1;
       else break;
     }
     i += 1;

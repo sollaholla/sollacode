@@ -354,4 +354,86 @@ describe("useChatLocalSearch post-load scroll lifecycle", () => {
       expect(range.startContainer.parentElement?.closest("[data-chat-search-ignore]")).toBeNull();
     }
   });
+
+  it("aligns Markdown DOM highlights beyond 64 occurrences and across non-Latin Unicode scripts", () => {
+    // 1. 70-line Markdown row: active match #70 must land on row 70, never jump back below index 64.
+    const lines70 = Array.from({ length: 70 }, (_, idx) => {
+      const n = idx + 1;
+      return `Row ${n}: updated \`src/mod${n}/engine.ts\``;
+    });
+    const res70 = searchChatRows(
+      [{ rowIndex: 0, rowId: "msg-70", kind: "message", rawText: lines70.join("\n") }],
+      "engine",
+      { mode: "exact", caseSensitive: false, markdownSource: true },
+    );
+    expect(res70.matches).toHaveLength(70);
+    const match70 = res70.matches[69]!;
+
+    const row70 = document.createElement("div");
+    row70.innerHTML = lines70
+      .map((_, idx) => {
+        const n = idx + 1;
+        return `<p data-row="${n}">Row ${n}: updated <code>src/mod${n}/engine.ts</code></p>`;
+      })
+      .join("");
+    container.append(row70);
+
+    const { activeRanges: active70 } = buildDomHighlightRangesForRow(
+      row70,
+      res70.matches,
+      match70.id,
+      false,
+    );
+    expect(active70).toHaveLength(1);
+    expect(
+      active70[0]!.startContainer.parentElement?.closest("[data-row]")?.getAttribute("data-row"),
+    ).toBe("70");
+
+    // 2. Cyrillic Markdown row with hidden link href: matches 2 and 3 align onto exact paragraphs.
+    const cyrillicMd = [
+      "Альфа [модуль](src/модуль.ts) тест",
+      "Бета `модуль` финал",
+      "Гамма `модуль` конец",
+    ].join("\n");
+    const cyrRes = searchChatRows(
+      [{ rowIndex: 0, rowId: "msg-cyr", kind: "message", rawText: cyrillicMd }],
+      "модуль",
+      { mode: "exact", caseSensitive: false, markdownSource: true },
+    );
+    // 4 raw matches: L1 label, L1 href, L2 code, L3 code.
+    expect(cyrRes.matches).toHaveLength(4);
+    const rowCyr = document.createElement("div");
+    rowCyr.innerHTML = [
+      '<p data-p="1">Альфа <a href="src/модуль.ts">модуль</a> тест</p>',
+      '<p data-p="2">Бета <code>модуль</code> финал</p>',
+      '<p data-p="3">Гамма <code>модуль</code> конец</p>',
+    ].join("");
+    container.append(rowCyr);
+
+    const l2Ranges = buildDomHighlightRangesForRow(
+      rowCyr,
+      cyrRes.matches,
+      cyrRes.matches[2]!.id,
+      false,
+    );
+    expect(l2Ranges.activeRanges).toHaveLength(1);
+    expect(
+      l2Ranges.activeRanges[0]!.startContainer.parentElement?.closest("[data-p]")?.getAttribute(
+        "data-p",
+      ),
+    ).toBe("2");
+
+    const l3Ranges = buildDomHighlightRangesForRow(
+      rowCyr,
+      cyrRes.matches,
+      cyrRes.matches[3]!.id,
+      false,
+    );
+    expect(l3Ranges.activeRanges).toHaveLength(1);
+    expect(
+      l3Ranges.activeRanges[0]!.startContainer.parentElement?.closest("[data-p]")?.getAttribute(
+        "data-p",
+      ),
+    ).toBe("3");
+  });
 });

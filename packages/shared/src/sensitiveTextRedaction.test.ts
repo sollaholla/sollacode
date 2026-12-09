@@ -1419,6 +1419,81 @@ describe("sensitiveTextRedaction", () => {
       ),
     ).toBe("https://docs.example.com/?repo=•••••:/api/assets/•••••&state=public");
 
+    // Function/CSS/colon/bracket/SCP wrappers strip trailing `&` secrets without clobbering list neighbors.
+    for (const [input, expected] of [
+      [
+        "open(https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET)",
+        "open(https://docs.example.com/proxy/a=//•••••/)",
+      ],
+      ["url(/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET)", "url(/proxy/a=//•••••/)"],
+      [
+        "href=(https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET)",
+        "href=(https://docs.example.com/proxy/a=//•••••/)",
+      ],
+      [
+        "a=(https://docs.example.com/a?x=1),b=(https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET)",
+        "a=(https://docs.example.com/a?x=1),b=(https://docs.example.com/proxy/a=//•••••/)",
+      ],
+      [
+        "endpoint:https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET",
+        "endpoint:https://docs.example.com/proxy/a=//•••••/",
+      ],
+      [
+        "xlink:href=/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET",
+        "xlink:href=/proxy/a=//•••••/",
+      ],
+      [
+        "arr[https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET]",
+        "arr[https://docs.example.com/proxy/a=//•••••/]",
+      ],
+      [
+        "obj{https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET}",
+        "obj{https://docs.example.com/proxy/a=//•••••/}",
+      ],
+      [
+        "git@10.0.0.1:/proxy/a=https%3A%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET",
+        "•••••:/proxy/a=https://•••••/",
+      ],
+      [
+        "git@10.0.0.1:/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET",
+        "•••••:/proxy/a=//•••••/",
+      ],
+      ["git@[::1]:/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET", "•••••:/proxy/a=//•••••/"],
+      [
+        "[doc](https://docs.example.com/wiki/Foo_(bar)/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET)",
+        "[doc](https://docs.example.com/wiki/Foo_(bar)/a=//•••••/)",
+      ],
+      [
+        "https://docs.example.com/?repo=git@10.0.0.1:/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&state=public",
+        "https://docs.example.com/?repo=•••••:/proxy/a=//•••••/&state=public",
+      ],
+      // Comma/semicolon list neighbors survive intact while single-URL query lists stay stripped.
+      [
+        "https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET,https://docs.example.com/public",
+        "https://docs.example.com/proxy/a=//•••••/,https://docs.example.com/public",
+      ],
+      [
+        "https://docs.example.com/proxy/a=https%3A%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET;https://docs.example.com/public",
+        "https://docs.example.com/proxy/a=https://•••••/;https://docs.example.com/public",
+      ],
+      [
+        "https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&k=S1,https://docs.example.com/proxy/b=%2F%2F10.0.0.3%3Ft%3D2&k=S2",
+        "https://docs.example.com/proxy/a=//•••••/,https://docs.example.com/proxy/b=//•••••/",
+      ],
+      [
+        "git@10.0.0.1:/api/assets%2FSECRET2%3Ft%3D1&api_key=SUPERSECRET,next_item",
+        "•••••:/api/assets/•••••,next_item",
+      ],
+      [
+        "/api/assets%2FSECRET%3Ft%3D1&api_key=SUPERSECRET,https://docs.example.com/public",
+        "/api/assets/•••••,https://docs.example.com/public",
+      ],
+      ["https://10.0.0.1/a?ids=1,2,3", "https://•••••/a"],
+    ] as const) {
+      expect(redactSensitiveEndpoints(input), input).toBe(expected);
+      expect(redactSensitiveTextInline(input), input).toBe(expected);
+    }
+
     // Linear-time guard for 4,000 encoded pathname redirects, comma-separated URLs & raw+encoded asset tables.
     redactSensitiveTextInline("warmup https://docs.example.com/proxy/a=%2F%2F10.0.0.2");
     const t0 = performance.now();
@@ -1432,6 +1507,12 @@ describe("sensitiveTextRedaction", () => {
     const redactedComma = redactSensitiveTextInline(commaUrls4k);
     expect(redactedComma).not.toContain("10.0.0.2");
     expect(redactedComma).not.toContain("api_key=S");
+    expect((redactedComma.match(/https:\/\/docs\.example\.com\/a\?x=1/gu) ?? []).length).toBe(
+      2_000,
+    );
+    expect(
+      (redactedComma.match(/https:\/\/docs\.example\.com\/proxy\/a=\/\/•••••\//gu) ?? []).length,
+    ).toBe(2_000);
     const redactedTable = redactSensitiveTextInline(mixedAssetTable);
     expect(redactedTable).not.toContain("S1");
     expect(redactedTable).not.toContain("S2");

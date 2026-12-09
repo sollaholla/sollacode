@@ -1,10 +1,41 @@
 import {
+  extractVisibleSearchableAssistantText,
+  extractVisibleSearchableUserEnvelope,
   projectMarkdownToSearchText,
   type ChatSearchableRow,
 } from "@t3tools/client-runtime/state/chat-local-search";
 import type { TurnId } from "@t3tools/contracts";
+import { parseEditedMessage } from "@t3tools/shared/messageEdit";
 
 import type { ThreadFeedEntry } from "../../lib/threadActivity";
+
+function extractMobileSearchableMessageText(
+  entry: Extract<ThreadFeedEntry, { type: "message" }>,
+): string {
+  if (entry.settingsUpdate) {
+    return entry.settingsUpdate.description.trim();
+  }
+  const { message } = entry;
+  if (message.role === "assistant") {
+    return extractVisibleSearchableAssistantText({
+      text: message.text,
+      streaming: message.streaming,
+    }).trim();
+  }
+  if (message.role === "user") {
+    const parsedEdit = parseEditedMessage(message);
+    if (parsedEdit !== null) {
+      return parsedEdit.editedText.trim();
+    }
+    return extractVisibleSearchableUserEnvelope({
+      text: message.text,
+      senderThreadId: message.senderThreadId,
+      senderThreadTitle: message.senderThreadTitle,
+      hasImageAttachments: (message.attachments ?? []).some((att) => att.type === "image"),
+    }).trim();
+  }
+  return message.text.trim();
+}
 
 /**
  * Builds searchable chat rows directly from `presentedFeed` (the exact array
@@ -19,7 +50,7 @@ export function buildMobileSearchableRows(
   for (let rowIndex = 0; rowIndex < presentedFeed.length; rowIndex += 1) {
     const entry = presentedFeed[rowIndex]!;
     if (entry.type === "message") {
-      const rawText = entry.message.text.trim();
+      const rawText = extractMobileSearchableMessageText(entry);
       if (rawText.length > 0) {
         rows.push({
           rowIndex,

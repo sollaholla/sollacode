@@ -302,6 +302,23 @@ describe("chatLocalSearch", () => {
         "git@10.0.0.1:/api/assets/SECRET1/foo/api/assets%2FSECRET2%3Ft%3D1&api_key=SUPERSECRET",
         ["10.0.0.1", "SECRET1", "SECRET2", "SUPERSECRET"],
       ],
+      [
+        "open(https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET)",
+        ["10.0.0.2", "SUPERSECRET"],
+      ],
+      ["url(/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET)", ["10.0.0.2", "SUPERSECRET"]],
+      [
+        "endpoint:https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET",
+        ["10.0.0.2", "SUPERSECRET"],
+      ],
+      [
+        "xlink:href=/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET",
+        ["10.0.0.2", "SUPERSECRET"],
+      ],
+      [
+        "git@[::1]:/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET",
+        ["::1", "10.0.0.2", "SUPERSECRET"],
+      ],
     ] as const) {
       const snp = buildChatSearchSnippet(line, 0, 4);
       const rendered = `${snp.before}${snp.match}${snp.after}`;
@@ -797,6 +814,16 @@ describe("chatLocalSearch", () => {
       "my__var__name and dunder and my___var___name",
     );
     expect(projectMarkdownToSearchText("___triple___ and ***triple***")).toBe("triple and triple");
+    expect(projectMarkdownToSearchText("_foo_bar_ and ___foo_bar___ and _unclosed_bar")).toBe(
+      "foo_bar and foo_bar and _unclosed_bar",
+    );
+    expect(projectMarkdownToSearchText("> ```ts\n> const **x** = 1;\n> ```")).toBe(
+      "const **x** = 1;",
+    );
+    expect(projectMarkdownToSearchText("> ```ts\n> const **x** = 1;\n\nOutside **bold**")).toBe(
+      "const **x** = 1;\n\nOutside bold",
+    );
+    expect(projectMarkdownToSearchText(`_a${"_b".repeat(10_000)}`)).toHaveLength(20_002);
     expect(performance.now() - bracketStart).toBeLessThan(500);
 
     // 5. UTF-16 surrogate pairs are never sliced into lone surrogates.

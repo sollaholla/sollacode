@@ -2,6 +2,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import {
   CHAT_LOCAL_SEARCH_PENDING_HISTORY_DISARM_MS,
   createPendingChatSearchScrollState,
+  extractVisibleSearchableUserEnvelope,
   pickInitialChatSearchMatchIndex,
   projectMarkdownToSearchText,
   resolvePendingChatSearchScroll,
@@ -13,11 +14,6 @@ import {
   type PendingChatSearchScrollState,
 } from "@t3tools/client-runtime/state/chat-local-search";
 import { extractAgentStopSignoff } from "@t3tools/shared/agentMode";
-import {
-  isIncomingMessagesOrigin,
-  parseIncomingMessagesText,
-} from "@t3tools/shared/incomingMessagesDisplay";
-import { hasChatSender, stripSenderIntroduction } from "@t3tools/shared/senderIntroduction";
 import {
   useCallback,
   useDeferredValue,
@@ -46,16 +42,13 @@ import {
 } from "./chatSearchHighlightRegistry";
 
 function extractSearchableUserText(row: Extract<MessagesTimelineRow, { kind: "message" }>): string {
-  const incomingMessages = isIncomingMessagesOrigin(row.message)
-    ? parseIncomingMessagesText(row.message.text)
-    : null;
-  const interrupted = extractTrailingInterruptedTasksNotice(
-    incomingMessages !== null
-      ? incomingMessages.body
-      : hasChatSender(row.message)
-        ? stripSenderIntroduction(row.message.text)
-        : row.message.text,
-  );
+  const envelopeText = extractVisibleSearchableUserEnvelope({
+    text: row.message.text,
+    senderThreadId: row.message.senderThreadId,
+    senderThreadTitle: row.message.senderThreadTitle,
+    hasImageAttachments: (row.message.attachments ?? []).some((att) => att.type === "image"),
+  });
+  const interrupted = extractTrailingInterruptedTasksNotice(envelopeText);
   const displayed = deriveDisplayedUserMessageState(interrupted.promptText);
   let visibleText = displayed.visibleText;
   while (true) {

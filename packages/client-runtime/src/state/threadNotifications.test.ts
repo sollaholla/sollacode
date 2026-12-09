@@ -329,6 +329,20 @@ describe("thread notifications", () => {
         "/api/assets/SECRET1/doc%23v2.pdf git@10.0.0.1:/api/assets/SECRET1/foo/api/assets%2FSECRET2%3Ft%3D1&api_key=SUPERSECRET",
       ),
     ).toBe("/api/assets/•••••/doc%23v2.pdf •••••:/api/assets/•••••/foo/api/assets/•••••");
+    expect(
+      notificationDisplayText(
+        "open(https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET) xlink:href=/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET git@[::1]:/proxy/a=%2F%2F10.0.0.2%3Ft%3D1&api_key=SUPERSECRET",
+      ),
+    ).toBe(
+      "open(https://docs.example.com/proxy/a=//•••••/) xlink:href=/proxy/a=//•••••/ •••••:/proxy/a=//•••••/",
+    );
+    expect(
+      notificationDisplayText(
+        "https://docs.example.com/proxy/a=%2F%2F10.0.0.2%3Fnext%3D1&api_key=SUPERSECRET,https://docs.example.com/public git@10.0.0.1:/api/assets%2FSECRET2%3Ft%3D1&api_key=SUPERSECRET,next_item",
+      ),
+    ).toBe(
+      "https://docs.example.com/proxy/a=//•••••/,https://docs.example.com/public •••••:/api/assets/•••••,next_item",
+    );
 
     // Linear-time guard against ReDoS on large pathological non-matching previews.
     notificationDisplayText("warmup");

@@ -1,9 +1,18 @@
+import { extractAgentStopSignoff } from "@t3tools/shared/agentMode";
+import {
+  isIncomingMessagesOrigin,
+  parseIncomingMessagesText,
+} from "@t3tools/shared/incomingMessagesDisplay";
+import { unwrapProposedPlanBlocks } from "@t3tools/shared/proposedPlans";
+import { hasChatSender, stripSenderIntroduction } from "@t3tools/shared/senderIntroduction";
 import {
   extractInlineSensitiveSegments,
   findSensitiveEndpointSpans,
   formatRedactedSensitivePlaceholder,
   mayContainSensitiveText,
 } from "@t3tools/shared/sensitiveTextRedaction";
+import { parseSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
+import { visibleAttachmentMessageText } from "@t3tools/shared/userMessagePresentation";
 
 import { compileLinearRegex, type CompiledLinearRegex } from "./linearRegex.ts";
 
@@ -188,6 +197,52 @@ function buildMatchingUrlParenMap(line: string): ReadonlyMap<number, number> {
 }
 
 /**
+ * Strips server-authored Messages-bridge prompt scaffolding, chat-to-chat sender
+ * self-introductions, synthetic settings-update prompt wrappers, and image-only
+ * bootstrap prompts from user text so Web and Mobile local chat search index
+ * only what the user actually sees.
+ */
+export function extractVisibleSearchableUserEnvelope(input: {
+  readonly text: string;
+  readonly senderThreadId?: string | null | undefined;
+  readonly senderThreadTitle?: string | null | undefined;
+  readonly hasImageAttachments?: boolean | undefined;
+  readonly settingsUpdateDescription?: string | null | undefined;
+}): string {
+  if (input.settingsUpdateDescription && input.settingsUpdateDescription.trim().length > 0) {
+    return input.settingsUpdateDescription.trim();
+  }
+  if (!input.senderThreadId) {
+    const settingsUpdate = parseSettingsUpdatePrompt(input.text);
+    if (settingsUpdate !== null) {
+      return settingsUpdate.description;
+    }
+  }
+  const incomingMessages = isIncomingMessagesOrigin(input)
+    ? parseIncomingMessagesText(input.text)
+    : null;
+  const baseText =
+    incomingMessages !== null
+      ? incomingMessages.body
+      : hasChatSender(input)
+        ? stripSenderIntroduction(input.text)
+        : input.text;
+  return visibleAttachmentMessageText(baseText, Boolean(input.hasImageAttachments));
+}
+
+/**
+ * Unwraps `<proposed_plan>` envelope tags and strips trailing `AGENT_STOP`
+ * signoff control tokens from assistant text for local chat search parity.
+ */
+export function extractVisibleSearchableAssistantText(input: {
+  readonly text: string;
+  readonly streaming?: boolean | undefined;
+}): string {
+  const unwrapped = unwrapProposedPlanBlocks(input.text);
+  return input.streaming ? unwrapped : extractAgentStopSignoff(unwrapped).text;
+}
+
+/**
  * Strips common Markdown syntax into a clean visible-text projection matching
  * what `ChatMarkdown` renders, while keeping code contents, headings, list
  * items, table cells, and link labels intact. Strictly linear O(n).
@@ -208,19 +263,39 @@ export function projectMarkdownToSearchText(markdown: string): string {
   const tableRowFlags = new Uint8Array(lines.length);
   const tableDelimiterFlags = new Uint8Array(lines.length);
 
-  let inFence: { readonly marker: string; readonly length: number } | null = null;
+  let inFence: {
+    readonly marker: string;
+    readonly length: number;
+    readonly quoteDepth: number;
+  } | null = null;
   for (let i = 0; i < lines.length; i += 1) {
     const rawLine = lines[i]!;
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
+    let quoteDepth = 0;
+    let unquoted = rawLine;
+    const quoteMatch = /^\s{0,3}(?:>\s?)+/.exec(rawLine);
+    if (quoteMatch) {
+      for (let k = 0; k < quoteMatch[0].length; k += 1) {
+        if (quoteMatch[0][k] === ">") quoteDepth += 1;
+      }
+      unquoted = rawLine.slice(quoteMatch[0].length);
+    }
+
+    if (inFence !== null && quoteDepth < inFence.quoteDepth) {
+      inFence = null;
+    }
+
+    const fenceCandidate =
+      inFence !== null ? (inFence.quoteDepth > 0 ? unquoted : rawLine) : unquoted;
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(fenceCandidate);
     if (fenceMatch) {
       const markerChar = fenceMatch[1]![0]!;
       const markerLen = fenceMatch[1]!.length;
-      const info = rawLine.slice(fenceMatch[0].length);
+      const info = fenceCandidate.slice(fenceMatch[0].length);
       if (inFence === null) {
         // CommonMark §4.5: backtick code fence info strings cannot contain backticks
         // (so standalone inline code spans like ```` ```inline code``` ```` stay inline).
         if (markerChar !== "`" || !info.includes("`")) {
-          inFence = { marker: markerChar, length: markerLen };
+          inFence = { marker: markerChar, length: markerLen, quoteDepth };
           skipLineFlags[i] = 1;
           continue;
         }
@@ -237,7 +312,7 @@ export function projectMarkdownToSearchText(markdown: string): string {
 
     if (inFence !== null) {
       inFenceFlags[i] = 1;
-      strippedLines[i] = rawLine;
+      strippedLines[i] = inFence.quoteDepth > 0 ? unquoted : rawLine;
       continue;
     }
 
@@ -246,7 +321,6 @@ export function projectMarkdownToSearchText(markdown: string): string {
       continue;
     }
 
-    const unquoted = rawLine.replace(/^\s{0,3}(?:>\s?)+/, "");
     if (isTableDelimiterLine(unquoted)) {
       skipLineFlags[i] = 1;
       tableDelimiterFlags[i] = 1;
@@ -439,26 +513,56 @@ function stripInlineMarkdown(line: string, depth: number, stripTablePipes: boole
       }
     }
 
-    // Single emphasis markers `*text*` or `_text_` (never break snake_case or `__` runs)
+    // Single emphasis markers `*text*` or `_text_` (never break snake_case, while supporting `_foo_bar_`)
     if ((ch === "*" || ch === "_") && !unclosedSingle.has(ch)) {
       const prevChar = index > 0 ? line[index - 1]! : " ";
       const nextChar = index + 1 < len ? line[index + 1]! : " ";
       const canOpen =
         nextChar !== " " && nextChar !== "\t" && (ch === "*" || !/[A-Za-z0-9_]/.test(prevChar));
       if (canOpen) {
-        const close = line.indexOf(ch, index + 1);
-        if (close === -1) {
-          unclosedSingle.add(ch);
-        } else if (close > index + 1) {
-          const beforeClose = line[close - 1]!;
-          const afterClose = close + 1 < len ? line[close + 1]! : " ";
-          const canClose =
-            beforeClose !== " " &&
-            beforeClose !== "\t" &&
-            (ch === "*" || !/[A-Za-z0-9_]/.test(afterClose));
-          if (canClose) {
-            result += stripInlineMarkdown(line.slice(index + 1, close), depth + 1, stripTablePipes);
-            index = close + 1;
+        if (ch === "*") {
+          const close = line.indexOf(ch, index + 1);
+          if (close === -1) {
+            unclosedSingle.add(ch);
+          } else if (close > index + 1) {
+            const beforeClose = line[close - 1]!;
+            if (beforeClose !== " " && beforeClose !== "\t") {
+              result += stripInlineMarkdown(
+                line.slice(index + 1, close),
+                depth + 1,
+                stripTablePipes,
+              );
+              index = close + 1;
+              continue;
+            }
+          }
+        } else {
+          // Advance past intraword `_` delimiters (e.g. `_foo_bar_`) in strictly O(n) time:
+          // either we jump `index` past `close`, or we mark `_` unclosed for the rest of the line.
+          let searchFrom = index + 1;
+          let validClose = -1;
+          while (searchFrom < len) {
+            const candidate = line.indexOf("_", searchFrom);
+            if (candidate === -1) break;
+            if (candidate > index + 1) {
+              const beforeClose = line[candidate - 1]!;
+              const afterClose = candidate + 1 < len ? line[candidate + 1]! : " ";
+              if (beforeClose !== " " && beforeClose !== "\t" && !/[A-Za-z0-9_]/.test(afterClose)) {
+                validClose = candidate;
+                break;
+              }
+            }
+            searchFrom = candidate + 1;
+          }
+          if (validClose === -1) {
+            unclosedSingle.add("_");
+          } else {
+            result += stripInlineMarkdown(
+              line.slice(index + 1, validClose),
+              depth + 1,
+              stripTablePipes,
+            );
+            index = validClose + 1;
             continue;
           }
         }

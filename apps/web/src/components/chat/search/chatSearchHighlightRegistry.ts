@@ -153,7 +153,7 @@ function buildRangeFromDomOffsets(
 }
 
 function compactContextChars(value: string): string {
-  return value.replace(/[^0-9a-zA-Z\u00C0-\u024F\u3040-\u9FFF]+/gu, "");
+  return value.replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
 function findBestContextualDomOccurrence(
@@ -165,11 +165,22 @@ function findBestContextualDomOccurrence(
 ): number {
   const occurrences: number[] = [];
   let pos = 0;
-  while (pos <= foldedDom.length - needle.length && occurrences.length < 64) {
+  while (pos <= foldedDom.length - needle.length && occurrences.length < 2_000) {
     const idx = foldedDom.indexOf(needle, pos);
     if (idx === -1) break;
     occurrences.push(idx);
     pos = idx + Math.max(1, needle.length);
+  }
+  if (occurrences.length === 2_000 && minCursor > occurrences[occurrences.length - 1]!) {
+    let tailPos = minCursor;
+    let tailCount = 0;
+    while (tailPos <= foldedDom.length - needle.length && tailCount < 256) {
+      const idx = foldedDom.indexOf(needle, tailPos);
+      if (idx === -1) break;
+      occurrences.push(idx);
+      tailPos = idx + Math.max(1, needle.length);
+      tailCount += 1;
+    }
   }
   if (occurrences.length === 0) return -1;
   if (occurrences.length === 1) return occurrences[0]!;
