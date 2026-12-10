@@ -57,6 +57,7 @@ export interface ChatMarkdownRenderContextValue {
   readonly resolvedTheme: ReturnType<typeof useTheme>["resolvedTheme"];
   readonly isStreaming: boolean;
   readonly minHeadingLevel: number;
+  readonly minSemanticHeadingLevel: 1 | 2 | 3 | 4 | 5 | 6;
   readonly skills: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
   readonly sollaToolMentions: Parameters<typeof renderSkillInlineMarkdownChildren>[2];
   readonly leadingSlashCommand: LeadingProviderSlashCommand | null;
@@ -343,8 +344,8 @@ const ChatMarkdownTable: NonNullable<Components["table"]> = function ChatMarkdow
 
 function makeChatMarkdownHeading(level: 1 | 2 | 3 | 4 | 5 | 6): NonNullable<Components["h1"]> {
   return function ChatMarkdownHeading({ node: _node, ...props }) {
-    const { minHeadingLevel } = useChatMarkdownRenderContext();
-    return renderNormalizedMarkdownHeading(level, minHeadingLevel, props);
+    const { minHeadingLevel, minSemanticHeadingLevel } = useChatMarkdownRenderContext();
+    return renderNormalizedMarkdownHeading(level, minHeadingLevel, props, minSemanticHeadingLevel);
   };
 }
 

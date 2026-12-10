@@ -162,6 +162,7 @@ function UnifiedDiffView({
 }
 
 function ReleaseItemCard({
+  environmentId,
   item,
   workspaceRoot,
   tagStyles,
@@ -172,6 +173,7 @@ function ReleaseItemCard({
   onShipSingle,
   onReject,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly item: VibeReleasePreviewItem;
   readonly workspaceRoot?: string | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
@@ -341,12 +343,20 @@ function ReleaseItemCard({
                   <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Reviewer verdict
                   </div>
-                  <ChatMarkdown
-                    text={item.reviewSummary}
-                    cwd={workspaceRoot}
-                    lineBreaks
-                    className="chat-markdown-compact text-xs leading-relaxed text-foreground/90"
-                  />
+                  <div
+                    tabIndex={0}
+                    aria-label="Reviewer verdict"
+                    className="max-h-40 min-w-0 overflow-x-hidden overflow-y-auto pr-0.5 focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <ChatMarkdown
+                      text={item.reviewSummary}
+                      cwd={workspaceRoot}
+                      environmentId={environmentId}
+                      lineBreaks
+                      minSemanticHeadingLevel={4}
+                      className="chat-markdown-compact text-xs leading-relaxed text-foreground/90"
+                    />
+                  </div>
                 </div>
               ) : null}
 
@@ -1260,6 +1270,7 @@ export function VibeReleaseDialog({
                   {shippingItems.map((item) => (
                     <ReleaseItemCard
                       key={item.itemId}
+                      environmentId={environmentId}
                       item={item}
                       workspaceRoot={workspaceRoot}
                       tagStyles={tagStyles}
@@ -1296,6 +1307,7 @@ export function VibeReleaseDialog({
                   {stagedItems.map((item) => (
                     <ReleaseItemCard
                       key={item.itemId}
+                      environmentId={environmentId}
                       item={item}
                       workspaceRoot={workspaceRoot}
                       tagStyles={tagStyles}

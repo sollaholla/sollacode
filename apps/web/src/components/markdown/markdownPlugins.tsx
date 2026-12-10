@@ -362,10 +362,16 @@ export function renderNormalizedMarkdownHeading(
   markdownLevel: 1 | 2 | 3 | 4 | 5 | 6,
   minHeadingLevel: number,
   props: React.HTMLAttributes<HTMLHeadingElement>,
+  minSemanticHeadingLevel: 1 | 2 | 3 | 4 | 5 | 6 = 2,
 ) {
-  const semanticLevel = Math.min(6, Math.max(2, markdownLevel - minHeadingLevel + 2));
+  const semanticLevel = Math.min(
+    6,
+    Math.max(minSemanticHeadingLevel, markdownLevel - minHeadingLevel + minSemanticHeadingLevel),
+  );
   const headingProps = { ...props, "data-md-heading": String(markdownLevel) };
   switch (semanticLevel) {
+    case 1:
+      return <h1 {...headingProps} />;
     case 2:
       return <h2 {...headingProps} />;
     case 3:

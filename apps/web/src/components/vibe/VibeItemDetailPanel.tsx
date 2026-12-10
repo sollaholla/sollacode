@@ -405,8 +405,10 @@ function VibeReviewCard({
               <ChatMarkdown
                 text={review.summary}
                 cwd={markdownCwd}
+                environmentId={environmentId}
                 threadRef={reviewThreadRef}
                 lineBreaks
+                minSemanticHeadingLevel={4}
                 className="chat-markdown-compact text-xs leading-relaxed text-muted-foreground"
               />
             </div>
@@ -438,8 +440,10 @@ function VibeReviewCard({
                         <ChatMarkdown
                           text={entry.findings}
                           cwd={markdownCwd}
+                          environmentId={environmentId}
                           threadRef={reviewThreadRef}
                           lineBreaks
+                          minSemanticHeadingLevel={4}
                           className="chat-markdown-compact text-[11px] leading-relaxed text-muted-foreground"
                         />
                       </div>
@@ -456,6 +460,7 @@ function VibeReviewCard({
 }
 
 const SCREENSHOT_PAGE_SIZE = 4;
+const ACTIVITY_PAGE_SIZE = 10;
 
 export function VibeItemDetailPanel({
   environmentId,
@@ -496,6 +501,7 @@ export function VibeItemDetailPanel({
     null,
   );
   const [visibleScreenshotCount, setVisibleScreenshotCount] = useState(SCREENSHOT_PAGE_SIZE);
+  const [visibleNoteCount, setVisibleNoteCount] = useState(ACTIVITY_PAGE_SIZE);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -506,6 +512,7 @@ export function VibeItemDetailPanel({
     setConfirmDelete(false);
     setError(null);
     setVisibleScreenshotCount(SCREENSHOT_PAGE_SIZE);
+    setVisibleNoteCount(ACTIVITY_PAGE_SIZE);
   }, [item.itemId, item.title, item.description]);
 
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
@@ -623,6 +630,10 @@ export function VibeItemDetailPanel({
     [activeThreadRef, environmentId, item.releaseThreadId],
   );
   const orderedNotes = useMemo(() => notes.toReversed(), [notes]);
+  const visibleNotes = useMemo(
+    () => orderedNotes.slice(0, visibleNoteCount),
+    [orderedNotes, visibleNoteCount],
+  );
 
   async function handleSaveBrief() {
     const trimmed = title.trim();
@@ -1246,8 +1257,10 @@ export function VibeItemDetailPanel({
                 <ChatMarkdown
                   text={item.description}
                   cwd={markdownCwd}
+                  environmentId={environmentId}
                   threadRef={activeThreadRef}
                   lineBreaks
+                  minSemanticHeadingLevel={4}
                   className="chat-markdown-compact text-xs leading-relaxed text-foreground"
                 />
               </div>
@@ -1392,8 +1405,10 @@ export function VibeItemDetailPanel({
                 <ChatMarkdown
                   text={item.submittedSummary}
                   cwd={markdownCwd}
+                  environmentId={environmentId}
                   threadRef={activeThreadRef}
                   lineBreaks
+                  minSemanticHeadingLevel={4}
                   className="chat-markdown-compact text-xs leading-relaxed text-foreground"
                 />
               </div>
@@ -1437,8 +1452,10 @@ export function VibeItemDetailPanel({
                   <ChatMarkdown
                     text={item.releaseSummary}
                     cwd={markdownCwd}
+                    environmentId={environmentId}
                     threadRef={releaseThreadRef}
                     lineBreaks
+                    minSemanticHeadingLevel={4}
                     className="chat-markdown-compact text-xs leading-relaxed text-foreground"
                   />
                 </div>
@@ -1472,20 +1489,44 @@ export function VibeItemDetailPanel({
             )}
           </section>
 
-          {/* Progress notes — bounded & scrollable */}
+          {/* Progress notes — bounded, paginated & keyboard-scrollable */}
           <section className="flex flex-col gap-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Activity ({notes.length})
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Activity ({notes.length})
+              </h3>
+              {orderedNotes.length > ACTIVITY_PAGE_SIZE ? (
+                <span className="text-[10px] tabular-nums text-muted-foreground">
+                  Showing {Math.min(visibleNoteCount, orderedNotes.length)} of {orderedNotes.length}
+                </span>
+              ) : null}
+            </div>
             {notes.length === 0 ? (
               <p className="rounded-xl border border-dashed border-border/70 px-3.5 py-4 text-center text-xs text-muted-foreground">
                 No activity recorded yet.
               </p>
             ) : (
-              <div className="flex max-h-52 min-w-0 flex-col gap-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
-                {orderedNotes.map((note) => (
-                  <div
+              <ol
+                tabIndex={0}
+                aria-label="Activity"
+                onScroll={(event) => {
+                  const target = event.currentTarget;
+                  if (
+                    target.scrollTop > 0 &&
+                    visibleNoteCount < orderedNotes.length &&
+                    target.scrollHeight - target.scrollTop - target.clientHeight < 100
+                  ) {
+                    setVisibleNoteCount((prev) =>
+                      Math.min(orderedNotes.length, prev + ACTIVITY_PAGE_SIZE),
+                    );
+                  }
+                }}
+                className="flex max-h-52 min-w-0 flex-col gap-1.5 overflow-x-hidden overflow-y-auto rounded-lg pr-0.5 focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {visibleNotes.map((note) => (
+                  <li
                     key={note.noteId}
+                    aria-label={note.kind === "system" ? "System note" : "Progress note"}
                     className={cn(
                       "min-w-0 shrink-0 rounded-lg border border-border/70 px-3 py-2 text-xs leading-relaxed",
                       note.kind === "system"
@@ -1493,19 +1534,43 @@ export function VibeItemDetailPanel({
                         : "bg-background/80 text-foreground",
                     )}
                   >
+                    {note.kind === "system" ? (
+                      <span className="mb-1 inline-flex items-center rounded bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                        System
+                      </span>
+                    ) : null}
                     <ChatMarkdown
                       text={note.text}
                       cwd={markdownCwd}
-                      threadRef={activeThreadRef}
+                      environmentId={environmentId}
+                      threadRef={note.kind === "progress" ? activeThreadRef : undefined}
                       lineBreaks
+                      minSemanticHeadingLevel={4}
                       className={cn(
                         "chat-markdown-compact text-xs leading-relaxed",
                         note.kind === "system" ? "text-muted-foreground" : "text-foreground",
                       )}
                     />
-                  </div>
+                  </li>
                 ))}
-              </div>
+                {visibleNoteCount < orderedNotes.length ? (
+                  <li className="flex shrink-0 justify-center py-0.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="h-6 text-[11px] text-muted-foreground hover:text-foreground"
+                      onClick={() =>
+                        setVisibleNoteCount((prev) =>
+                          Math.min(orderedNotes.length, prev + ACTIVITY_PAGE_SIZE),
+                        )
+                      }
+                    >
+                      Load older ({orderedNotes.length - visibleNoteCount} remaining)
+                    </Button>
+                  </li>
+                ) : null}
+              </ol>
             )}
           </section>
         </div>

@@ -8,6 +8,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type {
+  EnvironmentId,
   EventId,
   ExecutableInspection,
   MessageId,
@@ -110,6 +111,7 @@ export { orderedListGutterStyle };
 interface ChatMarkdownProps {
   text: string;
   cwd: string | undefined;
+  environmentId?: EnvironmentId | undefined;
   threadRef?: ScopedThreadRef | undefined;
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
   isStreaming?: boolean;
@@ -122,6 +124,8 @@ interface ChatMarkdownProps {
   className?: string;
   /** Treat single newlines as hard breaks — chat-style user input. */
   lineBreaks?: boolean;
+  /** Lowest HTML heading level (`<h1>`–`<h6>`) to emit for normalized headings. Defaults to `2`. */
+  minSemanticHeadingLevel?: 1 | 2 | 3 | 4 | 5 | 6 | undefined;
   lowContextWarningAction?:
     | {
         readonly onCompactAndContinue: () => void;
@@ -133,6 +137,7 @@ interface ChatMarkdownProps {
 function ChatMarkdown({
   text,
   cwd,
+  environmentId: environmentIdProp,
   threadRef: threadRefProp,
   onTaskListChange,
   isStreaming = false,
@@ -143,6 +148,7 @@ function ChatMarkdown({
   leadingSlashCommand: leadingSlashCommandProp = null,
   className,
   lineBreaks = false,
+  minSemanticHeadingLevel = 2,
   lowContextWarningAction: lowContextWarningActionProp,
 }: ChatMarkdownProps) {
   // Callers rebuild these two props on renders that have nothing to do with
@@ -165,9 +171,10 @@ function ChatMarkdown({
   const openPreview = useAtomCommand(previewEnvironment.open, {
     reportFailure: false,
   });
-  const preparedConnection = usePreparedConnection(threadRef?.environmentId ?? null);
+  const explicitEnvironmentId = environmentIdProp ?? threadRef?.environmentId ?? null;
+  const preparedConnection = usePreparedConnection(explicitEnvironmentId);
   const activeEnvironmentId = useActiveEnvironmentId();
-  const environmentId = threadRef?.environmentId ?? activeEnvironmentId;
+  const environmentId = explicitEnvironmentId ?? activeEnvironmentId;
   const inspectExecutable = useAtomCommand(shellEnvironment.inspectExecutable, {
     reportFailure: false,
   });
@@ -211,7 +218,7 @@ function ChatMarkdown({
   );
   const { resolveArtifactLink, openArtifactLink } = useArtifactLinkOpener(environmentId);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const threadEnvironment = useEnvironment(threadRef?.environmentId ?? null);
+  const threadEnvironment = useEnvironment(explicitEnvironmentId);
   const fileEnvironment = useEnvironment(environmentId);
   const threadEnvironmentTarget = threadEnvironment?.entry.target;
   const threadEnvironmentKind =
@@ -683,6 +690,7 @@ function ChatMarkdown({
       resolvedTheme,
       isStreaming,
       minHeadingLevel,
+      minSemanticHeadingLevel,
       skills,
       sollaToolMentions,
       leadingSlashCommand,
@@ -707,6 +715,7 @@ function ChatMarkdown({
       lowContextWarningAction,
       markdownFileLinkMetaByHref,
       minHeadingLevel,
+      minSemanticHeadingLevel,
       onTaskListChange,
       openExternalLinkInPreview,
       openExternalMarkdownLink,
@@ -733,7 +742,7 @@ function ChatMarkdown({
       <ChatMarkdownRenderContext.Provider value={renderContextValue}>
         <RenderErrorBoundary
           resetKey={text}
-          fallback={<div className="whitespace-pre-wrap break-words text-sm">{text}</div>}
+          fallback={<div className="whitespace-pre-wrap break-words">{text}</div>}
         >
           <ReactMarkdown
             remarkPlugins={remarkPlugins}

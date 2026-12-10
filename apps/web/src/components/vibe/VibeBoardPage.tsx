@@ -496,6 +496,28 @@ interface MobileCardAction {
   readonly onSelect: () => void;
 }
 
+/**
+ * Strips common Markdown tokens into plain single-paragraph preview text for
+ * Kanban cards, where mounting interactive Markdown elements inside the card
+ * selection `<button>` would violate HTML/a11y nesting rules.
+ */
+export function stripMarkdownPreview(text: string): string {
+  return text
+    .replace(/^```[^\n]*$/gm, "")
+    .replace(/^~~~[^\n]*$/gm, "")
+    .replace(/!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)/g, "$1")
+    .replace(/<\/?(?:details|summary)[^>]*>/gi, " ")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, "")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(\*\*|__|~~)(.*?)\1/g, "$2")
+    .replace(/(^|[\s(])([*_])([^*\n_]+)\2(?=[\s).,!?:;]|$)/g, "$1$3")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function VibeItemCard({
   item,
   latestNote,
@@ -673,12 +695,12 @@ function VibeItemCard({
             <span className="line-clamp-2">{item.attention.message}</span>
           </div>
         ) : latestNote ? (
-          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-            {latestNote.text}
+          <p className="line-clamp-2 break-words text-xs leading-relaxed text-muted-foreground">
+            {stripMarkdownPreview(latestNote.text)}
           </p>
         ) : item.description ? (
-          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
-            {item.description}
+          <p className="line-clamp-2 break-words text-xs leading-relaxed text-muted-foreground">
+            {stripMarkdownPreview(item.description)}
           </p>
         ) : null}
 

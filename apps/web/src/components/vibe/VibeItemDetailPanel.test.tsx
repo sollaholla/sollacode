@@ -63,6 +63,7 @@ vi.mock("../../state/use-atom-command", () => ({
 }));
 
 import { TooltipProvider } from "../ui/tooltip";
+import { stripMarkdownPreview } from "./VibeBoardPage";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 
 const ENV_ID = "env-1" as EnvironmentId;
@@ -91,8 +92,8 @@ function makeItem(overrides: Partial<VibeItem> = {}): VibeItem {
     releaseApprovedAt: null,
     releaseThreadId: null,
     releaseDecision: null,
-    releaseSummary: null,
-    releaseVersion: null,
+    releaseSummary: "### Release Audit\n\nReady to ship **cleanly**.",
+    releaseVersion: "v1.2.3",
     mergePriority: false,
     itemType: null,
     priority: null,
@@ -181,10 +182,11 @@ function findActivitySection(container: HTMLElement): HTMLElement {
   const heading = Array.from(container.querySelectorAll("h3")).find((node) =>
     node.textContent?.trim().startsWith("Activity ("),
   );
-  if (!heading?.parentElement) {
+  const section = heading?.closest("section");
+  if (!section) {
     throw new Error("Could not find Activity section");
   }
-  return heading.parentElement;
+  return section;
 }
 
 describe("VibeItemDetailPanel Activity Markdown rendering", () => {
@@ -197,7 +199,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders headings, emphasis, lists, inline code, code blocks, and links in Activity notes", async () => {
+  it("renders headings (at h4+ under h3 sections), emphasis, nested lists, inline code, code blocks, links, file:// links, tables, hr, and details", async () => {
     const markdownNote = makeNote({
       noteId: "note-md",
       kind: "system",
@@ -207,7 +209,19 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
         "### Grades & Key Findings",
         "",
         "- **Programming — A-** with *clean* structure",
+        "  - Nested detail pointing to [Panel.tsx](file:///Users/me/acme/src/Panel.tsx)",
         "- Checked [Example Report](https://example.com/reports/2026/12/10/very-long-segment-that-must-wrap-cleanly)",
+        "",
+        "---",
+        "",
+        "| Area | Grade |",
+        "| --- | --- |",
+        "| UI | A |",
+        "",
+        "<details><summary>Inspect details</summary>",
+        "",
+        "Collapsed body content.",
+        "</details>",
         "",
         "```ts",
         "const ok = true;",
@@ -222,31 +236,37 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
       expect(markdownRoot).not.toBeNull();
       expect(markdownRoot?.className).toContain("chat-markdown-compact");
 
-      const heading = activitySection.querySelector<HTMLElement>("[data-md-heading='3']");
+      // Heading inside <h3>Activity</h3> must render at <h4> (not <h2>/<h3>) while keeping data-md-heading="3".
+      const heading = activitySection.querySelector<HTMLElement>("h4[data-md-heading='3']");
       expect(heading?.textContent).toBe("Grades & Key Findings");
+      expect(activitySection.querySelector(".chat-markdown h2")).toBeNull();
+      expect(activitySection.querySelector(".chat-markdown h3")).toBeNull();
 
-      const strong = activitySection.querySelector("strong");
-      expect(strong?.textContent).toBe("Programming — A-");
+      expect(activitySection.querySelector("strong")?.textContent).toBe("Programming — A-");
+      expect(activitySection.querySelector("em")?.textContent).toBe("clean");
 
-      const emphasis = activitySection.querySelector("em");
-      expect(emphasis?.textContent).toBe("clean");
+      // Nested bullet lists render inside ul > li > ul > li.
+      expect(activitySection.querySelectorAll("ul > li").length).toBeGreaterThanOrEqual(3);
+      expect(activitySection.querySelector("ul ul > li")).not.toBeNull();
 
-      const listItems = activitySection.querySelectorAll("ul > li");
-      expect(listItems.length).toBe(2);
-
+      // Inline code & file link chip
       const inlineCodes = Array.from(activitySection.querySelectorAll(":not(pre) > code")).map(
         (node) => node.textContent,
       );
       expect(inlineCodes).toEqual(["vibe_submit_review", "abc1234"]);
+      expect(activitySection.querySelector("a.chat-markdown-file-link")).not.toBeNull();
 
-      const codeBlock = activitySection.querySelector("pre code");
-      expect(codeBlock?.textContent).toContain("const ok = true;");
-
+      // External link, hr, table, details (rehype-raw loads lazily), and fenced code block
       const link = activitySection.querySelector<HTMLAnchorElement>(
         "a[href^='https://example.com/']",
       );
-      expect(link).not.toBeNull();
       expect(link?.textContent).toContain("Example Report");
+      expect(activitySection.querySelector("hr")).not.toBeNull();
+      expect(activitySection.querySelector("table")).not.toBeNull();
+      await vi.waitFor(() => {
+        expect(activitySection.querySelector("[data-markdown-details-summary]")).not.toBeNull();
+      });
+      expect(activitySection.querySelector("pre code")?.textContent).toContain("const ok = true;");
 
       // Raw Markdown tokens should be parsed, not printed literally.
       expect(activitySection.textContent).not.toContain("### Grades");
@@ -276,7 +296,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
     }
   });
 
-  it("applies distinct contrast styles for system and progress notes in reverse chronological order without horizontal overflow", async () => {
+  it("uses semantic list markup, keyboard-scrollable container, and non-color differentiation for system vs progress notes", async () => {
     const notes = [
       makeNote({
         noteId: "note-1",
@@ -293,55 +313,104 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
     const { container, unmount } = await renderPanel({ notes });
     try {
       const activitySection = findActivitySection(container);
-      const scrollContainer = activitySection.querySelector<HTMLElement>(
-        ".overflow-x-hidden.overflow-y-auto",
-      );
-      expect(scrollContainer).not.toBeNull();
-      expect(scrollContainer?.className).toContain("min-w-0");
+      const list = activitySection.querySelector<HTMLOListElement>("ol[aria-label='Activity']");
+      expect(list).not.toBeNull();
+      expect(list?.tabIndex).toBe(0);
+      expect(list?.className).toContain("overflow-x-hidden");
+      expect(list?.className).toContain("overflow-y-auto");
+      expect(list?.className).toContain("min-w-0");
 
-      const cards = Array.from(scrollContainer?.children ?? []) as Array<HTMLElement>;
-      expect(cards).toHaveLength(2);
+      const items = Array.from(list?.querySelectorAll<HTMLLIElement>(":scope > li") ?? []);
+      expect(items).toHaveLength(2);
 
-      // Newest note (note-2, progress) renders first.
-      expect(cards[0]?.textContent).toContain("Progress note with bold text");
-      expect(cards[0]?.className).toContain("min-w-0");
-      expect(cards[0]?.className).toContain("shrink-0");
-      expect(cards[0]?.className).toContain("bg-background/80");
-      expect(cards[0]?.className).toContain("text-foreground");
-      const progressMarkdown = cards[0]?.querySelector<HTMLElement>(".chat-markdown");
+      // Newest note (note-2, progress) renders first without System badge.
+      expect(items[0]?.getAttribute("aria-label")).toBe("Progress note");
+      expect(items[0]?.textContent).toContain("Progress note with bold text");
+      expect(items[0]?.textContent).not.toContain("System");
+      expect(items[0]?.className).toContain("min-w-0");
+      expect(items[0]?.className).toContain("shrink-0");
+      expect(items[0]?.className).toContain("bg-background/80");
+      expect(items[0]?.className).toContain("text-foreground");
+      const progressMarkdown = items[0]?.querySelector<HTMLElement>(".chat-markdown");
       expect(progressMarkdown?.className).toContain("chat-markdown-compact");
-      expect(progressMarkdown?.className).toContain("text-xs");
       expect(progressMarkdown?.className).toContain("text-foreground");
 
-      // Older note (note-1, system) renders second.
-      expect(cards[1]?.textContent).toContain("System note with code");
-      expect(cards[1]?.className).toContain("min-w-0");
-      expect(cards[1]?.className).toContain("shrink-0");
-      expect(cards[1]?.className).toContain("bg-muted/30");
-      expect(cards[1]?.className).toContain("text-muted-foreground");
-      const systemMarkdown = cards[1]?.querySelector<HTMLElement>(".chat-markdown");
+      // Older note (note-1, system) renders second with explicit System badge.
+      expect(items[1]?.getAttribute("aria-label")).toBe("System note");
+      expect(items[1]?.textContent).toContain("System");
+      expect(items[1]?.textContent).toContain("System note with code");
+      expect(items[1]?.className).toContain("min-w-0");
+      expect(items[1]?.className).toContain("shrink-0");
+      expect(items[1]?.className).toContain("bg-muted/30");
+      expect(items[1]?.className).toContain("text-muted-foreground");
+      const systemMarkdown = items[1]?.querySelector<HTMLElement>(".chat-markdown");
       expect(systemMarkdown?.className).toContain("chat-markdown-compact");
-      expect(systemMarkdown?.className).toContain("text-xs");
       expect(systemMarkdown?.className).toContain("text-muted-foreground");
     } finally {
       await unmount();
     }
   });
 
-  it("uses compact Markdown styling across sibling detail-panel sections", async () => {
+  it("paginates long Activity feeds and loads older notes on demand", async () => {
+    const notes = Array.from({ length: 14 }, (_, index) =>
+      makeNote({
+        noteId: `note-${index + 1}`,
+        text: `Progress step ${index + 1}`,
+      }),
+    );
+
+    const { container, unmount } = await renderPanel({ notes });
+    try {
+      const activitySection = findActivitySection(container);
+      expect(activitySection.textContent).toContain("Showing 10 of 14");
+      expect(activitySection.querySelectorAll(".chat-markdown")).toHaveLength(10);
+
+      const loadOlderButton = Array.from(activitySection.querySelectorAll("button")).find((btn) =>
+        btn.textContent?.includes("Load older (4 remaining)"),
+      );
+      expect(loadOlderButton).not.toBeUndefined();
+
+      await act(async () => {
+        loadOlderButton?.click();
+      });
+
+      expect(activitySection.textContent).toContain("Showing 14 of 14");
+      expect(activitySection.querySelectorAll(".chat-markdown")).toHaveLength(14);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("uses compact Markdown styling and h4+ headings across all sibling detail-panel sections including Release summary", async () => {
     const { container, unmount } = await renderPanel({
       notes: [makeNote({ noteId: "note-1", text: "Done" })],
       reviews: [makeReview()],
     });
     try {
       const markdownRoots = Array.from(container.querySelectorAll<HTMLElement>(".chat-markdown"));
-      // Brief, Builder summary, Review summary, Review findings, Activity note = 5 surfaces
-      expect(markdownRoots.length).toBeGreaterThanOrEqual(5);
+      // Brief, Builder summary, Release summary, Review summary, Review findings, Activity note = 6 surfaces
+      expect(markdownRoots).toHaveLength(6);
       for (const root of markdownRoots) {
         expect(root.className).toContain("chat-markdown-compact");
+        expect(root.querySelector("h2, h3")).toBeNull();
       }
+      expect(container.textContent).toContain("Release Audit");
     } finally {
       await unmount();
     }
+  });
+});
+
+describe("stripMarkdownPreview", () => {
+  it("strips headings, emphasis, code fences, inline code, links, and details tags for Kanban card previews", () => {
+    const raw = [
+      "### Grades & Key Findings",
+      "- **Programming — A** (`Panel.tsx`) with *clean* [Report](file:///Users/me/acme/report.md)",
+      "<details><summary>More</summary>Hidden</details>",
+    ].join("\n");
+
+    expect(stripMarkdownPreview(raw)).toBe(
+      "Grades & Key Findings Programming — A (Panel.tsx) with clean Report More Hidden",
+    );
   });
 });
