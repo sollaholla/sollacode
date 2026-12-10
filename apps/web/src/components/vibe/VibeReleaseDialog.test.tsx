@@ -409,7 +409,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(wrapperTokens).toContain("text-base");
       expect(wrapperTokens).toContain("pointer-coarse:text-base");
       expect(wrapperTokens).not.toContain("text-xs");
-      expect(fieldTokens).toContain("pointer-coarse:text-base");
+      expect(fieldTokens).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
 
       if (options.isInput) {
         // Never crush mobile/coarse 44px input height with unprefixed h-7/h-8.
@@ -436,6 +436,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               projectTitle="Acme Demo"
               workspaceRoot="/Users/me/acme"
               releaseApproval="manual"
+              deployMode="auto"
+              deployPrompt="Run smoke tests"
               recentReleases={[shippedRelease]}
             />
           </TooltipProvider>,
@@ -449,25 +451,68 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(headerRocketBadge).not.toBeNull();
       expect(headerRocketBadge!.className.split(/\s+/)).toContain("shrink-0");
 
+      // 1b. Approval mode toggle exposes group label, aria-pressed, inner truncate spans, and touch target heights.
+      const approvalGroup = dialogHeader!.querySelector<HTMLElement>(
+        "[role='group'][aria-label='Release approval mode']",
+      );
+      expect(approvalGroup).not.toBeNull();
+      const approveManuallyBtn = Array.from(
+        approvalGroup!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.includes("Approve manually"));
+      const autoApproveBtn = Array.from(
+        approvalGroup!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.includes("Auto-approve"));
+      expect(approveManuallyBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(autoApproveBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(approveManuallyBtn?.querySelector("span.truncate")).not.toBeNull();
+      expect(autoApproveBtn?.querySelector("span.truncate")).not.toBeNull();
+      expect(approveManuallyBtn?.className).toContain("pointer-coarse:min-h-11");
+      expect(autoApproveBtn?.className).toContain("pointer-coarse:min-h-11");
+
+      // 1c. Deploy tab exposes accessible non-color-only mode indicator on mobile and desktop.
+      const deployTabInitial = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
+      ).find((el) => el.textContent?.includes("Deploy"));
+      expect(deployTabInitial?.querySelector(".sr-only")?.textContent).toContain("Auto deploy");
+      expect(deployTabInitial?.textContent).toContain("Auto");
+
       // 2. Footer stays horizontal on mobile rather than tall flex-col-reverse.
       const dialogFooter = document.body.querySelector<HTMLElement>("[data-slot='dialog-footer']");
       expect(dialogFooter).not.toBeNull();
       expect(dialogFooter!.className.split(/\s+/)).toContain("flex-row");
 
-      // 3. ReleaseItemCard branch pill icon has shrink-0 and branch text truncates cleanly.
+      // 3. ReleaseItemCard title resets line-clamp at sm: and branch pill icon has shrink-0.
+      const itemTitleSpan = Array.from(document.body.querySelectorAll<HTMLElement>("span")).find(
+        (el) => el.textContent === "Render Markdown in Activity feed",
+      );
+      expect(itemTitleSpan?.className.split(/\s+/)).toContain("max-sm:line-clamp-2");
+      expect(itemTitleSpan?.className.split(/\s+/)).toContain("sm:truncate");
+      expect(itemTitleSpan?.className.split(/\s+/)).not.toContain("line-clamp-2");
+
       const branchPill = document.body.querySelector<HTMLElement>("[title='vibe/render-markdown']");
       expect(branchPill).not.toBeNull();
       const branchIcon = branchPill!.querySelector("svg");
       expect(branchIcon?.getAttribute("class")).toContain("shrink-0");
 
-      // 4. Current release tab — Version input.
-      const versionInput = document.body.querySelector<HTMLInputElement>(
-        "input[aria-label='Optional release version']",
-      );
+      // 4. Current release tab — Version input linked via <label htmlFor> without conflicting aria-label.
+      const versionLabel = Array.from(
+        document.body.querySelectorAll<HTMLLabelElement>("label"),
+      ).find((el) => el.textContent?.trim() === "Version:");
+      expect(versionLabel?.htmlFor).toBeTruthy();
+      const versionInput = document.getElementById(
+        versionLabel!.htmlFor,
+      ) as HTMLInputElement | null;
       expect(versionInput).not.toBeNull();
+      expect(versionInput?.hasAttribute("aria-label")).toBe(false);
       assertNoMobileZoomOrClipping(versionInput!, { isInput: true });
+      const versionWrapperTokens = versionInput!
+        .closest<HTMLElement>("[data-slot='input-control']")!
+        .className.split(/\s+/);
+      expect(versionWrapperTokens).toContain("flex-1");
+      expect(versionWrapperTokens).toContain("sm:w-48");
+      expect(versionWrapperTokens).toContain("sm:pointer-coarse:w-60");
 
-      // 5. Current release tab — Rejection feedback textarea.
+      // 5. Current release tab — Rejection feedback textarea has accessible label.
       const sendBackButton = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("button"),
       ).find((el) => el.textContent?.includes("Send back"));
@@ -479,9 +524,12 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         "textarea[placeholder*='feedback for the Builder']",
       );
       expect(rejectTextarea).not.toBeNull();
+      expect(rejectTextarea?.getAttribute("aria-label")).toContain(
+        "Render Markdown in Activity feed",
+      );
       assertNoMobileZoomOrClipping(rejectTextarea!, { isInput: false });
 
-      // 6. Current release tab — Custom target branch input.
+      // 6. Current release tab — Custom target branch input has label and wrap threshold.
       const branchSelectTrigger = document.body.querySelector<HTMLButtonElement>(
         "button[aria-label='Target merge branch']",
       );
@@ -497,10 +545,15 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         customBranchOption!.click();
       });
       const customBranchInput = document.body.querySelector<HTMLInputElement>(
-        "input[placeholder*='release/v2']",
+        "input[aria-label='Custom target merge branch']",
       );
       expect(customBranchInput).not.toBeNull();
       assertNoMobileZoomOrClipping(customBranchInput!, { isInput: true });
+      const customBranchWrapperTokens = customBranchInput!
+        .closest<HTMLElement>("[data-slot='input-control']")!
+        .className.split(/\s+/);
+      expect(customBranchWrapperTokens).toContain("min-w-44");
+      expect(customBranchWrapperTokens).toContain("sm:min-w-0");
 
       // 7. Deploy tab — Workflow file(s) input & Custom deploy prompt textarea.
       const deployTab = Array.from(
@@ -521,6 +574,25 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       );
       expect(deployPromptTextarea).not.toBeNull();
       assertNoMobileZoomOrClipping(deployPromptTextarea!, { isInput: false });
+
+      // 8. History tab — ReleaseHistoryRow branch icon and timestamp have shrink-0.
+      const historyTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
+      ).find((el) => el.textContent?.includes("History"));
+      expect(historyTab).toBeDefined();
+      await act(async () => {
+        historyTab!.click();
+      });
+      const historyPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(historyPanel?.textContent).toContain("v1.2.3");
+      const historyBranchSpan = Array.from(
+        historyPanel!.querySelectorAll<HTMLElement>("span"),
+      ).find((el) => el.textContent === "main" && el.querySelector("svg") !== null);
+      expect(historyBranchSpan).toBeDefined();
+      expect(historyBranchSpan!.querySelector("svg")?.getAttribute("class")).toContain("shrink-0");
+      const historyHeaderRow = historyBranchSpan!.closest<HTMLElement>("div.justify-between");
+      const timestampSpan = historyHeaderRow?.lastElementChild as HTMLElement | null;
+      expect(timestampSpan?.className.split(/\s+/)).toContain("shrink-0");
     } finally {
       await act(async () => {
         root.unmount();
