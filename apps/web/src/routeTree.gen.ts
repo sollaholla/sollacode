@@ -35,11 +35,13 @@ import { Route as SettingsArchivedRouteImport } from './routes/settings.archived
 import { Route as SettingsAppearanceRouteImport } from './routes/settings.appearance'
 import { Route as SettingsAgentsRouteImport } from './routes/settings.agents'
 import { Route as SettingsSplatRouteImport } from './routes/settings.$'
+import { Route as ChatVibeIndexRouteImport } from './routes/_chat.vibe.index'
 import { Route as CallEnvironmentIdCallIdRouteImport } from './routes/call.$environmentId.$callId'
 import { Route as ChatDraftDraftIdRouteImport } from './routes/_chat.draft.$draftId'
 import { Route as ChatAgentsAgentIdRouteImport } from './routes/_chat.agents.$agentId'
 import { Route as ChatEnvironmentIdThreadIdRouteImport } from './routes/_chat.$environmentId.$threadId'
 import { Route as SettingsProjectsEnvironmentIdProjectIdRouteImport } from './routes/settings.projects_.$environmentId.$projectId'
+import { Route as ChatVibeEnvironmentIdProjectIdRouteImport } from './routes/_chat.vibe.$environmentId.$projectId'
 import { Route as ChatAgentsEnvironmentIdAgentIdRouteImport } from './routes/_chat.agents.$environmentId.$agentId'
 
 const SettingsRoute = SettingsRouteImport.update({
@@ -171,6 +173,11 @@ const SettingsSplatRoute = SettingsSplatRouteImport.update({
   path: '/$',
   getParentRoute: () => SettingsRoute,
 } as any)
+const ChatVibeIndexRoute = ChatVibeIndexRouteImport.update({
+  id: '/vibe/',
+  path: '/vibe/',
+  getParentRoute: () => ChatRoute,
+} as any)
 const CallEnvironmentIdCallIdRoute = CallEnvironmentIdCallIdRouteImport.update({
   id: '/call/$environmentId/$callId',
   path: '/call/$environmentId/$callId',
@@ -197,6 +204,12 @@ const SettingsProjectsEnvironmentIdProjectIdRoute =
     id: '/projects_/$environmentId/$projectId',
     path: '/projects/$environmentId/$projectId',
     getParentRoute: () => SettingsRoute,
+  } as any)
+const ChatVibeEnvironmentIdProjectIdRoute =
+  ChatVibeEnvironmentIdProjectIdRouteImport.update({
+    id: '/vibe/$environmentId/$projectId',
+    path: '/vibe/$environmentId/$projectId',
+    getParentRoute: () => ChatRoute,
   } as any)
 const ChatAgentsEnvironmentIdAgentIdRoute =
   ChatAgentsEnvironmentIdAgentIdRouteImport.update({
@@ -235,7 +248,9 @@ export interface FileRoutesByFullPath {
   '/agents/$agentId': typeof ChatAgentsAgentIdRoute
   '/draft/$draftId': typeof ChatDraftDraftIdRoute
   '/call/$environmentId/$callId': typeof CallEnvironmentIdCallIdRoute
+  '/vibe/': typeof ChatVibeIndexRoute
   '/agents/$environmentId/$agentId': typeof ChatAgentsEnvironmentIdAgentIdRoute
+  '/vibe/$environmentId/$projectId': typeof ChatVibeEnvironmentIdProjectIdRoute
   '/settings/projects/$environmentId/$projectId': typeof SettingsProjectsEnvironmentIdProjectIdRoute
 }
 export interface FileRoutesByTo {
@@ -267,7 +282,9 @@ export interface FileRoutesByTo {
   '/agents/$agentId': typeof ChatAgentsAgentIdRoute
   '/draft/$draftId': typeof ChatDraftDraftIdRoute
   '/call/$environmentId/$callId': typeof CallEnvironmentIdCallIdRoute
+  '/vibe': typeof ChatVibeIndexRoute
   '/agents/$environmentId/$agentId': typeof ChatAgentsEnvironmentIdAgentIdRoute
+  '/vibe/$environmentId/$projectId': typeof ChatVibeEnvironmentIdProjectIdRoute
   '/settings/projects/$environmentId/$projectId': typeof SettingsProjectsEnvironmentIdProjectIdRoute
 }
 export interface FileRoutesById {
@@ -302,7 +319,9 @@ export interface FileRoutesById {
   '/_chat/agents/$agentId': typeof ChatAgentsAgentIdRoute
   '/_chat/draft/$draftId': typeof ChatDraftDraftIdRoute
   '/call/$environmentId/$callId': typeof CallEnvironmentIdCallIdRoute
+  '/_chat/vibe/': typeof ChatVibeIndexRoute
   '/_chat/agents/$environmentId/$agentId': typeof ChatAgentsEnvironmentIdAgentIdRoute
+  '/_chat/vibe/$environmentId/$projectId': typeof ChatVibeEnvironmentIdProjectIdRoute
   '/settings/projects_/$environmentId/$projectId': typeof SettingsProjectsEnvironmentIdProjectIdRoute
 }
 export interface FileRouteTypes {
@@ -337,7 +356,9 @@ export interface FileRouteTypes {
     | '/agents/$agentId'
     | '/draft/$draftId'
     | '/call/$environmentId/$callId'
+    | '/vibe/'
     | '/agents/$environmentId/$agentId'
+    | '/vibe/$environmentId/$projectId'
     | '/settings/projects/$environmentId/$projectId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -369,7 +390,9 @@ export interface FileRouteTypes {
     | '/agents/$agentId'
     | '/draft/$draftId'
     | '/call/$environmentId/$callId'
+    | '/vibe'
     | '/agents/$environmentId/$agentId'
+    | '/vibe/$environmentId/$projectId'
     | '/settings/projects/$environmentId/$projectId'
   id:
     | '__root__'
@@ -403,7 +426,9 @@ export interface FileRouteTypes {
     | '/_chat/agents/$agentId'
     | '/_chat/draft/$draftId'
     | '/call/$environmentId/$callId'
+    | '/_chat/vibe/'
     | '/_chat/agents/$environmentId/$agentId'
+    | '/_chat/vibe/$environmentId/$projectId'
     | '/settings/projects_/$environmentId/$projectId'
   fileRoutesById: FileRoutesById
 }
@@ -599,6 +624,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsSplatRouteImport
       parentRoute: typeof SettingsRoute
     }
+    '/_chat/vibe/': {
+      id: '/_chat/vibe/'
+      path: '/vibe'
+      fullPath: '/vibe/'
+      preLoaderRoute: typeof ChatVibeIndexRouteImport
+      parentRoute: typeof ChatRoute
+    }
     '/call/$environmentId/$callId': {
       id: '/call/$environmentId/$callId'
       path: '/call/$environmentId/$callId'
@@ -634,6 +666,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsProjectsEnvironmentIdProjectIdRouteImport
       parentRoute: typeof SettingsRoute
     }
+    '/_chat/vibe/$environmentId/$projectId': {
+      id: '/_chat/vibe/$environmentId/$projectId'
+      path: '/vibe/$environmentId/$projectId'
+      fullPath: '/vibe/$environmentId/$projectId'
+      preLoaderRoute: typeof ChatVibeEnvironmentIdProjectIdRouteImport
+      parentRoute: typeof ChatRoute
+    }
     '/_chat/agents/$environmentId/$agentId': {
       id: '/_chat/agents/$environmentId/$agentId'
       path: '/agents/$environmentId/$agentId'
@@ -649,7 +688,9 @@ interface ChatRouteChildren {
   ChatEnvironmentIdThreadIdRoute: typeof ChatEnvironmentIdThreadIdRoute
   ChatAgentsAgentIdRoute: typeof ChatAgentsAgentIdRoute
   ChatDraftDraftIdRoute: typeof ChatDraftDraftIdRoute
+  ChatVibeIndexRoute: typeof ChatVibeIndexRoute
   ChatAgentsEnvironmentIdAgentIdRoute: typeof ChatAgentsEnvironmentIdAgentIdRoute
+  ChatVibeEnvironmentIdProjectIdRoute: typeof ChatVibeEnvironmentIdProjectIdRoute
 }
 
 const ChatRouteChildren: ChatRouteChildren = {
@@ -657,7 +698,9 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatEnvironmentIdThreadIdRoute: ChatEnvironmentIdThreadIdRoute,
   ChatAgentsAgentIdRoute: ChatAgentsAgentIdRoute,
   ChatDraftDraftIdRoute: ChatDraftDraftIdRoute,
+  ChatVibeIndexRoute: ChatVibeIndexRoute,
   ChatAgentsEnvironmentIdAgentIdRoute: ChatAgentsEnvironmentIdAgentIdRoute,
+  ChatVibeEnvironmentIdProjectIdRoute: ChatVibeEnvironmentIdProjectIdRoute,
 }
 
 const ChatRouteWithChildren = ChatRoute._addFileChildren(ChatRouteChildren)

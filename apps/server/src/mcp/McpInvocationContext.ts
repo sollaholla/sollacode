@@ -16,6 +16,7 @@ export type McpCapability =
   | "history"
   | "preview"
   | "terminals"
+  | "vibe"
   | "vm";
 
 export interface McpInvocationScope {

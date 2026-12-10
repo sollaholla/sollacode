@@ -10,6 +10,9 @@ vi.mock("../../agents/AgentStackSidebarEntry", () => ({
 vi.mock("../../orchestrator/OrchestratorSidebarEntry", () => ({
   OrchestratorSidebarEntry: () => null,
 }));
+vi.mock("../../vibe/VibeSidebarEntry", () => ({
+  VibeSidebarEntry: () => null,
+}));
 vi.mock("../../ProjectFavicon", () => ({
   ProjectFavicon: () => <span data-testid="favicon" />,
 }));

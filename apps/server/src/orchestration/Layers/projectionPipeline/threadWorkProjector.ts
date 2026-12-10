@@ -27,7 +27,7 @@ import {
   activeTurnWorkSourceId,
   agentLoopSignedOffSinceUserIntent,
   isAgentAutoResumeMessageId,
-  isVmAgentTaskPromptMessageId,
+  isUserScheduledPromptMessageId,
   startupResumeSourceTurnId,
   threadWorkObligationId,
 } from "../../agentModeContinuation.ts";
@@ -398,7 +398,7 @@ export function makeThreadWorkProjector(ctx: ProjectionPipelineContext) {
           // claim, so a genuinely overtaken turn is still cancelled there.
           if (
             existing.value.state === "cancelled" &&
-            isVmAgentTaskPromptMessageId(event.payload.messageId) &&
+            isUserScheduledPromptMessageId(event.payload.messageId) &&
             existing.value.blockedReason === "turn-start was superseded"
           ) {
             yield* threadWorkObligationRepository.transition({

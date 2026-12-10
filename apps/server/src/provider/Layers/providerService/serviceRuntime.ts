@@ -24,6 +24,8 @@ import {
   type ProviderSession,
   type ProviderTurnAdeInjection,
   type ThreadId,
+  isVibeReviewThreadId,
+  isVibeWorkerThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -218,8 +220,13 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         onSome: (query) =>
           query.getThreadShellById(threadId).pipe(Effect.orElseSucceed(() => Option.none())),
       });
+      // A Vibe reviewer grades work it must not change, so it gets only the
+      // tools that read (history, preview, artifacts) plus its grading tool.
+      const isVibeReviewer = isVibeReviewThreadId(threadId);
+      const isVibeChat = isVibeReviewer || isVibeWorkerThreadId(threadId);
       const canUpdateDesktopApp =
         !isVmAgent &&
+        !isVibeReviewer &&
         Option.isSome(threadShell) &&
         threadShell.value.runtimeMode === "full-access" &&
         threadShell.value.interactionMode !== "plan";
@@ -242,17 +249,16 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         ...(canAccessContacts ? ["contacts" as const] : []),
         ...(isVmAgent ? ["vm" as const] : []),
         ...(managesAgents ? ["agent-builder" as const] : []),
+        ...(isVibeChat ? ["vibe" as const] : []),
       ];
+      const baseCapabilities = isVibeReviewer
+        ? McpSessionRegistry.VIBE_REVIEWER_MCP_CAPABILITIES
+        : McpSessionRegistry.DEFAULT_MCP_CAPABILITIES;
       const credential = yield* McpSessionRegistry.issueActiveMcpCredential({
         threadId,
         providerInstanceId,
         ...(extraCapabilities.length > 0
-          ? {
-              capabilities: new Set([
-                ...McpSessionRegistry.DEFAULT_MCP_CAPABILITIES,
-                ...extraCapabilities,
-              ]),
-            }
+          ? { capabilities: new Set([...baseCapabilities, ...extraCapabilities]) }
           : {}),
       });
       if (credential) {

@@ -13,6 +13,17 @@ export const PERFECT_INSTRUCTIONS_MARKER =
 export const PERFECT_CONTEXT_CLUES_REQUEST =
   "Use conversation context clues and recent work in this thread to determine exactly what to perfect.";
 
+/**
+ * Which review disciplines to pick. Shared with Vibe's independent reviewer,
+ * so both hold work to the same bar.
+ */
+export const PERFECT_REVIEW_DISCIPLINES_GUIDANCE =
+  "Pick every discipline this work genuinely touches, such as UI/UX design, programming, architecture, security, performance, accessibility or writing, and no others.";
+
+/** The reviewer every discipline gets; completes "a reviewer who is …". */
+export const PERFECT_REVIEWER_PERSONA =
+  "an expert in it with 10 years of industry experience at the highest level. They hate AI-generated slop and vibe-coded projects. They are a perfectionist who can easily pick out the smallest details, inconsistencies, and design flaws. They hate this project, and their sole goal is to expose every inconsistency, shortcut, and design flaw that exists.";
+
 const PERFECT_COMMAND = /^\/perfect(?:\s+([\s\S]*))?$/iu;
 const ULTRATHINK_PROMPT_PREFIX = /^Ultrathink:\s*\r?\n/u;
 
@@ -41,9 +52,9 @@ export function perfectRequestMessage(rawRequest: string): string {
     "",
     "Carry out the request above to the highest standard, then prove it with independent expert review.",
     "",
-    "Choose the reviewers yourself. Pick every discipline this work genuinely touches, such as UI/UX design, programming, architecture, security, performance, accessibility or writing, and no others. Name each one you picked, with one line on why.",
+    `Choose the reviewers yourself. ${PERFECT_REVIEW_DISCIPLINES_GUIDANCE} Name each one you picked, with one line on why.`,
     "",
-    "For each discipline, create a sub-agent who is an expert in it with 10 years of industry experience at the highest level. They hate AI-generated slop and vibe-coded projects. They are a perfectionist who can easily pick out the smallest details, inconsistencies, and design flaws. They hate this project, and their sole goal is to expose every inconsistency, shortcut, and design flaw that exists.",
+    `For each discipline, create a sub-agent who is ${PERFECT_REVIEWER_PERSONA}`,
     "",
     "Have each reviewer rate the work in every aspect of their field. Iterate until every reviewer gives an A. Each review sub-agent must be started fresh with no knowledge of previous grades or prior iterations so every review is completely unbiased by the last.",
     "",

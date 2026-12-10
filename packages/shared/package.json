@@ -383,6 +383,10 @@
       "types": "./src/perfect.ts",
       "import": "./src/perfect.ts"
     },
+    "./vibe": {
+      "types": "./src/vibe.ts",
+      "import": "./src/vibe.ts"
+    },
     "./noSlop": {
       "types": "./src/noSlop.ts",
       "import": "./src/noSlop.ts"

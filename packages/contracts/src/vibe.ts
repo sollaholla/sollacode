@@ -1,0 +1,369 @@
+import * as Schema from "effect/Schema";
+
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { ModelSelection } from "./orchestration/model.ts";
+
+// ---------------------------------------------------------------------------
+// Vibe: a project's agentic kanban board.
+//
+// The server owns the loop. Every item is worked in its own Solla chat and
+// reaches Done only when a fresh, independent reviewer chat grades it at or
+// above the board's target grade.
+// ---------------------------------------------------------------------------
+
+/** Grades from best to worst. The order is the contract: index 0 is the best. */
+export const VIBE_GRADES = ["A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D", "F"] as const;
+export const VibeGrade = Schema.Literals(VIBE_GRADES);
+export type VibeGrade = typeof VibeGrade.Type;
+
+export const VIBE_DEFAULT_TARGET_GRADE: VibeGrade = "A";
+/** Agents one board may run at once. */
+export const VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD = 4;
+/** Agents every board on one server may run at once, leaving the person's own chats room. */
+export const VIBE_MAX_CONCURRENT_AGENTS_GLOBAL = 4;
+export const VIBE_DEFAULT_MAX_REVIEW_ROUNDS = 6;
+export const VIBE_MAX_REVIEW_ROUNDS_LIMIT = 20;
+export const VIBE_ITEM_TITLE_MAX_LENGTH = 200;
+export const VIBE_ITEM_DESCRIPTION_MAX_LENGTH = 20_000;
+export const VIBE_NOTE_MAX_LENGTH = 2_000;
+export const VIBE_FINDINGS_MAX_LENGTH = 6_000;
+export const VIBE_REVIEW_SUMMARY_MAX_LENGTH = 4_000;
+export const VIBE_MAX_REVIEW_DISCIPLINES = 8;
+/** Items one board holds, done ones included; keeps the board snapshot bounded. */
+export const VIBE_MAX_ITEMS_PER_BOARD = 500;
+/** Progress notes kept per item; older ones are pruned. */
+export const VIBE_MAX_NOTES_PER_ITEM = 200;
+/** Progress notes per item sent in a board snapshot. */
+export const VIBE_SNAPSHOT_NOTES_PER_ITEM = 30;
+
+export const VibeItemId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeItemId"),
+);
+export type VibeItemId = typeof VibeItemId.Type;
+
+export const VibeReviewId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeReviewId"),
+);
+export type VibeReviewId = typeof VibeReviewId.Type;
+
+export const VibeNoteId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeNoteId"),
+);
+export type VibeNoteId = typeof VibeNoteId.Type;
+
+export const VibeBoardStatus = Schema.Literals(["running", "paused"]);
+export type VibeBoardStatus = typeof VibeBoardStatus.Type;
+
+/**
+ * Where an item stands.
+ *
+ * `merging` is the short step after a passed review while the item's branch
+ * lands on its base branch; clients show it with In review. `needs-you` holds
+ * anything the loop cannot settle on its own, with the reason in `attention`.
+ */
+export const VibeItemStatus = Schema.Literals([
+  "queued",
+  "working",
+  "reviewing",
+  "merging",
+  "done",
+  "needs-you",
+]);
+export type VibeItemStatus = typeof VibeItemStatus.Type;
+
+export const VibeAttentionKind = Schema.Literals([
+  /** Creating the item's worktree or chat failed. */
+  "setup-failed",
+  /** The worker's turn errored. */
+  "turn-failed",
+  /** Someone stopped the worker or reviewer in its chat. */
+  "stopped",
+  /** The worker stopped without handing the work in. */
+  "no-submit",
+  /** The reviewer stopped without submitting grades. */
+  "review-not-submitted",
+  /** The reviewer changed files it was only meant to read. */
+  "reviewer-edited",
+  /** Every allowed review round failed. */
+  "review-cap",
+  /** The passed work could not land on its base branch. */
+  "merge-blocked",
+  /** The item's chat was deleted. */
+  "chat-deleted",
+  /** The prompt never started a turn after retries. */
+  "dispatch-failed",
+]);
+export type VibeAttentionKind = typeof VibeAttentionKind.Type;
+
+export const VibeAttention = Schema.Struct({
+  kind: VibeAttentionKind,
+  message: TrimmedNonEmptyString,
+  at: IsoDateTime,
+});
+export type VibeAttention = typeof VibeAttention.Type;
+
+/** `worktree`: the item has its own git branch and checkout. `folder`: it works in the project folder. */
+export const VibeWorkspaceKind = Schema.Literals(["worktree", "folder"]);
+export type VibeWorkspaceKind = typeof VibeWorkspaceKind.Type;
+
+export const VibeBoard = Schema.Struct({
+  projectId: ProjectId,
+  status: VibeBoardStatus,
+  maxConcurrentAgents: NonNegativeInt,
+  targetGrade: VibeGrade,
+  maxReviewRounds: NonNegativeInt,
+  /** Model for new item and reviewer chats; `null` uses the project's default model. */
+  modelSelection: Schema.NullOr(ModelSelection),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type VibeBoard = typeof VibeBoard.Type;
+
+export const VibeItem = Schema.Struct({
+  itemId: VibeItemId,
+  projectId: ProjectId,
+  title: TrimmedNonEmptyString,
+  description: Schema.String,
+  status: VibeItemStatus,
+  /** Queue order: lower runs first. Only meaningful while queued. */
+  position: Schema.Number,
+  workerThreadId: Schema.NullOr(ThreadId),
+  workspaceKind: Schema.NullOr(VibeWorkspaceKind),
+  branch: Schema.NullOr(TrimmedNonEmptyString),
+  baseBranch: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  reviewRound: NonNegativeInt,
+  reviewRoundLimit: NonNegativeInt,
+  /** What the worker said it did when it last handed the work in. */
+  submittedSummary: Schema.NullOr(Schema.String),
+  attention: Schema.NullOr(VibeAttention),
+  mergedCommit: Schema.NullOr(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  startedAt: Schema.NullOr(IsoDateTime),
+  completedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeItem = typeof VibeItem.Type;
+
+export const VibeNoteKind = Schema.Literals(["progress", "system"]);
+export type VibeNoteKind = typeof VibeNoteKind.Type;
+
+export const VibeNote = Schema.Struct({
+  noteId: VibeNoteId,
+  itemId: VibeItemId,
+  kind: VibeNoteKind,
+  text: Schema.String,
+  createdAt: IsoDateTime,
+});
+export type VibeNote = typeof VibeNote.Type;
+
+export const VibeDisciplineGrade = Schema.Struct({
+  discipline: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  grade: VibeGrade,
+  findings: Schema.String.check(Schema.isMaxLength(VIBE_FINDINGS_MAX_LENGTH)),
+});
+export type VibeDisciplineGrade = typeof VibeDisciplineGrade.Type;
+
+export const VibeReviewStatus = Schema.Literals(["running", "passed", "failed", "invalid"]);
+export type VibeReviewStatus = typeof VibeReviewStatus.Type;
+
+export const VibeReview = Schema.Struct({
+  reviewId: VibeReviewId,
+  itemId: VibeItemId,
+  round: NonNegativeInt,
+  reviewerThreadId: ThreadId,
+  status: VibeReviewStatus,
+  targetGrade: VibeGrade,
+  grades: Schema.Array(VibeDisciplineGrade),
+  summary: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeReview = typeof VibeReview.Type;
+
+export const VibeBoardSnapshot = Schema.Struct({
+  board: VibeBoard,
+  items: Schema.Array(VibeItem),
+  /** The newest notes of each item, at most `VIBE_SNAPSHOT_NOTES_PER_ITEM` per item, oldest first. */
+  notes: Schema.Array(VibeNote),
+  reviews: Schema.Array(VibeReview),
+  /** Whether items get their own git worktree; `false` for a folder that is not a git repository. */
+  usesWorktrees: Schema.Boolean,
+});
+export type VibeBoardSnapshot = typeof VibeBoardSnapshot.Type;
+
+export const VibeItemCounts = Schema.Struct({
+  queued: NonNegativeInt,
+  working: NonNegativeInt,
+  reviewing: NonNegativeInt,
+  done: NonNegativeInt,
+  needsYou: NonNegativeInt,
+});
+export type VibeItemCounts = typeof VibeItemCounts.Type;
+
+export const VibeBoardSummary = Schema.Struct({
+  projectId: ProjectId,
+  status: VibeBoardStatus,
+  maxConcurrentAgents: NonNegativeInt,
+  targetGrade: VibeGrade,
+  counts: VibeItemCounts,
+  /** Review rounds that passed or failed, across the board's items. */
+  reviewsPassed: NonNegativeInt,
+  reviewsFailed: NonNegativeInt,
+  /** Titles of the items being worked on or reviewed right now. */
+  activeTitles: Schema.Array(Schema.String),
+  updatedAt: IsoDateTime,
+});
+export type VibeBoardSummary = typeof VibeBoardSummary.Type;
+
+export const VibeOverview = Schema.Struct({
+  boards: Schema.Array(VibeBoardSummary),
+});
+export type VibeOverview = typeof VibeOverview.Type;
+
+export const VibeBoardStreamItem = Schema.Struct({
+  kind: Schema.Literal("snapshot"),
+  snapshot: VibeBoardSnapshot,
+});
+export type VibeBoardStreamItem = typeof VibeBoardStreamItem.Type;
+
+export const VibeOverviewStreamItem = Schema.Struct({
+  kind: Schema.Literal("snapshot"),
+  overview: VibeOverview,
+});
+export type VibeOverviewStreamItem = typeof VibeOverviewStreamItem.Type;
+
+// ---------------------------------------------------------------------------
+// RPC inputs
+// ---------------------------------------------------------------------------
+
+const VibeItemTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_ITEM_TITLE_MAX_LENGTH));
+const VibeItemDescription = Schema.String.check(
+  Schema.isMaxLength(VIBE_ITEM_DESCRIPTION_MAX_LENGTH),
+);
+
+export const VibeBoardRef = Schema.Struct({ projectId: ProjectId });
+export type VibeBoardRef = typeof VibeBoardRef.Type;
+
+export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
+export type VibeItemRef = typeof VibeItemRef.Type;
+
+export const VibeBoardUpdateInput = Schema.Struct({
+  projectId: ProjectId,
+  status: Schema.optional(VibeBoardStatus),
+  maxConcurrentAgents: Schema.optional(
+    NonNegativeInt.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD),
+    ),
+  ),
+  targetGrade: Schema.optional(VibeGrade),
+  maxReviewRounds: Schema.optional(
+    NonNegativeInt.check(
+      Schema.isGreaterThanOrEqualTo(1),
+      Schema.isLessThanOrEqualTo(VIBE_MAX_REVIEW_ROUNDS_LIMIT),
+    ),
+  ),
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+});
+export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
+
+export const VibeItemCreateInput = Schema.Struct({
+  projectId: ProjectId,
+  title: VibeItemTitle,
+  description: VibeItemDescription,
+});
+export type VibeItemCreateInput = typeof VibeItemCreateInput.Type;
+
+export const VibeItemUpdateInput = Schema.Struct({
+  itemId: VibeItemId,
+  title: Schema.optional(VibeItemTitle),
+  description: Schema.optional(VibeItemDescription),
+});
+export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
+
+/** Moves a queued item to just before `beforeItemId`, or to the end of the queue when `null`. */
+export const VibeItemMoveInput = Schema.Struct({
+  itemId: VibeItemId,
+  beforeItemId: Schema.NullOr(VibeItemId),
+});
+export type VibeItemMoveInput = typeof VibeItemMoveInput.Type;
+
+export const VibeItemImagesInput = Schema.Struct({
+  itemId: VibeItemId,
+});
+export type VibeItemImagesInput = typeof VibeItemImagesInput.Type;
+
+export const VibeItemImage = Schema.Struct({
+  /** Thread the image was produced in: the worker chat or a reviewer chat. */
+  threadId: ThreadId,
+  attachmentId: TrimmedNonEmptyString,
+  title: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+});
+export type VibeItemImage = typeof VibeItemImage.Type;
+
+export const VibeItemImagesResult = Schema.Struct({
+  images: Schema.Array(VibeItemImage),
+});
+export type VibeItemImagesResult = typeof VibeItemImagesResult.Type;
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+export class VibeNotFoundError extends Schema.TaggedErrorClass<VibeNotFoundError>()(
+  "VibeNotFoundError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+export class VibeInvalidRequestError extends Schema.TaggedErrorClass<VibeInvalidRequestError>()(
+  "VibeInvalidRequestError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
+export class VibeOperationError extends Schema.TaggedErrorClass<VibeOperationError>()(
+  "VibeOperationError",
+  { operation: Schema.String, detail: Schema.String },
+) {
+  override get message() {
+    return `${this.operation} failed: ${this.detail}`;
+  }
+}
+
+export const VibeError = Schema.Union([
+  VibeNotFoundError,
+  VibeInvalidRequestError,
+  VibeOperationError,
+]);
+export type VibeError = typeof VibeError.Type;
+
+// ---------------------------------------------------------------------------
+// Thread and message ids the loop mints
+// ---------------------------------------------------------------------------
+
+export const VIBE_WORKER_THREAD_ID_PREFIX = "vibe-item:";
+export const VIBE_REVIEW_THREAD_ID_PREFIX = "vibe-review:";
+/** Message-id prefix of every prompt the Vibe loop sends. */
+export const VIBE_PROMPT_MESSAGE_ID_PREFIX = "vibe:";
+
+export const isVibeWorkerThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX);
+export const isVibeReviewThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX);
+export const isVibePromptMessageId = (messageId: string): boolean =>
+  messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX);

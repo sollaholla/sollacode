@@ -1,0 +1,316 @@
+// @effect-diagnostics nodeBuiltinImport:off - node:path is used only for pure path arithmetic.
+import * as NodeCrypto from "node:crypto";
+import * as NodePath from "node:path";
+
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+/**
+ * Git work for Vibe items: one worktree and branch per item, and landing a
+ * passed item on the branch it started from.
+ *
+ * Every operation here is built so that work is never lost: nothing is ever
+ * force-removed, reset or overwritten. When git refuses (a conflict, local
+ * changes in the way, a moved branch), the item is left exactly as it was and
+ * the caller surfaces the reason on the item.
+ */
+
+export interface GitRunResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** The slice of git the Vibe loop needs; production wraps `GitVcsDriver`. */
+export interface VibeGitRunner {
+  /** Runs `git <args>` in `cwd`. Never fails on a non-zero exit; the caller reads `exitCode`. */
+  readonly run: (
+    cwd: string,
+    args: ReadonlyArray<string>,
+    options?: { readonly timeoutMs?: number; readonly maxOutputBytes?: number },
+  ) => Effect.Effect<GitRunResult, VibeGitError>;
+  /** Creates a worktree on a new branch from `baseBranch` and returns its path. */
+  readonly createWorktree: (input: {
+    readonly cwd: string;
+    readonly baseBranch: string;
+    readonly branch: string;
+  }) => Effect.Effect<string, VibeGitError>;
+}
+
+export class VibeGitError extends Schema.TaggedErrorClass<VibeGitError>()("VibeGitError", {
+  operation: Schema.String,
+  detail: Schema.String,
+}) {
+  override get message() {
+    return `${this.operation}: ${this.detail}`;
+  }
+}
+
+export type VibeWorkspaceDetection =
+  | {
+      readonly kind: "worktree";
+      readonly baseBranch: string;
+      /** Top of the repository; the project folder may sit below it. */
+      readonly repositoryRoot: string;
+    }
+  | { readonly kind: "folder"; readonly reason: string };
+
+export type VibeLandResult =
+  | { readonly kind: "landed"; readonly commit: string; readonly note: string | null }
+  | { readonly kind: "conflict"; readonly files: ReadonlyArray<string> }
+  | { readonly kind: "blocked"; readonly detail: string };
+
+const FINGERPRINT_MAX_DIFF_BYTES = 32 * 1024 * 1024;
+const DETAIL_MAX_CHARS = 600;
+
+const firstLine = (text: string) => text.trim().split(/\r?\n/u)[0]?.trim() ?? "";
+const brief = (result: GitRunResult) => {
+  const text = (result.stderr.trim() || result.stdout.trim()).replace(/\s+/gu, " ");
+  return text.length > DETAIL_MAX_CHARS ? `${text.slice(0, DETAIL_MAX_CHARS - 1)}…` : text;
+};
+
+/**
+ * Branch name for an item: `vibe/<title-slug>-<id prefix>`. Always a safe git
+ * ref (lowercase letters, digits and single hyphens), whatever the title holds.
+ */
+export function vibeBranchName(title: string, itemId: string): string {
+  const slug = title
+    .normalize("NFKD")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 40)
+    .replace(/-+$/u, "");
+  const suffix = itemId
+    .toLowerCase()
+    .replace(/[^a-z0-9]/gu, "")
+    .slice(0, 8);
+  return `vibe/${slug.length > 0 ? `${slug}-` : ""}${suffix || "item"}`;
+}
+
+/** Decides whether a project folder can give each item its own worktree. */
+export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
+  Effect.gen(function* () {
+    const inside = yield* git.run(root, ["rev-parse", "--is-inside-work-tree"]);
+    if (inside.exitCode !== 0 || firstLine(inside.stdout) !== "true") {
+      return {
+        kind: "folder",
+        reason: "The project folder is not a git repository.",
+      } satisfies VibeWorkspaceDetection;
+    }
+    const head = yield* git.run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    if (head.exitCode !== 0) {
+      return {
+        kind: "folder",
+        reason: "The repository has no commits yet, so there is nothing to branch from.",
+      } satisfies VibeWorkspaceDetection;
+    }
+    const branch = yield* git.run(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    const baseBranch = firstLine(branch.stdout);
+    if (branch.exitCode !== 0 || baseBranch.length === 0) {
+      return {
+        kind: "folder",
+        reason: "The project folder is on a detached HEAD, so there is no branch to merge back to.",
+      } satisfies VibeWorkspaceDetection;
+    }
+    const top = yield* git.run(root, ["rev-parse", "--show-toplevel"]);
+    const repositoryRoot = firstLine(top.stdout);
+    if (top.exitCode !== 0 || repositoryRoot.length === 0) {
+      return {
+        kind: "folder",
+        reason: "Could not find the top of the git repository.",
+      } satisfies VibeWorkspaceDetection;
+    }
+    return { kind: "worktree", baseBranch, repositoryRoot } satisfies VibeWorkspaceDetection;
+  });
+
+/**
+ * The checkout's state: its commit plus a hash of every uncommitted change.
+ * Two equal fingerprints mean nobody changed tracked or untracked files in
+ * between. Ignored files (build output, coverage) are left out on purpose, so
+ * a reviewer running the tests does not count as editing.
+ */
+export const workspaceFingerprint = (git: VibeGitRunner, cwd: string) =>
+  Effect.gen(function* () {
+    const head = yield* git.run(cwd, ["rev-parse", "HEAD"]);
+    const status = yield* git.run(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    const diff = yield* git.run(cwd, ["diff", "HEAD", "--binary", "--no-ext-diff"], {
+      maxOutputBytes: FINGERPRINT_MAX_DIFF_BYTES,
+    });
+    if (head.exitCode !== 0 || status.exitCode !== 0) return null;
+    return NodeCrypto.createHash("sha256")
+      .update(head.stdout)
+      .update("\0")
+      .update(status.stdout)
+      .update("\0")
+      .update(diff.stdout)
+      .digest("hex");
+  });
+
+/** Commits whatever the agent left uncommitted, so nothing stays behind when the item lands. */
+const commitLeftovers = (git: VibeGitRunner, worktree: string, title: string) =>
+  Effect.gen(function* () {
+    const status = yield* git.run(worktree, ["status", "--porcelain=v1"]);
+    if (status.exitCode !== 0) return { ok: false as const, detail: brief(status) };
+    if (status.stdout.trim().length === 0) return { ok: true as const, committed: false };
+    const add = yield* git.run(worktree, ["add", "--all"]);
+    if (add.exitCode !== 0) return { ok: false as const, detail: brief(add) };
+    const commit = yield* git.run(worktree, [
+      "commit",
+      "--message",
+      `vibe: ${title.replace(/\s+/gu, " ").slice(0, 120)}`,
+    ]);
+    if (commit.exitCode !== 0) return { ok: false as const, detail: brief(commit) };
+    return { ok: true as const, committed: true };
+  });
+
+interface WorktreeEntry {
+  readonly path: string;
+  readonly branch: string | null;
+}
+
+/** Parses `git worktree list --porcelain`. */
+export function parseWorktreeList(output: string): ReadonlyArray<WorktreeEntry> {
+  const entries: Array<WorktreeEntry> = [];
+  for (const block of output.split(/\n\s*\n/u)) {
+    let path: string | null = null;
+    let branch: string | null = null;
+    for (const line of block.split("\n")) {
+      if (line.startsWith("worktree ")) path = line.slice("worktree ".length).trim();
+      else if (line.startsWith("branch ")) branch = line.slice("branch ".length).trim();
+    }
+    if (path) entries.push({ path, branch });
+  }
+  return entries;
+}
+
+/**
+ * Lands a passed item on its base branch.
+ *
+ * 1. Commits anything the agent left uncommitted in the item's worktree.
+ * 2. Merges the base branch into the item branch, inside the item's worktree,
+ *    so any conflict happens where the agent can resolve it. A conflict is
+ *    aborted at once and reported; the item branch is left as it was.
+ * 3. Fast-forwards the base branch to the item: with `merge --ff-only` where
+ *    the base is checked out (git itself refuses to touch local changes), or
+ *    with a compare-and-swap `update-ref` where it is not.
+ */
+export const landVibeItem = (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly baseBranch: string;
+    readonly title: string;
+  },
+) =>
+  Effect.gen(function* (): Effect.fn.Return<VibeLandResult, VibeGitError> {
+    const leftovers = yield* commitLeftovers(git, input.worktree, input.title);
+    if (!leftovers.ok) {
+      return {
+        kind: "blocked",
+        detail: `Could not commit the work left uncommitted in the item's worktree: ${leftovers.detail}`,
+      };
+    }
+
+    const merge = yield* git.run(input.worktree, ["merge", "--no-edit", input.baseBranch]);
+    if (merge.exitCode !== 0) {
+      const unmerged = yield* git.run(input.worktree, ["diff", "--name-only", "--diff-filter=U"]);
+      yield* git.run(input.worktree, ["merge", "--abort"]);
+      const files = unmerged.stdout
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      if (files.length > 0) return { kind: "conflict", files };
+      return {
+        kind: "blocked",
+        detail: `Merging ${input.baseBranch} into the item branch failed: ${brief(merge)}`,
+      };
+    }
+
+    const head = yield* git.run(input.worktree, ["rev-parse", "HEAD"]);
+    const itemHead = firstLine(head.stdout);
+    if (head.exitCode !== 0 || itemHead.length === 0) {
+      return { kind: "blocked", detail: `Could not read the item's commit: ${brief(head)}` };
+    }
+
+    const list = yield* git.run(input.root, ["worktree", "list", "--porcelain"]);
+    if (list.exitCode !== 0) {
+      return {
+        kind: "blocked",
+        detail: `Could not list the repository's worktrees: ${brief(list)}`,
+      };
+    }
+    const baseRef = `refs/heads/${input.baseBranch}`;
+    const checkout = parseWorktreeList(list.stdout).find((entry) => entry.branch === baseRef);
+    if (checkout) {
+      const fastForward = yield* git.run(checkout.path, ["merge", "--ff-only", itemHead]);
+      if (fastForward.exitCode !== 0) {
+        return {
+          kind: "blocked",
+          detail: `${input.baseBranch} is checked out in ${checkout.path} and could not move forward to the item's work: ${brief(fastForward)}`,
+        };
+      }
+      return { kind: "landed", commit: itemHead, note: null };
+    }
+
+    const current = yield* git.run(input.root, ["rev-parse", "--verify", "--quiet", baseRef]);
+    const baseHead = firstLine(current.stdout);
+    if (current.exitCode !== 0 || baseHead.length === 0) {
+      return { kind: "blocked", detail: `The branch ${input.baseBranch} no longer exists.` };
+    }
+    const ancestor = yield* git.run(input.root, [
+      "merge-base",
+      "--is-ancestor",
+      baseHead,
+      itemHead,
+    ]);
+    if (ancestor.exitCode !== 0) {
+      return {
+        kind: "blocked",
+        detail: `${input.baseBranch} moved while the item was landing. Retry to merge the latest work.`,
+      };
+    }
+    const update = yield* git.run(input.root, ["update-ref", baseRef, itemHead, baseHead]);
+    if (update.exitCode !== 0) {
+      return {
+        kind: "blocked",
+        detail: `Could not move ${input.baseBranch} to the item's work: ${brief(update)}`,
+      };
+    }
+    return { kind: "landed", commit: itemHead, note: null };
+  });
+
+/**
+ * Removes a landed item's worktree and branch. Best effort and never forced:
+ * a worktree with anything still in it, or a branch git does not consider
+ * merged, is left in place and reported.
+ */
+export const cleanUpVibeItem = (
+  git: VibeGitRunner,
+  input: { readonly root: string; readonly worktree: string; readonly branch: string },
+) =>
+  Effect.gen(function* () {
+    const notes: Array<string> = [];
+    const remove = yield* git.run(input.root, ["worktree", "remove", "--", input.worktree]);
+    if (remove.exitCode !== 0) {
+      notes.push(`Kept the worktree at ${input.worktree}: ${brief(remove)}`);
+      return notes;
+    }
+    const deleteBranch = yield* git.run(input.root, ["branch", "--delete", "--", input.branch]);
+    if (deleteBranch.exitCode !== 0) {
+      notes.push(`Kept the branch ${input.branch}: ${brief(deleteBranch)}`);
+    }
+    return notes;
+  });
+
+/** Where an item's chat works: inside its worktree, at the project's place in the repository. */
+export function itemWorkingDirectory(input: {
+  readonly projectRoot: string;
+  readonly repositoryRoot: string;
+  readonly worktree: string;
+}): string {
+  const relative = NodePath.relative(input.repositoryRoot, input.projectRoot);
+  if (relative.startsWith("..") || NodePath.isAbsolute(relative)) return input.worktree;
+  return relative.length === 0 ? input.worktree : NodePath.join(input.worktree, relative);
+}

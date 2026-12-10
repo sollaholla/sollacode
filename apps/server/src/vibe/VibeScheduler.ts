@@ -1,0 +1,1101 @@
+import * as NodeCrypto from "node:crypto";
+
+import {
+  CommandId,
+  MessageId,
+  ThreadId,
+  VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
+  VIBE_PROMPT_MESSAGE_ID_PREFIX,
+  VIBE_REVIEW_SUMMARY_MAX_LENGTH,
+  VIBE_REVIEW_THREAD_ID_PREFIX,
+  VIBE_WORKER_THREAD_ID_PREFIX,
+  VibeReviewId,
+  type ModelSelection,
+  type OrchestrationThreadShell,
+  type VibeAttentionKind,
+  type VibeBoard,
+} from "@t3tools/contracts";
+import { emittedAgentStop, stripAgentStopToken } from "@t3tools/shared/agentMode";
+import { lowestVibeGrade, vibeItemHoldsAgentSlot, vibeReviewPasses } from "@t3tools/shared/vibe";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
+import type * as Scope from "effect/Scope";
+
+import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
+import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import type { VibeItemRecord, VibeReviewRecord } from "../persistence/Services/VibeStore.ts";
+import { nowIso, storeFailure, VibeBoards, type VibeProjectContext } from "./VibeBoards.ts";
+import {
+  cleanUpVibeItem,
+  itemWorkingDirectory,
+  landVibeItem,
+  vibeBranchName,
+  workspaceFingerprint,
+} from "./vibeGit.ts";
+import {
+  vibeReviewerNudgePrompt,
+  vibeReviewerPrompt,
+  vibeWorkerMergeConflictPrompt,
+  vibeWorkerResumePrompt,
+  vibeWorkerRevisionPrompt,
+  vibeWorkerStartPrompt,
+  type VibeItemBrief,
+} from "./vibePrompts.ts";
+
+/** How often the loop looks at every board when nothing woke it sooner. */
+export const VIBE_POLL_INTERVAL_MS = 2_000;
+/** A chat must look finished this long, across polls, before the loop acts on it. */
+export const VIBE_SETTLE_STABLE_MS = 3_000;
+/** A prompt with no turn after this long is sent again. */
+export const VIBE_PROMPT_START_STALL_MS = 120_000;
+/** Re-sends of one prompt before the item needs the person. */
+export const VIBE_MAX_PROMPT_RETRIES = 2;
+/** A worker that stopped without handing in is given this long to be continued by Agent mode. */
+export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
+/** An errored turn is given this long for the provider's own retries before the item needs the person. */
+export const VIBE_TURN_ERROR_GRACE_MS = 120_000;
+
+const TERMINAL_TURN_STATES = new Set(["completed", "incomplete", "error", "interrupted"]);
+
+export interface VibeSchedulerShape {
+  readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+  /** One pass over every board. Exposed for tests; the running loop calls it itself. */
+  readonly drain: Effect.Effect<void>;
+}
+
+export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerShape>()(
+  "t3/vibe/VibeScheduler",
+) {}
+
+type ChatObservation =
+  | { readonly kind: "missing-thread" }
+  | { readonly kind: "not-started"; readonly stalledMs: number }
+  | { readonly kind: "busy" }
+  | {
+      readonly kind: "settled";
+      readonly state: string;
+      readonly settledForMs: number;
+      readonly shell: OrchestrationThreadShell;
+    };
+
+const randomSuffix = () => NodeCrypto.randomBytes(4).toString("hex");
+const isoMs = (iso: string | null) => (iso === null ? null : Date.parse(iso));
+/** `vibe-item:<itemId>:<suffix>` and `vibe-review:<itemId>:<round>:<suffix>` both lead with the item. */
+const itemIdOfVibeThread = (threadId: string) =>
+  (threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX)
+    ? threadId.slice(VIBE_REVIEW_THREAD_ID_PREFIX.length)
+    : threadId.slice(VIBE_WORKER_THREAD_ID_PREFIX.length)
+  ).split(":", 1)[0] ?? "";
+const clip = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+
+export const make = Effect.gen(function* () {
+  const boards = yield* VibeBoards;
+  const engine = yield* OrchestrationEngine.OrchestrationEngineService;
+  const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+  const store = boards.store;
+  const started = yield* Ref.make(false);
+  /** Per chat: the finished turn last seen and since when, for the settle check. */
+  const settleSeen = new Map<string, { readonly key: string; readonly since: number }>();
+
+  const getShell = (threadId: ThreadId) =>
+    projections.getThreadShellById(threadId).pipe(Effect.orElseSucceed(() => Option.none()));
+
+  /** Re-reads the item under the board lock and saves what `patch` returns. */
+  const patchItem = (
+    item: VibeItemRecord,
+    patch: (current: VibeItemRecord, now: string) => VibeItemRecord | null,
+  ) =>
+    boards
+      .withLock(
+        Effect.gen(function* () {
+          const current = yield* store.getItem(item.itemId);
+          if (Option.isNone(current)) return null;
+          const next = patch(current.value, yield* nowIso);
+          if (next === null) return null;
+          yield* store.saveItem(next);
+          return next;
+        }),
+      )
+      .pipe(
+        Effect.mapError(storeFailure("saving the item")),
+        Effect.tap(() => boards.changed(item.projectId)),
+      );
+
+  const note = (item: VibeItemRecord, text: string) =>
+    boards.addNote({ item, kind: "system", text }).pipe(Effect.ignoreCause({ log: true }));
+
+  const needsYou = (item: VibeItemRecord, kind: VibeAttentionKind, message: string) =>
+    Effect.gen(function* () {
+      yield* patchItem(item, (current, now) =>
+        vibeItemHoldsAgentSlot(current.status)
+          ? {
+              ...current,
+              status: "needs-you",
+              attention: { kind, message, at: now },
+              updatedAt: now,
+            }
+          : null,
+      );
+      yield* note(item, `Needs you: ${message}`);
+    });
+
+  /**
+   * Re-reads the review under the board lock and saves what `patch` returns,
+   * so the loop never overwrites grades the reviewer submitted a moment ago.
+   * Only a review that is still running can be changed.
+   */
+  const patchReview = (
+    review: VibeReviewRecord,
+    patch: (current: VibeReviewRecord, now: string) => VibeReviewRecord | null,
+  ) =>
+    boards
+      .withLock(
+        Effect.gen(function* () {
+          const current = yield* store.getReview(review.reviewId);
+          if (Option.isNone(current) || current.value.status !== "running") return null;
+          const next = patch(current.value, yield* nowIso);
+          if (next === null) return null;
+          yield* store.saveReview(next);
+          return next;
+        }),
+      )
+      .pipe(Effect.mapError(storeFailure("saving the review")));
+
+  const closeReview = (review: VibeReviewRecord, status: VibeReviewRecord["status"]) =>
+    patchReview(review, (current, now) => ({ ...current, status, completedAt: now }));
+
+  const observeChat = (input: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+    readonly dispatchedAt: string | null;
+  }) =>
+    Effect.gen(function* (): Effect.fn.Return<ChatObservation> {
+      const now = yield* Clock.currentTimeMillis;
+      const shell = yield* getShell(input.threadId);
+      if (Option.isNone(shell)) return { kind: "missing-thread" };
+      const turn = yield* store
+        .getPromptTurn({ threadId: input.threadId, messageId: input.messageId })
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isNone(turn) || turn.value.turnId === null) {
+        settleSeen.delete(input.threadId);
+        const dispatched = isoMs(input.dispatchedAt);
+        return { kind: "not-started", stalledMs: dispatched === null ? 0 : now - dispatched };
+      }
+      const latest = shell.value.latestTurn;
+      const waiting =
+        latest === null ||
+        !TERMINAL_TURN_STATES.has(latest.state) ||
+        latest.requestedAt < turn.value.requestedAt ||
+        (shell.value.pendingWork ?? null) !== null ||
+        shell.value.hasPendingUserInput ||
+        shell.value.hasPendingApprovals;
+      if (waiting) {
+        settleSeen.delete(input.threadId);
+        return { kind: "busy" };
+      }
+      const key = `${latest.turnId}:${latest.state}`;
+      const seen = settleSeen.get(input.threadId);
+      if (!seen || seen.key !== key) {
+        settleSeen.set(input.threadId, { key, since: now });
+        return { kind: "busy" };
+      }
+      return {
+        kind: "settled",
+        state: latest.state,
+        settledForMs: now - seen.since,
+        shell: shell.value,
+      };
+    });
+
+  const resolveModel = (board: VibeBoard, context: VibeProjectContext) =>
+    Effect.gen(function* () {
+      if (board.modelSelection) return board.modelSelection;
+      if (context.defaultModelSelection) return context.defaultModelSelection;
+      const latest = yield* store
+        .latestProjectModelSelection(context.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
+      return Option.getOrNull(latest);
+    });
+
+  /** Where the item's chats work: the project's place inside its worktree, or the project folder. */
+  const workingDirectory = (item: VibeItemRecord, context: VibeProjectContext) =>
+    item.workspaceKind === "worktree" && item.worktreePath
+      ? context.detection.kind === "worktree"
+        ? itemWorkingDirectory({
+            projectRoot: context.workspaceRoot,
+            repositoryRoot: context.detection.repositoryRoot,
+            worktree: item.worktreePath,
+          })
+        : item.worktreePath
+      : context.workspaceRoot;
+
+  const itemBrief = (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ): VibeItemBrief => ({
+    title: item.title,
+    description: item.description,
+    targetGrade: board.targetGrade,
+    workspace: {
+      kind: item.workspaceKind === "worktree" ? "worktree" : "folder",
+      directory: workingDirectory(item, context),
+      branch: item.branch,
+      baseBranch: item.baseBranch,
+      folderReason: context.detection.kind === "folder" ? context.detection.reason : null,
+    },
+  });
+
+  const defaultWorkerPrompt = (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ) =>
+    Effect.gen(function* () {
+      const brief = itemBrief(item, board, context);
+      if (item.promptSeq === 0 && item.resumeNote === null) return vibeWorkerStartPrompt(brief);
+      const latest = yield* store
+        .latestReview(item.itemId)
+        .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
+      const openFindings =
+        Option.isSome(latest) && latest.value.status === "failed" ? latest.value.grades : [];
+      return vibeWorkerResumePrompt({ item: brief, note: item.resumeNote, openFindings });
+    });
+
+  const dispatchTurn = (input: {
+    readonly commandId: string;
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+    readonly text: string;
+  }) =>
+    nowIso.pipe(
+      Effect.flatMap((createdAt) =>
+        engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(input.commandId),
+          threadId: input.threadId,
+          message: {
+            messageId: input.messageId,
+            role: "user",
+            text: input.text,
+            inputOrigin: "agent-loop",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          createdAt,
+        }),
+      ),
+      Effect.asVoid,
+    );
+
+  const createChat = (input: {
+    readonly threadId: ThreadId;
+    readonly item: VibeItemRecord;
+    readonly title: string;
+    readonly modelSelection: ModelSelection;
+    readonly context: VibeProjectContext;
+  }) =>
+    Effect.gen(function* () {
+      const worktree = input.item.workspaceKind === "worktree";
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`vibe-thread:${input.threadId}`),
+        threadId: input.threadId,
+        projectId: input.item.projectId,
+        title: input.title,
+        modelSelection: input.modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "agent",
+        branch: worktree ? input.item.branch : null,
+        worktreePath: worktree ? workingDirectory(input.item, input.context) : null,
+        createdAt: yield* nowIso,
+      });
+    });
+
+  // -------------------------------------------------------------------------
+  // Working
+  // -------------------------------------------------------------------------
+
+  /** Gives a freshly claimed item its worktree and chat. */
+  const setUpWorker = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
+    Effect.gen(function* () {
+      let current = item;
+      if (current.workspaceKind === null) {
+        if (context.detection.kind === "worktree") {
+          const branch = vibeBranchName(current.title, current.itemId);
+          const created = yield* boards.git
+            .createWorktree({
+              cwd: context.workspaceRoot,
+              baseBranch: context.detection.baseBranch,
+              branch,
+            })
+            .pipe(Effect.result);
+          if (created._tag === "Failure") {
+            yield* needsYou(
+              current,
+              "setup-failed",
+              `Could not create the item's git worktree: ${created.failure.detail}`,
+            );
+            return;
+          }
+          const baseBranch = context.detection.baseBranch;
+          const saved = yield* patchItem(current, (latest, now) => ({
+            ...latest,
+            workspaceKind: "worktree",
+            branch,
+            baseBranch,
+            worktreePath: created.success,
+            updatedAt: now,
+          }));
+          if (saved === null) return;
+          current = saved;
+          yield* note(current, `Working on branch ${branch} in its own worktree.`);
+        } else {
+          const saved = yield* patchItem(current, (latest, now) => ({
+            ...latest,
+            workspaceKind: "folder",
+            updatedAt: now,
+          }));
+          if (saved === null) return;
+          current = saved;
+          yield* note(current, `Working in the project folder. ${context.detection.reason}`);
+        }
+      }
+
+      const modelSelection = yield* resolveModel(board, context);
+      if (modelSelection === null) {
+        yield* needsYou(
+          current,
+          "setup-failed",
+          "There is no model to run this item. Choose one in the board's settings.",
+        );
+        return;
+      }
+      const threadId = ThreadId.make(
+        `${VIBE_WORKER_THREAD_ID_PREFIX}${current.itemId}:${randomSuffix()}`,
+      );
+      // Persist the chat id first: a restart between the two steps re-sends the
+      // same thread.create, which the command receipt makes a no-op.
+      const saved = yield* patchItem(current, (latest, now) =>
+        latest.workerThreadId === null
+          ? { ...latest, workerThreadId: threadId, updatedAt: now }
+          : null,
+      );
+      if (saved === null) return;
+      yield* createChat({
+        threadId,
+        item: saved,
+        title: saved.title,
+        modelSelection,
+        context,
+      }).pipe(
+        Effect.catch((error) =>
+          needsYou(saved, "setup-failed", `Could not open the item's chat: ${error.message}`),
+        ),
+      );
+    });
+
+  const sendWorkerPrompt = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
+    Effect.gen(function* () {
+      if (item.workerThreadId === null) return;
+      const text = item.promptText ?? (yield* defaultWorkerPrompt(item, board, context));
+      const seq = item.promptSeq + 1;
+      const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${seq}`);
+      const saved = yield* patchItem(item, (latest, now) =>
+        latest.status === "working" && latest.promptMessageId === null
+          ? {
+              ...latest,
+              promptSeq: seq,
+              promptText: text,
+              promptMessageId: messageId,
+              promptDispatchedAt: now,
+              promptAttempts: 0,
+              resumeNote: null,
+              submittedAt: null,
+              updatedAt: now,
+            }
+          : null,
+      );
+      if (saved === null || saved.workerThreadId === null) return;
+      yield* dispatchTurn({
+        commandId: `vibe-turn:${saved.itemId}:${seq}`,
+        threadId: saved.workerThreadId,
+        messageId,
+        text,
+      }).pipe(
+        // The stall check re-sends under a fresh command id if this never lands.
+        Effect.catchCause((cause) =>
+          Effect.logWarning("vibe.scheduler.worker-prompt-dispatch-failed", {
+            itemId: saved.itemId,
+            cause,
+          }),
+        ),
+      );
+    });
+
+  const startReview = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
+    Effect.gen(function* () {
+      const round = item.reviewRound + 1;
+      const reviewId = VibeReviewId.make(NodeCrypto.randomUUID());
+      const reviewerThreadId = ThreadId.make(
+        `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}:${round}:${randomSuffix()}`,
+      );
+      const checkout =
+        item.workspaceKind === "worktree" && item.worktreePath
+          ? item.worktreePath
+          : context.workspaceRoot;
+      const fingerprint = yield* workspaceFingerprint(boards.git, checkout).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      const now = yield* nowIso;
+      const review: VibeReviewRecord = {
+        reviewId,
+        itemId: item.itemId,
+        round,
+        reviewerThreadId,
+        status: "running",
+        targetGrade: board.targetGrade,
+        grades: [],
+        summary: null,
+        createdAt: now,
+        completedAt: null,
+        workspaceFingerprint: fingerprint,
+        promptMessageId: MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}review:${reviewId}`),
+        promptDispatchedAt: null,
+        promptAttempts: 0,
+        nudgedAt: null,
+      };
+      const saved = yield* boards
+        .withLock(
+          Effect.gen(function* () {
+            const latest = yield* store.getItem(item.itemId);
+            if (Option.isNone(latest) || latest.value.status !== "working") return null;
+            yield* store.insertReview(review);
+            const next: VibeItemRecord = {
+              ...latest.value,
+              status: "reviewing",
+              reviewRound: round,
+              activeReviewId: reviewId,
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            return next;
+          }),
+        )
+        .pipe(Effect.mapError(storeFailure("starting the review")));
+      if (saved === null) return;
+      yield* boards.changed(item.projectId);
+      yield* note(saved, `Review round ${round} started with a fresh, independent reviewer.`);
+    });
+
+  const stepWorking = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
+    Effect.gen(function* () {
+      if (item.workerThreadId === null) {
+        yield* setUpWorker(item, board, context);
+        return;
+      }
+      const shell = yield* getShell(item.workerThreadId);
+      if (Option.isNone(shell)) {
+        if (item.promptMessageId === null) {
+          // Created a moment ago and not projected yet, or the create never
+          // landed: re-sending it is safe, the command receipt dedupes it.
+          const modelSelection = yield* resolveModel(board, context);
+          if (modelSelection === null) return;
+          yield* createChat({
+            threadId: item.workerThreadId,
+            item,
+            title: item.title,
+            modelSelection,
+            context,
+          }).pipe(
+            Effect.catch((error) =>
+              needsYou(item, "setup-failed", `Could not open the item's chat: ${error.message}`),
+            ),
+          );
+          return;
+        }
+        yield* needsYou(
+          item,
+          "chat-deleted",
+          "The item's chat was deleted. Retry to continue in a new chat; the work so far is kept.",
+        );
+        return;
+      }
+      if (item.promptMessageId === null) {
+        yield* sendWorkerPrompt(item, board, context);
+        return;
+      }
+      const observed = yield* observeChat({
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        dispatchedAt: item.promptDispatchedAt,
+      });
+      switch (observed.kind) {
+        case "missing-thread":
+        case "busy":
+          return;
+        case "not-started": {
+          if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
+          if (item.promptAttempts >= VIBE_MAX_PROMPT_RETRIES || item.promptText === null) {
+            yield* needsYou(
+              item,
+              "dispatch-failed",
+              "The item's prompt never started a turn in its chat, even after retries.",
+            );
+            return;
+          }
+          const attempt = item.promptAttempts + 1;
+          const saved = yield* patchItem(item, (latest, now) =>
+            latest.promptMessageId === item.promptMessageId
+              ? { ...latest, promptAttempts: attempt, promptDispatchedAt: now, updatedAt: now }
+              : null,
+          );
+          if (saved === null || saved.promptMessageId === null || saved.promptText === null) return;
+          yield* dispatchTurn({
+            commandId: `vibe-turn:${saved.itemId}:${saved.promptSeq}:retry:${attempt}`,
+            threadId: item.workerThreadId,
+            messageId: saved.promptMessageId,
+            text: saved.promptText,
+          }).pipe(Effect.ignoreCause({ log: true }));
+          return;
+        }
+        case "settled": {
+          if (observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
+          const dispatchedAt = isoMs(item.promptDispatchedAt) ?? 0;
+          const handedIn =
+            item.submittedAt !== null && (isoMs(item.submittedAt) ?? 0) >= dispatchedAt;
+          if (handedIn) {
+            yield* startReview(item, board, context);
+            return;
+          }
+          if (observed.state === "interrupted") {
+            yield* needsYou(item, "stopped", "Someone stopped the agent in its chat.");
+            return;
+          }
+          if (observed.state === "error") {
+            if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+            yield* needsYou(
+              item,
+              "turn-failed",
+              observed.shell.session?.lastError ?? "The agent's turn failed.",
+            );
+            return;
+          }
+          const last = yield* store
+            .latestAssistantMessage({
+              threadId: item.workerThreadId,
+              since: item.promptDispatchedAt ?? item.createdAt,
+            })
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isSome(last) && emittedAgentStop(last.value.text)) {
+            // Signed off without the tool: its last message is the hand-in.
+            const summary = clip(
+              stripAgentStopToken(last.value.text).trim(),
+              VIBE_REVIEW_SUMMARY_MAX_LENGTH,
+            );
+            const saved = yield* patchItem(item, (latest, now) =>
+              latest.status === "working"
+                ? { ...latest, submittedSummary: summary, submittedAt: now, updatedAt: now }
+                : null,
+            );
+            if (saved !== null) yield* startReview(saved, board, context);
+            return;
+          }
+          if (observed.settledForMs < VIBE_NO_SUBMIT_GRACE_MS) return;
+          yield* needsYou(
+            item,
+            "no-submit",
+            "The agent stopped without handing the work in for review.",
+          );
+          return;
+        }
+      }
+    });
+
+  // -------------------------------------------------------------------------
+  // Reviewing
+  // -------------------------------------------------------------------------
+
+  const finishReview = (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ) =>
+    Effect.gen(function* () {
+      if (review.workspaceFingerprint !== null) {
+        const checkout =
+          item.workspaceKind === "worktree" && item.worktreePath
+            ? item.worktreePath
+            : context.workspaceRoot;
+        const now = yield* workspaceFingerprint(boards.git, checkout).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (now !== review.workspaceFingerprint) {
+          yield* closeReview(review, "invalid");
+          yield* needsYou(
+            item,
+            "reviewer-edited",
+            "The reviewer changed files it was only meant to read, so its grades were thrown away. Nothing was reverted; check the item's files before retrying.",
+          );
+          return;
+        }
+      }
+      const closed = yield* closeReview(
+        review,
+        vibeReviewPasses(review.grades, review.targetGrade) ? "passed" : "failed",
+      );
+      if (closed === null) return;
+      yield* applyVerdict(item, closed, board, context);
+    });
+
+  /** Moves the item on from a passed or failed review. */
+  const applyVerdict = (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ) =>
+    Effect.gen(function* () {
+      const passed = review.status === "passed";
+      const lowest = lowestVibeGrade(review.grades) ?? "no grade";
+      if (passed) {
+        const toMerge = item.workspaceKind === "worktree";
+        yield* patchItem(item, (latest, now) =>
+          latest.status === "reviewing"
+            ? {
+                ...latest,
+                status: toMerge ? "merging" : "done",
+                completedAt: toMerge ? latest.completedAt : now,
+                updatedAt: now,
+              }
+            : null,
+        );
+        yield* note(
+          item,
+          `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}).${toMerge ? " Merging it back." : ""}`,
+        );
+        return;
+      }
+      if (item.reviewRound >= item.reviewRoundLimit) {
+        yield* needsYou(
+          item,
+          "review-cap",
+          `It failed ${item.reviewRound} review rounds (latest lowest grade ${lowest}). The findings are on the item; retry to allow more rounds.`,
+        );
+        return;
+      }
+      const prompt = vibeWorkerRevisionPrompt({
+        item: itemBrief(item, board, context),
+        grades: review.grades,
+        summary: review.summary,
+      });
+      yield* patchItem(item, (latest, now) =>
+        latest.status === "reviewing"
+          ? {
+              ...latest,
+              status: "working",
+              activeReviewId: null,
+              promptText: prompt,
+              promptMessageId: null,
+              updatedAt: now,
+            }
+          : null,
+      );
+      yield* note(
+        item,
+        `Review round ${review.round} failed (lowest grade ${lowest}, target ${review.targetGrade}). Back to work on the findings.`,
+      );
+    });
+
+  const stepReviewing = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
+    Effect.gen(function* () {
+      const reviewOption =
+        item.activeReviewId === null
+          ? Option.none<VibeReviewRecord>()
+          : yield* store
+              .getReview(VibeReviewId.make(item.activeReviewId))
+              .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
+      if (
+        Option.isSome(reviewOption) &&
+        (reviewOption.value.status === "passed" || reviewOption.value.status === "failed")
+      ) {
+        // The verdict was saved but the item never moved on (a restart in between).
+        yield* applyVerdict(item, reviewOption.value, board, context);
+        return;
+      }
+      if (Option.isNone(reviewOption) || reviewOption.value.status !== "running") {
+        // No open review to watch: hand the work in again so a fresh review starts.
+        yield* patchItem(item, (latest, now) =>
+          latest.status === "reviewing"
+            ? {
+                ...latest,
+                status: "working",
+                submittedAt: now,
+                activeReviewId: null,
+                updatedAt: now,
+              }
+            : null,
+        );
+        return;
+      }
+      const review = reviewOption.value;
+      const shell = yield* getShell(review.reviewerThreadId);
+
+      if (review.promptDispatchedAt === null) {
+        if (Option.isNone(shell)) {
+          const workerShell = item.workerThreadId
+            ? yield* getShell(item.workerThreadId)
+            : Option.none();
+          const modelSelection = Option.isSome(workerShell)
+            ? workerShell.value.modelSelection
+            : yield* resolveModel(board, context);
+          if (modelSelection === null) {
+            yield* closeReview(review, "invalid");
+            yield* needsYou(item, "setup-failed", "There is no model to run the reviewer.");
+            return;
+          }
+          const created = yield* createChat({
+            threadId: review.reviewerThreadId,
+            item,
+            title: `Review ${review.round}: ${item.title}`,
+            modelSelection,
+            context,
+          }).pipe(Effect.result);
+          if (created._tag === "Failure") {
+            yield* closeReview(review, "invalid");
+            yield* needsYou(
+              item,
+              "setup-failed",
+              `Could not open the reviewer's chat: ${created.failure.message}`,
+            );
+          }
+          // Prompt it once the new chat is projected.
+          return;
+        }
+        const saved = yield* patchReview(review, (current, now) => ({
+          ...current,
+          promptDispatchedAt: now,
+        }));
+        if (saved === null) return;
+        yield* dispatchTurn({
+          commandId: `vibe-review-turn:${review.reviewId}`,
+          threadId: review.reviewerThreadId,
+          messageId: saved.promptMessageId,
+          text: vibeReviewerPrompt({
+            item: itemBrief(item, board, context),
+            workerSummary: item.submittedSummary,
+          }),
+        }).pipe(Effect.ignoreCause({ log: true }));
+        return;
+      }
+
+      const observed = yield* observeChat({
+        threadId: review.reviewerThreadId,
+        messageId: review.promptMessageId,
+        dispatchedAt: review.promptDispatchedAt,
+      });
+      switch (observed.kind) {
+        case "busy":
+          return;
+        case "missing-thread":
+          yield* closeReview(review, "invalid");
+          // A reviewer fault: retrying keeps the worker's chat and starts a fresh review.
+          yield* needsYou(
+            item,
+            "review-not-submitted",
+            "The reviewer's chat was deleted before it submitted grades.",
+          );
+          return;
+        case "not-started": {
+          if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
+          if (review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+            yield* closeReview(review, "invalid");
+            yield* needsYou(
+              item,
+              "dispatch-failed",
+              "The reviewer's prompt never started a turn, even after retries.",
+            );
+            return;
+          }
+          const attempt = review.promptAttempts + 1;
+          const saved = yield* patchReview(review, (current, now) => ({
+            ...current,
+            promptAttempts: attempt,
+            promptDispatchedAt: now,
+          }));
+          if (saved === null) return;
+          yield* dispatchTurn({
+            commandId: `vibe-review-turn:${review.reviewId}:${saved.nudgedAt ? "nudge" : "prompt"}:retry:${attempt}`,
+            threadId: review.reviewerThreadId,
+            messageId: saved.promptMessageId,
+            text:
+              saved.nudgedAt !== null
+                ? vibeReviewerNudgePrompt()
+                : vibeReviewerPrompt({
+                    item: itemBrief(item, board, context),
+                    workerSummary: item.submittedSummary,
+                  }),
+          }).pipe(Effect.ignoreCause({ log: true }));
+          return;
+        }
+        case "settled": {
+          if (observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
+          if (review.grades.length > 0) {
+            yield* finishReview(item, review, board, context);
+            return;
+          }
+          if (observed.state === "interrupted") {
+            yield* closeReview(review, "invalid");
+            yield* needsYou(item, "stopped", "Someone stopped the reviewer in its chat.");
+            return;
+          }
+          if (review.nudgedAt === null) {
+            const nudgeId = MessageId.make(
+              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review:${review.reviewId}:nudge`,
+            );
+            const saved = yield* patchReview(review, (current, now) =>
+              current.grades.length > 0
+                ? null
+                : {
+                    ...current,
+                    promptMessageId: nudgeId,
+                    promptDispatchedAt: now,
+                    promptAttempts: 0,
+                    nudgedAt: now,
+                  },
+            );
+            if (saved === null) return;
+            yield* dispatchTurn({
+              commandId: `vibe-review-turn:${review.reviewId}:nudge`,
+              threadId: review.reviewerThreadId,
+              messageId: nudgeId,
+              text: vibeReviewerNudgePrompt(),
+            }).pipe(Effect.ignoreCause({ log: true }));
+            return;
+          }
+          const closed = yield* patchReview(review, (current, now) =>
+            current.grades.length > 0 ? null : { ...current, status: "invalid", completedAt: now },
+          );
+          // Grades that landed since this pass read the review are finished next pass.
+          if (closed === null) return;
+          yield* needsYou(
+            item,
+            "review-not-submitted",
+            "The reviewer stopped without submitting grades, even after a reminder.",
+          );
+          return;
+        }
+      }
+    });
+
+  // -------------------------------------------------------------------------
+  // Merging
+  // -------------------------------------------------------------------------
+
+  const stepMerging = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
+    Effect.gen(function* () {
+      if (
+        item.workspaceKind !== "worktree" ||
+        item.worktreePath === null ||
+        item.baseBranch === null
+      ) {
+        yield* patchItem(item, (latest, now) =>
+          latest.status === "merging"
+            ? { ...latest, status: "done", completedAt: now, updatedAt: now }
+            : null,
+        );
+        return;
+      }
+      const landed = yield* landVibeItem(boards.git, {
+        root: context.workspaceRoot,
+        worktree: item.worktreePath,
+        baseBranch: item.baseBranch,
+        title: item.title,
+      }).pipe(Effect.result);
+      if (landed._tag === "Failure") {
+        yield* needsYou(
+          item,
+          "merge-blocked",
+          `Git failed while merging: ${landed.failure.detail}`,
+        );
+        return;
+      }
+      const result = landed.success;
+      switch (result.kind) {
+        case "landed": {
+          yield* patchItem(item, (latest, now) =>
+            latest.status === "merging"
+              ? {
+                  ...latest,
+                  status: "done",
+                  mergedCommit: result.commit,
+                  completedAt: now,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          yield* note(item, `Merged into ${item.baseBranch} at ${result.commit.slice(0, 10)}.`);
+          if (item.branch !== null) {
+            const leftovers = yield* cleanUpVibeItem(boards.git, {
+              root: context.workspaceRoot,
+              worktree: item.worktreePath,
+              branch: item.branch,
+            }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+            for (const text of leftovers) yield* note(item, text);
+          }
+          return;
+        }
+        case "conflict": {
+          const prompt = vibeWorkerMergeConflictPrompt({
+            item: itemBrief(item, board, context),
+            files: result.files,
+          });
+          yield* patchItem(item, (latest, now) =>
+            latest.status === "merging"
+              ? {
+                  ...latest,
+                  status: "working",
+                  activeReviewId: null,
+                  promptText: prompt,
+                  promptMessageId: null,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          yield* note(
+            item,
+            `Merging ${item.baseBranch} conflicts in ${result.files.length} file${result.files.length === 1 ? "" : "s"}; the agent resolves it and the item is reviewed again.`,
+          );
+          return;
+        }
+        case "blocked":
+          yield* needsYou(item, "merge-blocked", result.detail);
+          return;
+      }
+    });
+
+  // -------------------------------------------------------------------------
+  // The loop
+  // -------------------------------------------------------------------------
+
+  const stepItem = (item: VibeItemRecord) =>
+    Effect.gen(function* () {
+      const context = yield* boards.projectContext(item.projectId);
+      if (Option.isNone(context)) return;
+      const board = yield* boards.ensureBoard(item.projectId);
+      switch (item.status) {
+        case "working":
+          return yield* stepWorking(item, board, context.value);
+        case "reviewing":
+          return yield* stepReviewing(item, board, context.value);
+        case "merging":
+          return yield* stepMerging(item, board, context.value);
+        default:
+          return;
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logError("vibe.scheduler.item-step-failed", { itemId: item.itemId, cause }),
+      ),
+    );
+
+  /** Starts queued items while their boards, and the host, have room. Boards take turns. */
+  const claim = Effect.gen(function* () {
+    const allBoards = yield* store.listBoards();
+    const candidates: Array<{ readonly board: VibeBoard; readonly capacity: number }> = [];
+    const liveProjects = new Set<string>();
+    for (const board of allBoards) {
+      const context = yield* boards.projectContext(board.projectId);
+      if (Option.isNone(context)) continue;
+      liveProjects.add(board.projectId);
+      if (board.status !== "running") continue;
+      const capacity =
+        context.value.detection.kind === "worktree" ? Math.max(1, board.maxConcurrentAgents) : 1;
+      candidates.push({ board, capacity });
+    }
+    // Items of a removed project can never move on, so they hold no slot.
+    const active = (yield* store.listActiveItems()).filter((item) =>
+      liveProjects.has(item.projectId),
+    );
+    let globalActive = active.length;
+    const activeByProject = new Map<string, number>();
+    for (const item of active) {
+      activeByProject.set(item.projectId, (activeByProject.get(item.projectId) ?? 0) + 1);
+    }
+    let progressed = true;
+    while (progressed && globalActive < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
+      progressed = false;
+      for (const { board, capacity } of candidates) {
+        if (globalActive >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) break;
+        if ((activeByProject.get(board.projectId) ?? 0) >= capacity) continue;
+        const claimed = yield* boards.withLock(
+          Effect.gen(function* () {
+            const items = yield* store.listItems(board.projectId);
+            const next = items.find((item) => item.status === "queued");
+            if (!next) return null;
+            const now = yield* nowIso;
+            const started: VibeItemRecord = {
+              ...next,
+              status: "working",
+              startedAt: next.startedAt ?? now,
+              promptMessageId: null,
+              updatedAt: now,
+            };
+            yield* store.saveItem(started);
+            return started;
+          }),
+        );
+        if (claimed === null) continue;
+        progressed = true;
+        globalActive += 1;
+        activeByProject.set(board.projectId, (activeByProject.get(board.projectId) ?? 0) + 1);
+        yield* boards.changed(board.projectId);
+        yield* note(claimed, "Picked up from the queue.");
+      }
+    }
+  });
+
+  const drain: VibeSchedulerShape["drain"] = Effect.gen(function* () {
+    const active = yield* store.listActiveItems();
+    for (const item of active) yield* stepItem(item);
+    yield* claim;
+    // Newly claimed items get their worktree and chat in the same pass.
+    const claimed = yield* store.listActiveItems();
+    for (const item of claimed) {
+      if (item.status === "working" && item.workerThreadId === null) yield* stepItem(item);
+    }
+    // Forget settle observations for chats of items the loop no longer runs.
+    const activeItemIds = new Set<string>(claimed.map((item) => item.itemId));
+    for (const threadId of settleSeen.keys()) {
+      if (!activeItemIds.has(itemIdOfVibeThread(threadId))) settleSeen.delete(threadId);
+    }
+  }).pipe(
+    Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.drain-failed", { cause })),
+  );
+
+  const start: VibeSchedulerShape["start"] = () =>
+    Effect.gen(function* () {
+      const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
+      if (!shouldStart) return;
+      yield* Effect.addFinalizer(() => Ref.set(started, false));
+      yield* Effect.forkScoped(Effect.forever(boards.takeWake.pipe(Effect.andThen(drain))));
+      yield* Effect.forkScoped(
+        boards.wake.pipe(Effect.repeat(Schedule.spaced(Duration.millis(VIBE_POLL_INTERVAL_MS)))),
+      );
+      yield* boards.wake;
+      yield* Effect.logInfo("vibe.scheduler.started", { pollIntervalMs: VIBE_POLL_INTERVAL_MS });
+    });
+
+  return { start, drain } satisfies VibeSchedulerShape;
+});
+
+export const VibeSchedulerLive = Layer.effect(VibeScheduler, make);

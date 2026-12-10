@@ -14,6 +14,7 @@ import { openCommandPalette } from "../../../commandPaletteBus";
 import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping";
 import { AgentStackSidebarEntry } from "../../agents/AgentStackSidebarEntry";
 import { OrchestratorSidebarEntry } from "../../orchestrator/OrchestratorSidebarEntry";
+import { VibeSidebarEntry } from "../../vibe/VibeSidebarEntry";
 import { ProjectFavicon } from "../../ProjectFavicon";
 import { Kbd } from "../../ui/kbd";
 import {
@@ -213,6 +214,7 @@ export function SidebarV2TopControls(props: SidebarV2TopControlsProps) {
           </Tooltip>
         </div>
       ) : null}
+      <VibeSidebarEntry onNavigate={isMobile ? onCloseMobileSidebar : undefined} />
       <OrchestratorSidebarEntry onNavigate={isMobile ? onCloseMobileSidebar : undefined} />
       <AgentStackSidebarEntry />
     </SidebarGroup>

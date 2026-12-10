@@ -70,7 +70,9 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.agentModeAutoAnswersSubscribe
   | typeof WS_METHODS.vmAgentCallsSubscribe
   | typeof WS_METHODS.vmAgentCollaborationSubscribe
-  | typeof WS_METHODS.threadArtifactsSubscribe;
+  | typeof WS_METHODS.threadArtifactsSubscribe
+  | typeof WS_METHODS.vibeOverviewSubscribe
+  | typeof WS_METHODS.vibeBoardSubscribe;
 
 export type EnvironmentStreamCommandRpcTag = typeof WS_METHODS.gitRunStackedAction;
 

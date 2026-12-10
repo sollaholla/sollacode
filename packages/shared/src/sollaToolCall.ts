@@ -56,6 +56,9 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "thread_collaboration",
   "thread_history_query",
   "thread_terminals",
+  "vibe_report_progress",
+  "vibe_submit_review",
+  "vibe_submit_work",
   "workspace_consult",
   "workspace_orchestration",
 ] as const;
@@ -882,6 +885,12 @@ export function describeSollaToolCall(
       return described("chat", "Asked you a question");
     case "reply_to_message":
       return described("reply", "Replied to your message", text(args, "text"));
+    case "vibe_report_progress":
+      return described("task", "Noted progress on the board", text(args, "note"));
+    case "vibe_submit_work":
+      return described("send", "Handed the work in for review", text(args, "summary"));
+    case "vibe_submit_review":
+      return described("approval", "Submitted the review grades", text(args, "summary"));
     case "jev_decide":
       return described("decide", "Weighed a decision");
     case "lookup_contact":

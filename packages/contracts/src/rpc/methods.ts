@@ -254,4 +254,16 @@ export const WS_METHODS = {
   subscribeAppUpdate: "subscribeAppUpdate",
   appUpdateCommand: "appUpdate.command",
   subscribeRelayedEnvironments: "subscribeRelayedEnvironments",
+
+  // Vibe: agentic project boards
+  vibeOverviewSubscribe: "vibe.overview.subscribe",
+  vibeBoardSubscribe: "vibe.board.subscribe",
+  vibeBoardUpdate: "vibe.board.update",
+  vibeItemCreate: "vibe.item.create",
+  vibeItemUpdate: "vibe.item.update",
+  vibeItemMove: "vibe.item.move",
+  vibeItemDelete: "vibe.item.delete",
+  vibeItemRetry: "vibe.item.retry",
+  vibeItemRequeue: "vibe.item.requeue",
+  vibeItemImages: "vibe.item.images",
 } as const;

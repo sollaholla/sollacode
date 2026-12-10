@@ -249,11 +249,25 @@ import {
   WsVcsSwitchRefRpc,
 } from "./rpc/workspace.ts";
 
+import {
+  WsVibeBoardSubscribeRpc,
+  WsVibeBoardUpdateRpc,
+  WsVibeItemCreateRpc,
+  WsVibeItemDeleteRpc,
+  WsVibeItemImagesRpc,
+  WsVibeItemMoveRpc,
+  WsVibeItemRequeueRpc,
+  WsVibeItemRetryRpc,
+  WsVibeItemUpdateRpc,
+  WsVibeOverviewSubscribeRpc,
+} from "./rpc/vibe.ts";
+
 export * from "./rpc/methods.ts";
 export * from "./rpc/server.ts";
 export * from "./rpc/workspace.ts";
 export * from "./rpc/previewAndRemote.ts";
 export * from "./rpc/agentsAndOrchestration.ts";
+export * from "./rpc/vibe.ts";
 
 export const WsRpcGroup = RpcGroup.make(
   WsSparkStatusRpc,
@@ -496,4 +510,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsCodeDebugSetBreakpointsRpc,
   WsCodeDebugEvaluateRpc,
   WsCodeDebugGetStateRpc,
+  WsVibeOverviewSubscribeRpc,
+  WsVibeBoardSubscribeRpc,
+  WsVibeBoardUpdateRpc,
+  WsVibeItemCreateRpc,
+  WsVibeItemUpdateRpc,
+  WsVibeItemMoveRpc,
+  WsVibeItemDeleteRpc,
+  WsVibeItemRetryRpc,
+  WsVibeItemRequeueRpc,
+  WsVibeItemImagesRpc,
 );

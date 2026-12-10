@@ -21,6 +21,7 @@ import { PreviewSnapshotToolkit, PreviewStandardToolkit } from "./toolkits/previ
 import { ProjectActionsToolkit } from "./toolkits/projectActions/tools.ts";
 import { ProjectChatToolkit } from "./toolkits/projectChat/tools.ts";
 import { ReplyToolkit } from "./toolkits/reply/tools.ts";
+import { VibeToolkit } from "./toolkits/vibe/tools.ts";
 import { ShipItToolkit } from "./toolkits/shipIt/tools.ts";
 import { ThreadTerminalsToolkit } from "./toolkits/terminals/tools.ts";
 import { UserQuestionToolkit } from "./toolkits/userQuestion/tools.ts";
@@ -143,6 +144,7 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     toolkit: ThreadArtifactToolkit,
     isAvailable: requiresCapability("artifacts"),
   },
+  { category: "t3-vibe", toolkit: VibeToolkit, isAvailable: requiresCapability("vibe") },
 ];
 
 const MAX_TOOL_SUMMARY_CHARS = 180;

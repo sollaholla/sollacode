@@ -38,7 +38,7 @@ import {
 import {
   activeTurnMessageIdFromSourceTurnId,
   isSyntheticAgentLoopUserMessage,
-  isVmAgentTaskPromptMessageId,
+  isUserScheduledPromptMessageId,
 } from "../../agentModeContinuation.ts";
 import { HELD_MESSAGE_REMOVED, isHeldMessageId } from "@t3tools/shared/heldMessages";
 import { isActionApprovalResponseMessageId } from "@t3tools/shared/actionApproval";
@@ -903,7 +903,7 @@ export function continuesEarlierWork(input: {
   readonly shortText: string | null;
 }): boolean {
   if (input.messageId === null) return true;
-  if (isVmAgentTaskPromptMessageId(input.messageId)) return false;
+  if (isUserScheduledPromptMessageId(input.messageId)) return false;
   if (isActionApprovalResponseMessageId(input.messageId)) return true;
   return (
     input.inputOrigin === "agent-loop" ||

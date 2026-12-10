@@ -60,7 +60,7 @@ import type { ProviderServiceError } from "../../provider/Errors.ts";
 import {
   isAgentAutoResumeMessageId,
   isSyntheticAgentLoopUserMessage,
-  isVmAgentTaskPromptMessageId,
+  isUserScheduledPromptMessageId,
   startupResumeSourceTurnId,
 } from "../agentModeContinuation.ts";
 import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
@@ -881,7 +881,7 @@ export const countContinuationsSinceUserIntent = (
   const lastUserIntentIndex = messages.findLastIndex(
     (message) =>
       message.role === "user" &&
-      (message.inputOrigin !== "agent-loop" || isVmAgentTaskPromptMessageId(message.id)),
+      (message.inputOrigin !== "agent-loop" || isUserScheduledPromptMessageId(message.id)),
   );
   return messages
     .slice(lastUserIntentIndex + 1)

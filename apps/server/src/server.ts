@@ -97,6 +97,9 @@ import * as PreviewManager from "./preview/Manager.ts";
 import * as VmManager from "./vm/VmManager.ts";
 import * as VmAgentWorkspace from "./vm/VmAgentWorkspace.ts";
 import { VmAgentTaskSchedulerLive } from "./vm/VmAgentTaskScheduler.ts";
+import { VibeStoreLive } from "./persistence/Layers/VibeStore.ts";
+import { VibeBoardsLive } from "./vibe/VibeBoards.ts";
+import { VibeSchedulerLive } from "./vibe/VibeScheduler.ts";
 import { VmAgentStoreLive } from "./persistence/Layers/VmAgents.ts";
 import { PreviewSessionStoreLive } from "./persistence/Layers/PreviewSessions.ts";
 import { VmAgentWorkspaceStoreLive } from "./persistence/Layers/VmAgentWorkspaces.ts";
@@ -459,6 +462,16 @@ const VmAgentTaskSchedulerLayerLive = VmAgentTaskSchedulerLive.pipe(
   Layer.provide(VmAgentTaskSchedulerDependenciesLive),
 );
 
+// Vibe boards: the store, the board service and the loop that runs items.
+// Self-contained like the agent task scheduler, so the runtime chain's type
+// stays small enough for the compiler to resolve.
+const VibeLayerLive = VibeSchedulerLive.pipe(
+  Layer.provideMerge(VibeBoardsLive),
+  Layer.provideMerge(VibeStoreLive),
+  Layer.provide(Layer.mergeAll(OrchestrationLayerLive, GitVcsDriver.layer)),
+  Layer.provide(PersistenceLayerLive),
+);
+
 const WorkspaceEntriesLayerLive = WorkspaceEntries.layer.pipe(Layer.provide(WorkspacePaths.layer));
 
 const WorkspaceFileSystemLayerLive = WorkspaceFileSystem.layer.pipe(
@@ -504,7 +517,7 @@ const RuntimeCoreDependenciesLive = ReactorLayerLive.pipe(
   Layer.provideMerge(VcsLayerLive),
   Layer.provideMerge(ProviderRuntimeLayerLive),
   Layer.provideMerge(Layer.mergeAll(TerminalLayerLive, PreviewLayerLive, VmLayerLive)),
-  Layer.provideMerge(VmAgentTaskSchedulerLayerLive),
+  Layer.provideMerge(Layer.merge(VmAgentTaskSchedulerLayerLive, VibeLayerLive)),
   Layer.provideMerge(PersistenceLayerLive),
   Layer.provideMerge(Keybindings.layer),
   Layer.provideMerge(ProviderRegistryLive),

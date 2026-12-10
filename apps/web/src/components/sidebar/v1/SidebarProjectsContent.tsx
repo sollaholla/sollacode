@@ -35,6 +35,7 @@ import type { SidebarProjectSnapshot } from "../../../sidebarProjectGrouping";
 import { useEnvironments } from "../../../state/environments";
 import { AgentStackSidebarEntry } from "../../agents/AgentStackSidebarEntry";
 import { OrchestratorSidebarEntry } from "../../orchestrator/OrchestratorSidebarEntry";
+import { VibeSidebarEntry } from "../../vibe/VibeSidebarEntry";
 import { Alert, AlertDescription, AlertTitle } from "../../ui/alert";
 import { Kbd } from "../../ui/kbd";
 import {
@@ -432,6 +433,9 @@ export const SidebarProjectsContent = memo(function SidebarProjectsContent(
                   </Kbd>
                 ) : null}
               </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <VibeSidebarEntry />
             </SidebarMenuItem>
             <SidebarMenuItem>
               <OrchestratorSidebarEntry />

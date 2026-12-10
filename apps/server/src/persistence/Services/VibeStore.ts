@@ -1,0 +1,198 @@
+import {
+  IsoDateTime,
+  type ModelSelection,
+  MessageId,
+  NonNegativeInt,
+  type ProjectId,
+  type ThreadId,
+  type TurnId,
+  VibeBoard,
+  VibeItem,
+  VibeNote,
+  VibeReview,
+  type VibeItemId,
+  type VibeReviewId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import type * as Effect from "effect/Effect";
+import type * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import type { ProjectionRepositoryError } from "../Errors.ts";
+
+/**
+ * An item as stored: the client-facing fields plus the loop's own bookkeeping.
+ *
+ * `promptText` is the next or current prompt for the worker chat and
+ * `promptMessageId` the id it was sent under, `null` until it is sent; the
+ * scheduler watches the turn that message started, and re-sends the same text
+ * under the same id if the turn never starts. `resumeNote` rides along
+ * on the next prompt after the person retries a needs-you item.
+ */
+export const VibeItemRecord = Schema.Struct({
+  ...VibeItem.fields,
+  activeReviewId: Schema.NullOr(Schema.String),
+  promptSeq: NonNegativeInt,
+  promptText: Schema.NullOr(Schema.String),
+  promptMessageId: Schema.NullOr(MessageId),
+  promptDispatchedAt: Schema.NullOr(IsoDateTime),
+  promptAttempts: NonNegativeInt,
+  resumeNote: Schema.NullOr(Schema.String),
+  submittedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeItemRecord = typeof VibeItemRecord.Type;
+
+/**
+ * A review as stored. `workspaceFingerprint` is the item checkout's state when
+ * the review started; a different one when it ends means the reviewer edited
+ * files it was only meant to read.
+ */
+export const VibeReviewRecord = Schema.Struct({
+  ...VibeReview.fields,
+  workspaceFingerprint: Schema.NullOr(Schema.String),
+  promptMessageId: MessageId,
+  promptDispatchedAt: Schema.NullOr(IsoDateTime),
+  promptAttempts: NonNegativeInt,
+  nudgedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeReviewRecord = typeof VibeReviewRecord.Type;
+
+/** The turn a prompt started, as the projection last saw it. */
+export interface VibePromptTurn {
+  readonly turnId: TurnId | null;
+  readonly state: string;
+  readonly requestedAt: string;
+}
+
+export interface VibeAssistantMessage {
+  readonly text: string;
+  readonly createdAt: string;
+}
+
+export interface VibeStatusCount {
+  readonly projectId: ProjectId;
+  readonly status: string;
+  readonly count: number;
+}
+
+export interface VibeReviewCount {
+  readonly projectId: ProjectId;
+  readonly status: string;
+  readonly count: number;
+}
+
+export interface VibeActiveTitle {
+  readonly projectId: ProjectId;
+  readonly title: string;
+}
+
+export interface VibeImageRow {
+  readonly threadId: ThreadId;
+  readonly attachmentId: string;
+  readonly title: string | null;
+  readonly createdAt: string;
+}
+
+export interface VibeStoreShape {
+  readonly getBoard: (
+    projectId: ProjectId,
+  ) => Effect.Effect<Option.Option<VibeBoard>, ProjectionRepositoryError>;
+  readonly listBoards: () => Effect.Effect<ReadonlyArray<VibeBoard>, ProjectionRepositoryError>;
+  /** Inserts the board, or leaves an existing one untouched. */
+  readonly insertBoardIfMissing: (
+    board: VibeBoard,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveBoard: (board: VibeBoard) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  readonly getItem: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly getItemByWorkerThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly listItems: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  /** Items holding an agent slot (working, reviewing or merging) on any board. */
+  readonly listActiveItems: () => Effect.Effect<
+    ReadonlyArray<VibeItemRecord>,
+    ProjectionRepositoryError
+  >;
+  readonly countItems: (projectId: ProjectId) => Effect.Effect<number, ProjectionRepositoryError>;
+  /** Lowest and highest queue positions of the board's queued items. */
+  readonly queuePositionBounds: (
+    projectId: ProjectId,
+  ) => Effect.Effect<
+    { readonly min: number | null; readonly max: number | null },
+    ProjectionRepositoryError
+  >;
+  readonly insertItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteItem: (itemId: VibeItemId) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  readonly insertNote: (note: VibeNote) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Keeps the item's newest `keep` notes and deletes the rest. */
+  readonly pruneNotes: (
+    itemId: VibeItemId,
+    keep: number,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** The newest `perItem` notes of every item on the board, oldest first. */
+  readonly listRecentNotes: (
+    projectId: ProjectId,
+    perItem: number,
+  ) => Effect.Effect<ReadonlyArray<VibeNote>, ProjectionRepositoryError>;
+
+  readonly getReview: (
+    reviewId: VibeReviewId,
+  ) => Effect.Effect<Option.Option<VibeReviewRecord>, ProjectionRepositoryError>;
+  readonly getReviewByThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeReviewRecord>, ProjectionRepositoryError>;
+  readonly listReviews: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeReviewRecord>, ProjectionRepositoryError>;
+  readonly latestReview: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<Option.Option<VibeReviewRecord>, ProjectionRepositoryError>;
+  readonly insertReview: (
+    review: VibeReviewRecord,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveReview: (review: VibeReviewRecord) => Effect.Effect<void, ProjectionRepositoryError>;
+
+  readonly statusCounts: () => Effect.Effect<
+    ReadonlyArray<VibeStatusCount>,
+    ProjectionRepositoryError
+  >;
+  readonly reviewCounts: () => Effect.Effect<
+    ReadonlyArray<VibeReviewCount>,
+    ProjectionRepositoryError
+  >;
+  readonly activeTitles: () => Effect.Effect<
+    ReadonlyArray<VibeActiveTitle>,
+    ProjectionRepositoryError
+  >;
+
+  /** The newest turn the prompt message started in the thread, if the projection has one. */
+  readonly getPromptTurn: (input: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+  }) => Effect.Effect<Option.Option<VibePromptTurn>, ProjectionRepositoryError>;
+  /** The newest finished assistant message in the thread at or after `since`. */
+  readonly latestAssistantMessage: (input: {
+    readonly threadId: ThreadId;
+    readonly since: string;
+  }) => Effect.Effect<Option.Option<VibeAssistantMessage>, ProjectionRepositoryError>;
+  /** The model of the project's newest live chat, if any chat recorded one. */
+  readonly latestProjectModelSelection: (
+    projectId: ProjectId,
+  ) => Effect.Effect<Option.Option<ModelSelection>, ProjectionRepositoryError>;
+  /** Newest stored tool-result images in the threads, newest first. */
+  readonly listThreadImages: (input: {
+    readonly threadIds: ReadonlyArray<ThreadId>;
+    readonly limit: number;
+  }) => Effect.Effect<ReadonlyArray<VibeImageRow>, ProjectionRepositoryError>;
+}
+
+export class VibeStore extends Context.Service<VibeStore, VibeStoreShape>()(
+  "t3/persistence/Services/VibeStore",
+) {}

@@ -1,0 +1,59 @@
+import { SafeGitRefName } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+
+import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { VibeGitError, type VibeGitRunner } from "./vibeGit.ts";
+
+const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
+
+const decodeRef = Schema.decodeUnknownEffect(SafeGitRefName);
+
+/** The Vibe loop's git access, through the host's own git driver. */
+export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunner {
+  return {
+    run: (cwd, args, options) =>
+      driver
+        .execute({
+          operation: `Vibe.git.${args[0] ?? "command"}`,
+          cwd,
+          args,
+          allowNonZeroExit: true,
+          timeoutMs: options?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+          maxOutputBytes: options?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
+        })
+        .pipe(
+          Effect.map((result) => ({
+            exitCode: Number(result.exitCode),
+            stdout: result.stdout,
+            stderr: result.stderr,
+          })),
+          Effect.mapError(
+            (error) =>
+              new VibeGitError({ operation: `git ${args[0] ?? ""}`, detail: error.message }),
+          ),
+        ),
+    createWorktree: ({ cwd, baseBranch, branch }) =>
+      Effect.gen(function* () {
+        const refName = yield* decodeRef(baseBranch);
+        const newRefName = yield* decodeRef(branch);
+        const created = yield* driver.createWorktree({
+          cwd,
+          refName,
+          newRefName,
+          baseRefName: refName,
+          path: null,
+        });
+        return created.worktree.path;
+      }).pipe(
+        Effect.mapError(
+          (error) =>
+            new VibeGitError({
+              operation: "creating the item's worktree",
+              detail: error.message,
+            }),
+        ),
+      ),
+  };
+}

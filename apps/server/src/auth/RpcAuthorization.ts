@@ -274,6 +274,18 @@ export const RPC_REQUIRED_SCOPES = {
   // administrative client (the host's own desktop app) may do it.
   [WS_METHODS.relayedEnvironmentsPublish]: AuthAccessWriteScope,
   [WS_METHODS.subscribeRelayedEnvironments]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeOverviewSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeBoardSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeItemImages]: AuthOrchestrationReadScope,
+  // Board changes start, stop and steer agent chats in the project, the same
+  // reach as dispatching orchestration commands.
+  [WS_METHODS.vibeBoardUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemMove]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemRetry]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeItemRequeue]: AuthOrchestrationOperateScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 
 const PRIVILEGED_PROVIDER_PATCH_KEYS = new Set<string>([

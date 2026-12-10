@@ -42,6 +42,7 @@ import * as VcsDriverRegistry from "./vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as VcsProjectConfig from "./vcs/VcsProjectConfig.ts";
 import { makeAgentRpcHandlers } from "./ws/agentHandlers.ts";
+import { makeVibeRpcHandlers } from "./ws/vibeHandlers.ts";
 import {
   THREAD_RESUME_MAX_EVENTS,
   coalesceThreadStreamItems,
@@ -52,6 +53,7 @@ import { makePreviewRpcHandlers, type PreviewRpcBrokers } from "./ws/previewHand
 import { makeServerRpcHandlers } from "./ws/serverHandlers.ts";
 import {
   agentRpcGroup,
+  vibeRpcGroup,
   enforceRpcGroupScopes,
   makeWsRpcSessionContext,
   orchestrationRpcGroup,
@@ -99,12 +101,14 @@ const makeWsRpcHandlers = (
     });
     const previewHandlers = yield* makePreviewRpcHandlers(ctx, brokers);
     const agentHandlers = yield* makeAgentRpcHandlers(ctx);
+    const vibeHandlers = yield* makeVibeRpcHandlers(ctx);
 
     return Context.mergeAll(
       yield* agentRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, agentHandlers)),
       yield* previewRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, previewHandlers)),
       yield* orchestrationRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, orchestrationHandlers)),
       yield* workspaceRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, workspaceHandlers)),
+      yield* vibeRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, vibeHandlers)),
       yield* serverRpcGroup.toHandlers(enforceRpcGroupScopes(ctx, serverHandlers)),
     );
   });

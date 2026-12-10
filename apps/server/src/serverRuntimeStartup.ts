@@ -38,6 +38,7 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ProviderSessionReaper from "./provider/Services/ProviderSessionReaper.ts";
 import * as ThreadWorkScheduler from "./orchestration/Services/ThreadWorkScheduler.ts";
 import * as VmAgentTaskScheduler from "./vm/VmAgentTaskScheduler.ts";
+import { VibeScheduler } from "./vibe/VibeScheduler.ts";
 import { startVmAgentTaskRetention } from "./vm/VmAgentTaskRetention.ts";
 import { migrateVmAgentWorkingDirectories } from "./vm/VmAgentWorkingDirectories.ts";
 import { syncAgentChatTitles } from "./vm/agentChatTitles.ts";
@@ -304,6 +305,7 @@ export const make = Effect.gen(function* () {
   const providerSessionReaper = yield* ProviderSessionReaper.ProviderSessionReaper;
   const threadWorkScheduler = yield* ThreadWorkScheduler.ThreadWorkScheduler;
   const vmAgentTaskScheduler = yield* VmAgentTaskScheduler.VmAgentTaskScheduler;
+  const vibeScheduler = yield* VibeScheduler;
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
@@ -376,6 +378,7 @@ export const make = Effect.gen(function* () {
         yield* orchestrationReactor.start().pipe(Scope.provide(reactorScope));
         yield* threadWorkScheduler.start().pipe(Scope.provide(reactorScope));
         yield* vmAgentTaskScheduler.start().pipe(Scope.provide(reactorScope));
+        yield* vibeScheduler.start().pipe(Scope.provide(reactorScope));
         yield* providerSessionReaper.start().pipe(Scope.provide(reactorScope));
       }),
     );

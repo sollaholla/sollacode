@@ -163,6 +163,7 @@ import * as DeviceManager from "./devices/DeviceManager.ts";
 import * as RelayedEnvironments from "./relay/RelayedEnvironments.ts";
 import * as AgentCalls from "./vm/AgentCalls.ts";
 import { AgentMessages } from "./messages/AgentMessages.ts";
+import { VibeBoards, type VibeBoardsShape } from "./vibe/VibeBoards.ts";
 import { ThreadWorkObligationRepository } from "./persistence/Services/ThreadWorkObligations.ts";
 import * as ImageThumbnails from "./assets/ImageThumbnails.ts";
 import * as ProjectFolderRemoval from "./project/ProjectFolderRemoval.ts";
@@ -946,6 +947,11 @@ const buildAppUnderTest = (options?: {
               changes: Stream.make({ type: "snapshot" as const, calls: [] }),
             }),
             Layer.mock(AgentMessages)({}),
+            // The HTTP routes under test never reach the Vibe board service.
+            Layer.mock(VibeBoards)({
+              store: {} as VibeBoardsShape["store"],
+              git: {} as VibeBoardsShape["git"],
+            }),
             // Agent-call voice routes read message delivery state.
             Layer.mock(ThreadWorkObligationRepository)({}),
           ),

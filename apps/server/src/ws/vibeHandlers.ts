@@ -1,0 +1,74 @@
+import { WS_METHODS } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+
+import { VibeBoards } from "../vibe/VibeBoards.ts";
+import { type VibeWsHandlers, type WsRpcSessionContext } from "./shared.ts";
+
+/**
+ * Every Vibe stream item is a whole snapshot, so a client that falls behind
+ * only ever needs the newest one: a sliding buffer of one keeps a slow
+ * connection from holding more than a single snapshot in memory.
+ */
+const latestOnly = <A, E, R>(stream: Stream.Stream<A, E, R>) =>
+  stream.pipe(Stream.buffer({ capacity: 1, strategy: "sliding" }));
+
+export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
+  Effect.gen(function* () {
+    const { observeRpcEffect, observeRpcStream } = ctx;
+    const boards = yield* VibeBoards;
+
+    /** A change made by the person may let the loop start or move an item. */
+    const thenWake = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(Effect.tap(() => boards.wake));
+
+    const handlers: VibeWsHandlers = {
+      [WS_METHODS.vibeOverviewSubscribe]: () =>
+        observeRpcStream(WS_METHODS.vibeOverviewSubscribe, latestOnly(boards.overviewStream), {
+          "rpc.aggregate": "vibe-overview",
+        }),
+      [WS_METHODS.vibeBoardSubscribe]: (input) =>
+        observeRpcStream(
+          WS_METHODS.vibeBoardSubscribe,
+          latestOnly(boards.boardStream(input.projectId)),
+          { "rpc.aggregate": "vibe-board" },
+        ),
+      [WS_METHODS.vibeBoardUpdate]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeBoardUpdate, thenWake(boards.updateBoard(input)), {
+          "rpc.aggregate": "vibe-board",
+        }),
+      [WS_METHODS.vibeItemCreate]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeItemCreate, thenWake(boards.createItem(input)), {
+          "rpc.aggregate": "vibe-item",
+        }),
+      [WS_METHODS.vibeItemUpdate]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeItemUpdate, boards.updateItem(input), {
+          "rpc.aggregate": "vibe-item",
+        }),
+      [WS_METHODS.vibeItemMove]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeItemMove, boards.moveItem(input), {
+          "rpc.aggregate": "vibe-item",
+        }),
+      [WS_METHODS.vibeItemDelete]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeItemDelete, thenWake(boards.deleteItem(input.itemId)), {
+          "rpc.aggregate": "vibe-item",
+        }),
+      [WS_METHODS.vibeItemRetry]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeItemRetry,
+          thenWake(boards.retryItem(input.itemId, "front")),
+          { "rpc.aggregate": "vibe-item" },
+        ),
+      [WS_METHODS.vibeItemRequeue]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeItemRequeue,
+          thenWake(boards.retryItem(input.itemId, "end")),
+          { "rpc.aggregate": "vibe-item" },
+        ),
+      [WS_METHODS.vibeItemImages]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeItemImages, boards.itemImages(input.itemId), {
+          "rpc.aggregate": "vibe-item",
+        }),
+    };
+    return handlers;
+  });

@@ -1,0 +1,696 @@
+// @effect-diagnostics nodeBuiltinImport:off - The worktree test builds a throwaway git repository in a temp directory.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+
+import {
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  VIBE_REVIEW_THREAD_ID_PREFIX,
+  VIBE_WORKER_THREAD_ID_PREFIX,
+  type ModelSelection,
+  type OrchestrationCommand,
+  type OrchestrationProjectShell,
+  type OrchestrationThreadShell,
+  type VibeDisciplineGrade,
+  type VibeItemId,
+} from "@t3tools/contracts";
+import { assert, describe, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+
+import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
+import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
+import { runMigrations } from "../persistence/Migrations.ts";
+import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
+import { VibeStore, type VibeItemRecord } from "../persistence/Services/VibeStore.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
+import {
+  VIBE_NO_SUBMIT_GRACE_MS,
+  VIBE_PROMPT_START_STALL_MS,
+  VIBE_SETTLE_STABLE_MS,
+  VibeScheduler,
+  VibeSchedulerLive,
+} from "./VibeScheduler.ts";
+
+const projectId = ProjectId.make("project-vibe");
+const model: ModelSelection = {
+  instanceId: ProviderInstanceId.make("mock-provider"),
+  model: "mock-model",
+};
+
+/**
+ * A fake host: the engine records every command and projects created chats
+ * into `shells`; the test plays the agents by settling turns and calling the
+ * board's MCP entry points. No provider ever runs.
+ */
+interface World {
+  readonly commands: Array<OrchestrationCommand>;
+  readonly shells: Map<string, OrchestrationThreadShell>;
+  workspaceRoot: string;
+}
+
+const makeShell = (
+  command: Extract<OrchestrationCommand, { type: "thread.create" }>,
+): OrchestrationThreadShell =>
+  ({
+    id: command.threadId,
+    projectId: command.projectId,
+    title: command.title,
+    modelSelection: command.modelSelection,
+    runtimeMode: command.runtimeMode,
+    interactionMode: command.interactionMode,
+    branch: command.branch,
+    worktreePath: command.worktreePath,
+    latestTurn: null,
+    createdAt: command.createdAt,
+    updatedAt: command.createdAt,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    pendingWork: null,
+    session: null,
+    latestUserMessageAt: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+  }) as OrchestrationThreadShell;
+
+const runGit = (cwd: string, args: ReadonlyArray<string>) => {
+  const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+  return { exitCode: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+};
+
+/** `real` runs git against the test's temp repository; otherwise every git call fails (a folder). */
+const gitLayer = (real: boolean) =>
+  Layer.mock(GitVcsDriver)({
+    execute: (input) =>
+      Effect.sync(() =>
+        real
+          ? (runGit(input.cwd, input.args) as never)
+          : ({ exitCode: 128, stdout: "", stderr: "not a git repository" } as never),
+      ),
+    createWorktree: (input) =>
+      Effect.sync(() => {
+        const path = NodePath.join(
+          NodePath.dirname(input.cwd),
+          `wt-${String(input.newRefName).replace(/\//gu, "-")}`,
+        );
+        const result = runGit(input.cwd, [
+          "worktree",
+          "add",
+          "-b",
+          String(input.newRefName),
+          "--",
+          path,
+          String(input.refName),
+        ]);
+        if (result.exitCode !== 0) throw new Error(result.stderr);
+        return { worktree: { path } } as never;
+      }),
+  });
+
+const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) => {
+  const projections = Layer.mock(ProjectionSnapshotQuery)({
+    getProjectShellById: (id) =>
+      Effect.succeed(
+        id === projectId
+          ? Option.some({
+              id: projectId,
+              title: "Vibe project",
+              workspaceRoot: world.workspaceRoot,
+              defaultModelSelection: model,
+              scripts: [],
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            } satisfies OrchestrationProjectShell)
+          : Option.none(),
+      ),
+    getThreadShellById: (threadId) =>
+      Effect.succeed(Option.fromNullishOr(world.shells.get(threadId))),
+  });
+  const engine = Layer.mock(OrchestrationEngineService)({
+    dispatch: (command) =>
+      Effect.sync(() => {
+        world.commands.push(command);
+        if (command.type === "thread.create" && !world.shells.has(command.threadId)) {
+          world.shells.set(command.threadId, makeShell(command));
+        }
+        return { sequence: world.commands.length };
+      }),
+  });
+  return VibeSchedulerLive.pipe(
+    Layer.provideMerge(VibeBoardsLive),
+    Layer.provideMerge(VibeStoreLive),
+    Layer.provideMerge(Layer.mergeAll(projections, engine, gitLayer(options.realGit ?? false))),
+    Layer.provideMerge(NodeSqliteClient.layerMemory()),
+  );
+};
+
+const newWorld = (): World => ({
+  commands: [],
+  shells: new Map(),
+  workspaceRoot: "/nonexistent/vibe-project",
+});
+
+/** Plays one finished turn: the prompt's turn row, the chat's latest turn and its last reply. */
+const settleTurn = (
+  world: World,
+  input: {
+    readonly threadId: ThreadId;
+    readonly messageId: string;
+    readonly state: "completed" | "interrupted" | "error";
+    readonly reply?: string;
+  },
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const turnId = `turn-${input.messageId}`;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO projection_turns
+        (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+      VALUES (${input.threadId}, ${turnId}, ${input.messageId}, ${input.state}, ${now}, '[]')
+    `;
+    if (input.reply !== undefined) {
+      yield* sql`
+        INSERT INTO projection_thread_messages
+          (message_id, thread_id, turn_id, role, text, is_streaming, created_at, updated_at)
+        VALUES (${`reply-${input.messageId}`}, ${input.threadId}, ${turnId}, 'assistant',
+          ${input.reply}, 0, ${now}, ${now})
+      `;
+    }
+    const shell = world.shells.get(input.threadId);
+    assert.ok(shell, `chat ${input.threadId} exists`);
+    world.shells.set(input.threadId, {
+      ...shell,
+      latestTurn: { turnId, state: input.state, requestedAt: now } as never,
+    });
+  });
+
+const turnStarts = (world: World) =>
+  world.commands.filter(
+    (command): command is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+      command.type === "thread.turn.start",
+  );
+const lastTurnStart = (world: World) => {
+  const starts = turnStarts(world);
+  const last = starts[starts.length - 1];
+  assert.ok(last, "a turn was started");
+  return last;
+};
+
+const getItem = (itemId: VibeItemId) =>
+  Effect.gen(function* () {
+    const store = yield* VibeStore;
+    const item = yield* store.getItem(itemId);
+    assert.ok(Option.isSome(item));
+    return item.value;
+  });
+
+/** Two observations a settle period apart: the loop acts on a chat only once it stays finished. */
+const drainSettled = Effect.gen(function* () {
+  const scheduler = yield* VibeScheduler;
+  yield* scheduler.drain;
+  yield* TestClock.adjust(Duration.millis(VIBE_SETTLE_STABLE_MS + 1_000));
+  yield* scheduler.drain;
+});
+
+const setUp = Effect.gen(function* () {
+  yield* runMigrations();
+  const boards = yield* VibeBoards;
+  // Start the clock somewhere realistic so ISO timestamps order sensibly.
+  yield* TestClock.setTime(Date.parse("2026-06-01T12:00:00.000Z"));
+  return boards;
+});
+
+/** Takes a new item through pickup, its chat, and its first prompt. */
+const startItem = (world: World, title = "Add a settings page") =>
+  Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    const created = yield* boards.createItem({
+      projectId,
+      title,
+      description: "A page for the app's settings.",
+    });
+    yield* scheduler.drain; // claim + chat
+    yield* scheduler.drain; // first prompt
+    const item = yield* getItem(created.itemId);
+    assert.ok(item.workerThreadId, "the item has a worker chat");
+    return item;
+  });
+
+const passingGrades: ReadonlyArray<VibeDisciplineGrade> = [
+  { discipline: "Programming", grade: "A", findings: "" },
+  { discipline: "UI/UX design", grade: "A+", findings: "" },
+];
+const failingGrades: ReadonlyArray<VibeDisciplineGrade> = [
+  { discipline: "Programming", grade: "A", findings: "" },
+  {
+    discipline: "Accessibility",
+    grade: "C",
+    findings: "The save button has no label (page.tsx:40).",
+  },
+];
+
+/** Hands the worker's prompt in and runs the loop until the reviewer has its prompt. */
+const handInAndOpenReview = (world: World, itemId: VibeItemId) =>
+  Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    const item = yield* getItem(itemId);
+    assert.ok(item.workerThreadId && item.promptMessageId);
+    yield* boards.submitWork({ threadId: item.workerThreadId, summary: "Built and verified." });
+    yield* settleTurn(world, {
+      threadId: item.workerThreadId,
+      messageId: item.promptMessageId,
+      state: "completed",
+    });
+    yield* drainSettled; // review starts
+    yield* scheduler.drain; // reviewer chat
+    yield* scheduler.drain; // reviewer prompt
+    const reviewing = yield* getItem(itemId);
+    assert.strictEqual(reviewing.status, "reviewing");
+    const store = yield* VibeStore;
+    const review = yield* store.getReview(reviewing.activeReviewId as never);
+    assert.ok(Option.isSome(review));
+    return review.value;
+  });
+
+const gradeAndSettle = (
+  world: World,
+  review: { readonly reviewerThreadId: ThreadId; readonly promptMessageId: string },
+  grades: ReadonlyArray<VibeDisciplineGrade>,
+) =>
+  Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    yield* boards.submitReview({
+      threadId: review.reviewerThreadId,
+      grades,
+      summary: "Reviewed.",
+    });
+    yield* settleTurn(world, {
+      threadId: review.reviewerThreadId,
+      messageId: review.promptMessageId,
+      state: "completed",
+    });
+    yield* drainSettled;
+  });
+
+describe("VibeScheduler in a folder project", () => {
+  it.effect("runs an item from the queue through an independent review to done", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+
+      const created = world.commands.find((command) => command.type === "thread.create");
+      assert.ok(created && created.type === "thread.create");
+      assert.isTrue(created.threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX));
+      assert.strictEqual(created.runtimeMode, "full-access");
+      assert.strictEqual(created.interactionMode, "agent");
+      assert.strictEqual(created.worktreePath, null, "a folder project works in place");
+
+      const prompt = lastTurnStart(world);
+      assert.strictEqual(prompt.message.messageId, `vibe:${item.itemId}:1`);
+      assert.strictEqual(prompt.message.inputOrigin, "agent-loop");
+      assert.include(prompt.message.text, "Add a settings page");
+      assert.include(prompt.message.text, "vibe_submit_work");
+
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      assert.isTrue(review.reviewerThreadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX));
+      const reviewerPrompt = lastTurnStart(world);
+      assert.strictEqual(reviewerPrompt.threadId, review.reviewerThreadId);
+      assert.include(reviewerPrompt.message.text, "Built and verified.");
+      assert.include(reviewerPrompt.message.text, "vibe_submit_review");
+
+      yield* gradeAndSettle(world, review, passingGrades);
+      const done = yield* getItem(item.itemId);
+      assert.strictEqual(done.status, "done");
+      assert.ok(done.completedAt);
+      const store = yield* VibeStore;
+      const closed = yield* store.getReview(review.reviewId);
+      assert.strictEqual(Option.getOrThrow(closed).status, "passed");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("sends a failed review back to the same chat with its findings", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      yield* gradeAndSettle(world, review, failingGrades);
+
+      const back = yield* getItem(item.itemId);
+      assert.strictEqual(back.status, "working");
+      const scheduler = yield* VibeScheduler;
+      yield* scheduler.drain;
+      const revision = lastTurnStart(world);
+      assert.strictEqual(revision.threadId, item.workerThreadId);
+      assert.strictEqual(revision.message.messageId, `vibe:${item.itemId}:2`);
+      assert.include(revision.message.text, "The save button has no label (page.tsx:40).");
+
+      // The second round gets a brand-new reviewer chat.
+      const second = yield* handInAndOpenReview(world, item.itemId);
+      assert.strictEqual(second.round, 2);
+      assert.notStrictEqual(second.reviewerThreadId, review.reviewerThreadId);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("stops at the review cap and lets the person allow more rounds", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      yield* boards.updateBoard({ projectId, maxReviewRounds: 1 });
+      const item = yield* startItem(world);
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      yield* gradeAndSettle(world, review, failingGrades);
+
+      const capped = yield* getItem(item.itemId);
+      assert.strictEqual(capped.status, "needs-you");
+      assert.strictEqual(capped.attention?.kind, "review-cap");
+
+      const retried = yield* boards.retryItem(item.itemId, "front");
+      assert.strictEqual(retried.status, "queued");
+      assert.strictEqual(retried.reviewRoundLimit, 2);
+      assert.strictEqual(retried.workerThreadId, item.workerThreadId, "it keeps its chat");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("needs the person when someone stops the agent", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "interrupted",
+      });
+      yield* drainSettled;
+      const stopped = yield* getItem(item.itemId);
+      assert.strictEqual(stopped.status, "needs-you");
+      assert.strictEqual(stopped.attention?.kind, "stopped");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("treats a reply that ends with AGENT_STOP as the hand-in", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "completed",
+        reply: "Added the page and its tests.\n\nAGENT_STOP",
+      });
+      yield* drainSettled;
+      const reviewing = yield* getItem(item.itemId);
+      assert.strictEqual(reviewing.status, "reviewing");
+      assert.strictEqual(reviewing.submittedSummary, "Added the page and its tests.");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("needs the person when the agent stops without handing in", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      assert.ok(item.workerThreadId && item.promptMessageId);
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "completed",
+        reply: "I have a question first.",
+      });
+      yield* drainSettled;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "working", "within the grace");
+      yield* TestClock.adjust(Duration.millis(VIBE_NO_SUBMIT_GRACE_MS));
+      const scheduler = yield* VibeScheduler;
+      yield* scheduler.drain;
+      const waiting = yield* getItem(item.itemId);
+      assert.strictEqual(waiting.status, "needs-you");
+      assert.strictEqual(waiting.attention?.kind, "no-submit");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("re-sends a prompt that never started a turn, under a fresh command id", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world);
+      const scheduler = yield* VibeScheduler;
+      yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1_000));
+      yield* scheduler.drain;
+      const retry = lastTurnStart(world);
+      assert.strictEqual(retry.commandId, `vibe-turn:${item.itemId}:1:retry:1`);
+      assert.strictEqual(retry.message.messageId, `vibe:${item.itemId}:1`, "same message");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("runs one item at a time in a folder, whatever the board allows", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      yield* boards.updateBoard({ projectId, maxConcurrentAgents: 4 });
+      yield* boards.createItem({ projectId, title: "First", description: "" });
+      yield* boards.createItem({ projectId, title: "Second", description: "" });
+      const scheduler = yield* VibeScheduler;
+      yield* scheduler.drain;
+      const store = yield* VibeStore;
+      const items = yield* store.listItems(projectId);
+      assert.deepStrictEqual(
+        items.map((item) => [item.title, item.status]),
+        [
+          ["First", "working"],
+          ["Second", "queued"],
+        ],
+      );
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("takes grades only from the open review's own chat, and only once", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      assert.ok(item.workerThreadId);
+
+      const fromWorker = yield* boards
+        .submitReview({ threadId: item.workerThreadId, grades: passingGrades, summary: "Mine." })
+        .pipe(Effect.flip);
+      assert.strictEqual(fromWorker._tag, "VibeNotFoundError");
+
+      const fromStranger = yield* boards
+        .submitReview({
+          threadId: ThreadId.make(`${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}:9:forged`),
+          grades: passingGrades,
+          summary: "Forged.",
+        })
+        .pipe(Effect.flip);
+      assert.strictEqual(fromStranger._tag, "VibeNotFoundError");
+
+      const workAgain = yield* boards
+        .submitWork({ threadId: review.reviewerThreadId, summary: "Not mine." })
+        .pipe(Effect.flip);
+      assert.strictEqual(workAgain._tag, "VibeNotFoundError");
+
+      yield* boards.submitReview({
+        threadId: review.reviewerThreadId,
+        grades: passingGrades,
+        summary: "Good.",
+      });
+      const twice = yield* boards
+        .submitReview({ threadId: review.reviewerThreadId, grades: failingGrades, summary: "No." })
+        .pipe(Effect.flip);
+      assert.strictEqual(twice._tag, "VibeInvalidRequestError");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+});
+
+describe("VibeScheduler in a git project", () => {
+  it.effect("works in its own worktree and merges back into the base branch", () => {
+    const world = newWorld();
+    const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-scheduler-"));
+    const repo = NodePath.join(scratch, "repo");
+    const git = (cwd: string, ...args: Array<string>) => {
+      const result = runGit(cwd, args);
+      if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    NodeFS.mkdirSync(repo);
+    git(repo, "init", "--initial-branch=main");
+    git(repo, "config", "user.name", "Test Author");
+    git(repo, "config", "user.email", "work@example.com");
+    git(repo, "config", "commit.gpgsign", "false");
+    NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "one\n");
+    git(repo, "add", "--all");
+    git(repo, "commit", "--message", "initial");
+    world.workspaceRoot = repo;
+
+    return Effect.gen(function* () {
+      yield* setUp;
+      const item = yield* startItem(world, "Add a second line");
+      assert.strictEqual(item.workspaceKind, "worktree");
+      assert.strictEqual(item.baseBranch, "main");
+      assert.ok(item.worktreePath && item.branch);
+      const created = world.commands.find((command) => command.type === "thread.create");
+      assert.ok(created && created.type === "thread.create");
+      assert.strictEqual(created.worktreePath, item.worktreePath);
+      assert.strictEqual(created.branch, item.branch);
+
+      // The agent's work, left uncommitted: landing commits it for them.
+      NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "one\ntwo\n");
+      const review = yield* handInAndOpenReview(world, item.itemId);
+      yield* gradeAndSettle(world, review, passingGrades);
+      assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+
+      const scheduler = yield* VibeScheduler;
+      yield* scheduler.drain;
+      const done = yield* getItem(item.itemId);
+      assert.strictEqual(done.status, "done");
+      assert.ok(done.mergedCommit);
+      assert.strictEqual(git(repo, "rev-parse", "main"), done.mergedCommit);
+      assert.strictEqual(NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"), "one\ntwo\n");
+      assert.isFalse(NodeFS.existsSync(item.worktreePath), "the worktree is cleaned up");
+    }).pipe(
+      Effect.provide(makeLayer(world, { realGit: true })),
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+    );
+  });
+});
+
+describe("VibeBoards", () => {
+  /** Puts an item straight into needs-you, as the loop would. */
+  const needsYou = (
+    itemId: VibeItemId,
+    patch: Partial<VibeItemRecord> & { readonly attention: VibeItemRecord["attention"] },
+  ) =>
+    Effect.gen(function* () {
+      const store = yield* VibeStore;
+      const item = yield* getItem(itemId);
+      yield* store.saveItem({ ...item, status: "needs-you", ...patch });
+    });
+
+  it.effect("reorders the queue and refuses to move items that are not queued", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      yield* boards.updateBoard({ projectId, status: "paused" });
+      const a = yield* boards.createItem({ projectId, title: "A", description: "" });
+      const b = yield* boards.createItem({ projectId, title: "B", description: "" });
+      const c = yield* boards.createItem({ projectId, title: "C", description: "" });
+      yield* boards.moveItem({ itemId: c.itemId, beforeItemId: a.itemId });
+      yield* boards.moveItem({ itemId: a.itemId, beforeItemId: null });
+      const store = yield* VibeStore;
+      const order = (yield* store.listItems(projectId)).map((item) => item.title);
+      assert.deepStrictEqual(order, ["C", "B", "A"]);
+
+      yield* needsYou(b.itemId, {
+        attention: { kind: "stopped", message: "Stopped.", at: "2026-06-01T12:00:00.000Z" },
+      });
+      const refused = yield* boards
+        .moveItem({ itemId: b.itemId, beforeItemId: null })
+        .pipe(Effect.flip);
+      assert.strictEqual(refused._tag, "VibeInvalidRequestError");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("refuses to edit or delete an item while an agent holds it", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      const edit = yield* boards
+        .updateItem({ itemId: item.itemId, title: "Renamed" })
+        .pipe(Effect.flip);
+      assert.strictEqual(edit._tag, "VibeInvalidRequestError");
+      const removal = yield* boards.deleteItem(item.itemId).pipe(Effect.flip);
+      assert.strictEqual(removal._tag, "VibeInvalidRequestError");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("retries a blocked merge without going back to the queue", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      yield* needsYou(item.itemId, {
+        attention: {
+          kind: "merge-blocked",
+          message: "The base branch has uncommitted changes.",
+          at: "2026-06-01T12:00:00.000Z",
+        },
+      });
+      const retried = yield* boards.retryItem(item.itemId, "front");
+      assert.strictEqual(retried.status, "merging");
+      assert.strictEqual(retried.attention, null);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("starts a new chat only when the old one is gone or never opened", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const item = yield* startItem(world);
+      const at = "2026-06-01T12:00:00.000Z";
+
+      yield* needsYou(item.itemId, { attention: { kind: "chat-deleted", message: "Gone.", at } });
+      assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).workerThreadId, null);
+
+      // A failed setup after the first prompt keeps its chat.
+      yield* needsYou(item.itemId, {
+        workerThreadId: item.workerThreadId,
+        attention: { kind: "setup-failed", message: "No model.", at },
+      });
+      assert.strictEqual(
+        (yield* boards.retryItem(item.itemId, "end")).workerThreadId,
+        item.workerThreadId,
+      );
+
+      // A deleted reviewer chat is the reviewer's fault: the worker keeps its chat.
+      yield* needsYou(item.itemId, {
+        workerThreadId: item.workerThreadId,
+        attention: { kind: "review-not-submitted", message: "Reviewer gone.", at },
+      });
+      const afterReviewer = yield* boards.retryItem(item.itemId, "front");
+      assert.strictEqual(afterReviewer.workerThreadId, item.workerThreadId);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("summarizes every board for the overview", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      yield* startItem(world, "Running item");
+      yield* boards.createItem({ projectId, title: "Waiting item", description: "" });
+      const overview = yield* boards.overview;
+      assert.strictEqual(overview.boards.length, 1);
+      const summary = overview.boards[0];
+      assert.ok(summary);
+      assert.deepStrictEqual(summary.counts, {
+        queued: 1,
+        working: 1,
+        reviewing: 0,
+        done: 0,
+        needsYou: 0,
+      });
+      assert.deepStrictEqual(summary.activeTitles, ["Running item"]);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+});

@@ -26,6 +26,17 @@ export const DEFAULT_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCap
   "terminals",
 ];
 
+/**
+ * A Vibe reviewer's chat: it reads the work and grades it, so it gets no
+ * collaboration or terminal tools that could change the work or reach other
+ * chats. Its grading tool comes with the "vibe" capability on top.
+ */
+export const VIBE_REVIEWER_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> = [
+  "artifacts",
+  "history",
+  "preview",
+];
+
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;

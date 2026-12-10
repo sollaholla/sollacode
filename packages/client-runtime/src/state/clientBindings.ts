@@ -34,6 +34,7 @@ import {
 import { createSourceControlEnvironmentAtoms } from "./sourceControl.ts";
 import { createTerminalEnvironmentAtoms } from "./terminal.ts";
 import { createThreadArtifactEnvironmentAtoms } from "./threadArtifacts.ts";
+import { createVibeEnvironmentAtoms } from "./vibe.ts";
 import { createThreadCreatorLabelAtoms, type ThreadCreatorShell } from "./threadProvenance.ts";
 import {
   createEnvironmentThreadActivityContentCommand,
@@ -296,6 +297,7 @@ export function createClientEnvironmentBindings<R, E>(
     threadArtifacts: createThreadArtifactEnvironmentAtoms(runtime),
     vcs: createVcsEnvironmentAtoms(runtime),
     vcsActionManager: createVcsActionManager(runtime),
+    vibe: createVibeEnvironmentAtoms(runtime),
     vmAgents: createVmAgentEnvironmentAtoms(runtime),
   };
 }

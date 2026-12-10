@@ -35,6 +35,8 @@ import * as ThreadHistoryQuery from "./toolkits/history/ThreadHistoryQuery.ts";
 import { ThreadHistoryToolkit } from "./toolkits/history/tools.ts";
 import { ReplyToolkitHandlersLive } from "./toolkits/reply/handlers.ts";
 import { ReplyToolkit } from "./toolkits/reply/tools.ts";
+import { VibeToolkitHandlersLive } from "./toolkits/vibe/handlers.ts";
+import { VibeToolkit } from "./toolkits/vibe/tools.ts";
 import { JevToolkit } from "./toolkits/jev/tools.ts";
 import { JevToolkitHandlersLive } from "./toolkits/jev/handlers.ts";
 import { ProjectActionsToolkitHandlersLive } from "./toolkits/projectActions/handlers.ts";
@@ -431,6 +433,10 @@ export const ThreadArtifactToolkitRegistrationLive = McpServer.toolkit(ThreadArt
   Layer.provide(ThreadArtifactToolkitHandlersLive),
 );
 
+export const VibeToolkitRegistrationLive = McpServer.toolkit(VibeToolkit).pipe(
+  Layer.provide(VibeToolkitHandlersLive),
+);
+
 const McpTransportLive = McpServer.layerHttp({
   name: "Solla Code",
   version: packageJson.version,
@@ -458,4 +464,5 @@ export const layer = Layer.mergeAll(
   AgentBuilderToolkitRegistrationLive,
   AgentCollaborationToolkitRegistrationLive,
   ThreadArtifactToolkitRegistrationLive,
+  VibeToolkitRegistrationLive,
 ).pipe(Layer.provideMerge(McpTransportLive));

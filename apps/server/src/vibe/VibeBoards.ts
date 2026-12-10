@@ -1,0 +1,832 @@
+import * as NodeCrypto from "node:crypto";
+
+import {
+  VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
+  VIBE_DEFAULT_TARGET_GRADE,
+  VIBE_MAX_ITEMS_PER_BOARD,
+  VIBE_MAX_NOTES_PER_ITEM,
+  VIBE_MAX_REVIEW_DISCIPLINES,
+  VIBE_NOTE_MAX_LENGTH,
+  VIBE_REVIEW_SUMMARY_MAX_LENGTH,
+  VIBE_SNAPSHOT_NOTES_PER_ITEM,
+  VibeInvalidRequestError,
+  VibeItemId,
+  VibeNoteId,
+  VibeNotFoundError,
+  VibeOperationError,
+  type ModelSelection,
+  type ProjectId,
+  type ThreadId,
+  type VibeBoard,
+  type VibeBoardSnapshot,
+  type VibeBoardStreamItem,
+  type VibeBoardSummary,
+  type VibeBoardUpdateInput,
+  type VibeDisciplineGrade,
+  type VibeError,
+  type VibeItem,
+  type VibeItemCreateInput,
+  type VibeItemImagesResult,
+  type VibeItemMoveInput,
+  type VibeItemUpdateInput,
+  type VibeNoteKind,
+  type VibeOverview,
+  type VibeOverviewStreamItem,
+  type VibeReview,
+} from "@t3tools/contracts";
+import { vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
+
+import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
+import {
+  VibeStore,
+  type VibeItemRecord,
+  type VibeReviewRecord,
+  type VibeStoreShape,
+} from "../persistence/Services/VibeStore.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
+import { detectVibeWorkspace, type VibeGitRunner, type VibeWorkspaceDetection } from "./vibeGit.ts";
+import { makeVibeGitRunner } from "./vibeGitRunner.ts";
+
+/** How long a project's git detection is reused before it is checked again. */
+const WORKSPACE_DETECTION_TTL_MS = 30_000;
+/** Changes are batched for this long before a stream reads a fresh snapshot. */
+const STREAM_COALESCE = Duration.millis(150);
+const ITEM_IMAGES_LIMIT = 24;
+/** Queue positions closer than this are renumbered before inserting between them. */
+const MIN_POSITION_GAP = 1e-6;
+
+export interface VibeProjectContext {
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly workspaceRoot: string;
+  readonly defaultModelSelection: ModelSelection | null;
+  readonly detection: VibeWorkspaceDetection;
+}
+
+export interface VibeBoardsShape {
+  /** Runs `effect` holding the board lock; every read-modify-write of Vibe rows takes it. */
+  readonly withLock: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /** Tells streams that a board changed. */
+  readonly changed: (projectId: ProjectId) => Effect.Effect<void>;
+  /** Asks the scheduler to look at the boards now rather than at its next poll. */
+  readonly wake: Effect.Effect<void>;
+  /** Waits for the next wake request; only the scheduler takes these. */
+  readonly takeWake: Effect.Effect<void>;
+  readonly store: VibeStoreShape;
+  readonly git: VibeGitRunner;
+  /** The live project and whether it can give items worktrees; `None` for a removed project. */
+  readonly projectContext: (
+    projectId: ProjectId,
+    options?: { readonly fresh?: boolean },
+  ) => Effect.Effect<Option.Option<VibeProjectContext>>;
+  readonly ensureBoard: (projectId: ProjectId) => Effect.Effect<VibeBoard, VibeError>;
+  readonly addNote: (input: {
+    readonly item: VibeItemRecord;
+    readonly kind: VibeNoteKind;
+    readonly text: string;
+  }) => Effect.Effect<void, VibeError>;
+
+  readonly snapshot: (projectId: ProjectId) => Effect.Effect<VibeBoardSnapshot, VibeError>;
+  readonly overview: Effect.Effect<VibeOverview, VibeError>;
+  readonly boardStream: (projectId: ProjectId) => Stream.Stream<VibeBoardStreamItem, VibeError>;
+  readonly overviewStream: Stream.Stream<VibeOverviewStreamItem, VibeError>;
+
+  readonly updateBoard: (
+    input: VibeBoardUpdateInput,
+  ) => Effect.Effect<VibeBoardSnapshot, VibeError>;
+  readonly createItem: (input: VibeItemCreateInput) => Effect.Effect<VibeItem, VibeError>;
+  readonly updateItem: (input: VibeItemUpdateInput) => Effect.Effect<VibeItem, VibeError>;
+  readonly moveItem: (input: VibeItemMoveInput) => Effect.Effect<VibeItem, VibeError>;
+  readonly deleteItem: (itemId: VibeItemId) => Effect.Effect<void, VibeError>;
+  readonly retryItem: (
+    itemId: VibeItemId,
+    placement: "front" | "end",
+  ) => Effect.Effect<VibeItem, VibeError>;
+  readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
+
+  /** MCP: a worker or reviewer chat notes its progress on its own item. */
+  readonly reportProgress: (input: {
+    readonly threadId: ThreadId;
+    readonly text: string;
+  }) => Effect.Effect<void, VibeError>;
+  /** MCP: the worker chat hands its item in for review. */
+  readonly submitWork: (input: {
+    readonly threadId: ThreadId;
+    readonly summary: string;
+  }) => Effect.Effect<void, VibeError>;
+  /** MCP: the reviewer chat bound to the open review submits its grades, once. */
+  readonly submitReview: (input: {
+    readonly threadId: ThreadId;
+    readonly grades: ReadonlyArray<VibeDisciplineGrade>;
+    readonly summary: string;
+  }) => Effect.Effect<void, VibeError>;
+}
+
+export class VibeBoards extends Context.Service<VibeBoards, VibeBoardsShape>()(
+  "t3/vibe/VibeBoards",
+) {}
+
+export const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
+
+export const storeFailure =
+  (operation: string) =>
+  (error: ProjectionRepositoryError): VibeOperationError =>
+    new VibeOperationError({ operation, detail: error.message });
+
+/** The client-facing item, without the loop's bookkeeping. */
+export function toVibeItem(record: VibeItemRecord): VibeItem {
+  return {
+    itemId: record.itemId,
+    projectId: record.projectId,
+    title: record.title,
+    description: record.description,
+    status: record.status,
+    position: record.position,
+    workerThreadId: record.workerThreadId,
+    workspaceKind: record.workspaceKind,
+    branch: record.branch,
+    baseBranch: record.baseBranch,
+    worktreePath: record.worktreePath,
+    reviewRound: record.reviewRound,
+    reviewRoundLimit: record.reviewRoundLimit,
+    submittedSummary: record.submittedSummary,
+    attention: record.attention,
+    mergedCommit: record.mergedCommit,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+    startedAt: record.startedAt,
+    completedAt: record.completedAt,
+  };
+}
+
+export function toVibeReview(record: VibeReviewRecord): VibeReview {
+  return {
+    reviewId: record.reviewId,
+    itemId: record.itemId,
+    round: record.round,
+    reviewerThreadId: record.reviewerThreadId,
+    status: record.status,
+    targetGrade: record.targetGrade,
+    grades: record.grades,
+    summary: record.summary,
+    createdAt: record.createdAt,
+    completedAt: record.completedAt,
+  };
+}
+
+const clip = (text: string, max: number) => {
+  const trimmed = text.trim();
+  return trimmed.length > max ? `${trimmed.slice(0, max - 1).trimEnd()}…` : trimmed;
+};
+
+/**
+ * Position for a queued item placed just before `before`, given the queue in
+ * order without the moving item. `null` when the gap is too small to split.
+ */
+export function positionBefore(
+  queue: ReadonlyArray<{ readonly position: number }>,
+  beforeIndex: number,
+): number | null {
+  const before = queue[beforeIndex];
+  if (!before) return null;
+  const previous = beforeIndex > 0 ? queue[beforeIndex - 1] : undefined;
+  if (!previous) return before.position - 1;
+  if (before.position - previous.position < MIN_POSITION_GAP) return null;
+  return (previous.position + before.position) / 2;
+}
+
+export const make = Effect.gen(function* () {
+  const store = yield* VibeStore;
+  const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+  const git = makeVibeGitRunner(yield* GitVcsDriver);
+  const lock = yield* Semaphore.make(1);
+  const changes = yield* PubSub.unbounded<ProjectId>();
+  const wakeQueue = yield* Queue.sliding<void>(1);
+  const detections = new Map<
+    string,
+    { readonly at: number; readonly root: string; readonly detection: VibeWorkspaceDetection }
+  >();
+
+  const withLock: VibeBoardsShape["withLock"] = (effect) => Semaphore.withPermits(lock, 1)(effect);
+  const changed: VibeBoardsShape["changed"] = (projectId) =>
+    PubSub.publish(changes, projectId).pipe(Effect.asVoid);
+  const wake = Queue.offer(wakeQueue, undefined).pipe(Effect.asVoid);
+  const takeWake = Queue.take(wakeQueue);
+
+  const projectContext: VibeBoardsShape["projectContext"] = (projectId, options) =>
+    Effect.gen(function* () {
+      const project = yield* projections
+        .getProjectShellById(projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isNone(project)) return Option.none();
+      const root = project.value.workspaceRoot;
+      const cached = detections.get(projectId);
+      const now = yield* Clock.currentTimeMillis;
+      if (
+        options?.fresh !== true &&
+        cached &&
+        cached.root === root &&
+        now - cached.at < WORKSPACE_DETECTION_TTL_MS
+      ) {
+        return Option.some({
+          projectId,
+          title: project.value.title,
+          workspaceRoot: root,
+          defaultModelSelection: project.value.defaultModelSelection,
+          detection: cached.detection,
+        });
+      }
+      const detection = yield* detectVibeWorkspace(git, root).pipe(
+        Effect.catch((error) =>
+          Effect.succeed<VibeWorkspaceDetection>({
+            kind: "folder",
+            reason: `Git could not be checked (${error.detail}).`,
+          }),
+        ),
+      );
+      detections.set(projectId, { at: now, root, detection });
+      return Option.some({
+        projectId,
+        title: project.value.title,
+        workspaceRoot: root,
+        defaultModelSelection: project.value.defaultModelSelection,
+        detection,
+      });
+    });
+
+  const requireProject = (projectId: ProjectId) =>
+    projectContext(projectId).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () =>
+            Effect.fail(new VibeNotFoundError({ detail: `No project ${projectId} on this host.` })),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
+
+  const ensureBoard: VibeBoardsShape["ensureBoard"] = (projectId) =>
+    Effect.gen(function* () {
+      const existing = yield* store.getBoard(projectId);
+      if (Option.isSome(existing)) return existing.value;
+      const now = yield* nowIso;
+      const board: VibeBoard = {
+        projectId,
+        status: "running",
+        maxConcurrentAgents: 1,
+        targetGrade: VIBE_DEFAULT_TARGET_GRADE,
+        maxReviewRounds: VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
+        modelSelection: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      yield* store.insertBoardIfMissing(board);
+      const stored = yield* store.getBoard(projectId);
+      return Option.getOrElse(stored, () => board);
+    }).pipe(Effect.mapError(storeFailure("loading the board")));
+
+  const requireItem = (itemId: VibeItemId) =>
+    store.getItem(itemId).pipe(
+      Effect.mapError(storeFailure("loading the item")),
+      Effect.flatMap(
+        Option.match({
+          onNone: () =>
+            Effect.fail(new VibeNotFoundError({ detail: "That item no longer exists." })),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
+
+  const addNote: VibeBoardsShape["addNote"] = ({ item, kind, text }) =>
+    Effect.gen(function* () {
+      const body = clip(text, VIBE_NOTE_MAX_LENGTH);
+      if (body.length === 0) return;
+      yield* store.insertNote({
+        noteId: VibeNoteId.make(NodeCrypto.randomUUID()),
+        itemId: item.itemId,
+        kind,
+        text: body,
+        createdAt: yield* nowIso,
+      });
+      yield* store.pruneNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM);
+    }).pipe(Effect.mapError(storeFailure("saving a progress note")));
+
+  const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
+    Effect.gen(function* () {
+      const board = yield* ensureBoard(projectId);
+      const context = yield* projectContext(projectId);
+      const [items, notes, reviews] = yield* Effect.all([
+        store.listItems(projectId),
+        store.listRecentNotes(projectId, VIBE_SNAPSHOT_NOTES_PER_ITEM),
+        store.listReviews(projectId),
+      ]).pipe(Effect.mapError(storeFailure("reading the board")));
+      return {
+        board,
+        items: items.map(toVibeItem),
+        notes,
+        reviews: reviews.map(toVibeReview),
+        usesWorktrees: Option.isSome(context) && context.value.detection.kind === "worktree",
+      } satisfies VibeBoardSnapshot;
+    });
+
+  const overview: VibeBoardsShape["overview"] = Effect.gen(function* () {
+    const [boards, statusCounts, reviewCounts, activeTitles] = yield* Effect.all([
+      store.listBoards(),
+      store.statusCounts(),
+      store.reviewCounts(),
+      store.activeTitles(),
+    ]).pipe(Effect.mapError(storeFailure("reading the boards")));
+    const summaries = boards.map((board): VibeBoardSummary => {
+      const count = (...statuses: ReadonlyArray<string>) =>
+        statusCounts
+          .filter((row) => row.projectId === board.projectId && statuses.includes(row.status))
+          .reduce((total, row) => total + row.count, 0);
+      const reviews = (status: string) =>
+        reviewCounts
+          .filter((row) => row.projectId === board.projectId && row.status === status)
+          .reduce((total, row) => total + row.count, 0);
+      return {
+        projectId: board.projectId,
+        status: board.status,
+        maxConcurrentAgents: board.maxConcurrentAgents,
+        targetGrade: board.targetGrade,
+        counts: {
+          queued: count("queued"),
+          working: count("working"),
+          reviewing: count("reviewing", "merging"),
+          done: count("done"),
+          needsYou: count("needs-you"),
+        },
+        reviewsPassed: reviews("passed"),
+        reviewsFailed: reviews("failed"),
+        activeTitles: activeTitles
+          .filter((row) => row.projectId === board.projectId)
+          .map((row) => row.title),
+        updatedAt: board.updatedAt,
+      };
+    });
+    return { boards: summaries } satisfies VibeOverview;
+  });
+
+  /**
+   * A full snapshot first, then a fresh one after every batch of changes. The
+   * subscription opens before the first snapshot is read, so a change landing
+   * in between is never missed.
+   */
+  const changeStream = <A>(
+    relevant: (projectId: ProjectId) => boolean,
+    read: Effect.Effect<A, VibeError>,
+  ): Stream.Stream<A, VibeError> =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(changes);
+        const updates = Stream.fromSubscription(subscription).pipe(
+          Stream.filter(relevant),
+          Stream.groupedWithin(512, STREAM_COALESCE),
+          Stream.filter((batch) => batch.length > 0),
+          Stream.mapEffect(() => read),
+        );
+        return Stream.concat(Stream.fromEffect(read), updates);
+      }),
+    );
+
+  const boardStream: VibeBoardsShape["boardStream"] = (projectId) =>
+    Stream.unwrap(
+      requireProject(projectId).pipe(
+        Effect.as(
+          changeStream(
+            (changedId) => changedId === projectId,
+            snapshot(projectId).pipe(
+              Effect.map((value) => ({ kind: "snapshot" as const, snapshot: value })),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  const overviewStream: VibeBoardsShape["overviewStream"] = changeStream(
+    () => true,
+    overview.pipe(Effect.map((value) => ({ kind: "snapshot" as const, overview: value }))),
+  );
+
+  const finishChange = (projectId: ProjectId) => Effect.andThen(changed(projectId), wake);
+
+  const updateBoard: VibeBoardsShape["updateBoard"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        yield* requireProject(input.projectId);
+        const board = yield* ensureBoard(input.projectId);
+        const next: VibeBoard = {
+          ...board,
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.maxConcurrentAgents !== undefined
+            ? { maxConcurrentAgents: input.maxConcurrentAgents }
+            : {}),
+          ...(input.targetGrade !== undefined ? { targetGrade: input.targetGrade } : {}),
+          ...(input.maxReviewRounds !== undefined
+            ? { maxReviewRounds: input.maxReviewRounds }
+            : {}),
+          ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+          updatedAt: yield* nowIso,
+        };
+        yield* store.saveBoard(next).pipe(Effect.mapError(storeFailure("saving the board")));
+        return next;
+      }),
+    ).pipe(
+      Effect.tap(() => finishChange(input.projectId)),
+      Effect.andThen(snapshot(input.projectId)),
+    );
+
+  const createItem: VibeBoardsShape["createItem"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        yield* requireProject(input.projectId);
+        const board = yield* ensureBoard(input.projectId);
+        const existing = yield* store
+          .countItems(input.projectId)
+          .pipe(Effect.mapError(storeFailure("counting items")));
+        if (existing >= VIBE_MAX_ITEMS_PER_BOARD) {
+          return yield* new VibeInvalidRequestError({
+            detail: `A board holds at most ${VIBE_MAX_ITEMS_PER_BOARD} items. Delete finished ones to add more.`,
+          });
+        }
+        const bounds = yield* store
+          .queuePositionBounds(input.projectId)
+          .pipe(Effect.mapError(storeFailure("reading the queue")));
+        const now = yield* nowIso;
+        const item: VibeItemRecord = {
+          itemId: VibeItemId.make(NodeCrypto.randomUUID()),
+          projectId: input.projectId,
+          title: input.title,
+          description: input.description.trim(),
+          status: "queued",
+          position: (bounds.max ?? 0) + 1,
+          workerThreadId: null,
+          workspaceKind: null,
+          branch: null,
+          baseBranch: null,
+          worktreePath: null,
+          reviewRound: 0,
+          reviewRoundLimit: board.maxReviewRounds,
+          submittedSummary: null,
+          attention: null,
+          mergedCommit: null,
+          createdAt: now,
+          updatedAt: now,
+          startedAt: null,
+          completedAt: null,
+          activeReviewId: null,
+          promptSeq: 0,
+          promptText: null,
+          promptMessageId: null,
+          promptDispatchedAt: null,
+          promptAttempts: 0,
+          resumeNote: null,
+          submittedAt: null,
+        };
+        yield* store.insertItem(item).pipe(Effect.mapError(storeFailure("adding the item")));
+        return item;
+      }),
+    ).pipe(
+      Effect.tap((item) => finishChange(item.projectId)),
+      Effect.map(toVibeItem),
+    );
+
+  const updateItem: VibeBoardsShape["updateItem"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(input.itemId);
+        if (vibeItemHoldsAgentSlot(item.status)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "An agent is working on this item. Edit it once it is done or needs you.",
+          });
+        }
+        const next: VibeItemRecord = {
+          ...item,
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.description !== undefined ? { description: input.description.trim() } : {}),
+          updatedAt: yield* nowIso,
+        };
+        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("saving the item")));
+        return next;
+      }),
+    ).pipe(
+      Effect.tap((item) => changed(item.projectId)),
+      Effect.map(toVibeItem),
+    );
+
+  const moveItem: VibeBoardsShape["moveItem"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(input.itemId);
+        if (item.status !== "queued") {
+          return yield* new VibeInvalidRequestError({
+            detail: "Only queued items can be reordered.",
+          });
+        }
+        if (input.beforeItemId === input.itemId) return item;
+        const listed = yield* store
+          .listItems(item.projectId)
+          .pipe(Effect.mapError(storeFailure("reading the queue")));
+        let queue = listed.filter(
+          (entry) => entry.status === "queued" && entry.itemId !== item.itemId,
+        );
+        const now = yield* nowIso;
+        const placeAt = (position: number) => ({ ...item, position, updatedAt: now });
+        if (input.beforeItemId === null) {
+          const last = queue.at(-1);
+          const next = placeAt((last?.position ?? 0) + 1);
+          yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("moving the item")));
+          return next;
+        }
+        let beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
+        if (beforeIndex < 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: "The item to move before is not queued on this board.",
+          });
+        }
+        let position = positionBefore(queue, beforeIndex);
+        if (position === null) {
+          // Positions ran out of room after many moves into one gap; renumber.
+          queue = queue.map((entry, index) => ({ ...entry, position: index + 1, updatedAt: now }));
+          for (const entry of queue) {
+            yield* store
+              .saveItem(entry)
+              .pipe(Effect.mapError(storeFailure("renumbering the queue")));
+          }
+          beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
+          position = positionBefore(queue, beforeIndex) ?? beforeIndex + 0.5;
+        }
+        const next = placeAt(position);
+        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("moving the item")));
+        return next;
+      }),
+    ).pipe(
+      Effect.tap((item) => changed(item.projectId)),
+      Effect.map(toVibeItem),
+    );
+
+  const deleteItem: VibeBoardsShape["deleteItem"] = (itemId) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        if (vibeItemHoldsAgentSlot(item.status)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "An agent is working on this item. Stop it in its chat first.",
+          });
+        }
+        yield* store.deleteItem(itemId).pipe(Effect.mapError(storeFailure("deleting the item")));
+        return item;
+      }),
+    ).pipe(Effect.flatMap((item) => changed(item.projectId)));
+
+  const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(itemId);
+        if (item.status !== "needs-you" || item.attention === null) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Only items that need you can be retried.",
+          });
+        }
+        const board = yield* ensureBoard(item.projectId);
+        const now = yield* nowIso;
+        if (item.attention.kind === "merge-blocked") {
+          // The work already passed review; only the merge is retried.
+          const next: VibeItemRecord = {
+            ...item,
+            status: "merging",
+            attention: null,
+            updatedAt: now,
+          };
+          yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("retrying the item")));
+          yield* addNote({ item, kind: "system", text: "Retrying the merge." });
+          return next;
+        }
+        const bounds = yield* store
+          .queuePositionBounds(item.projectId)
+          .pipe(Effect.mapError(storeFailure("reading the queue")));
+        const position = placement === "front" ? (bounds.min ?? 1) - 1 : (bounds.max ?? 0) + 1;
+        const reviewerFault =
+          item.attention.kind === "review-not-submitted" ||
+          item.attention.kind === "reviewer-edited";
+        const next: VibeItemRecord = {
+          ...item,
+          status: "queued",
+          position,
+          attention: null,
+          // A deleted chat cannot be resumed, and a chat that could not be opened
+          // (before any prompt) cannot be opened again under the same command:
+          // either way the item starts a new chat in the same worktree.
+          workerThreadId:
+            item.attention.kind === "chat-deleted" ||
+            (item.attention.kind === "setup-failed" && item.promptSeq === 0)
+              ? null
+              : item.workerThreadId,
+          // The next prompt is built fresh from the resume note when the item is picked up.
+          promptText: null,
+          promptMessageId: null,
+          promptDispatchedAt: null,
+          promptAttempts: 0,
+          reviewRoundLimit:
+            item.attention.kind === "review-cap"
+              ? item.reviewRound + board.maxReviewRounds
+              : item.reviewRoundLimit,
+          resumeNote: reviewerFault
+            ? `The last review could not be used: ${item.attention.message} If the work is complete, verify it once more and submit it again.`
+            : `It stopped because: ${item.attention.message}`,
+          updatedAt: now,
+        };
+        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("retrying the item")));
+        yield* addNote({
+          item,
+          kind: "system",
+          text:
+            placement === "front"
+              ? "Retried: back at the front of the queue."
+              : "Moved to the end of the queue.",
+        });
+        return next;
+      }),
+    ).pipe(
+      Effect.tap((item) => finishChange(item.projectId)),
+      Effect.map(toVibeItem),
+    );
+
+  const itemImages: VibeBoardsShape["itemImages"] = (itemId) =>
+    Effect.gen(function* () {
+      const item = yield* requireItem(itemId);
+      const reviews = yield* store
+        .listReviews(item.projectId)
+        .pipe(Effect.mapError(storeFailure("reading reviews")));
+      const threadIds = [
+        ...(item.workerThreadId ? [item.workerThreadId] : []),
+        ...reviews
+          .filter((review) => review.itemId === itemId)
+          .map((review) => review.reviewerThreadId),
+      ];
+      const images = yield* store
+        .listThreadImages({ threadIds, limit: ITEM_IMAGES_LIMIT })
+        .pipe(Effect.mapError(storeFailure("reading the item's images")));
+      return {
+        images: images.map((image) => ({
+          threadId: image.threadId,
+          attachmentId: image.attachmentId,
+          title: image.title,
+          createdAt: image.createdAt,
+        })),
+      };
+    });
+
+  const itemForChat = (threadId: ThreadId) =>
+    Effect.gen(function* () {
+      const asWorker = yield* store.getItemByWorkerThread(threadId);
+      if (Option.isSome(asWorker)) {
+        return { item: asWorker.value, review: null as VibeReviewRecord | null };
+      }
+      const review = yield* store.getReviewByThread(threadId);
+      if (Option.isNone(review)) return null;
+      const item = yield* store.getItem(review.value.itemId);
+      return Option.isSome(item) ? { item: item.value, review: review.value } : null;
+    }).pipe(Effect.mapError(storeFailure("finding this chat's item")));
+
+  const notVibeChat = () =>
+    new VibeNotFoundError({ detail: "This chat is not working an item on a Vibe board." });
+
+  const reportProgress: VibeBoardsShape["reportProgress"] = ({ threadId, text }) =>
+    withLock(
+      Effect.gen(function* () {
+        const owner = yield* itemForChat(threadId);
+        if (owner === null) return yield* notVibeChat();
+        yield* addNote({
+          item: owner.item,
+          kind: "progress",
+          text: owner.review ? `Reviewer: ${text}` : text,
+        });
+        return owner.item;
+      }),
+    ).pipe(Effect.flatMap((item) => changed(item.projectId)));
+
+  const submitWork: VibeBoardsShape["submitWork"] = ({ threadId, summary }) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* store
+          .getItemByWorkerThread(threadId)
+          .pipe(Effect.mapError(storeFailure("finding this chat's item")));
+        if (Option.isNone(item)) return yield* notVibeChat();
+        if (item.value.status !== "working") {
+          return yield* new VibeInvalidRequestError({
+            detail: `This item is ${item.value.status === "reviewing" ? "already in review" : `not being worked on (it is ${item.value.status})`}.`,
+          });
+        }
+        const now = yield* nowIso;
+        const next: VibeItemRecord = {
+          ...item.value,
+          submittedSummary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
+          submittedAt: now,
+          updatedAt: now,
+        };
+        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("handing the work in")));
+        yield* addNote({
+          item: next,
+          kind: "system",
+          text: "Handed in for review. The reviewer starts once this chat finishes its turn.",
+        });
+        return next;
+      }),
+    ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
+
+  const submitReview: VibeBoardsShape["submitReview"] = ({ threadId, grades, summary }) =>
+    withLock(
+      Effect.gen(function* () {
+        const review = yield* store
+          .getReviewByThread(threadId)
+          .pipe(Effect.mapError(storeFailure("finding this chat's review")));
+        if (Option.isNone(review)) {
+          return yield* new VibeNotFoundError({
+            detail: "This chat is not reviewing a Vibe item.",
+          });
+        }
+        const item = yield* requireItem(review.value.itemId);
+        if (
+          review.value.status !== "running" ||
+          item.activeReviewId !== review.value.reviewId ||
+          item.status !== "reviewing"
+        ) {
+          return yield* new VibeInvalidRequestError({ detail: "This review is already closed." });
+        }
+        if (review.value.grades.length > 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Grades for this review were already submitted; a review is submitted once.",
+          });
+        }
+        if (grades.length === 0 || grades.length > VIBE_MAX_REVIEW_DISCIPLINES) {
+          return yield* new VibeInvalidRequestError({
+            detail: `Grade between 1 and ${VIBE_MAX_REVIEW_DISCIPLINES} disciplines.`,
+          });
+        }
+        const names = new Set(grades.map((entry) => entry.discipline.trim().toLowerCase()));
+        if (names.size !== grades.length) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Each discipline may be graded only once.",
+          });
+        }
+        const next: VibeReviewRecord = {
+          ...review.value,
+          grades: grades.map((entry) => ({
+            discipline: entry.discipline,
+            grade: entry.grade,
+            findings: entry.findings.trim(),
+          })),
+          summary: clip(summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH),
+        };
+        yield* store.saveReview(next).pipe(Effect.mapError(storeFailure("saving the grades")));
+        yield* addNote({
+          item,
+          kind: "system",
+          text: `Review round ${review.value.round} graded: ${grades.map((entry) => `${entry.discipline} ${entry.grade}`).join(", ")}.`,
+        });
+        return item;
+      }),
+    ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
+
+  return {
+    withLock,
+    changed,
+    wake,
+    takeWake,
+    store,
+    git,
+    projectContext,
+    ensureBoard,
+    addNote,
+    snapshot,
+    overview,
+    boardStream,
+    overviewStream,
+    updateBoard,
+    createItem,
+    updateItem,
+    moveItem,
+    deleteItem,
+    retryItem,
+    itemImages,
+    reportProgress,
+    submitWork,
+    submitReview,
+  } satisfies VibeBoardsShape;
+});
+
+export const VibeBoardsLive = Layer.effect(VibeBoards, make);
