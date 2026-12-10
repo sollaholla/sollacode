@@ -178,7 +178,7 @@ export function VibeItemDetailPanel({
     <>
       <aside
         aria-label="Item details"
-        className="flex h-full w-full max-w-md shrink-0 flex-col border-l border-border bg-card"
+        className="flex h-full w-full flex-col bg-card max-md:fixed max-md:inset-0 max-md:z-40 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] md:w-[26rem] md:max-w-md md:shrink-0 md:border-l md:border-border"
       >
         <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div className="min-w-0">
@@ -187,7 +187,14 @@ export function VibeItemDetailPanel({
             </div>
             <h2 className="truncate text-sm font-semibold text-foreground">{item.title}</h2>
           </div>
-          <Button type="button" variant="ghost" size="icon-xs" aria-label="Close" onClick={onClose}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="max-md:size-9"
+            aria-label="Close"
+            onClick={onClose}
+          >
             <XIcon className="size-4" />
           </Button>
         </div>
@@ -266,6 +273,7 @@ export function VibeItemDetailPanel({
                   size="sm"
                   value={title}
                   aria-label="Item title"
+                  className="text-base sm:text-xs"
                   onChange={(event) => setTitle(event.target.value)}
                 />
                 <textarea
@@ -274,7 +282,7 @@ export function VibeItemDetailPanel({
                   rows={5}
                   onChange={(event) => setDescription(event.target.value)}
                   placeholder="Describe what the agent should build and verify…"
-                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-base text-foreground placeholder:text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring sm:text-xs"
                 />
                 {isDirty ? (
                   <div className="flex justify-end gap-2">

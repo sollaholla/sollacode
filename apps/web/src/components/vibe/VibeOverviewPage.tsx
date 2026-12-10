@@ -33,6 +33,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { useVibeNavigationStore } from "../../vibeStore";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
+import { SidebarTrigger } from "../ui/sidebar";
 
 function MiniTokenSparkline({
   series,
@@ -297,11 +298,12 @@ export function VibeOverviewPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-6 py-6">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-          <div className="flex items-center gap-2.5">
-            <KanbanSquareIcon className="size-5 text-primary" />
-            <div>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
+            <KanbanSquareIcon className="size-5 shrink-0 text-primary" />
+            <div className="min-w-0">
               <h1 className="text-lg font-semibold text-foreground">Vibe</h1>
               <p className="text-xs text-muted-foreground">
                 Autonomous Kanban boards with independent expert review per item.
@@ -312,6 +314,7 @@ export function VibeOverviewPage() {
             type="button"
             variant="outline"
             size="sm"
+            className="max-md:min-h-9"
             onClick={() => projectOverviews.refresh()}
           >
             <RefreshCwIcon className="size-3.5" />
