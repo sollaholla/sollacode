@@ -1039,6 +1039,9 @@ export function VibeBoardPage({
 
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
   const [releaseOpen, setReleaseOpen] = useState(false);
+  const [releaseInitialTab, setReleaseInitialTab] = useState<"current" | "deploy" | "history">(
+    "current",
+  );
   const [quickShipping, setQuickShipping] = useState(false);
   const [autoTaggingBoard, setAutoTaggingBoard] = useState(false);
   const [customAgentsOpen, setCustomAgentsOpen] = useState(false);
@@ -1619,6 +1622,29 @@ export function VibeBoardPage({
       ).length,
     [snapshot?.items],
   );
+  const recentReleases = snapshot?.recentReleases ?? [];
+  const activeDeployCount = useMemo(
+    () =>
+      recentReleases.filter(
+        (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
+      ).length,
+    [recentReleases],
+  );
+  const failedDeployCount = useMemo(
+    () => recentReleases.filter((entry) => entry.deployStatus === "failed").length,
+    [recentReleases],
+  );
+  const openReleaseDialog = (preferredTab?: "current" | "deploy" | "history") => {
+    const resolvedTab =
+      preferredTab ??
+      (readyToReleaseItems.length === 0 &&
+      shippingItemsCount === 0 &&
+      (failedDeployCount > 0 || activeDeployCount > 0)
+        ? "deploy"
+        : "current");
+    setReleaseInitialTab(resolvedTab);
+    setReleaseOpen(true);
+  };
   const releaseApproval = board?.releaseApproval ?? "manual";
   const activeTagFilterCount = activeVibeTagFilterCount(tagFilter);
   const hasAnyBoardTags = useMemo(
@@ -1792,17 +1818,31 @@ export function VibeBoardPage({
                   <Button
                     type="button"
                     size="xs"
-                    variant={readyToReleaseItems.length > 0 ? "secondary" : "outline"}
+                    variant={
+                      readyToReleaseItems.length > 0 || failedDeployCount > 0
+                        ? "secondary"
+                        : "outline"
+                    }
                     className={cn(
                       "h-8 shrink-0 px-2.5 text-xs",
-                      readyToReleaseItems.length > 0 &&
-                        "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
+                      failedDeployCount > 0
+                        ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
+                        : readyToReleaseItems.length > 0 &&
+                            "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
                     )}
-                    onClick={() => setReleaseOpen(true)}
+                    onClick={() => openReleaseDialog()}
                   >
                     <RocketIcon className="size-3.5" />
                     Release
-                    {readyToReleaseItems.length > 0 ? (
+                    {failedDeployCount > 0 ? (
+                      <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                        Deploy failed
+                      </span>
+                    ) : activeDeployCount > 0 ? (
+                      <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                        Deploying
+                      </span>
+                    ) : readyToReleaseItems.length > 0 ? (
                       <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
                         {readyToReleaseItems.length}
                       </span>
@@ -1961,17 +2001,31 @@ export function VibeBoardPage({
                 <Button
                   type="button"
                   size="sm"
-                  variant={readyToReleaseItems.length > 0 ? "secondary" : "outline"}
+                  variant={
+                    readyToReleaseItems.length > 0 || failedDeployCount > 0
+                      ? "secondary"
+                      : "outline"
+                  }
                   className={cn(
                     "max-md:hidden",
-                    readyToReleaseItems.length > 0 &&
-                      "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
+                    failedDeployCount > 0
+                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
+                      : readyToReleaseItems.length > 0 &&
+                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
                   )}
-                  onClick={() => setReleaseOpen(true)}
+                  onClick={() => openReleaseDialog()}
                 >
                   <RocketIcon className="size-3.5" />
                   Release
-                  {readyToReleaseItems.length > 0 ? (
+                  {failedDeployCount > 0 ? (
+                    <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
+                      Deploy failed
+                    </span>
+                  ) : activeDeployCount > 0 ? (
+                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                      Deploying
+                    </span>
+                  ) : readyToReleaseItems.length > 0 ? (
                     <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
                       {readyToReleaseItems.length}
                     </span>
@@ -2021,7 +2075,7 @@ export function VibeBoardPage({
           ) : null}
         </header>
 
-        {/* Three-role model configuration bar + live provider usage strip */}
+        {/* Role model configuration bar + live provider usage strip */}
         {board ? (
           <div
             className={cn(
@@ -2147,11 +2201,17 @@ export function VibeBoardPage({
                           draftRelease !== undefined
                             ? draftRelease
                             : (board.releaseModelSelection ?? null);
+                        const effectiveDeploy =
+                          draftDeploy !== undefined
+                            ? draftDeploy
+                            : (board.deployModelSelection ?? null);
                         const matches =
                           sameNullableSelection(effectiveBuilder, preset.builder) &&
                           sameNullableSelection(effectiveAdvisor, preset.advisor) &&
                           sameNullableSelection(effectiveReviewer, preset.reviewer) &&
-                          sameNullableSelection(effectiveRelease, preset.release);
+                          sameNullableSelection(effectiveRelease, preset.release) &&
+                          (effectiveDeploy === null ||
+                            sameNullableSelection(effectiveDeploy, preset.release));
                         const ProviderIcon = PROVIDER_ICON_BY_PROVIDER[preset.driverKind];
                         return (
                           <Tooltip key={preset.id}>
@@ -2165,6 +2225,7 @@ export function VibeBoardPage({
                                     setDraftAdvisor(preset.advisor);
                                     setDraftReviewer(preset.reviewer);
                                     setDraftRelease(preset.release);
+                                    setDraftDeploy(null);
                                   }}
                                   className={cn(
                                     "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors",
@@ -2250,7 +2311,7 @@ export function VibeBoardPage({
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-5">
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4">
               <RoleModelCard
                 environmentId={environmentId}
                 role="Builder"
@@ -2389,7 +2450,9 @@ export function VibeBoardPage({
                 onManageAccounts={() => void navigate({ to: "/settings" })}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
+            </div>
 
+            {snapshot?.usesWorktrees ? (
               <RoleModelCard
                 environmentId={environmentId}
                 role="Deploy"
@@ -2424,7 +2487,7 @@ export function VibeBoardPage({
                 onManageAccounts={() => void navigate({ to: "/settings" })}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
-            </div>
+            ) : null}
 
             <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 space-y-0.5">
@@ -3220,6 +3283,7 @@ export function VibeBoardPage({
       {snapshot?.usesWorktrees ? (
         <VibeReleaseDialog
           open={releaseOpen}
+          initialTab={releaseInitialTab}
           onOpenChange={setReleaseOpen}
           environmentId={environmentId}
           projectId={projectId}

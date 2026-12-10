@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  hasVibeDeployConfig,
   lowestVibeGrade,
+  normalizeVibeDeployWorkflowFiles,
+  validateVibeDeployWorkflowPath,
   vibeColumnForStatus,
   vibeGradeMeetsTarget,
   vibeItemHoldsAgentSlot,
@@ -37,8 +40,8 @@ describe("vibe grades", () => {
 });
 
 describe("vibe columns", () => {
-  it("shows merging with review and keeps needs-you separate", () => {
-    expect(vibeColumnForStatus("merging")).toBe("in-review");
+  it("shows merging in done and keeps needs-you separate", () => {
+    expect(vibeColumnForStatus("merging")).toBe("done");
     expect(vibeColumnForStatus("reviewing")).toBe("in-review");
     expect(vibeColumnForStatus("needs-you")).toBe("needs-you");
     expect(vibeColumnForStatus("queued")).toBe("queue");
@@ -51,5 +54,42 @@ describe("vibe columns", () => {
     expect(vibeItemHoldsAgentSlot("queued")).toBe(false);
     expect(vibeItemHoldsAgentSlot("needs-you")).toBe(false);
     expect(vibeItemHoldsAgentSlot("done")).toBe(false);
+  });
+});
+
+describe("vibe deploy helpers", () => {
+  it("detects when deploy config is present or empty", () => {
+    expect(hasVibeDeployConfig({})).toBe(false);
+    expect(hasVibeDeployConfig({ deployWorkflowFiles: [], deployPrompt: "   " })).toBe(false);
+    expect(hasVibeDeployConfig({ deployWorkflowFiles: ["scripts/deploy.sh"] })).toBe(true);
+    expect(hasVibeDeployConfig({ deployPrompt: "Deploy to prod" })).toBe(true);
+  });
+
+  it("normalizes valid repo-relative workflow paths and rejects traversal, absolute, control chars, and backticks", () => {
+    expect(validateVibeDeployWorkflowPath("./.github\\workflows/deploy.yml")).toEqual({
+      ok: true,
+      normalized: ".github/workflows/deploy.yml",
+    });
+    expect(validateVibeDeployWorkflowPath("")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("../secrets.sh")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("scripts/../../etc/passwd")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("/etc/passwd")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("C:/Windows/deploy.bat")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("scripts/deploy\nrm -rf /")).toMatchObject({
+      ok: false,
+    });
+    expect(validateVibeDeployWorkflowPath("scripts/deploy\0.sh")).toMatchObject({ ok: false });
+    expect(validateVibeDeployWorkflowPath("scripts/`whoami`.sh")).toMatchObject({ ok: false });
+  });
+
+  it("deduplicates, preserves order, and enforces max workflow file count", () => {
+    expect(
+      normalizeVibeDeployWorkflowFiles(["./scripts/a.sh", "scripts/b.sh", "scripts/a.sh"]),
+    ).toEqual({
+      ok: true,
+      files: ["scripts/a.sh", "scripts/b.sh"],
+    });
+    const tooMany = Array.from({ length: 17 }, (_, i) => `scripts/step-${i}.sh`);
+    expect(normalizeVibeDeployWorkflowFiles(tooMany)).toMatchObject({ ok: false });
   });
 });

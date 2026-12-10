@@ -6,6 +6,7 @@ import * as NodePath from "node:path";
 
 import {
   CommandId,
+  isVibeDeployThreadId,
   MessageId,
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
@@ -582,13 +583,15 @@ export const make = Effect.gen(function* () {
     });
 
   const overview: VibeBoardsShape["overview"] = Effect.gen(function* () {
-    const [boards, statusCounts, reviewCounts, activeTitles, attentionItems] = yield* Effect.all([
-      store.listBoards(),
-      store.statusCounts(),
-      store.reviewCounts(),
-      store.activeTitles(),
-      store.attentionItems(),
-    ]).pipe(Effect.mapError(storeFailure("reading the boards")));
+    const [boards, statusCounts, reviewCounts, activeTitles, attentionItems, failedDeploys] =
+      yield* Effect.all([
+        store.listBoards(),
+        store.statusCounts(),
+        store.reviewCounts(),
+        store.activeTitles(),
+        store.attentionItems(),
+        store.failedDeploys(),
+      ]).pipe(Effect.mapError(storeFailure("reading the boards")));
     const summaries = boards.map((board): VibeBoardSummary => {
       const count = (...statuses: ReadonlyArray<string>) =>
         statusCounts
@@ -598,6 +601,14 @@ export const make = Effect.gen(function* () {
         reviewCounts
           .filter((row) => row.projectId === board.projectId && row.status === status)
           .reduce((total, row) => total + row.count, 0);
+      const boardDeployFailures = failedDeploys
+        .filter((row) => row.projectId === board.projectId)
+        .map((row) => ({
+          releaseId: row.releaseId,
+          releaseVersion: row.releaseVersion,
+          error: row.error,
+          at: row.at,
+        }));
       return {
         projectId: board.projectId,
         status: board.status,
@@ -625,6 +636,7 @@ export const make = Effect.gen(function* () {
             message: row.attention.message,
             at: row.attention.at,
           })),
+        ...(boardDeployFailures.length > 0 ? { deployFailures: boardDeployFailures } : {}),
         updatedAt: board.updatedAt,
       };
     });
@@ -691,6 +703,29 @@ export const make = Effect.gen(function* () {
           const normalizedFiles = normalizeVibeDeployWorkflowFiles(input.deployWorkflowFiles);
           if (!normalizedFiles.ok) {
             return yield* new VibeInvalidRequestError({ detail: normalizedFiles.detail });
+          }
+          const realRoot = yield* Effect.tryPromise(() =>
+            NodeFSP.realpath(context.workspaceRoot),
+          ).pipe(Effect.orElseSucceed(() => null));
+          if (realRoot !== null) {
+            const rootPrefix = realRoot.endsWith(NodePath.sep)
+              ? realRoot
+              : `${realRoot}${NodePath.sep}`;
+            for (const relPath of normalizedFiles.files) {
+              const candidate = NodePath.join(context.workspaceRoot, relPath);
+              const realCandidate = yield* Effect.tryPromise(() =>
+                NodeFSP.realpath(candidate),
+              ).pipe(Effect.orElseSucceed(() => null));
+              if (
+                realCandidate !== null &&
+                realCandidate !== realRoot &&
+                !realCandidate.startsWith(rootPrefix)
+              ) {
+                return yield* new VibeInvalidRequestError({
+                  detail: `Workflow file path "${relPath}" resolves outside the repository root.`,
+                });
+              }
+            }
           }
           nextDeployWorkflowFiles = normalizedFiles.files;
         }
@@ -816,7 +851,9 @@ export const make = Effect.gen(function* () {
               next.reviewerModelSelection,
             )) ||
           (input.releaseModelSelection !== undefined &&
-            !sameNullableModelSelection(board.releaseModelSelection, next.releaseModelSelection));
+            !sameNullableModelSelection(board.releaseModelSelection, next.releaseModelSelection)) ||
+          (input.deployModelSelection !== undefined &&
+            !sameNullableModelSelection(board.deployModelSelection, next.deployModelSelection));
         if (modelChanged && next.status === "running") {
           const items = yield* store
             .listItems(input.projectId)
@@ -2296,6 +2333,21 @@ export const make = Effect.gen(function* () {
   const reportProgress: VibeBoardsShape["reportProgress"] = ({ threadId, text }) =>
     withLock(
       Effect.gen(function* () {
+        if (isVibeDeployThreadId(threadId)) {
+          const release = yield* store
+            .getReleaseByDeployThread(threadId)
+            .pipe(Effect.mapError(storeFailure("finding this chat's release deploy")));
+          if (Option.isNone(release)) return yield* notVibeChat();
+          if (release.value.deployStatus === "running" || release.value.deployStatus === "queued") {
+            const summary = clip(text, VIBE_DEPLOY_SUMMARY_MAX_LENGTH);
+            if (summary.length > 0) {
+              yield* store
+                .saveRelease({ ...release.value, deploySummary: summary })
+                .pipe(Effect.mapError(storeFailure("saving deploy progress")));
+            }
+          }
+          return release.value.projectId;
+        }
         const owner = yield* itemForChat(threadId);
         if (owner === null) return yield* notVibeChat();
         yield* addNote({
@@ -2303,9 +2355,9 @@ export const make = Effect.gen(function* () {
           kind: "progress",
           text: owner.review ? `Reviewer: ${text}` : owner.isRelease ? `Release: ${text}` : text,
         });
-        return owner.item;
+        return owner.item.projectId;
       }),
-    ).pipe(Effect.flatMap((item) => changed(item.projectId)));
+    ).pipe(Effect.flatMap((projectId) => changed(projectId)));
 
   const submitWork: VibeBoardsShape["submitWork"] = ({ threadId, summary }) =>
     withLock(

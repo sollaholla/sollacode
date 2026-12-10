@@ -119,6 +119,14 @@ export interface VibeAttentionItemRow {
   readonly attention: VibeAttention;
 }
 
+export interface VibeFailedDeployRow {
+  readonly projectId: ProjectId;
+  readonly releaseId: VibeReleaseId;
+  readonly releaseVersion: string | null;
+  readonly error: string;
+  readonly at: IsoDateTime;
+}
+
 export interface VibeImageRow {
   readonly threadId: ThreadId;
   readonly attachmentId: string;
@@ -214,6 +222,10 @@ export interface VibeStoreShape {
   >;
   readonly attentionItems: () => Effect.Effect<
     ReadonlyArray<VibeAttentionItemRow>,
+    ProjectionRepositoryError
+  >;
+  readonly failedDeploys: () => Effect.Effect<
+    ReadonlyArray<VibeFailedDeployRow>,
     ProjectionRepositoryError
   >;
 

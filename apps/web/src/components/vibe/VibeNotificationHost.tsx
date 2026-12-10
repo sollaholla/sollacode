@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId, VibeBoardAttentionItem } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -18,7 +18,10 @@ interface VibeAttentionNotice {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly projectTitle: string;
-  readonly item: VibeBoardAttentionItem;
+  readonly isUsage: boolean;
+  readonly isDeployFailure: boolean;
+  readonly title: string;
+  readonly message: string;
 }
 
 function EnvironmentVibeNotificationWatcher({
@@ -60,7 +63,22 @@ function EnvironmentVibeNotificationWatcher({
           environmentId,
           projectId: board.projectId,
           projectTitle,
-          item,
+          isUsage: item.kind === "usage-limit",
+          isDeployFailure: false,
+          title: item.title,
+          message: item.message,
+        });
+      }
+      for (const failure of board.deployFailures ?? []) {
+        allNotices.push({
+          key: `${environmentId}:deploy:${failure.releaseId}:${failure.at}`,
+          environmentId,
+          projectId: board.projectId,
+          projectTitle,
+          isUsage: false,
+          isDeployFailure: true,
+          title: failure.releaseVersion ? `Release ${failure.releaseVersion}` : "Release deploy",
+          message: failure.error,
         });
       }
     }
@@ -104,17 +122,19 @@ function EnvironmentVibeNotificationWatcher({
       });
       const lead = awayNotices[0];
       if (!lead) return;
-      const isUsage = lead.item.kind === "usage-limit";
+      const isUsage = lead.isUsage;
       const title =
         awayNotices.length === 1
           ? isUsage
             ? `Vibe · ${lead.projectTitle} paused on usage limit`
-            : `Vibe · ${lead.projectTitle} needs attention`
+            : lead.isDeployFailure
+              ? `Vibe · ${lead.projectTitle} deploy failed`
+              : `Vibe · ${lead.projectTitle} needs attention`
           : `Vibe · ${awayNotices.length} items need attention`;
       const description =
         awayNotices.length === 1
-          ? `${lead.item.title}: ${lead.item.message}`
-          : `${lead.item.title} and ${awayNotices.length - 1} more need attention.`;
+          ? `${lead.title}: ${lead.message}`
+          : `${lead.title} and ${awayNotices.length - 1} more need attention.`;
       const toastId = toastManager.add({
         type: isUsage ? "warning" : "error",
         title,
@@ -142,14 +162,16 @@ function EnvironmentVibeNotificationWatcher({
     if (!lead) return;
     const title =
       fresh.length === 1
-        ? lead.item.kind === "usage-limit"
+        ? lead.isUsage
           ? `Vibe · ${lead.projectTitle} paused on usage limit`
-          : `Vibe · ${lead.projectTitle} needs attention`
+          : lead.isDeployFailure
+            ? `Vibe · ${lead.projectTitle} deploy failed`
+            : `Vibe · ${lead.projectTitle} needs attention`
         : `Vibe · ${fresh.length} items need attention`;
     const body =
       fresh.length === 1
-        ? `${lead.item.title}: ${lead.item.message}`
-        : `${lead.item.title} and ${fresh.length - 1} more need attention.`;
+        ? `${lead.title}: ${lead.message}`
+        : `${lead.title} and ${fresh.length - 1} more need attention.`;
     const notification = new Notification(title, {
       body,
       tag: `vibe-attention:${environmentId}:${lead.projectId}`,

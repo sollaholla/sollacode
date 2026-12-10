@@ -236,6 +236,7 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       const canUpdateDesktopApp =
         !isVmAgent &&
         !isVibeReadOnly &&
+        !isVibeDeploy &&
         Option.isSome(threadShell) &&
         threadShell.value.runtimeMode === "full-access" &&
         threadShell.value.interactionMode !== "plan";
@@ -262,11 +263,13 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       ];
       const baseCapabilities = isVibeReadOnly
         ? McpSessionRegistry.VIBE_REVIEWER_MCP_CAPABILITIES
-        : McpSessionRegistry.DEFAULT_MCP_CAPABILITIES;
+        : isVibeDeploy
+          ? McpSessionRegistry.VIBE_DEPLOY_MCP_CAPABILITIES
+          : McpSessionRegistry.DEFAULT_MCP_CAPABILITIES;
       const credential = yield* McpSessionRegistry.issueActiveMcpCredential({
         threadId,
         providerInstanceId,
-        ...(extraCapabilities.length > 0 || isVibeReadOnly
+        ...(extraCapabilities.length > 0 || isVibeReadOnly || isVibeDeploy
           ? { capabilities: new Set([...baseCapabilities, ...extraCapabilities]) }
           : {}),
       });

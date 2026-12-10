@@ -2299,4 +2299,161 @@ describe("VibeBoards", () => {
       );
     },
   );
+
+  it.effect(
+    "serializes concurrent deploys per project, falls back to Release model, handles reportProgress, stall retries, nudge-then-fail, incomplete resume, and symlink rejection",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-edge-"));
+      const repo = NodePath.join(scratch, "repo");
+      const outside = NodePath.join(scratch, "outside.sh");
+      NodeFS.mkdirSync(repo);
+      NodeFS.writeFileSync(outside, "echo escape\n");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "one\n");
+      NodeFS.symlinkSync(outside, NodePath.join(repo, "escape.sh"));
+      git(repo, "add", "app.txt");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        // Symlink pointing outside workspaceRoot is rejected.
+        const symlinkErr = yield* boards
+          .updateBoard({
+            projectId,
+            deployWorkflowFiles: ["escape.sh" as VibeDeployWorkflowFile],
+          })
+          .pipe(Effect.result);
+        assert.strictEqual(symlinkErr._tag, "Failure");
+
+        const releaseFallbackModel: ModelSelection = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+        };
+        yield* boards.updateBoard({
+          projectId,
+          autoReleaseReview: false,
+          releaseModelSelection: releaseFallbackModel,
+          deployMode: "manual",
+          deployWorkflowFiles: ["scripts/deploy.sh" as VibeDeployWorkflowFile],
+          deployPrompt: "Run deploy verification.",
+          deployModelSelection: null,
+        });
+
+        // Ship two separate releases so we can test per-project deploy serialization.
+        const item1 = yield* startItem(world, "Release 1");
+        NodeFS.writeFileSync(NodePath.join(item1.worktreePath!, "app.txt"), "one\ntwo\n");
+        const r1 = yield* handInAndOpenReview(world, item1.itemId);
+        yield* gradeAndSettle(world, r1, passingGrades);
+        const ship1 = yield* boards.shipRelease({ projectId, releaseVersion: "v1.0.0" });
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+
+        const item2 = yield* startItem(world, "Release 2");
+        NodeFS.writeFileSync(NodePath.join(item2.worktreePath!, "app.txt"), "one\ntwo\nthree\n");
+        const r2 = yield* handInAndOpenReview(world, item2.itemId);
+        yield* gradeAndSettle(world, r2, passingGrades);
+        const ship2 = yield* boards.shipRelease({ projectId, releaseVersion: "v1.0.1" });
+        yield* scheduler.drain;
+
+        // Queue both releases simultaneously -> only Release 1 launches; Release 2 stays queued.
+        yield* boards.deployRelease({ releaseId: ship1.releaseId });
+        yield* boards.deployRelease({ releaseId: ship2.releaseId });
+        yield* scheduler.drain;
+
+        const snapDuring = yield* boards.snapshot(projectId);
+        const rel1Running = snapDuring.recentReleases.find((e) => e.releaseId === ship1.releaseId);
+        const rel2Queued = snapDuring.recentReleases.find((e) => e.releaseId === ship2.releaseId);
+        assert.strictEqual(rel1Running?.deployStatus, "running");
+        assert.ok(rel1Running?.deployThreadId);
+        assert.strictEqual(rel2Queued?.deployStatus, "queued");
+        assert.strictEqual(rel2Queued?.deployThreadId, null);
+
+        // Fallback model matches releaseModelSelection when deployModelSelection is null.
+        const firstDeployTurn = world.commands.find(
+          (c) => c.type === "thread.turn.start" && c.threadId === rel1Running.deployThreadId,
+        );
+        assert.ok(firstDeployTurn && firstDeployTurn.type === "thread.turn.start");
+        assert.deepStrictEqual(firstDeployTurn.modelSelection, releaseFallbackModel);
+
+        // Deploy Agent calling vibe_report_progress updates deploySummary without failing.
+        yield* boards.reportProgress({
+          threadId: rel1Running.deployThreadId,
+          text: "Running database migrations…",
+        });
+        const progressSnap = yield* boards.snapshot(projectId);
+        assert.strictEqual(
+          progressSnap.recentReleases.find((e) => e.releaseId === ship1.releaseId)?.deploySummary,
+          "Running database migrations…",
+        );
+
+        // Simulate stall (not-started) past VIBE_PROMPT_START_STALL_MS -> retries with FULL deploy prompt.
+        yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1_000));
+        yield* scheduler.drain;
+        const retryTurns = world.commands.filter(
+          (c) => c.type === "thread.turn.start" && c.threadId === rel1Running.deployThreadId,
+        );
+        assert.strictEqual(retryTurns.length, 2);
+        const retryTurn = retryTurns[1];
+        assert.ok(retryTurn && retryTurn.type === "thread.turn.start");
+        assert.include(retryTurn.message.text, "scripts/deploy.sh");
+        assert.include(retryTurn.message.text, "Run deploy verification.");
+
+        // Complete without submitting -> nudges once, then fails on second completion without submit.
+        yield* settleTurn(world, {
+          threadId: rel1Running.deployThreadId,
+          messageId: retryTurn.message.messageId,
+          state: "completed",
+        });
+        yield* drainSettled;
+        const nudgeTurns = world.commands.filter(
+          (c) => c.type === "thread.turn.start" && c.threadId === rel1Running.deployThreadId,
+        );
+        assert.strictEqual(nudgeTurns.length, 3);
+        const nudgeTurn = nudgeTurns[2];
+        assert.ok(nudgeTurn && nudgeTurn.type === "thread.turn.start");
+        yield* settleTurn(world, {
+          threadId: rel1Running.deployThreadId,
+          messageId: nudgeTurn.message.messageId,
+          state: "completed",
+        });
+        yield* drainSettled;
+
+        // Release 1 failed -> Release 2 now launches automatically on next drain!
+        yield* scheduler.drain;
+        const snapAfterFail = yield* boards.snapshot(projectId);
+        const rel1Failed = snapAfterFail.recentReleases.find(
+          (e) => e.releaseId === ship1.releaseId,
+        );
+        const rel2Running = snapAfterFail.recentReleases.find(
+          (e) => e.releaseId === ship2.releaseId,
+        );
+        assert.strictEqual(rel1Failed?.deployStatus, "failed");
+        assert.strictEqual(rel2Running?.deployStatus, "running");
+        assert.ok(rel2Running?.deployThreadId);
+
+        // Deleting the deploy thread fails Release 2 cleanly.
+        world.shells.delete(rel2Running.deployThreadId);
+        yield* scheduler.drain;
+        const snapDeleted = yield* boards.snapshot(projectId);
+        const rel2Deleted = snapDeleted.recentReleases.find((e) => e.releaseId === ship2.releaseId);
+        assert.strictEqual(rel2Deleted?.deployStatus, "failed");
+        assert.include(rel2Deleted?.deployError ?? "", "deleted");
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+        Effect.provide(makeLayer(world, { realGit: true })),
+      );
+    },
+  );
 });

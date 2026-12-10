@@ -75,9 +75,17 @@ export function hasVibeDeployConfig(board: {
   return hasFiles || hasPrompt;
 }
 
+function containsControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 /**
  * Validates and normalizes a single repo-relative deploy workflow file path.
- * Rejects empty strings, NUL bytes, absolute paths, drive letters, and `..` traversal segments.
+ * Rejects empty strings, control characters, backticks, absolute paths, drive letters, and `..` traversal segments.
  */
 export function validateVibeDeployWorkflowPath(
   raw: string,
@@ -88,8 +96,17 @@ export function validateVibeDeployWorkflowPath(
   if (trimmed.length === 0) {
     return { ok: false, detail: "Workflow file path cannot be empty." };
   }
-  if (trimmed.includes("\0")) {
-    return { ok: false, detail: `Workflow file path "${trimmed}" contains an invalid NUL byte.` };
+  if (containsControlChar(trimmed)) {
+    return {
+      ok: false,
+      detail: "Workflow file path cannot contain control characters or newlines.",
+    };
+  }
+  if (trimmed.includes("`")) {
+    return {
+      ok: false,
+      detail: "Workflow file path cannot contain backticks.",
+    };
   }
   const slashed = trimmed.replaceAll("\\", "/");
   if (slashed.startsWith("/") || /^[a-zA-Z]:/u.test(slashed)) {

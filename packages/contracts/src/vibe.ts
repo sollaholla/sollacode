@@ -412,6 +412,14 @@ export const VibeBoardAttentionItem = Schema.Struct({
 });
 export type VibeBoardAttentionItem = typeof VibeBoardAttentionItem.Type;
 
+export const VibeBoardDeployFailure = Schema.Struct({
+  releaseId: VibeReleaseId,
+  releaseVersion: Schema.NullOr(Schema.String),
+  error: Schema.String,
+  at: IsoDateTime,
+});
+export type VibeBoardDeployFailure = typeof VibeBoardDeployFailure.Type;
+
 export const VibeBoardSummary = Schema.Struct({
   projectId: ProjectId,
   status: VibeBoardStatus,
@@ -425,6 +433,8 @@ export const VibeBoardSummary = Schema.Struct({
   activeTitles: Schema.Array(Schema.String),
   /** Items currently waiting on user attention (usage limit, error, merge block, etc.). */
   attentionItems: Schema.optionalKey(Schema.Array(VibeBoardAttentionItem)),
+  /** Releases whose latest Deploy Agent run failed. */
+  deployFailures: Schema.optionalKey(Schema.Array(VibeBoardDeployFailure)),
   updatedAt: IsoDateTime,
 });
 export type VibeBoardSummary = typeof VibeBoardSummary.Type;

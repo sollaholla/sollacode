@@ -26,9 +26,12 @@ import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   CloudUploadIcon,
   ExternalLinkIcon,
   FileCode2Icon,
@@ -47,7 +50,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import {
@@ -542,30 +545,50 @@ function ReleaseItemCard({
   );
 }
 
+function formatShortTimestamp(timestamp: string): string {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime())
+    ? timestamp
+    : date.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+}
+
 function deployStatusBadge(
   entry: VibeReleaseHistoryEntry,
   deployConfigured: boolean,
-): { readonly label: string; readonly className: string } | null {
+): {
+  readonly label: string;
+  readonly className: string;
+  readonly icon: "clock" | "upload" | "check" | "alert";
+} | null {
   switch (entry.deployStatus) {
     case "queued":
       return {
         label: "Deploy queued",
-        className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+        className: "bg-slate-500/15 text-slate-700 dark:text-slate-300",
+        icon: "clock",
       };
     case "running":
       return {
         label: "Deploying…",
         className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+        icon: "upload",
       };
     case "succeeded":
       return {
         label: "Deployed",
         className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+        icon: "check",
       };
     case "failed":
       return {
         label: "Deploy failed",
         className: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+        icon: "alert",
       };
     case null:
     case undefined:
@@ -573,6 +596,7 @@ function deployStatusBadge(
         return {
           label: "Awaiting deploy",
           className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+          icon: "clock",
         };
       }
       return null;
@@ -595,17 +619,15 @@ function ReleaseHistoryRow({
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const timestamp = entry.shippedAt ?? entry.createdAt;
-  const formattedTime = useMemo(() => {
-    const date = new Date(timestamp);
-    return Number.isNaN(date.getTime())
-      ? timestamp
-      : date.toLocaleString(undefined, {
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        });
-  }, [timestamp]);
+  const formattedTime = useMemo(() => formatShortTimestamp(timestamp), [timestamp]);
+  const formattedDeployStartedAt = useMemo(
+    () => (entry.deployStartedAt ? formatShortTimestamp(entry.deployStartedAt) : null),
+    [entry.deployStartedAt],
+  );
+  const formattedDeployCompletedAt = useMemo(
+    () => (entry.deployCompletedAt ? formatShortTimestamp(entry.deployCompletedAt) : null),
+    [entry.deployCompletedAt],
+  );
 
   const deployBadge = deployStatusBadge(entry, deployConfigured);
   const canTriggerDeploy =
@@ -620,6 +642,8 @@ function ReleaseHistoryRow({
       : entry.deployStatus === "succeeded"
         ? "Redeploy"
         : "Deploy";
+  const showDeploySummary =
+    Boolean(entry.deploySummary) && entry.deploySummary?.trim() !== entry.deployError?.trim();
 
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-border/75 bg-card/80 p-3">
@@ -627,7 +651,7 @@ function ReleaseHistoryRow({
         <div className="flex flex-wrap items-center gap-1.5">
           {entry.releaseVersion ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-              <TagIcon className="size-2.5" />
+              <TagIcon className="size-2.5" aria-hidden="true" />
               {entry.releaseVersion}
             </span>
           ) : null}
@@ -640,20 +664,30 @@ function ReleaseHistoryRow({
             )}
           >
             {entry.status === "shipped" ? (
-              <CheckCircle2Icon className="size-2.5" />
+              <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
             ) : (
-              <RocketIcon className="size-2.5" />
+              <RocketIcon className="size-2.5" aria-hidden="true" />
             )}
             {entry.status === "shipped" ? "Shipped" : "Shipping…"}
           </span>
           {deployBadge ? (
             <span
+              role="status"
+              aria-live="polite"
               className={cn(
                 "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
                 deployBadge.className,
               )}
             >
-              <CloudUploadIcon className="size-2.5" />
+              {deployBadge.icon === "clock" ? (
+                <ClockIcon className="size-2.5" aria-hidden="true" />
+              ) : deployBadge.icon === "check" ? (
+                <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
+              ) : deployBadge.icon === "alert" ? (
+                <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
+              ) : (
+                <CloudUploadIcon className="size-2.5" aria-hidden="true" />
+              )}
               {deployBadge.label}
             </span>
           ) : null}
@@ -662,7 +696,7 @@ function ReleaseHistoryRow({
           </span>
           {entry.baseBranch ? (
             <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
-              <GitBranchIcon className="size-3" />
+              <GitBranchIcon className="size-3" aria-hidden="true" />
               {entry.baseBranch}
             </span>
           ) : null}
@@ -678,7 +712,7 @@ function ReleaseHistoryRow({
               key={`${entry.releaseId}:${itemId}`}
               type="button"
               onClick={() => onInspectItem(itemId)}
-              className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90 transition-colors hover:border-primary/40 hover:bg-primary/5"
+              className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90 transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {title}
             </button>
@@ -704,12 +738,36 @@ function ReleaseHistoryRow({
         </div>
       ) : null}
 
+      {formattedDeployStartedAt || formattedDeployCompletedAt ? (
+        <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+          {formattedDeployStartedAt ? <span>Deploy started {formattedDeployStartedAt}</span> : null}
+          {formattedDeployStartedAt && formattedDeployCompletedAt ? (
+            <span aria-hidden="true">·</span>
+          ) : null}
+          {formattedDeployCompletedAt ? (
+            <span>
+              {entry.deployStatus === "failed" ? "Failed" : "Completed"}{" "}
+              {formattedDeployCompletedAt}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
       {entry.deployError ? (
         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-800 dark:text-rose-200">
           {entry.deployError}
         </div>
-      ) : entry.deploySummary ? (
-        <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/8 px-2.5 py-1.5 text-[11px] text-foreground/90">
+      ) : null}
+
+      {showDeploySummary ? (
+        <div
+          className={cn(
+            "rounded-lg border px-2.5 py-1.5 text-[11px] text-foreground/90",
+            entry.deployStatus === "failed"
+              ? "border-border/70 bg-muted/35"
+              : "border-emerald-500/25 bg-emerald-500/8",
+          )}
+        >
           {entry.deploySummary}
         </div>
       ) : null}
@@ -731,7 +789,7 @@ function ReleaseHistoryRow({
             <Button
               type="button"
               size="xs"
-              variant={entry.deployStatus === "failed" ? "outline" : "default"}
+              variant={entry.deployStatus === "succeeded" ? "outline" : "default"}
               disabled={busy}
               onClick={() => onDeployRelease(entry.releaseId)}
             >
@@ -749,6 +807,7 @@ const CUSTOM_BRANCH_VALUE = "__custom_branch__";
 
 export function VibeReleaseDialog({
   open,
+  initialTab,
   onOpenChange,
   environmentId,
   projectId,
@@ -770,6 +829,7 @@ export function VibeReleaseDialog({
   onOpenThread,
 }: {
   readonly open: boolean;
+  readonly initialTab?: "current" | "deploy" | "history" | undefined;
   readonly onOpenChange: (open: boolean) => void;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -790,6 +850,15 @@ export function VibeReleaseDialog({
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
+  const idPrefix = useId();
+  const currentTabId = `${idPrefix}-tab-current`;
+  const deployTabId = `${idPrefix}-tab-deploy`;
+  const historyTabId = `${idPrefix}-tab-history`;
+  const panelId = `${idPrefix}-tabpanel`;
+  const workflowInputId = `${idPrefix}-workflow-file`;
+  const workflowErrorId = `${idPrefix}-workflow-error`;
+  const deployPromptId = `${idPrefix}-deploy-prompt`;
+
   const previewAtom = useMemo(
     () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
     [environmentId, projectId],
@@ -806,7 +875,7 @@ export function VibeReleaseDialog({
   });
   const deployRelease = useAtomCommand(vibeEnvironment.deployRelease, { reportFailure: false });
 
-  const [tab, setTab] = useState<"current" | "deploy" | "history">("current");
+  const [tab, setTab] = useState<"current" | "deploy" | "history">(initialTab ?? "current");
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<VibeItemId>>(new Set());
   const [busy, setBusy] = useState(false);
   const [customBranchMode, setCustomBranchMode] = useState(false);
@@ -816,14 +885,29 @@ export function VibeReleaseDialog({
   const [workflowFileError, setWorkflowFileError] = useState<string | null>(null);
   const [draftWorkflowFiles, setDraftWorkflowFiles] = useState<ReadonlyArray<string>>([]);
   const [draftDeployPrompt, setDraftDeployPrompt] = useState("");
+  const [confirmClearDeploy, setConfirmClearDeploy] = useState(false);
+  const wasOpenRef = useRef(false);
+  const deployDraftDirtyRef = useRef(false);
+  const tabButtonRefs = useRef<Record<"current" | "deploy" | "history", HTMLButtonElement | null>>({
+    current: null,
+    deploy: null,
+    history: null,
+  });
 
-  // Refresh git preview whenever the dialog opens.
+  // Refresh git preview whenever the dialog opens; reset transient UI only on closed -> open.
+  const prevDialogOpenRef = useRef(false);
   useEffect(() => {
-    if (open) {
+    const justOpened = open && !prevDialogOpenRef.current;
+    prevDialogOpenRef.current = open;
+    if (justOpened) {
       refreshPreview();
       setCustomBranchMode(false);
+      setConfirmClearDeploy(false);
+      if (initialTab) {
+        setTab(initialTab);
+      }
     }
-  }, [open, refreshPreview]);
+  }, [open, initialTab, refreshPreview]);
 
   // Keep selected staged IDs synced (default to selecting all newly staged items).
   const stagedIdsKey = (preview?.stagedItems ?? []).map((item) => item.itemId).join(",");
@@ -850,19 +934,28 @@ export function VibeReleaseDialog({
     deployPrompt !== undefined ? (deployPrompt ?? "") : (preview?.deployPrompt ?? "");
   const savedWorkflowFilesKey = savedWorkflowFiles.join("\n");
 
-  useEffect(() => {
-    setDraftWorkflowFiles(savedWorkflowFiles);
-    setDraftDeployPrompt(savedDeployPrompt);
-    setWorkflowFileError(null);
-  }, [open, savedWorkflowFilesKey, savedDeployPrompt]);
-
   const deployConfigured = hasVibeDeployConfig({
     deployWorkflowFiles: savedWorkflowFiles,
     deployPrompt: savedDeployPrompt,
   });
   const deployInstructionsDirty =
     draftWorkflowFiles.join("\n") !== savedWorkflowFilesKey ||
-    draftDeployPrompt.trim() !== savedDeployPrompt.trim();
+    draftDeployPrompt.trim() !== savedDeployPrompt.trim() ||
+    workflowFileInput.trim().length > 0;
+  deployDraftDirtyRef.current = deployInstructionsDirty;
+
+  // Sync draft deploy instructions on dialog open or when there are no unsaved edits.
+  useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!open) return;
+    if (justOpened || !deployDraftDirtyRef.current) {
+      setDraftWorkflowFiles(savedWorkflowFiles);
+      setDraftDeployPrompt(savedDeployPrompt);
+      setWorkflowFileInput("");
+      setWorkflowFileError(null);
+    }
+  }, [open, savedWorkflowFilesKey, savedDeployPrompt]);
   const activeDeployCount = recentReleases.filter(
     (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
   ).length;
@@ -1167,8 +1260,41 @@ export function VibeReleaseDialog({
     setWorkflowFileError(null);
   };
 
+  const handleMoveWorkflowFile = (index: number, direction: -1 | 1) => {
+    setDraftWorkflowFiles((prev) => {
+      const targetIndex = index + direction;
+      if (targetIndex < 0 || targetIndex >= prev.length) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(index, 1);
+      if (moved === undefined) return prev;
+      next.splice(targetIndex, 0, moved);
+      return next;
+    });
+  };
+
   const handleSaveDeployInstructions = async () => {
     if (busy) return;
+    let nextWorkflowFiles = draftWorkflowFiles;
+    const pendingPath = workflowFileInput.trim();
+    if (pendingPath.length > 0) {
+      const checked = validateVibeDeployWorkflowPath(pendingPath);
+      if (!checked.ok) {
+        setWorkflowFileError(checked.detail);
+        return;
+      }
+      if (!nextWorkflowFiles.includes(checked.normalized)) {
+        if (nextWorkflowFiles.length >= VIBE_MAX_DEPLOY_WORKFLOW_FILES) {
+          setWorkflowFileError(
+            `At most ${VIBE_MAX_DEPLOY_WORKFLOW_FILES} deploy workflow files are allowed.`,
+          );
+          return;
+        }
+        nextWorkflowFiles = [...nextWorkflowFiles, checked.normalized];
+      }
+      setDraftWorkflowFiles(nextWorkflowFiles);
+      setWorkflowFileInput("");
+      setWorkflowFileError(null);
+    }
     setBusy(true);
     try {
       const trimmedPrompt = draftDeployPrompt.trim();
@@ -1176,7 +1302,7 @@ export function VibeReleaseDialog({
         environmentId,
         input: {
           projectId,
-          deployWorkflowFiles: draftWorkflowFiles as ReadonlyArray<VibeDeployWorkflowFile>,
+          deployWorkflowFiles: nextWorkflowFiles as ReadonlyArray<VibeDeployWorkflowFile>,
           deployPrompt: trimmedPrompt.length > 0 ? trimmedPrompt : null,
         },
       });
@@ -1188,6 +1314,7 @@ export function VibeReleaseDialog({
           description: failure instanceof Error ? failure.message : String(failure),
         });
       } else {
+        setConfirmClearDeploy(false);
         toastManager.add({
           type: "success",
           title: "Saved deploy instructions",
@@ -1225,6 +1352,7 @@ export function VibeReleaseDialog({
         setDraftDeployPrompt("");
         setWorkflowFileInput("");
         setWorkflowFileError(null);
+        setConfirmClearDeploy(false);
         toastManager.add({
           type: "success",
           title: "Cleared deploy configuration",
@@ -1233,6 +1361,26 @@ export function VibeReleaseDialog({
       }
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleTabKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const order: ReadonlyArray<"current" | "deploy" | "history"> = ["current", "deploy", "history"];
+    const currentIndex = order.indexOf(tab);
+    let nextTab: "current" | "deploy" | "history" | null = null;
+    if (event.key === "ArrowRight") {
+      nextTab = order[(currentIndex + 1) % order.length] ?? null;
+    } else if (event.key === "ArrowLeft") {
+      nextTab = order[(currentIndex - 1 + order.length) % order.length] ?? null;
+    } else if (event.key === "Home") {
+      nextTab = order[0] ?? null;
+    } else if (event.key === "End") {
+      nextTab = order[order.length - 1] ?? null;
+    }
+    if (nextTab !== null) {
+      event.preventDefault();
+      setTab(nextTab);
+      tabButtonRefs.current[nextTab]?.focus();
     }
   };
 
@@ -1282,16 +1430,18 @@ export function VibeReleaseDialog({
                 </DialogDescription>
               </div>
             </div>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={busy}
-              onClick={() => refreshPreview()}
-            >
-              <RefreshCwIcon className="size-3" />
-              Refresh diff
-            </Button>
+            {tab !== "deploy" ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() => refreshPreview()}
+              >
+                <RefreshCwIcon className="size-3" />
+                Refresh diff
+              </Button>
+            ) : null}
           </div>
 
           {/* Mode + Tabs bar */}
@@ -1299,22 +1449,32 @@ export function VibeReleaseDialog({
             <div
               role="tablist"
               aria-label="Release sections"
+              onKeyDown={handleTabKeyDown}
               className="grid grid-cols-3 gap-1 rounded-xl border border-border/75 bg-muted/45 p-1"
             >
               <button
+                ref={(el) => {
+                  tabButtonRefs.current.current = el;
+                }}
+                id={currentTabId}
                 type="button"
                 role="tab"
                 aria-selected={tab === "current"}
+                aria-controls={panelId}
+                tabIndex={tab === "current" ? 0 : -1}
                 onClick={() => setTab("current")}
                 className={cn(
-                  "inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+                  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3",
                   tab === "current"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <RocketIcon className="size-3" />
-                Current release
+                <RocketIcon className="size-3 shrink-0" aria-hidden="true" />
+                <span>
+                  <span className="sm:hidden">Release</span>
+                  <span className="hidden sm:inline">Current release</span>
+                </span>
                 {stagedItems.length + shippingItems.length > 0 ? (
                   <span className="rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
                     {stagedItems.length + shippingItems.length}
@@ -1322,19 +1482,25 @@ export function VibeReleaseDialog({
                 ) : null}
               </button>
               <button
+                ref={(el) => {
+                  tabButtonRefs.current.deploy = el;
+                }}
+                id={deployTabId}
                 type="button"
                 role="tab"
                 aria-selected={tab === "deploy"}
+                aria-controls={panelId}
+                tabIndex={tab === "deploy" ? 0 : -1}
                 onClick={() => setTab("deploy")}
                 className={cn(
-                  "inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+                  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3",
                   tab === "deploy"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <CloudUploadIcon className="size-3" />
-                Deploy
+                <CloudUploadIcon className="size-3 shrink-0" aria-hidden="true" />
+                <span>Deploy</span>
                 {activeDeployCount > 0 ? (
                   <span className="rounded-full bg-sky-500/15 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
                     {activeDeployCount}
@@ -1350,19 +1516,25 @@ export function VibeReleaseDialog({
                 ) : null}
               </button>
               <button
+                ref={(el) => {
+                  tabButtonRefs.current.history = el;
+                }}
+                id={historyTabId}
                 type="button"
                 role="tab"
                 aria-selected={tab === "history"}
+                aria-controls={panelId}
+                tabIndex={tab === "history" ? 0 : -1}
                 onClick={() => setTab("history")}
                 className={cn(
-                  "inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors",
+                  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3",
                   tab === "history"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                <HistoryIcon className="size-3" />
-                History
+                <HistoryIcon className="size-3 shrink-0" aria-hidden="true" />
+                <span>History</span>
                 {recentReleases.length > 0 ? (
                   <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium tabular-nums text-muted-foreground">
                     {recentReleases.length}
@@ -1371,39 +1543,48 @@ export function VibeReleaseDialog({
               </button>
             </div>
 
-            <div className="inline-flex items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleToggleApproval("manual")}
-                className={cn(
-                  "rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors",
-                  effectiveApproval === "manual"
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                Approve manually
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleToggleApproval("auto")}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors",
-                  effectiveApproval === "auto"
-                    ? "bg-emerald-500/15 text-emerald-700 shadow-xs dark:text-emerald-300"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <SparklesIcon className="size-3" />
-                Auto-approve
-              </button>
-            </div>
+            {tab !== "deploy" ? (
+              <div className="inline-flex items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleToggleApproval("manual")}
+                  className={cn(
+                    "rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    effectiveApproval === "manual"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Approve manually
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleToggleApproval("auto")}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    effectiveApproval === "auto"
+                      ? "bg-emerald-500/15 text-emerald-700 shadow-xs dark:text-emerald-300"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <SparklesIcon className="size-3" aria-hidden="true" />
+                  Auto-approve
+                </button>
+              </div>
+            ) : null}
           </div>
         </DialogHeader>
 
-        <DialogPanel className="flex flex-col gap-3">
+        <DialogPanel
+          id={panelId}
+          role="tabpanel"
+          aria-labelledby={
+            tab === "current" ? currentTabId : tab === "deploy" ? deployTabId : historyTabId
+          }
+          className="flex flex-col gap-3"
+        >
           {loading && !preview ? (
             <div className="py-10 text-center text-xs text-muted-foreground">
               Inspecting staged worktree branches…
@@ -1412,10 +1593,10 @@ export function VibeReleaseDialog({
             <div className="flex flex-col gap-3">
               {/* Trigger mode + Deploy Agent model */}
               <div className="grid grid-cols-1 gap-3 rounded-2xl border border-border/75 bg-muted/25 p-3 sm:grid-cols-2">
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <fieldset className="flex flex-col gap-1.5 border-0 p-0">
+                  <legend className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Deploy trigger
-                  </span>
+                  </legend>
                   <div className="inline-flex w-fit items-center gap-1 rounded-xl border border-border/75 bg-muted/45 p-1 text-xs">
                     <button
                       type="button"
@@ -1423,13 +1604,13 @@ export function VibeReleaseDialog({
                       aria-pressed={effectiveDeployMode === "manual"}
                       onClick={() => void handleToggleDeployMode("manual")}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors",
+                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         effectiveDeployMode === "manual"
                           ? "bg-background text-foreground shadow-xs"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      <PlayIcon className="size-3" />
+                      <PlayIcon className="size-3" aria-hidden="true" />
                       Manual
                     </button>
                     <button
@@ -1438,13 +1619,13 @@ export function VibeReleaseDialog({
                       aria-pressed={effectiveDeployMode === "auto"}
                       onClick={() => void handleToggleDeployMode("auto")}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors",
+                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         effectiveDeployMode === "auto"
                           ? "bg-emerald-500/15 text-emerald-700 shadow-xs dark:text-emerald-300"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      <SparklesIcon className="size-3" />
+                      <SparklesIcon className="size-3" aria-hidden="true" />
                       Auto
                     </button>
                   </div>
@@ -1453,7 +1634,7 @@ export function VibeReleaseDialog({
                       ? "Automatically launches the Deploy Agent once a release finishes merging."
                       : "Default. Wait for you to click Deploy after a release ships."}
                   </p>
-                </div>
+                </fieldset>
 
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
@@ -1465,7 +1646,7 @@ export function VibeReleaseDialog({
                         type="button"
                         disabled={busy}
                         onClick={() => void handleSaveDeployModel(null)}
-                        className="text-[10px] font-medium text-muted-foreground hover:text-foreground"
+                        className="rounded px-1 py-0.5 text-[10px] font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         Reset to Release model
                       </button>
@@ -1527,22 +1708,27 @@ export function VibeReleaseDialog({
               <div className="flex flex-col gap-3 rounded-2xl border border-border/75 bg-card/80 p-3">
                 <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    <label
+                      htmlFor={workflowInputId}
+                      className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                    >
                       Workflow file(s)
-                    </span>
+                    </label>
                     <span className="text-[10px] text-muted-foreground">
                       Repo-relative paths executed in order
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <Input
+                      id={workflowInputId}
                       value={workflowFileInput}
                       onChange={(event) => {
                         setWorkflowFileInput(event.target.value);
                         if (workflowFileError) setWorkflowFileError(null);
                       }}
                       placeholder="e.g. .github/workflows/deploy.yml or scripts/deploy.sh"
-                      aria-label="Deploy workflow file path"
+                      aria-invalid={workflowFileError !== null}
+                      aria-describedby={workflowFileError ? workflowErrorId : undefined}
                       className="h-8 font-mono text-xs"
                       onKeyDown={(event) => {
                         if (event.key === "Enter") {
@@ -1563,46 +1749,85 @@ export function VibeReleaseDialog({
                     </Button>
                   </div>
                   {workflowFileError ? (
-                    <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                    <p
+                      id={workflowErrorId}
+                      role="alert"
+                      className="text-[11px] text-rose-600 dark:text-rose-400"
+                    >
                       {workflowFileError}
                     </p>
                   ) : null}
                   {draftWorkflowFiles.length > 0 ? (
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      {draftWorkflowFiles.map((filePath) => (
-                        <span
+                    <ol className="flex flex-col gap-1 pt-0.5">
+                      {draftWorkflowFiles.map((filePath, index) => (
+                        <li
                           key={filePath}
-                          className="inline-flex items-center gap-1 rounded-md border border-border/75 bg-muted/40 px-2 py-0.5 font-mono text-[11px] text-foreground"
+                          className="flex items-center justify-between gap-2 rounded-lg border border-border/75 bg-muted/40 px-2 py-1 font-mono text-[11px] text-foreground"
                         >
-                          <FileCode2Icon className="size-3 text-muted-foreground" />
-                          <span>{filePath}</span>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${filePath}`}
-                            onClick={() =>
-                              setDraftWorkflowFiles((prev) =>
-                                prev.filter((entry) => entry !== filePath),
-                              )
-                            }
-                            className="ml-0.5 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
-                          >
-                            <XIcon className="size-2.5" />
-                          </button>
-                        </span>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="inline-flex size-4 shrink-0 items-center justify-center rounded bg-background/80 font-sans text-[10px] font-semibold tabular-nums text-muted-foreground">
+                              {index + 1}
+                            </span>
+                            <FileCode2Icon
+                              className="size-3 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{filePath}</span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            {draftWorkflowFiles.length > 1 ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={index === 0}
+                                  aria-label={`Move ${filePath} up`}
+                                  onClick={() => handleMoveWorkflowFile(index, -1)}
+                                  className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35"
+                                >
+                                  <ArrowUpIcon className="size-3" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={index === draftWorkflowFiles.length - 1}
+                                  aria-label={`Move ${filePath} down`}
+                                  onClick={() => handleMoveWorkflowFile(index, 1)}
+                                  className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-35"
+                                >
+                                  <ArrowDownIcon className="size-3" aria-hidden="true" />
+                                </button>
+                              </>
+                            ) : null}
+                            <button
+                              type="button"
+                              aria-label={`Remove ${filePath}`}
+                              onClick={() =>
+                                setDraftWorkflowFiles((prev) =>
+                                  prev.filter((entry) => entry !== filePath),
+                                )
+                              }
+                              className="inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <XIcon className="size-3" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </li>
                       ))}
-                    </div>
+                    </ol>
                   ) : null}
                 </div>
 
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <label
+                    htmlFor={deployPromptId}
+                    className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
+                  >
                     Custom deploy prompt
-                  </span>
+                  </label>
                   <Textarea
+                    id={deployPromptId}
                     value={draftDeployPrompt}
                     onChange={(event) => setDraftDeployPrompt(event.target.value)}
                     placeholder="Optional instructions for the Deploy Agent (e.g. build artifacts, run migrations, smoke-test staging, publish release)…"
-                    aria-label="Custom deploy prompt"
                     className="min-h-24 text-xs"
                   />
                 </div>
@@ -1611,17 +1836,43 @@ export function VibeReleaseDialog({
                   {deployConfigured ||
                   explicitDeployModelSelection !== null ||
                   effectiveDeployMode === "auto" ? (
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => void handleClearDeployConfig()}
-                      className="text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400"
-                    >
-                      <Trash2Icon className="size-3" />
-                      Clear deploy config
-                    </Button>
+                    confirmClearDeploy ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                          Clear all deploy settings?
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="destructive"
+                          disabled={busy}
+                          onClick={() => void handleClearDeployConfig()}
+                        >
+                          Confirm clear
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => setConfirmClearDeploy(false)}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => setConfirmClearDeploy(true)}
+                        className="text-muted-foreground hover:text-rose-600 dark:hover:text-rose-400"
+                      >
+                        <Trash2Icon className="size-3" />
+                        Clear deploy config
+                      </Button>
+                    )
                   ) : (
                     <span className="text-[11px] text-muted-foreground">
                       Add at least one workflow file or custom prompt to enable deployment.
@@ -1659,31 +1910,44 @@ export function VibeReleaseDialog({
                     .
                   </div>
                 ) : (
-                  shippedReleases.slice(0, 5).map((entry) => (
-                    <ReleaseHistoryRow
-                      key={entry.releaseId}
-                      entry={entry}
-                      deployConfigured={deployConfigured}
-                      busy={busy}
-                      onInspectItem={
-                        onInspectItem
-                          ? (itemId) => {
-                              onOpenChange(false);
-                              onInspectItem(itemId);
-                            }
-                          : undefined
-                      }
-                      onDeployRelease={(releaseId) => void handleDeployRelease(releaseId)}
-                      onOpenThread={
-                        onOpenThread
-                          ? (threadId) => {
-                              onOpenChange(false);
-                              onOpenThread(threadId);
-                            }
-                          : undefined
-                      }
-                    />
-                  ))
+                  <>
+                    {shippedReleases.slice(0, 5).map((entry) => (
+                      <ReleaseHistoryRow
+                        key={entry.releaseId}
+                        entry={entry}
+                        deployConfigured={deployConfigured}
+                        busy={busy}
+                        onInspectItem={
+                          onInspectItem
+                            ? (itemId) => {
+                                onOpenChange(false);
+                                onInspectItem(itemId);
+                              }
+                            : undefined
+                        }
+                        onDeployRelease={(releaseId) => void handleDeployRelease(releaseId)}
+                        onOpenThread={
+                          onOpenThread
+                            ? (threadId) => {
+                                onOpenChange(false);
+                                onOpenThread(threadId);
+                              }
+                            : undefined
+                        }
+                      />
+                    ))}
+                    {shippedReleases.length > 5 ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setTab("history")}
+                        className="self-start text-muted-foreground hover:text-foreground"
+                      >
+                        View all {shippedReleases.length} releases in History
+                      </Button>
+                    ) : null}
+                  </>
                 )}
               </div>
             </div>
@@ -2037,11 +2301,19 @@ export function VibeReleaseDialog({
 
         <DialogFooter className="flex-wrap items-center justify-between gap-2 sm:justify-between">
           <span className="text-[11px] text-muted-foreground">
-            {stagedItems.length > 0
-              ? `${selectedIds.size} of ${stagedItems.length} staged ${stagedItems.length === 1 ? "item" : "items"} selected`
-              : effectiveApproval === "auto"
-                ? "Auto-approve enabled"
-                : "Manual release approval"}
+            {tab === "deploy"
+              ? !deployConfigured
+                ? "Deploy instructions not configured"
+                : effectiveDeployMode === "auto"
+                  ? "Auto-deploy enabled"
+                  : "Manual deploy trigger"
+              : tab === "history"
+                ? `${recentReleases.length} ${recentReleases.length === 1 ? "release" : "releases"} in history`
+                : stagedItems.length > 0
+                  ? `${selectedIds.size} of ${stagedItems.length} staged ${stagedItems.length === 1 ? "item" : "items"} selected`
+                  : effectiveApproval === "auto"
+                    ? "Auto-approve enabled"
+                    : "Manual release approval"}
           </span>
           <div className="flex items-center gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>

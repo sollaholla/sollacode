@@ -237,14 +237,113 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
       ).find((el) => el.textContent?.includes("Deploy"));
       expect(deployTab).toBeDefined();
+      expect(deployTab?.getAttribute("aria-controls")).toBeTruthy();
 
       await act(async () => {
         deployTab!.click();
       });
 
+      const tabPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(tabPanel).not.toBeNull();
+      expect(tabPanel?.getAttribute("aria-labelledby")).toBe(deployTab?.id);
+
+      // Both deployError AND deploySummary are rendered, plus timestamps.
       expect(document.body.textContent).toContain(".github/workflows/deploy.yml");
       expect(document.body.textContent).toContain("Timeout reaching staging");
+      expect(document.body.textContent).toContain("Smoke check failed");
+      expect(document.body.textContent).toContain("Deploy started");
 
+      // Release approval toggle and Refresh diff are hidden on the Deploy tab.
+      expect(document.body.textContent).not.toContain("Approve manually");
+      expect(document.body.textContent).not.toContain("Refresh diff");
+
+      // Toggling Auto deploy mode calls updateBoard.
+      const autoButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.trim() === "Auto");
+      expect(autoButton).toBeDefined();
+      await act(async () => {
+        autoButton!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, deployMode: "auto" },
+      });
+
+      // Invalid workflow path announces alert & sets aria-invalid.
+      const workflowInput = document.body.querySelector<HTMLInputElement>(
+        "input[placeholder*='deploy.yml']",
+      );
+      expect(workflowInput).not.toBeNull();
+      const setNativeValue = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!;
+      await act(async () => {
+        setNativeValue.call(workflowInput, "../escape.sh");
+        workflowInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const addButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.trim() === "Add");
+      await act(async () => {
+        addButton!.click();
+      });
+      expect(workflowInput?.getAttribute("aria-invalid")).toBe("true");
+      expect(document.body.querySelector("[role='alert']")?.textContent).toContain("..");
+
+      // Typing a valid path without clicking Add enables Save and flushes it on Save.
+      fixture.noopCommand.mockClear();
+      await act(async () => {
+        setNativeValue.call(workflowInput, "scripts/smoke.sh");
+        workflowInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const saveButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.includes("Save deploy instructions"));
+      expect(saveButton?.disabled).toBe(false);
+      await act(async () => {
+        saveButton!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployWorkflowFiles: [".github/workflows/deploy.yml", "scripts/smoke.sh"],
+          deployPrompt: "Run production smoke check.",
+        },
+      });
+
+      // Clear deploy config requires two-step confirmation.
+      fixture.noopCommand.mockClear();
+      const clearButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.includes("Clear deploy config"));
+      expect(clearButton).toBeDefined();
+      await act(async () => {
+        clearButton!.click();
+      });
+      expect(fixture.noopCommand).not.toHaveBeenCalled();
+      const confirmClearButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.includes("Confirm clear"));
+      expect(confirmClearButton).toBeDefined();
+      await act(async () => {
+        confirmClearButton!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployMode: "manual",
+          deployWorkflowFiles: [],
+          deployPrompt: null,
+          deployModelSelection: null,
+        },
+      });
+
+      // Retry Deploy triggers deployRelease and Open Deploy chat invokes onOpenThread.
+      fixture.noopCommand.mockClear();
       const retryButton = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("button"),
       ).find((el) => el.textContent?.includes("Retry Deploy"));

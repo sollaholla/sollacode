@@ -370,7 +370,9 @@ export function vibeDeployAgentPrompt(input: {
       ? [
           "",
           "Configured deploy workflow file(s) — read and execute each in order:",
-          ...input.workflowFiles.map((filePath, index) => `${index + 1}. \`${filePath}\``),
+          ...input.workflowFiles.map(
+            (filePath, index) => `${index + 1}. ${JSON.stringify(filePath)}`,
+          ),
         ]
       : []),
     ...(trimmedPrompt.length > 0 ? ["", "Custom deploy instructions:", trimmedPrompt] : []),

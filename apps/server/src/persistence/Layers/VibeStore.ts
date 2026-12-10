@@ -944,6 +944,32 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const failedDeployRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({
+      projectId: ProjectId,
+      releaseId: VibeReleaseId,
+      releaseVersion: NullableString,
+      deployError: NullableString,
+      deploySummary: NullableString,
+      deployCompletedAt: Schema.NullOr(IsoDateTime),
+      createdAt: IsoDateTime,
+    }),
+    execute: () => sql`
+      SELECT
+        project_id AS "projectId",
+        release_id AS "releaseId",
+        release_version AS "releaseVersion",
+        deploy_error AS "deployError",
+        deploy_summary AS "deploySummary",
+        deploy_completed_at AS "deployCompletedAt",
+        created_at AS "createdAt"
+      FROM vibe_releases
+      WHERE deploy_status = 'failed'
+      ORDER BY COALESCE(deploy_completed_at, created_at) DESC
+    `,
+  });
+
   const promptTurnRow = SqlSchema.findOneOption({
     Request: Schema.Struct({ threadId: ThreadId, messageId: MessageId }),
     Result: Schema.Struct({
@@ -1240,6 +1266,22 @@ const makeVibeStore = Effect.gen(function* () {
           }),
         ),
         Effect.mapError(mapStoreError("VibeStore.attentionItems")),
+      ),
+    failedDeploys: () =>
+      failedDeployRows(undefined).pipe(
+        Effect.map((rows) =>
+          rows.map((row) => ({
+            projectId: row.projectId,
+            releaseId: row.releaseId,
+            releaseVersion: nonEmptyOrNull(row.releaseVersion),
+            error:
+              nonEmptyOrNull(row.deployError) ??
+              nonEmptyOrNull(row.deploySummary) ??
+              "Deploy failed.",
+            at: row.deployCompletedAt ?? row.createdAt,
+          })),
+        ),
+        Effect.mapError(mapStoreError("VibeStore.failedDeploys")),
       ),
     getPromptTurn: (input) =>
       promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),

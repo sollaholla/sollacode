@@ -37,6 +37,18 @@ export const VIBE_REVIEWER_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.
   "preview",
 ];
 
+/**
+ * A Vibe Deploy Agent's chat: it executes configured deploy steps in the project
+ * workspace (including terminals and browser preview checks), without cross-chat
+ * collaboration, desktop app-update, or board-management reach.
+ */
+export const VIBE_DEPLOY_MCP_CAPABILITIES: ReadonlyArray<McpInvocationContext.McpCapability> = [
+  "artifacts",
+  "history",
+  "preview",
+  "terminals",
+];
+
 export interface McpCredentialRequest {
   readonly threadId: ThreadId;
   readonly providerInstanceId: ProviderInstanceId;
