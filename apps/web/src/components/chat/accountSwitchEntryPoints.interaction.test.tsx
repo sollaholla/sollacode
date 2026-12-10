@@ -149,3 +149,35 @@ it("offers re-auth for reauthInstanceId when the active model is on a non-Claude
   expect(close).toHaveBeenCalledTimes(1);
   expect(onSwitchUser).toHaveBeenCalledWith(claude.instanceId);
 });
+
+it("confirms removal of a signed-in secondary Claude account", async () => {
+  const primary = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    displayName: "Claude",
+  };
+  const onRemoveAccount = vi.fn();
+  await act(async () =>
+    root.render(
+      <ClaudeAccountsPanel
+        providers={[primary, claude]}
+        activeInstanceId={primary.instanceId}
+        activeSwitch={null}
+        onSwitchUser={vi.fn()}
+        onRemoveAccount={onRemoveAccount}
+        close={vi.fn()}
+      />,
+    ),
+  );
+
+  const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove Claude 2"]');
+  expect(remove).not.toBeNull();
+  await act(async () => remove!.click());
+  expect(document.body.textContent).toContain("Remove Claude 2?");
+  expect(onRemoveAccount).not.toHaveBeenCalled();
+  await click("Cancel");
+  expect(onRemoveAccount).not.toHaveBeenCalled();
+  await act(async () => remove!.click());
+  await click("Remove account");
+  expect(onRemoveAccount).toHaveBeenCalledExactlyOnceWith(claude.instanceId);
+});

@@ -1,3 +1,4 @@
+import { usePrimaryEnvironmentId } from "../../../state/environments";
 import type {
   ApprovalRequestId,
   EnvironmentId,
@@ -319,6 +320,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   onInterrupt: () => void;
   onImplementPlanInNewThread: () => void;
 }) {
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   return (
     <>
       {props.activeContextWindow ? (
@@ -346,7 +348,9 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         onSignInAccount={props.onSignInProviderAccount}
         onAddAccount={props.onAddProviderAccount}
         onRemoveAccount={props.onRemoveProviderAccount}
-        onManageAccounts={props.onManageProviderAccounts}
+        onManageAccounts={
+          primaryEnvironmentId === props.environmentId ? props.onManageProviderAccounts : undefined
+        }
         onShowAccountSwitch={props.onShowProviderAccountSwitch}
         environmentId={props.environmentId}
       />
@@ -593,7 +597,19 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
               ? { onManageModelRestrictions: props.onOpenModelRestrictions }
               : {})}
             onInstanceModelChange={props.onProviderModelSelect}
-            onSwitchProviderAccount={props.onSwitchProviderAccount}
+            onSwitchProviderAccount={(instanceId) => {
+              const provider = props.providerStatuses.find(
+                (entry) => entry.instanceId === instanceId,
+              );
+              if (
+                provider?.driver === "claudeAgent" &&
+                provider.auth.status === "unauthenticated"
+              ) {
+                props.onSignInProviderAccount(instanceId);
+                return;
+              }
+              props.onSwitchProviderAccount(instanceId);
+            }}
           />
         )}
 

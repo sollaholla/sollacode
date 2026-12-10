@@ -5,7 +5,7 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { nextClaudeAccountInstance } from "../../providerInstances";
@@ -48,48 +48,47 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
     serverEnvironment.updateSettings,
     "add Claude account",
   );
-  const [addedClaudeAccountId, setAddedClaudeAccountId] = useState<ProviderInstanceId | null>(null);
-  const environmentIdRef = useRef(environmentId);
-  const mountedRef = useRef(true);
+  const [pendingAdd, setPendingAdd] = useState<PendingClaudeAccountLogin | null>(null);
+  const pendingAddRef = useRef<PendingClaudeAccountLogin | null>(null);
+  const addedClaudeAccountId =
+    pendingAdd?.environmentId === environmentId ? pendingAdd.instanceId : null;
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    environmentIdRef.current = environmentId;
-    setAddedClaudeAccountId(null);
+  useLayoutEffect(() => {
+    setPendingAdd(null);
     newClaudeAccountLoginRef.current = null;
+    return () => {
+      pendingAddRef.current = null;
+    };
   }, [environmentId, newClaudeAccountLoginRef]);
 
+  const clearPendingAdd = useCallback((request: PendingClaudeAccountLogin) => {
+    if (pendingAddRef.current !== request) return;
+    pendingAddRef.current = null;
+    setPendingAdd(null);
+  }, []);
+
   const addClaudeAccount = useCallback(() => {
-    if (addedClaudeAccountId !== null) return;
-    const capturedEnvironmentId = environmentId;
+    if (pendingAddRef.current !== null) return false;
     const { instanceId, config } = nextClaudeAccountInstance([
       ...Object.keys(settings.providerInstances ?? {}),
       ...providerStatuses.map((provider) => provider.instanceId),
     ]);
-    setAddedClaudeAccountId(instanceId);
+    const request = { environmentId, instanceId };
+    pendingAddRef.current = request;
+    setPendingAdd(request);
     void persistAddClaudeAccount({
-      environmentId: capturedEnvironmentId,
+      environmentId,
       input: {
         patch: {
           providerInstances: { ...settings.providerInstances, [instanceId]: config },
         },
       },
     }).then((result) => {
-      if (!mountedRef.current || environmentIdRef.current !== capturedEnvironmentId) {
-        return;
-      }
-      if (result._tag !== "Success") {
-        setAddedClaudeAccountId((current) => (current === instanceId ? null : current));
-      }
+      if (result._tag !== "Success") clearPendingAdd(request);
     });
+    return true;
   }, [
-    addedClaudeAccountId,
+    clearPendingAdd,
     environmentId,
     persistAddClaudeAccount,
     providerStatuses,
@@ -98,31 +97,26 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
 
   // Login needs the server to have built the new instance first.
   useEffect(() => {
-    if (addedClaudeAccountId === null) {
-      return;
+    if (pendingAdd === null || pendingAdd.environmentId !== environmentId) return;
+    if (providerStatuses.some((provider) => provider.instanceId === pendingAdd.instanceId)) {
+      clearPendingAdd(pendingAdd);
+      newClaudeAccountLoginRef.current = pendingAdd;
+      void beginProviderAccountSwitch(pendingAdd.instanceId);
     }
-    if (providerStatuses.some((provider) => provider.instanceId === addedClaudeAccountId)) {
-      setAddedClaudeAccountId(null);
-      newClaudeAccountLoginRef.current = {
-        environmentId,
-        instanceId: addedClaudeAccountId,
-      };
-      void beginProviderAccountSwitch(addedClaudeAccountId);
-      return;
-    }
-    const timeoutId = window.setTimeout(() => {
-      setAddedClaudeAccountId((current) => (current === addedClaudeAccountId ? null : current));
-    }, 15_000);
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
   }, [
-    addedClaudeAccountId,
     beginProviderAccountSwitch,
+    clearPendingAdd,
     environmentId,
     newClaudeAccountLoginRef,
+    pendingAdd,
     providerStatuses,
   ]);
+
+  useEffect(() => {
+    if (pendingAdd === null) return;
+    const timeoutId = window.setTimeout(() => clearPendingAdd(pendingAdd), 15_000);
+    return () => window.clearTimeout(timeoutId);
+  }, [clearPendingAdd, pendingAdd]);
 
   const removeClaudeAccount = useCallback(
     (instanceId: ProviderInstanceId) => {
@@ -176,7 +170,6 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
   return {
     updateEnvironmentSettings,
     addedClaudeAccountId,
-    setAddedClaudeAccountId,
     addClaudeAccount,
     removeClaudeAccount,
   };

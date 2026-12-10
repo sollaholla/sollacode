@@ -5,7 +5,15 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 
 import { isLoopbackHostname } from "~/environments/primary/target";
 import { useProviderSignInRequestStore } from "../../providerSignInRequestStore";
@@ -90,10 +98,10 @@ export function useChatProviderAccountSwitch(
     useState<ProviderInstanceId | null>(null);
   const dismissedProviderAccountSwitchIdRef = useRef<string | null>(null);
   const environmentGenerationRef = useRef(0);
-  const previousEnvironmentIdRef = useRef(environmentId);
+  const [stateEnvironmentId, setStateEnvironmentId] = useState(environmentId);
   const mountedRef = useRef(true);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
@@ -101,17 +109,20 @@ export function useChatProviderAccountSwitch(
     };
   }, []);
 
-  useEffect(() => {
-    if (previousEnvironmentIdRef.current === environmentId) return;
-    previousEnvironmentIdRef.current = environmentId;
+  useLayoutEffect(() => {
     environmentGenerationRef.current += 1;
     dismissedProviderAccountSwitchIdRef.current = null;
+  }, [environmentId]);
+
+  // Reset before effects can poll a switch from the previous environment.
+  if (stateEnvironmentId !== environmentId) {
+    setStateEnvironmentId(environmentId);
     setPendingProviderAccountSwitchInstanceId(null);
     setProviderAccountSwitch(null);
     setProviderAccountSwitchHidden(false);
     setProviderAccountSwitchCancelling(false);
     setProviderAccountSwitchSubmittingCode(false);
-  }, [environmentId]);
+  }
 
   const beginProviderAccountSwitch = useCallback(
     async (instanceId: ProviderInstanceId) => {
@@ -304,8 +315,11 @@ export function useChatProviderAccountSwitch(
   const preparedConnectionForAuth = usePreparedConnection(environmentId);
   const providerAuthOpensHere = useMemo(() => {
     if (preparedConnectionForAuth._tag === "None") return false;
+    const { target, httpBaseUrl } = preparedConnectionForAuth.value;
+    if (target._tag === "SshConnectionTarget" || target._tag === "RelayConnectionTarget")
+      return true;
     try {
-      return !isLoopbackHostname(new URL(preparedConnectionForAuth.value.httpBaseUrl).hostname);
+      return !isLoopbackHostname(new URL(httpBaseUrl).hostname);
     } catch {
       return false;
     }

@@ -140,6 +140,7 @@ interface ProviderInstanceCardProps {
   readonly liveProvider: ServerProvider | undefined;
   readonly isExpanded: boolean;
   readonly onExpandedChange: (open: boolean) => void;
+  readonly onSelectClaudeAccount: (instanceId: ProviderInstanceId) => void;
   readonly onUpdate: (nextInstance: ProviderInstanceConfig) => void;
   /**
    * Pass `undefined` to hide the delete button entirely. Built-in default
@@ -213,6 +214,7 @@ export function ProviderInstanceCard({
   liveProvider,
   isExpanded,
   onExpandedChange,
+  onSelectClaudeAccount,
   onUpdate,
   onDelete,
   headerAction,
@@ -635,6 +637,7 @@ export function ProviderInstanceCard({
                 supportsAccountSwitch={liveProvider?.supportsAccountSwitch === true}
                 signedIn={isSignedIn}
                 provider={liveProvider ?? null}
+                onSelectClaudeAccount={onSelectClaudeAccount}
               />
             ) : null}
             {apiKeyAccounts}

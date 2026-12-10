@@ -1,5 +1,5 @@
-import { type EnvironmentId, type ThreadId } from "@t3tools/contracts";
-import { useCallback, useEffect } from "react";
+import { type EnvironmentId, type ProviderInstanceId, type ThreadId } from "@t3tools/contracts";
+import { useCallback, useEffect, useState } from "react";
 
 import { useChatParkedAndBranchBanners } from "../chat/useChatParkedAndBranchBanners";
 import {
@@ -223,6 +223,23 @@ export function useChatViewActions(
     usageLockedBulkResume,
   });
 
+  const [pauseAccountPicker, setPauseAccountPicker] = useState<{
+    readonly threadKey: string;
+    readonly instanceId: ProviderInstanceId;
+  } | null>(null);
+  const requestPausedAccountSwitch = useCallback(
+    (instanceId: ProviderInstanceId) => {
+      if (providerStatuses.some((p) => p.instanceId === instanceId && p.driver === "claudeAgent")) {
+        setPauseAccountPicker({ threadKey: routeThreadKey, instanceId });
+        return;
+      }
+      requestProviderAccountSwitch(instanceId);
+    },
+    [providerStatuses, requestProviderAccountSwitch, routeThreadKey],
+  );
+  const closePauseAccountPicker = useCallback(() => setPauseAccountPicker(null), []);
+  useEffect(closePauseAccountPicker, [closePauseAccountPicker, routeThreadKey]);
+
   const {
     threadPause,
     pausedInstanceId,
@@ -246,7 +263,7 @@ export function useChatViewActions(
     activeProviderAuthenticationPaused,
     dismissedServerError: dismissedServerErrorsByThreadKey[routeThreadKey] ?? null,
     unsentMessageId: unsentMessage?.messageId ?? null,
-    requestProviderAccountSwitch,
+    requestProviderAccountSwitch: requestPausedAccountSwitch,
     onResumeIncompleteTurn,
     sendUnsentMessageAgain,
     updateThreadMetadata,
@@ -260,7 +277,6 @@ export function useChatViewActions(
   const {
     updateEnvironmentSettings,
     addedClaudeAccountId,
-    setAddedClaudeAccountId,
     addClaudeAccount,
     removeClaudeAccount,
     manageProviderAccounts,
@@ -383,6 +399,9 @@ export function useChatViewActions(
     resumableSessionFailure,
     onResumeIncompleteTurn,
     threadPause,
+    pausedAccountPickerInstanceId:
+      pauseAccountPicker?.threadKey === routeThreadKey ? pauseAccountPicker.instanceId : null,
+    closePauseAccountPicker,
     pausedInstanceId,
     pausedModel,
     onResumePausedClicked,
@@ -398,7 +417,6 @@ export function useChatViewActions(
     onImplementTimelinePlan,
     updateEnvironmentSettings,
     addedClaudeAccountId,
-    setAddedClaudeAccountId,
     addClaudeAccount,
     removeClaudeAccount,
     manageProviderAccounts,

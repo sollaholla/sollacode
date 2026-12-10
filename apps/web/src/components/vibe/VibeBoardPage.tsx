@@ -116,6 +116,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useVibeNavigationStore } from "../../vibeStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { usePrimaryEnvironmentId } from "../../state/environments";
+import { ProviderApiKeyAccountDialog } from "../settings/ProviderApiKeyAccounts";
 import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
 import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
@@ -292,7 +294,7 @@ function RoleModelCard({
   readonly onSignInAccount: (instanceId: ProviderInstanceId) => void;
   readonly onAddAccount: () => void;
   readonly onRemoveAccount: (instanceId: ProviderInstanceId) => void;
-  readonly onManageAccounts: () => void;
+  readonly onManageAccounts: (() => void) | undefined;
   readonly onShowAccountSwitch: () => void;
 }) {
   const currentSelection = draftSelection !== undefined ? draftSelection : savedSelection;
@@ -1284,9 +1286,33 @@ export function VibeBoardPage({
     newClaudeAccountLoginRef,
   });
 
-  const manageProviderAccounts = useCallback(() => {
+  const modelPickerSignIn = useCallback(
+    (instanceId: ProviderInstanceId) => {
+      const provider = envProviders.find((entry) => entry.instanceId === instanceId);
+      if (provider?.driver === "claudeAgent" && provider.auth.status === "unauthenticated") {
+        void accountSwitch.beginProviderAccountSwitch(instanceId);
+        return;
+      }
+      accountSwitch.requestProviderAccountSwitch(instanceId);
+    },
+    [
+      accountSwitch.beginProviderAccountSwitch,
+      accountSwitch.requestProviderAccountSwitch,
+      envProviders,
+    ],
+  );
+  const apiKeyAccountSwitchInstanceId = envProviders.find(
+    (provider) =>
+      provider.instanceId === accountSwitch.pendingProviderAccountSwitchInstanceId &&
+      provider.driver === "deepcode",
+  )?.instanceId;
+
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const openProviderSettings = useCallback(() => {
     void navigate({ to: "/settings/providers" });
   }, [navigate]);
+  const manageProviderAccounts =
+    primaryEnvironmentId === environmentId ? openProviderSettings : undefined;
 
   const handleClaudeAccountAddedAndSignedIn = useCallback(
     (instanceId: ProviderInstanceId, model: string) => {
@@ -1363,12 +1389,12 @@ export function VibeBoardPage({
     activeModel: effectiveBuilderSelection.model,
   });
 
+  const { addClaudeAccount } = claudeAccounts;
   const triggerAddClaudeAccount = useCallback(
     (target: "builder" | "advisor" | "reviewer" | "release" | "deploy" | "autoIntake") => {
-      pendingClaudeAccountTargetRef.current = target;
-      claudeAccounts.addClaudeAccount();
+      if (addClaudeAccount()) pendingClaudeAccountTargetRef.current = target;
     },
-    [claudeAccounts],
+    [addClaudeAccount],
   );
 
   const renderUsageClaudeAccounts = useCallback(
@@ -2549,7 +2575,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftBuilder(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={modelPickerSignIn}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -2587,7 +2613,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftAdvisor(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={modelPickerSignIn}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -2624,7 +2650,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftReviewer(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={modelPickerSignIn}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -2661,7 +2687,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftRelease(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={modelPickerSignIn}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -2700,7 +2726,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftDeploy(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={modelPickerSignIn}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -3710,19 +3736,27 @@ export function VibeBoardPage({
       </Dialog>
 
       {/* Provider account switch dialogs */}
-      <ProviderAccountSwitchConfirmation
-        open={accountSwitch.pendingProviderAccountSwitchInstanceId !== null}
-        environmentLabel={config?.environment.label ?? null}
-        authenticationPaused={false}
-        onClose={accountSwitch.clearPendingProviderAccountSwitch}
-        onConfirm={() => {
-          const targetId = accountSwitch.pendingProviderAccountSwitchInstanceId;
-          accountSwitch.clearPendingProviderAccountSwitch();
-          if (targetId) {
-            void accountSwitch.beginProviderAccountSwitch(targetId);
-          }
-        }}
-      />
+      {apiKeyAccountSwitchInstanceId ? (
+        <ProviderApiKeyAccountDialog
+          environmentId={environmentId}
+          instanceId={apiKeyAccountSwitchInstanceId}
+          onClose={accountSwitch.clearPendingProviderAccountSwitch}
+        />
+      ) : (
+        <ProviderAccountSwitchConfirmation
+          open={accountSwitch.pendingProviderAccountSwitchInstanceId !== null}
+          environmentLabel={config?.environment.label ?? null}
+          authenticationPaused={false}
+          onClose={accountSwitch.clearPendingProviderAccountSwitch}
+          onConfirm={() => {
+            const targetId = accountSwitch.pendingProviderAccountSwitchInstanceId;
+            accountSwitch.clearPendingProviderAccountSwitch();
+            if (targetId) {
+              void accountSwitch.beginProviderAccountSwitch(targetId);
+            }
+          }}
+        />
+      )}
       {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
         <ProviderAccountSwitchOverlay
           environmentLabel={config?.environment.label}
@@ -3883,7 +3917,7 @@ export function VibeBoardPage({
                         triggerVariant="outline"
                         triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         triggerAriaLabel="Auto-route model"
-                        onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                        onSwitchProviderAccount={modelPickerSignIn}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveAutoIntakeSelection,

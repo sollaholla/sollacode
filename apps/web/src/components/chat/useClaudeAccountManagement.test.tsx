@@ -125,7 +125,8 @@ describe("useClaudeAccountManagement", () => {
     });
 
     await act(async () => {
-      controller.addClaudeAccount();
+      expect(controller.addClaudeAccount()).toBe(true);
+      expect(controller.addClaudeAccount()).toBe(false);
     });
 
     expect(mocks.persistUpdateSettings).toHaveBeenCalledTimes(1);

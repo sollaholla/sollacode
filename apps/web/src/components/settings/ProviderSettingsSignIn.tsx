@@ -9,16 +9,24 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { LogInIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useProviderSignInRequestStore } from "../../providerSignInRequestStore";
 import { useListedProjects } from "../../state/entities";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ClaudeAccountsPanel } from "../chat/ProviderAccountSwitcher";
+import {
+  useChatProviderAccountSwitch,
+  type PendingClaudeAccountLogin,
+} from "../chat/useChatProviderAccountSwitch";
+import { useClaudeAccountManagement } from "../chat/useClaudeAccountManagement";
 import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
 import {
@@ -27,6 +35,8 @@ import {
 } from "../chat/providerAccountSwitchState";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
+
+const EMPTY_PROVIDERS: ReadonlyArray<ServerProvider> = [];
 
 /** Settings owns its sign-in surface, so account setup never requires a chat. */
 export function ProviderSettingsSignIn(props: {
@@ -37,8 +47,158 @@ export function ProviderSettingsSignIn(props: {
   readonly supportsAccountSwitch: boolean;
   readonly signedIn: boolean;
   readonly provider: ServerProvider | null;
+  readonly onSelectClaudeAccount: (instanceId: ProviderInstanceId) => void;
 }) {
   const environment = usePrimaryEnvironment();
+  if (
+    environment &&
+    props.driver === "claudeAgent" &&
+    props.provider &&
+    props.supportsAccountSwitch
+  ) {
+    return (
+      <SettingsClaudeAccounts
+        key={`${environment.environmentId}:${props.instanceId}`}
+        environmentId={environment.environmentId}
+        environmentLabel={environment.label}
+        provider={props.provider}
+        signedIn={props.signedIn}
+        onSelectAccount={props.onSelectClaudeAccount}
+      />
+    );
+  }
+  return (
+    <ProviderSettingsNativeSignIn
+      key={environment?.environmentId}
+      {...props}
+      environment={environment}
+    />
+  );
+}
+
+function SettingsClaudeAccounts(props: {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly provider: ServerProvider;
+  readonly signedIn: boolean;
+  readonly onSelectAccount: (instanceId: ProviderInstanceId) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const { environmentId, environmentLabel, provider, onSelectAccount } = props;
+  const settings = useEnvironmentSettings(environmentId);
+  const providers =
+    useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_PROVIDERS;
+  const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
+  const accountSwitch = useChatProviderAccountSwitch({
+    environmentId,
+    providerStatuses: open ? providers : EMPTY_PROVIDERS,
+    activeProviderStatus: open ? provider : null,
+    newClaudeAccountLoginRef,
+  });
+  const { addClaudeAccount, removeClaudeAccount } = useClaudeAccountManagement({
+    environmentId,
+    settings,
+    providerStatuses: providers,
+    newClaudeAccountLoginRef,
+    providerAccountSwitch: accountSwitch.providerAccountSwitch,
+    beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
+    clearProviderAccountSwitchState: accountSwitch.clearProviderAccountSwitchState,
+    onAccountAddedAndSignedIn: (instanceId) => onSelectAccount(instanceId),
+  });
+  const flow = accountSwitch.providerAccountSwitch;
+  const showFlow = flow !== null && !accountSwitch.providerAccountSwitchHidden;
+  const pendingId = accountSwitch.pendingProviderAccountSwitchInstanceId;
+
+  return (
+    <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">Account</span>
+        <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
+          <LogInIcon className="size-3.5" />
+          {props.signedIn ? "Switch account" : `Sign in to ${provider.displayName}`}
+        </Button>
+      </div>
+      <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+        Sign-in runs on {environmentLabel}, where {provider.displayName} is installed.
+      </p>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogPopup className="max-h-[90dvh] max-w-sm overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Switch Claude account</DialogTitle>
+            <DialogDescription>Choose an account on {environmentLabel}.</DialogDescription>
+          </DialogHeader>
+          <div className="px-5 pb-5">
+            <ClaudeAccountsPanel
+              environmentId={environmentId}
+              providers={providers}
+              activeInstanceId={props.signedIn ? provider.instanceId : null}
+              reauthInstanceId={provider.instanceId}
+              activeSwitch={flow}
+              close={() => setOpen(false)}
+              onUseAccount={(instanceId) => onSelectAccount(instanceId)}
+              onAddAccount={addClaudeAccount}
+              onRemoveAccount={removeClaudeAccount}
+              onSignInAccount={(instanceId) =>
+                void accountSwitch.beginProviderAccountSwitch(instanceId)
+              }
+              onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+              onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+            />
+          </div>
+        </DialogPopup>
+      </Dialog>
+      <ProviderAccountSwitchConfirmation
+        open={pendingId !== null}
+        environmentLabel={environmentLabel}
+        authenticationPaused={false}
+        onClose={accountSwitch.clearPendingProviderAccountSwitch}
+        onConfirm={() => {
+          accountSwitch.clearPendingProviderAccountSwitch();
+          if (pendingId !== null) void accountSwitch.beginProviderAccountSwitch(pendingId);
+        }}
+      />
+      {showFlow ? (
+        <Dialog open onOpenChange={(next) => !next && accountSwitch.dismissProviderAccountSwitch()}>
+          <DialogPopup className="max-h-[90dvh] max-w-xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Claude sign-in</DialogTitle>
+              <DialogDescription>Authentication runs on {environmentLabel}.</DialogDescription>
+            </DialogHeader>
+            <div className="px-5 pb-5">
+              <ProviderAccountSwitchOverlay
+                embedded
+                environmentLabel={environmentLabel}
+                state={flow}
+                provider={
+                  providers.find((account) => account.instanceId === flow.instanceId) ?? null
+                }
+                cancelling={accountSwitch.providerAccountSwitchCancelling}
+                submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
+                onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
+                onDismiss={accountSwitch.dismissProviderAccountSwitch}
+                onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
+                onOpenAuthLinkHere={
+                  accountSwitch.providerAuthOpensHere
+                    ? accountSwitch.openProviderAuthenticationLinkHere
+                    : undefined
+                }
+                onRetry={() => void accountSwitch.beginProviderAccountSwitch(flow.instanceId)}
+                onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
+              />
+            </div>
+          </DialogPopup>
+        </Dialog>
+      ) : null}
+    </div>
+  );
+}
+
+function ProviderSettingsNativeSignIn(
+  props: Parameters<typeof ProviderSettingsSignIn>[0] & {
+    readonly environment: ReturnType<typeof usePrimaryEnvironment>;
+  },
+) {
+  const { environment } = props;
   const projects = useListedProjects();
   const openThread = useNewThreadHandler();
   const navigate = useNavigate();

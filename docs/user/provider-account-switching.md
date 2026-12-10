@@ -1,12 +1,13 @@
 # Switching provider accounts
 
-The account control beside the chat composer shows the account reported by the active Codex,
-Claude, or Antigravity provider. Choose **Switch user** to replace that provider's signed-in account. A confirmation
-dialog always appears before signing out, including when your phone is connected directly to its
-primary host. Choose **Cancel** to keep the current account or **Sign out and continue** to proceed.
+Use the account control by the chat composer or the usage chips above a Vibe board to switch
+accounts on the environment that owns the chat or board. **Switch account** opens the Claude
+login list or the Deep Code saved-key dialog. For providers with one login, **Switch user** asks
+for confirmation before signing out. Choose **Cancel** to keep the current login or **Sign out
+and continue** to replace it.
 
-Solla Code signs the provider out in the background, starts its native browser login, and shows the
-login status over the chat pane. The provider CLI opens the browser itself, so Solla Code does not
+When you confirm a sign-out, Solla Code signs out in the background, starts the provider’s browser
+login, and shows its status in the app. The provider CLI opens the browser itself, so Solla Code does not
 open a duplicate browser window. If the window is missing or was closed, choose **Don't see the
 browser? Open sign-in link** to reopen it. The project and thread sidebar remains available.
 
@@ -55,9 +56,14 @@ gold check. The usage strip above the composer shows only that login, so it neve
 - **Add a login:** choose **Add account** and finish the browser login. The new login appears as
   **Claude 2** (then **Claude 3**, and so on) and this chat switches to it. Cancelling that first
   sign-in removes it again; if the sign-in fails, it stays in the list with **Sign in** so you can retry.
-- **A login that is not signed in** shows **Sign in**, and an added one can be removed with ×.
+- **A login that is not signed in** shows **Sign in**. Use × to remove a secondary login that isn’t selected or signing in.
 - **Sign in to the current login with a different account** with the link under **Add account**.
 - **Rename or remove** logins under **Manage** (Settings → Providers).
+
+On a Vibe board, choosing a Claude login from the header stages it for Builder. Choosing it in a
+role's own account control stages it for that role. Select **Apply** on the role card to use the
+new selection. In **Settings → Providers**, **Switch account** on a Claude card opens the same
+login list. Choosing a saved login there opens its provider settings.
 
 If two logins turn out to be the same Claude account, the second one is marked "same as" the first.
 

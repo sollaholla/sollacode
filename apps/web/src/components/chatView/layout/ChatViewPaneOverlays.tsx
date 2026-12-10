@@ -9,6 +9,7 @@ import type { ChatViewActions } from "../useChatViewActions";
 import type { ChatViewRightPanel } from "../useChatViewRightPanel";
 import type { ChatViewThreadState } from "../useChatViewThreadState";
 import type { ChatViewTimelineState } from "../useChatViewTimelineState";
+import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../../ui/dialog";
 import type { ActiveChatThread } from "./ChatViewHeader";
 
 export interface ChatViewPaneOverlaysProps {
@@ -94,7 +95,13 @@ export function ChatViewPaneOverlays({
     setPendingUsageLockedSwitch,
     resumeUsageLockedChoices,
     applySimilarConfigChoices,
+    pausedAccountPickerInstanceId,
+    closePauseAccountPicker,
+    renderUsageClaudeAccounts,
   } = actions;
+  const pausedAccount = providerStatuses.find(
+    (provider) => provider.instanceId === pausedAccountPickerInstanceId,
+  );
 
   return (
     <>
@@ -172,6 +179,20 @@ export function ChatViewPaneOverlays({
             onOpenBrowserTab={openOverviewBrowserTab}
           />
         )
+      ) : null}
+
+      {pausedAccount ? (
+        <Dialog open onOpenChange={(open) => !open && closePauseAccountPicker()}>
+          <DialogPopup className="max-h-[90dvh] max-w-sm overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Switch Claude account</DialogTitle>
+              <DialogDescription>Choose a login for this chat.</DialogDescription>
+            </DialogHeader>
+            <div className="px-5 pb-5">
+              {renderUsageClaudeAccounts(pausedAccount, closePauseAccountPicker)}
+            </div>
+          </DialogPopup>
+        </Dialog>
       ) : null}
 
       {pendingProviderAccountSwitchInstanceId !== null &&

@@ -17,6 +17,15 @@ import { memo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from
 
 import { cn } from "~/lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -36,9 +45,9 @@ export interface ProviderAccountSwitcherProps {
   /** Starts login directly: an account with no login has nothing to sign out of. */
   readonly onSignInAccount?: (instanceId: ProviderInstanceId) => void;
   readonly onAddAccount?: () => void;
-  /** Removes an added login that never finished signing in. */
+  /** Removes a secondary Claude login from the environment. */
   readonly onRemoveAccount?: (instanceId: ProviderInstanceId) => void;
-  readonly onManageAccounts?: () => void;
+  readonly onManageAccounts?: (() => void) | undefined;
   /** Brings back the sign-in panel of a login still signing in. */
   readonly onShowAccountSwitch?: () => void;
 }
@@ -221,17 +230,19 @@ function ClaudeAccountRow(props: {
             className="size-4 shrink-0 animate-spin text-muted-foreground"
             aria-hidden
           />
-        ) : signedOut ? (
+        ) : signedOut || props.onRemove ? (
           <span className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-1 max-md:gap-1.5">
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              className="relative h-6 max-md:min-h-8 border-gold-500/40 px-2 text-[11px] text-foreground hover:bg-gold-500/10 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
-              onClick={props.onSignIn}
-            >
-              Sign in
-            </Button>
+            {signedOut ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="relative h-6 max-md:min-h-8 border-gold-500/40 px-2 text-[11px] text-foreground hover:bg-gold-500/10 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
+                onClick={props.onSignIn}
+              >
+                Sign in
+              </Button>
+            ) : null}
             {props.onRemove ? (
               <button
                 type="button"
@@ -302,6 +313,11 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
     (props.reauthInstanceId !== undefined
       ? accounts.find((provider) => provider.instanceId === props.reauthInstanceId)
       : undefined);
+  const [removalId, setRemovalId] = useState<ProviderInstanceId | null>(null);
+  const accountToRemove = accounts.find(
+    (provider) =>
+      provider.instanceId === removalId && provider.instanceId !== props.activeInstanceId,
+  );
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const activeAccountIndex = accounts.findIndex(
     (provider) => provider.instanceId === props.activeInstanceId,
@@ -387,7 +403,13 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
             }}
             onRemove={
               provider.instanceId !== "claudeAgent" && props.onRemoveAccount
-                ? () => props.onRemoveAccount?.(provider.instanceId)
+                ? () => {
+                    if (provider.auth.status === "unauthenticated") {
+                      props.onRemoveAccount?.(provider.instanceId);
+                    } else {
+                      setRemovalId(provider.instanceId);
+                    }
+                  }
                 : undefined
             }
           />
@@ -424,6 +446,31 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
           </button>
         ) : null}
       </div>
+      {accountToRemove ? (
+        <AlertDialog open onOpenChange={(open) => !open && setRemovalId(null)}>
+          <AlertDialogPopup>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Remove {accountName(accountToRemove)}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This removes the account from this environment’s provider list. Chats and Vibe roles
+                that use this account will need another one.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+              <Button
+                variant="destructive"
+                onClick={() => {
+                  props.onRemoveAccount?.(accountToRemove.instanceId);
+                  setRemovalId(null);
+                }}
+              >
+                Remove account
+              </Button>
+            </AlertDialogFooter>
+          </AlertDialogPopup>
+        </AlertDialog>
+      ) : null}
     </div>
   );
 }

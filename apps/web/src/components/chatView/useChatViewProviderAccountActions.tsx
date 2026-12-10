@@ -35,6 +35,7 @@ export function useChatViewProviderAccountActions(
 
   const {
     environmentId,
+    primaryEnvironment,
     newClaudeAccountLoginRef,
     composerDraftTarget,
     draftThread,
@@ -178,23 +179,18 @@ export function useChatViewProviderAccountActions(
     ],
   );
 
-  const {
-    updateEnvironmentSettings,
-    addedClaudeAccountId,
-    setAddedClaudeAccountId,
-    addClaudeAccount,
-    removeClaudeAccount,
-  } = useClaudeAccountManagement({
-    environmentId,
-    settings,
-    providerStatuses,
-    providerAccountSwitch,
-    newClaudeAccountLoginRef,
-    beginProviderAccountSwitch,
-    clearProviderAccountSwitchState,
-    onAccountAddedAndSignedIn: onProviderModelSelect,
-    activeModel: providerUsageModelSelection?.model ?? null,
-  });
+  const { updateEnvironmentSettings, addedClaudeAccountId, addClaudeAccount, removeClaudeAccount } =
+    useClaudeAccountManagement({
+      environmentId,
+      settings,
+      providerStatuses,
+      providerAccountSwitch,
+      newClaudeAccountLoginRef,
+      beginProviderAccountSwitch,
+      clearProviderAccountSwitchState,
+      onAccountAddedAndSignedIn: onProviderModelSelect,
+      activeModel: providerUsageModelSelection?.model ?? null,
+    });
 
   /**
    * Claude's account list for the paused card and the usage card: the same
@@ -224,7 +220,9 @@ export function useChatViewProviderAccountActions(
         onSignInAccount={(instanceId) => void beginProviderAccountSwitch(instanceId)}
         onAddAccount={addClaudeAccount}
         onRemoveAccount={removeClaudeAccount}
-        onManageAccounts={manageProviderAccounts}
+        onManageAccounts={
+          primaryEnvironment?.environmentId === environmentId ? manageProviderAccounts : undefined
+        }
         onShowAccountSwitch={showProviderAccountSwitch}
         close={renderOptions.close}
       />
@@ -234,6 +232,7 @@ export function useChatViewProviderAccountActions(
       beginProviderAccountSwitch,
       environmentId,
       manageProviderAccounts,
+      primaryEnvironment?.environmentId,
       providerAccountSwitch,
       providerStatuses,
       removeClaudeAccount,
@@ -357,7 +356,6 @@ export function useChatViewProviderAccountActions(
   return {
     updateEnvironmentSettings,
     addedClaudeAccountId,
-    setAddedClaudeAccountId,
     addClaudeAccount,
     removeClaudeAccount,
     manageProviderAccounts,

@@ -6,6 +6,7 @@ import {
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
+  type ProviderInstanceConfig,
   type ProjectId,
   type ServerProvider,
   type ThreadId,
@@ -13,6 +14,7 @@ import {
   type VibeItem,
   type VibeItemId,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -29,6 +31,7 @@ const fixture = vi.hoisted(() => ({
       readonly environment: { readonly label: string };
     }
   >(),
+  providerInstances: {} as Record<string, ProviderInstanceConfig>,
   projects: [] as Array<{
     readonly environmentId: EnvironmentId;
     readonly id: ProjectId;
@@ -86,7 +89,7 @@ vi.mock("../../hooks/useNowMinute", () => ({
 vi.mock("../../hooks/useSettings", () => ({
   useEnvironmentSettings: () => ({
     providers: {},
-    providerInstances: {},
+    providerInstances: fixture.providerInstances,
   }),
   useUpdateEnvironmentSettings: () => vi.fn(),
 }));
@@ -94,6 +97,11 @@ vi.mock("../../hooks/useSettings", () => ({
 vi.mock("../../state/entities", () => ({
   useProjects: () => fixture.projects,
   useThreadShellsForProjectRefs: () => fixture.projectThreads,
+}));
+
+vi.mock("../../state/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/session")>()),
+  usePreparedConnection: () => Option.none(),
 }));
 
 vi.mock("../../state/server", () => ({
@@ -234,12 +242,12 @@ function renderBoard(container: HTMLDivElement) {
   const root = createRoot(container);
   return {
     root,
-    async render() {
+    async render(environmentId = ENV_ID) {
       await act(async () =>
         root.render(
           <TooltipProvider>
             <SidebarProvider>
-              <VibeBoardPage environmentId={ENV_ID} projectId={PROJECT_ID} />
+              <VibeBoardPage environmentId={environmentId} projectId={PROJECT_ID} />
             </SidebarProvider>
           </TooltipProvider>,
         ),
@@ -270,6 +278,7 @@ describe("VibeBoardPage", () => {
       patchedGetAnimations = true;
     }
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
+    fixture.providerInstances = {};
     fixture.updateBoard.mockClear();
     fixture.autoTag.mockClear();
     fixture.autoIntake.mockReset();
@@ -1081,12 +1090,28 @@ describe("VibeBoardPage", () => {
       skills: [],
     };
 
+    const deepCode: ServerProvider = {
+      ...codexProvider,
+      instanceId: ProviderInstanceId.make("deepcode"),
+      driver: ProviderDriverKind.make("deepcode"),
+      displayName: "Deep Code",
+      auth: { status: "unauthenticated" },
+      models: [],
+    };
+    fixture.providerInstances = {
+      [claudeSecondary.instanceId]: {
+        driver: claudeSecondary.driver,
+        displayName: claudeSecondary.displayName,
+        config: {},
+      },
+    };
+
     const REMOTE_ENV_ID = "env-remote" as EnvironmentId;
     fixture.configs = new Map([
       [
         ENV_ID,
         {
-          providers: [codexProvider, claudePrimary, claudeSecondary],
+          providers: [codexProvider, claudePrimary, claudeSecondary, deepCode],
           environment: { label: "Studio Mac" },
         },
       ],
@@ -1098,6 +1123,7 @@ describe("VibeBoardPage", () => {
         },
       ],
     ]);
+    fixture.projects.push({ ...fixture.projects[0]!, environmentId: REMOTE_ENV_ID });
     fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
 
     const container = document.createElement("div");
@@ -1128,10 +1154,32 @@ describe("VibeBoardPage", () => {
       // Re-auth link is still available for the Claude account even though Builder is on Codex.
       expect(document.body.textContent).toContain("Sign in to Claude with a different login");
 
-      // Close Claude popover before opening Codex.
-      await act(async () => claudeTrigger!.click());
+      const secondAccount = document.querySelector<HTMLButtonElement>(
+        '[data-claude-account="claude_2"]',
+      );
+      expect(secondAccount).not.toBeNull();
+      await act(async () => secondAccount!.click());
+      expect(container.querySelector('[aria-label="Builder model"]')?.textContent).toContain(
+        "Sonnet 4.6",
+      );
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+      expect(fixture.startProviderAccountSwitch).not.toHaveBeenCalled();
 
-      // 2. Clicking Codex usage badge -> Switch user opens confirmation scoped to Studio Mac (ENV_ID).
+      const deepCodeTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="deepcode"]',
+      );
+      expect(deepCodeTrigger).not.toBeNull();
+      await act(async () => deepCodeTrigger!.click());
+      await clickByText("Switch account");
+      expect(document.body.textContent).toContain("Switch Deep Code account");
+      expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
+      const closeKeys = document.querySelector<HTMLButtonElement>(
+        '[role="dialog"] button[aria-label="Close"]',
+      );
+      expect(closeKeys).not.toBeNull();
+      await act(async () => closeKeys!.click());
+
+      // The Codex fallback stays on the board environment when connected peers exist.
       const codexTrigger = container.querySelector<HTMLButtonElement>(
         '[data-provider-usage-compact-driver="codex"]',
       );
@@ -1146,6 +1194,21 @@ describe("VibeBoardPage", () => {
       await clickByText("Sign out and continue");
       expect(fixture.startProviderAccountSwitch).toHaveBeenCalledWith({
         environmentId: ENV_ID,
+        input: { instanceId: codexProvider.instanceId },
+      });
+
+      await render(REMOTE_ENV_ID);
+      expect(document.querySelector("[data-provider-account-switch-overlay]")).toBeNull();
+      const remoteCodexTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="codex"]',
+      );
+      expect(remoteCodexTrigger).not.toBeNull();
+      await act(async () => remoteCodexTrigger!.click());
+      await clickByText("Switch user");
+      expect(document.body.textContent).toContain("Remote Workstation");
+      await clickByText("Sign out and continue");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
         input: { instanceId: codexProvider.instanceId },
       });
     } finally {

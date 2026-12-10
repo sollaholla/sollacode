@@ -728,6 +728,13 @@ export function ProviderSettingsPanel() {
                         [row.instanceId]: open,
                       }))
                     }
+                    onSelectClaudeAccount={(instanceId) =>
+                      setOpenInstanceDetails((existing) => ({
+                        ...existing,
+                        [row.instanceId]: false,
+                        [instanceId]: true,
+                      }))
+                    }
                     onUpdate={(next) => {
                       const wasEnabled = row.instance.enabled ?? true;
                       const isDisabling = next.enabled === false && wasEnabled;

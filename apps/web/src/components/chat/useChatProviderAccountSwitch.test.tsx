@@ -6,6 +6,7 @@ import {
   type ProviderAccountSwitchState,
   type ServerProvider,
 } from "@t3tools/contracts";
+import type { PreparedConnection } from "@t3tools/client-runtime/connection/model";
 import * as Option from "effect/Option";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -18,6 +19,9 @@ import {
 } from "./useChatProviderAccountSwitch";
 
 const commandMocks = vi.hoisted(() => ({
+  preparedConnection: vi.fn(
+    (_environmentId: EnvironmentId): Option.Option<PreparedConnection> => Option.none(),
+  ),
   start: vi.fn(),
   get: vi.fn(),
   openLink: vi.fn(),
@@ -56,7 +60,7 @@ vi.mock("../../state/use-atom-command", () => ({
 }));
 
 vi.mock("../../state/session", () => ({
-  usePreparedConnection: () => Option.none(),
+  usePreparedConnection: commandMocks.preparedConnection,
 }));
 
 vi.mock("../ui/toast", () => ({
@@ -129,6 +133,7 @@ describe("useChatProviderAccountSwitch", () => {
   let latest: ChatProviderAccountSwitchController | null = null;
 
   beforeEach(() => {
+    commandMocks.preparedConnection.mockReset().mockReturnValue(Option.none());
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.clearAllMocks();
     commandMocks.get.mockResolvedValue({ _tag: "Success", value: null });
@@ -197,6 +202,64 @@ describe("useChatProviderAccountSwitch", () => {
     expect(commandMocks.submitCode).toHaveBeenCalledWith({
       environmentId: ENV_MAC,
       input: { instanceId: CODEX_ID, switchId: "switch-1", code: "123456" },
+    });
+  });
+
+  it("offers local code entry for a relayed or tunneled environment with a loopback proxy", async () => {
+    commandMocks.preparedConnection.mockImplementation((environmentId) => {
+      const label = "Studio";
+      const httpBaseUrl = "http://localhost:4000";
+      const socketUrl = "ws://localhost:4000/ws";
+      return Option.some({
+        environmentId,
+        label,
+        httpBaseUrl,
+        socketUrl,
+        httpAuthorization: null,
+        target:
+          environmentId === ENV_MAC
+            ? {
+                _tag: "PrimaryConnectionTarget",
+                environmentId,
+                label,
+                httpBaseUrl,
+                wsBaseUrl: socketUrl,
+              }
+            : {
+                _tag: "RelayConnectionTarget",
+                environmentId,
+                label,
+                viaEnvironmentId: ENV_MAC,
+                viaLabel: "Studio Mac",
+                viaHttpBaseUrl: httpBaseUrl,
+                viaConnectionId: null,
+              },
+      });
+    });
+
+    await act(async () => root.render(<Harness environmentId={ENV_MAC} />));
+    expect(latest!.providerAuthOpensHere).toBe(false);
+    await act(async () => root.render(<Harness environmentId={ENV_WIN} />));
+    expect(latest!.providerAuthOpensHere).toBe(true);
+    expect(commandMocks.preparedConnection).toHaveBeenLastCalledWith(ENV_WIN);
+  });
+
+  it("does not poll the previous switch ID on the newly selected environment", async () => {
+    const flow = makeSwitchState(CODEX_ID);
+    commandMocks.start.mockResolvedValue({ _tag: "Success", value: flow });
+    commandMocks.get.mockImplementation(async (arg: { input: { switchId?: string } }) => ({
+      _tag: "Success",
+      value: arg.input.switchId === flow.id ? flow : null,
+    }));
+    await act(async () => root.render(<Harness environmentId={ENV_MAC} />));
+    await act(async () => latest!.beginProviderAccountSwitch(CODEX_ID));
+
+    commandMocks.get.mockClear();
+    await act(async () => root.render(<Harness environmentId={ENV_WIN} />));
+    expect(latest!.providerAccountSwitch).toBeNull();
+    expect(commandMocks.get).not.toHaveBeenCalledWith({
+      environmentId: ENV_WIN,
+      input: { instanceId: CODEX_ID, switchId: flow.id },
     });
   });
 
