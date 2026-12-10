@@ -1,8 +1,11 @@
 import { Tool, Toolkit } from "effect/unstable/ai";
 
+import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
+  VibeBoardToolInput,
+  VibeBoardToolResult,
   VibeReportProgressInput,
   VibeSubmitReviewInput,
   VibeSubmitWorkInput,
@@ -11,6 +14,11 @@ import {
 } from "./types.ts";
 
 const dependencies = [McpInvocationContext.McpInvocationContext, VibeBoards];
+const boardDependencies = [
+  McpInvocationContext.McpInvocationContext,
+  ProjectionSnapshotQuery,
+  VibeBoards,
+];
 
 export const VibeReportProgressTool = Tool.make("vibe_report_progress", {
   description:
@@ -59,3 +67,19 @@ export const VibeToolkit = Toolkit.make(
   VibeSubmitWorkTool,
   VibeSubmitReviewTool,
 );
+
+export const VibeBoardTool = Tool.make("vibe_board", {
+  description:
+    "Inspect and manage project Vibe Kanban boards (defaults to this chat's project when projectId is omitted). Use it to read board status/items, transfer or queue work items, reorder the queue, retry or requeue items needing attention, and start, pause, or configure the board.",
+  parameters: VibeBoardToolInput,
+  success: VibeBoardToolResult,
+  failure: VibeToolError,
+  dependencies: boardDependencies,
+})
+  .annotate(Tool.Title, "Manage Vibe board")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
+export const VibeBoardToolkit = Toolkit.make(VibeBoardTool);

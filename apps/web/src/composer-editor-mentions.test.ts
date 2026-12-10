@@ -7,7 +7,7 @@ import {
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
 
 describe("splitPromptIntoComposerSegments", () => {
-  it.each(["@sidechat", "@browser", "@action"])(
+  it.each(["@sidechat", "@browser", "@action", "@vibe"])(
     "preserves %s as an inline chip and leaves the separator editable",
     (mention) => {
       expect(splitPromptIntoComposerSegments(`Use ${mention} to investigate`)).toEqual([

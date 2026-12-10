@@ -23,6 +23,15 @@ const SOLLA_FEATURES = [
     tool: "preview_status",
     guidance: "Check this chat’s tabs, reuse the relevant tab, or use preview_open to open a page.",
   },
+  {
+    name: "vibe",
+    title: "Vibe board",
+    description:
+      "The project's autonomous Kanban board where queued items are worked and independently reviewed.",
+    tool: "vibe_board",
+    guidance:
+      "Use action=get_board to inspect this project's board (or list_boards across projects), create_item to queue work items, update_item/move_item/delete_item to manage queued items, retry_item or requeue_item for items needing attention, and update_board to run/pause or adjust concurrency and target grade.",
+  },
 ] as const;
 
 type SollaFeature = (typeof SOLLA_FEATURES)[number];

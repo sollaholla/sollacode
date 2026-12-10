@@ -23,7 +23,7 @@ describe("McpToolCatalog", () => {
       capabilities: new Set(DEFAULT_MCP_CAPABILITIES),
     });
     const prompt = buildSollaToolMentionContext(
-      "Create an @sidechat to document @action, @browser and @t3-preview/open. Mention @SideChat once.",
+      "Create an @sidechat to document @action, @browser, @vibe and @t3-preview/open. Mention @SideChat once.",
       scope,
     );
     expect(prompt).toContain("Solla feature mentions in the user message:");
@@ -31,6 +31,7 @@ describe("McpToolCatalog", () => {
     expect(prompt).toContain("action=create_side_chat");
     expect(prompt).toContain("use t3-code MCP preview_status.");
     expect(prompt).toContain("use t3-code MCP project_actions.");
+    expect(prompt).toContain("use t3-code MCP vibe_board.");
     expect(prompt).toContain("@t3-preview/open maps to t3-code MCP: preview_open.");
     expect(prompt?.match(/@sidechat:/g)).toHaveLength(1);
   });
@@ -84,6 +85,8 @@ describe("McpToolCatalog", () => {
     expect(defaultTools).toContain("thread_artifact");
     expect(defaultTools).toContain("thread_history_query");
     expect(defaultTools).toContain("workspace_consult");
+    expect(defaultTools).toContain("vibe_board");
+    expect(defaultTools).not.toContain("vibe_submit_work");
     expect(defaultTools).toContain("preview_snapshot");
     expect(defaultTools).toContain("preview_request_credentials");
     expect(defaultTools).not.toContain("agent_workspace");
@@ -103,13 +106,22 @@ describe("McpToolCatalog", () => {
     expect(builderTools).toContain("agent_builder");
     expect(builderTools).not.toContain("agent_workspace");
 
-    // Orchestrator always holds workspace_orchestration even without "collaboration".
+    // Orchestrator always holds workspace_orchestration and vibe_board even without "collaboration".
     const orchestratorTools = mcpToolsForThreadScope({
       threadId: ORCHESTRATOR_THREAD_ID,
       capabilities: new Set(),
     }).map((tool) => tool.name);
     expect(orchestratorTools).toContain("workspace_orchestration");
+    expect(orchestratorTools).toContain("vibe_board");
     expect(orchestratorTools).not.toContain("workspace_consult");
+
+    // Vibe reviewer chats never receive vibe_board even if collaboration were present.
+    const reviewerTools = mcpToolsForThreadScope({
+      threadId: ThreadId.make("vibe-review:item-1:1"),
+      capabilities: new Set(["vibe", "collaboration"]),
+    }).map((tool) => tool.name);
+    expect(reviewerTools).toContain("vibe_submit_review");
+    expect(reviewerTools).not.toContain("vibe_board");
   });
 
   it("computes only newly added tools relative to a known baseline", () => {

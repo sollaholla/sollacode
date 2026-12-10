@@ -56,6 +56,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "thread_collaboration",
   "thread_history_query",
   "thread_terminals",
+  "vibe_board",
   "vibe_report_progress",
   "vibe_submit_review",
   "vibe_submit_work",
@@ -885,6 +886,31 @@ export function describeSollaToolCall(
       return described("chat", "Asked you a question");
     case "reply_to_message":
       return described("reply", "Replied to your message", text(args, "text"));
+    case "vibe_board": {
+      const action = text(args, "action");
+      switch (action) {
+        case "list_boards":
+          return described("task", "Listed Vibe boards");
+        case "get_board":
+          return described("task", "Checked the Vibe board");
+        case "create_item":
+          return described("task", "Queued a Vibe board item", text(args, "title"));
+        case "update_item":
+          return described("task", "Updated a Vibe board item", text(args, "title"));
+        case "move_item":
+          return described("task", "Reordered the Vibe queue");
+        case "delete_item":
+          return described("task", "Removed a Vibe board item");
+        case "retry_item":
+          return described("task", "Retried a Vibe board item");
+        case "requeue_item":
+          return described("task", "Requeued a Vibe board item");
+        case "update_board":
+          return described("task", "Updated Vibe board settings");
+        default:
+          return described("task", "Updated the Vibe board");
+      }
+    }
     case "vibe_report_progress":
       return described("task", "Noted progress on the board", text(args, "note"));
     case "vibe_submit_work":
