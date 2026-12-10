@@ -1425,7 +1425,12 @@ export function VibeReleaseDialog({
       <DialogContent className="sm:max-w-4xl">
         <DialogHeader className="gap-2 max-sm:px-4 max-sm:pt-4 max-sm:pb-3">
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">
-            <div className="col-span-2 row-start-1 flex min-w-0 items-start gap-2.5 pr-8 sm:col-span-1 sm:items-center sm:pr-0">
+            <div
+              className={cn(
+                "col-span-2 row-start-1 flex min-w-0 items-start gap-2.5 pr-8 sm:items-center",
+                tab !== "deploy" && "md:col-span-1 md:pr-0",
+              )}
+            >
               <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
                 <RocketIcon className="size-4" aria-hidden="true" />
               </span>
@@ -1445,7 +1450,7 @@ export function VibeReleaseDialog({
               role="tablist"
               aria-label="Release sections"
               onKeyDown={handleTabKeyDown}
-              className="col-span-2 row-start-2 grid w-full grid-cols-3 gap-1 rounded-xl border border-border/75 bg-muted/45 p-1 sm:col-span-1 sm:w-auto sm:justify-self-start"
+              className="col-span-2 row-start-2 grid w-full grid-cols-3 gap-1 rounded-xl border border-border/75 bg-muted/45 p-1 md:col-span-1 md:w-auto md:justify-self-start"
             >
               <button
                 ref={(el) => {
@@ -1459,7 +1464,7 @@ export function VibeReleaseDialog({
                 tabIndex={tab === "current" ? 0 : -1}
                 onClick={() => setTab("current")}
                 className={cn(
-                  "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-7 sm:gap-1.5 sm:px-3 pointer-coarse:min-h-11",
+                  "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7 md:gap-1.5 md:px-3 pointer-coarse:min-h-11",
                   tab === "current"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
@@ -1467,8 +1472,8 @@ export function VibeReleaseDialog({
               >
                 <RocketIcon className="size-3 shrink-0" aria-hidden="true" />
                 <span>
-                  <span className="sm:hidden">Release</span>
-                  <span className="hidden sm:inline">Current release</span>
+                  <span className="md:hidden">Release</span>
+                  <span className="hidden md:inline">Current release</span>
                 </span>
                 {stagedItems.length + shippingItems.length > 0 ? (
                   <span className="rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
@@ -1488,7 +1493,7 @@ export function VibeReleaseDialog({
                 tabIndex={tab === "deploy" ? 0 : -1}
                 onClick={() => setTab("deploy")}
                 className={cn(
-                  "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-7 sm:gap-1.5 sm:px-3 pointer-coarse:min-h-11",
+                  "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7 md:gap-1.5 md:px-3 pointer-coarse:min-h-11",
                   tab === "deploy"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
@@ -1506,7 +1511,7 @@ export function VibeReleaseDialog({
                   </span>
                 ) : deployConfigured ? (
                   <>
-                    <span className="inline-flex items-center justify-center rounded-full bg-emerald-500/15 p-0.5 text-emerald-700 sm:hidden dark:text-emerald-300">
+                    <span className="inline-flex items-center justify-center rounded-full bg-emerald-500/15 p-0.5 text-emerald-700 md:hidden dark:text-emerald-300">
                       {effectiveDeployMode === "auto" ? (
                         <SparklesIcon className="size-2.5" aria-hidden="true" />
                       ) : (
@@ -1516,7 +1521,7 @@ export function VibeReleaseDialog({
                         {effectiveDeployMode === "auto" ? "Auto deploy" : "Manual deploy"}
                       </span>
                     </span>
-                    <span className="hidden rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold text-emerald-700 sm:inline-flex dark:text-emerald-300">
+                    <span className="hidden rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold text-emerald-700 md:inline-flex dark:text-emerald-300">
                       {effectiveDeployMode === "auto" ? "Auto" : "Manual"}
                     </span>
                   </>
@@ -1534,7 +1539,7 @@ export function VibeReleaseDialog({
                 tabIndex={tab === "history" ? 0 : -1}
                 onClick={() => setTab("history")}
                 className={cn(
-                  "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-7 sm:gap-1.5 sm:px-3 pointer-coarse:min-h-11",
+                  "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7 md:gap-1.5 md:px-3 pointer-coarse:min-h-11",
                   tab === "history"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
@@ -1555,7 +1560,7 @@ export function VibeReleaseDialog({
                 <div
                   role="group"
                   aria-label="Release approval mode"
-                  className="col-start-1 row-start-3 grid min-w-0 grid-cols-2 items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs sm:col-start-2 sm:row-start-2 sm:inline-flex sm:justify-self-end"
+                  className="col-start-1 row-start-3 grid min-w-0 grid-cols-2 items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs md:col-start-2 md:row-start-2 md:inline-flex md:justify-self-end"
                 >
                   <button
                     type="button"
@@ -1563,7 +1568,7 @@ export function VibeReleaseDialog({
                     aria-pressed={effectiveApproval === "manual"}
                     onClick={() => void handleToggleApproval("manual")}
                     className={cn(
-                      "inline-flex min-h-9 min-w-0 items-center justify-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-7 sm:px-2.5 pointer-coarse:min-h-11",
+                      "inline-flex min-h-9 min-w-0 items-center justify-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7 md:px-2.5 pointer-coarse:min-h-11",
                       effectiveApproval === "manual"
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground",
@@ -1577,7 +1582,7 @@ export function VibeReleaseDialog({
                     aria-pressed={effectiveApproval === "auto"}
                     onClick={() => void handleToggleApproval("auto")}
                     className={cn(
-                      "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:min-h-7 sm:px-2.5 pointer-coarse:min-h-11",
+                      "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7 md:px-2.5 pointer-coarse:min-h-11",
                       effectiveApproval === "auto"
                         ? "bg-emerald-500/15 text-emerald-700 shadow-xs dark:text-emerald-300"
                         : "text-muted-foreground hover:text-foreground",
@@ -1591,13 +1596,12 @@ export function VibeReleaseDialog({
                   type="button"
                   variant="outline"
                   disabled={busy}
-                  aria-label="Refresh diff"
-                  className="col-start-2 row-start-3 h-auto min-h-11 shrink-0 self-stretch rounded-xl px-2.5 text-[11px] font-medium sm:col-start-2 sm:row-start-1 sm:mr-6 sm:h-8 sm:min-h-8 sm:self-center sm:justify-self-end sm:rounded-lg sm:text-xs pointer-coarse:min-h-11"
+                  className="col-start-2 row-start-3 h-auto min-h-11 shrink-0 self-stretch rounded-xl px-2.5 text-[11px] font-medium md:col-start-2 md:row-start-1 md:mr-6 md:h-8 md:min-h-8 md:self-center md:justify-self-end md:rounded-lg md:text-xs pointer-coarse:min-h-11"
                   onClick={() => refreshPreview()}
                 >
                   <RefreshCwIcon className="size-3 shrink-0" aria-hidden="true" />
                   <span>
-                    Refresh<span className="hidden sm:inline"> diff</span>
+                    Refresh<span className="sr-only md:not-sr-only"> diff</span>
                   </span>
                 </Button>
               </>
@@ -2041,24 +2045,26 @@ export function VibeReleaseDialog({
                             }
                           }}
                         />
-                        <Button
-                          type="button"
-                          size="xs"
-                          disabled={busy || customBranchInput.trim().length === 0}
-                          className="h-11 shrink-0 px-3 sm:h-8 sm:px-2.5 pointer-coarse:h-11"
-                          onClick={() => void handleSaveTargetBranch(customBranchInput.trim())}
-                        >
-                          Use
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          className="h-11 shrink-0 px-3 sm:h-8 sm:px-2.5 pointer-coarse:h-11"
-                          onClick={() => setCustomBranchMode(false)}
-                        >
-                          Cancel
-                        </Button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="xs"
+                            disabled={busy || customBranchInput.trim().length === 0}
+                            className="h-11 shrink-0 px-3 sm:h-8 sm:px-2.5 pointer-coarse:h-11"
+                            onClick={() => void handleSaveTargetBranch(customBranchInput.trim())}
+                          >
+                            Use
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            className="h-11 shrink-0 px-3 sm:h-8 sm:px-2.5 pointer-coarse:h-11"
+                            onClick={() => setCustomBranchMode(false)}
+                          >
+                            Cancel
+                          </Button>
+                        </div>
                       </div>
                     ) : (
                       <Select

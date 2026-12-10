@@ -554,8 +554,17 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         .className.split(/\s+/);
       expect(customBranchWrapperTokens).toContain("min-w-44");
       expect(customBranchWrapperTokens).toContain("sm:min-w-0");
+      // Use and Cancel buttons are grouped together so Cancel does not orphan on narrow screens.
+      const useBranchBtn = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.trim() === "Use");
+      const cancelBranchBtn = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.trim() === "Cancel");
+      expect(useBranchBtn?.parentElement).toBe(cancelBranchBtn?.parentElement);
+      expect(useBranchBtn?.parentElement?.className.split(/\s+/)).toContain("shrink-0");
 
-      // 7. Deploy tab — Workflow file(s) input & Custom deploy prompt textarea.
+      // 7. Deploy tab — Workflow file(s) input, Custom deploy prompt textarea, and title Close clearance.
       const deployTab = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
       ).find((el) => el.textContent?.includes("Deploy"));
@@ -563,6 +572,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => {
         deployTab!.click();
       });
+      const deployTitleRow = dialogHeader!.querySelector<HTMLElement>(".row-start-1");
+      expect(deployTitleRow?.className.split(/\s+/)).toContain("pr-8");
+      expect(deployTitleRow?.className.split(/\s+/)).not.toContain("md:pr-0");
       const workflowInput = document.body.querySelector<HTMLInputElement>(
         "input[placeholder*='deploy.yml']",
       );

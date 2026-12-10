@@ -15,7 +15,7 @@ describe("Textarea mobile and coarse-pointer sizing", () => {
       expect(textareaMatch).not.toBeNull();
 
       expect(controlMatch![0]).toContain("text-base");
-      expect(controlMatch![0]).toContain("pointer-coarse:text-base");
+      expect(controlMatch![0]).not.toContain("pointer-coarse:text-base");
       expect(textareaMatch![0]).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
     },
   );
@@ -26,10 +26,14 @@ describe("Textarea mobile and coarse-pointer sizing", () => {
     expect(compactTextarea).not.toBeNull();
     expect(compactTextarea![0]).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
 
-    const largeHtml = renderToStaticMarkup(<Textarea className="text-lg" aria-label="Large" />);
+    const largeHtml = renderToStaticMarkup(
+      <Textarea className="text-lg sm:text-lg" aria-label="Large" />,
+    );
     const largeControl = largeHtml.match(/<span[^>]*data-slot="textarea-control"[^>]*>/);
     const largeTextarea = largeHtml.match(/<textarea[^>]*data-slot="textarea"[^>]*>/);
     expect(largeControl![0]).toContain("text-lg");
+    expect(largeControl![0]).toContain("sm:text-lg");
+    expect(largeControl![0]).not.toContain("pointer-coarse:text-base");
     expect(largeTextarea![0]).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
     expect(largeTextarea![0]).not.toContain("pointer-coarse:text-base");
   });

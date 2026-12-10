@@ -17,7 +17,7 @@ describe("Input mobile and coarse-pointer sizing", () => {
       const controlTag = controlMatch![0];
       const inputTag = inputMatch![0];
       expect(controlTag).toContain("text-base");
-      expect(controlTag).toContain("pointer-coarse:text-base");
+      expect(controlTag).not.toContain("pointer-coarse:text-base");
       expect(controlTag).toContain("pointer-coarse:h-auto");
       expect(inputTag).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
       expect(inputTag).toContain("pointer-coarse:h-11");
@@ -43,7 +43,9 @@ describe("Input mobile and coarse-pointer sizing", () => {
   });
 
   it("does not shrink intentionally larger text-lg inputs on coarse pointers", () => {
-    const html = renderToStaticMarkup(<Input className="text-lg" aria-label="Large field" />);
+    const html = renderToStaticMarkup(
+      <Input className="text-lg sm:text-lg" aria-label="Large field" />,
+    );
 
     const controlMatch = html.match(/<span[^>]*data-slot="input-control"[^>]*>/);
     const inputMatch = html.match(/<input[^>]*data-slot="input"[^>]*>/);
@@ -51,6 +53,8 @@ describe("Input mobile and coarse-pointer sizing", () => {
     expect(inputMatch).not.toBeNull();
 
     expect(controlMatch![0]).toContain("text-lg");
+    expect(controlMatch![0]).toContain("sm:text-lg");
+    expect(controlMatch![0]).not.toContain("pointer-coarse:text-base");
     expect(inputMatch![0]).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
     expect(inputMatch![0]).not.toContain("pointer-coarse:text-base");
   });
