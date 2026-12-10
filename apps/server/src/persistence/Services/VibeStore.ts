@@ -29,6 +29,9 @@ import type { ProjectionRepositoryError } from "../Errors.ts";
  * under the same id if the turn never starts. `resumeNote` rides along
  * on the next prompt after the person retries a needs-you item.
  */
+export const VibeAdvisorReason = Schema.Literals(["start", "stuck"]);
+export type VibeAdvisorReason = typeof VibeAdvisorReason.Type;
+
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
   activeReviewId: Schema.NullOr(Schema.String),
@@ -39,6 +42,10 @@ export const VibeItemRecord = Schema.Struct({
   promptAttempts: NonNegativeInt,
   resumeNote: Schema.NullOr(Schema.String),
   submittedAt: Schema.NullOr(IsoDateTime),
+  advisorPromptMessageId: Schema.NullOr(MessageId),
+  advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
+  advisorPromptAttempts: NonNegativeInt,
+  advisorReason: Schema.NullOr(VibeAdvisorReason),
 });
 export type VibeItemRecord = typeof VibeItemRecord.Type;
 

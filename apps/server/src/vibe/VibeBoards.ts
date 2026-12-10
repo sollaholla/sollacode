@@ -155,6 +155,7 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
     status: record.status,
     position: record.position,
     workerThreadId: record.workerThreadId,
+    advisorThreadId: record.advisorThreadId,
     workspaceKind: record.workspaceKind,
     branch: record.branch,
     baseBranch: record.baseBranch,
@@ -289,6 +290,8 @@ export const make = Effect.gen(function* () {
         targetGrade: VIBE_DEFAULT_TARGET_GRADE,
         maxReviewRounds: VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
         modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
         createdAt: now,
         updatedAt: now,
       };
@@ -439,6 +442,12 @@ export const make = Effect.gen(function* () {
             ? { maxReviewRounds: input.maxReviewRounds }
             : {}),
           ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+          ...(input.advisorModelSelection !== undefined
+            ? { advisorModelSelection: input.advisorModelSelection }
+            : {}),
+          ...(input.reviewerModelSelection !== undefined
+            ? { reviewerModelSelection: input.reviewerModelSelection }
+            : {}),
           updatedAt: yield* nowIso,
         };
         yield* store.saveBoard(next).pipe(Effect.mapError(storeFailure("saving the board")));
@@ -474,6 +483,7 @@ export const make = Effect.gen(function* () {
           status: "queued",
           position: (bounds.max ?? 0) + 1,
           workerThreadId: null,
+          advisorThreadId: null,
           workspaceKind: null,
           branch: null,
           baseBranch: null,
@@ -495,6 +505,10 @@ export const make = Effect.gen(function* () {
           promptAttempts: 0,
           resumeNote: null,
           submittedAt: null,
+          advisorPromptMessageId: null,
+          advisorPromptDispatchedAt: null,
+          advisorPromptAttempts: 0,
+          advisorReason: null,
         };
         yield* store.insertItem(item).pipe(Effect.mapError(storeFailure("adding the item")));
         return item;
@@ -640,6 +654,11 @@ export const make = Effect.gen(function* () {
           promptMessageId: null,
           promptDispatchedAt: null,
           promptAttempts: 0,
+          advisorThreadId: null,
+          advisorPromptMessageId: null,
+          advisorPromptDispatchedAt: null,
+          advisorPromptAttempts: 0,
+          advisorReason: null,
           reviewRoundLimit:
             item.attention.kind === "review-cap"
               ? item.reviewRound + board.maxReviewRounds

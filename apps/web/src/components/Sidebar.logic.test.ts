@@ -605,8 +605,9 @@ describe("isSidebarListedThread", () => {
     expect(isSidebarListedThread({ projectId: "solla-agents-2" })).toBe(true);
   });
 
-  it("hides Vibe reviewer chats while keeping Vibe worker chats visible in the sidebar", () => {
+  it("hides Vibe reviewer and advisor chats while keeping Vibe worker chats visible in the sidebar", () => {
     expect(isSidebarListedThread({ id: "vibe-review:item-1:1" })).toBe(false);
+    expect(isSidebarListedThread({ id: "vibe-advisor:item-1:start" })).toBe(false);
     expect(isSidebarListedThread({ id: "vibe-item:item-1" })).toBe(true);
   });
 });

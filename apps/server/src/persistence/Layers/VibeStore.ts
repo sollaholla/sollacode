@@ -7,7 +7,6 @@ import {
   ThreadId,
   TurnId,
   VibeAttentionKind,
-  VibeBoard,
   VibeBoardStatus,
   VibeDisciplineGrade,
   VibeGrade,
@@ -29,6 +28,7 @@ import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
 import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
 import {
+  VibeAdvisorReason,
   VibeStore,
   type VibeImageRow,
   type VibeItemRecord,
@@ -50,6 +50,8 @@ const BoardDbRow = Schema.Struct({
   targetGrade: VibeGrade,
   maxReviewRounds: NonNegativeInt,
   modelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  advisorModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
+  reviewerModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -62,6 +64,7 @@ const ItemDbRow = Schema.Struct({
   status: VibeItemStatus,
   position: Schema.Number,
   workerThreadId: Schema.NullOr(ThreadId),
+  advisorThreadId: Schema.NullOr(ThreadId),
   workspaceKind: Schema.NullOr(VibeWorkspaceKind),
   branch: NullableString,
   baseBranch: NullableString,
@@ -77,6 +80,10 @@ const ItemDbRow = Schema.Struct({
   resumeNote: NullableString,
   submittedSummary: NullableString,
   submittedAt: Schema.NullOr(IsoDateTime),
+  advisorPromptMessageId: Schema.NullOr(MessageId),
+  advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
+  advisorPromptAttempts: NonNegativeInt,
+  advisorReason: Schema.NullOr(VibeAdvisorReason),
   attentionKind: Schema.NullOr(VibeAttentionKind),
   attentionMessage: NullableString,
   attentionAt: Schema.NullOr(IsoDateTime),
@@ -128,6 +135,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     status: row.status,
     position: row.position,
     workerThreadId: row.workerThreadId,
+    advisorThreadId: row.advisorThreadId,
     workspaceKind: row.workspaceKind,
     branch: nonEmptyOrNull(row.branch) as VibeItemRecord["branch"],
     baseBranch: nonEmptyOrNull(row.baseBranch) as VibeItemRecord["baseBranch"],
@@ -156,6 +164,10 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     promptAttempts: row.promptAttempts,
     resumeNote: row.resumeNote,
     submittedAt: row.submittedAt,
+    advisorPromptMessageId: row.advisorPromptMessageId,
+    advisorPromptDispatchedAt: row.advisorPromptDispatchedAt,
+    advisorPromptAttempts: row.advisorPromptAttempts,
+    advisorReason: row.advisorReason,
   };
 };
 
@@ -174,6 +186,7 @@ const ITEM_COLUMNS = `
   status,
   position,
   worker_thread_id AS "workerThreadId",
+  advisor_thread_id AS "advisorThreadId",
   workspace_kind AS "workspaceKind",
   branch,
   base_branch AS "baseBranch",
@@ -189,6 +202,10 @@ const ITEM_COLUMNS = `
   resume_note AS "resumeNote",
   submitted_summary AS "submittedSummary",
   submitted_at AS "submittedAt",
+  advisor_prompt_message_id AS "advisorPromptMessageId",
+  advisor_prompt_dispatched_at AS "advisorPromptDispatchedAt",
+  advisor_prompt_attempts AS "advisorPromptAttempts",
+  advisor_reason AS "advisorReason",
   attention_kind AS "attentionKind",
   attention_message AS "attentionMessage",
   attention_at AS "attentionAt",
@@ -224,6 +241,8 @@ const BOARD_COLUMNS = `
   target_grade AS "targetGrade",
   max_review_rounds AS "maxReviewRounds",
   model_selection_json AS "modelSelection",
+  advisor_model_selection_json AS "advisorModelSelection",
+  reviewer_model_selection_json AS "reviewerModelSelection",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
 `;
@@ -296,17 +315,20 @@ const makeVibeStore = Effect.gen(function* () {
       sql`SELECT ${sql.literal(BOARD_COLUMNS)} FROM vibe_boards ORDER BY created_at ASC`,
   });
 
-  const encodeModelSelection = (board: VibeBoard) =>
-    board.modelSelection === null ? null : JSON.stringify(board.modelSelection);
+  const encodeModel = (selection: ModelSelection | null) =>
+    selection === null ? null : JSON.stringify(selection);
 
   const insertBoardIfMissing: VibeStoreShape["insertBoardIfMissing"] = (board) =>
     sql`
       INSERT OR IGNORE INTO vibe_boards (
         project_id, status, max_concurrent_agents, target_grade, max_review_rounds,
-        model_selection_json, created_at, updated_at
+        model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
+        created_at, updated_at
       ) VALUES (
         ${board.projectId}, ${board.status}, ${board.maxConcurrentAgents}, ${board.targetGrade},
-        ${board.maxReviewRounds}, ${encodeModelSelection(board)}, ${board.createdAt}, ${board.updatedAt}
+        ${board.maxReviewRounds}, ${encodeModel(board.modelSelection)},
+        ${encodeModel(board.advisorModelSelection)}, ${encodeModel(board.reviewerModelSelection)},
+        ${board.createdAt}, ${board.updatedAt}
       )
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertBoardIfMissing")));
 
@@ -317,7 +339,9 @@ const makeVibeStore = Effect.gen(function* () {
         max_concurrent_agents = ${board.maxConcurrentAgents},
         target_grade = ${board.targetGrade},
         max_review_rounds = ${board.maxReviewRounds},
-        model_selection_json = ${encodeModelSelection(board)},
+        model_selection_json = ${encodeModel(board.modelSelection)},
+        advisor_model_selection_json = ${encodeModel(board.advisorModelSelection)},
+        reviewer_model_selection_json = ${encodeModel(board.reviewerModelSelection)},
         updated_at = ${board.updatedAt}
       WHERE project_id = ${board.projectId}
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveBoard")));
@@ -363,6 +387,7 @@ const makeVibeStore = Effect.gen(function* () {
       status: item.status,
       position: item.position,
       workerThreadId: item.workerThreadId,
+      advisorThreadId: item.advisorThreadId,
       workspaceKind: item.workspaceKind,
       branch: item.branch,
       baseBranch: item.baseBranch,
@@ -378,6 +403,10 @@ const makeVibeStore = Effect.gen(function* () {
       resumeNote: item.resumeNote,
       submittedSummary: item.submittedSummary,
       submittedAt: item.submittedAt,
+      advisorPromptMessageId: item.advisorPromptMessageId,
+      advisorPromptDispatchedAt: item.advisorPromptDispatchedAt,
+      advisorPromptAttempts: item.advisorPromptAttempts,
+      advisorReason: item.advisorReason,
       attentionKind: item.attention?.kind ?? null,
       attentionMessage: item.attention?.message ?? null,
       attentionAt: item.attention?.at ?? null,
@@ -390,20 +419,25 @@ const makeVibeStore = Effect.gen(function* () {
       ? sql`
           INSERT INTO vibe_items (
             item_id, project_id, title, description, status, position, worker_thread_id,
-            workspace_kind, branch, base_branch, worktree_path, review_round, review_round_limit,
-            active_review_id, prompt_seq, prompt_text, prompt_message_id, prompt_dispatched_at, prompt_attempts,
-            resume_note, submitted_summary, submitted_at, attention_kind, attention_message,
-            attention_at, merged_commit, created_at, updated_at, started_at, completed_at
+            advisor_thread_id, workspace_kind, branch, base_branch, worktree_path, review_round,
+            review_round_limit, active_review_id, prompt_seq, prompt_text, prompt_message_id,
+            prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at,
+            advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
+            advisor_reason, attention_kind, attention_message, attention_at, merged_commit,
+            created_at, updated_at, started_at, completed_at
           ) VALUES (
             ${item.itemId}, ${item.projectId}, ${values.title}, ${values.description},
-            ${values.status}, ${values.position}, ${values.workerThreadId}, ${values.workspaceKind},
-            ${values.branch}, ${values.baseBranch}, ${values.worktreePath}, ${values.reviewRound},
-            ${values.reviewRoundLimit}, ${values.activeReviewId}, ${values.promptSeq}, ${values.promptText},
-            ${values.promptMessageId}, ${values.promptDispatchedAt}, ${values.promptAttempts},
-            ${values.resumeNote}, ${values.submittedSummary}, ${values.submittedAt},
-            ${values.attentionKind}, ${values.attentionMessage}, ${values.attentionAt},
-            ${values.mergedCommit}, ${item.createdAt}, ${values.updatedAt}, ${values.startedAt},
-            ${values.completedAt}
+            ${values.status}, ${values.position}, ${values.workerThreadId},
+            ${values.advisorThreadId}, ${values.workspaceKind}, ${values.branch},
+            ${values.baseBranch}, ${values.worktreePath}, ${values.reviewRound},
+            ${values.reviewRoundLimit}, ${values.activeReviewId}, ${values.promptSeq},
+            ${values.promptText}, ${values.promptMessageId}, ${values.promptDispatchedAt},
+            ${values.promptAttempts}, ${values.resumeNote}, ${values.submittedSummary},
+            ${values.submittedAt}, ${values.advisorPromptMessageId},
+            ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
+            ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
+            ${values.attentionAt}, ${values.mergedCommit}, ${item.createdAt}, ${values.updatedAt},
+            ${values.startedAt}, ${values.completedAt}
           )
         `
       : sql`
@@ -413,6 +447,7 @@ const makeVibeStore = Effect.gen(function* () {
             status = ${values.status},
             position = ${values.position},
             worker_thread_id = ${values.workerThreadId},
+            advisor_thread_id = ${values.advisorThreadId},
             workspace_kind = ${values.workspaceKind},
             branch = ${values.branch},
             base_branch = ${values.baseBranch},
@@ -428,6 +463,10 @@ const makeVibeStore = Effect.gen(function* () {
             resume_note = ${values.resumeNote},
             submitted_summary = ${values.submittedSummary},
             submitted_at = ${values.submittedAt},
+            advisor_prompt_message_id = ${values.advisorPromptMessageId},
+            advisor_prompt_dispatched_at = ${values.advisorPromptDispatchedAt},
+            advisor_prompt_attempts = ${values.advisorPromptAttempts},
+            advisor_reason = ${values.advisorReason},
             attention_kind = ${values.attentionKind},
             attention_message = ${values.attentionMessage},
             attention_at = ${values.attentionAt},

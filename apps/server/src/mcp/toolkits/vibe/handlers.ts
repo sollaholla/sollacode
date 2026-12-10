@@ -1,4 +1,9 @@
-import { isVibeReviewThreadId, type ProjectId, type VibeItemId } from "@t3tools/contracts";
+import {
+  isVibeAdvisorThreadId,
+  isVibeReviewThreadId,
+  type ProjectId,
+  type VibeItemId,
+} from "@t3tools/contracts";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Effect from "effect/Effect";
@@ -115,6 +120,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
   const { threadId } = invocation;
   if (
     isVibeReviewThreadId(threadId) ||
+    isVibeAdvisorThreadId(threadId) ||
     (!isOrchestratorThreadId(threadId) && !invocation.capabilities.has("collaboration"))
   ) {
     return yield* new VibeToolError({

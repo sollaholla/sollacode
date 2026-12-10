@@ -8,6 +8,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   type ModelSelection,
@@ -519,6 +520,186 @@ describe("VibeScheduler in a folder project", () => {
         .submitReview({ threadId: review.reviewerThreadId, grades: failingGrades, summary: "No." })
         .pipe(Effect.flip);
       assert.strictEqual(twice._tag, "VibeInvalidRequestError");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("uses separate Builder, Reviewer, and Advisor models when configured", () => {
+    const world = newWorld();
+    const builderModel: ModelSelection = {
+      instanceId: ProviderInstanceId.make("builder-provider"),
+      model: "builder-fast",
+    };
+    const advisorModel: ModelSelection = {
+      instanceId: ProviderInstanceId.make("advisor-provider"),
+      model: "advisor-deep",
+    };
+    const reviewerModel: ModelSelection = {
+      instanceId: ProviderInstanceId.make("reviewer-provider"),
+      model: "reviewer-strict",
+    };
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      yield* boards.updateBoard({
+        projectId,
+        modelSelection: builderModel,
+        advisorModelSelection: advisorModel,
+        reviewerModelSelection: reviewerModel,
+      });
+
+      const createdItem = yield* boards.createItem({
+        projectId,
+        title: "Build dashboard",
+        description: "Show key project metrics.",
+      });
+
+      // Claim + worker chat created with builderModel
+      yield* scheduler.drain;
+      // Start triggers advisor consultation + creates advisor chat with advisorModel
+      yield* scheduler.drain;
+      // Advisor prompt dispatched
+      yield* scheduler.drain;
+
+      const advising = yield* getItem(createdItem.itemId);
+      assert.ok(advising.workerThreadId);
+      assert.ok(advising.advisorThreadId);
+      assert.isTrue(advising.advisorThreadId.startsWith(VIBE_ADVISOR_THREAD_ID_PREFIX));
+      assert.strictEqual(advising.advisorReason, "start");
+      assert.ok(advising.advisorPromptMessageId);
+
+      const workerCreate = world.commands.find(
+        (command) =>
+          command.type === "thread.create" && command.threadId === advising.workerThreadId,
+      );
+      const advisorCreate = world.commands.find(
+        (command) =>
+          command.type === "thread.create" && command.threadId === advising.advisorThreadId,
+      );
+      assert.ok(workerCreate && workerCreate.type === "thread.create");
+      assert.ok(advisorCreate && advisorCreate.type === "thread.create");
+      assert.deepStrictEqual(workerCreate.modelSelection, builderModel);
+      assert.deepStrictEqual(advisorCreate.modelSelection, advisorModel);
+
+      // Advisor completes with concrete guidance
+      yield* settleTurn(world, {
+        threadId: advising.advisorThreadId,
+        messageId: advising.advisorPromptMessageId,
+        state: "completed",
+        reply: "Start by adding KPI cards in OverviewPage.tsx.\n\nAGENT_STOP",
+      });
+      yield* drainSettled;
+
+      const working = yield* getItem(createdItem.itemId);
+      assert.strictEqual(working.advisorThreadId, null);
+      assert.ok(working.promptMessageId);
+      const builderStart = lastTurnStart(world);
+      assert.strictEqual(builderStart.threadId, working.workerThreadId);
+      assert.include(builderStart.message.text, "Advisor guidance:");
+      assert.include(builderStart.message.text, "Start by adding KPI cards in OverviewPage.tsx.");
+
+      // Hand in work and check that reviewer uses reviewerModel
+      const review = yield* handInAndOpenReview(world, createdItem.itemId);
+      const reviewerCreate = world.commands.find(
+        (command) =>
+          command.type === "thread.create" && command.threadId === review.reviewerThreadId,
+      );
+      assert.ok(reviewerCreate && reviewerCreate.type === "thread.create");
+      assert.deepStrictEqual(reviewerCreate.modelSelection, reviewerModel);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect(
+    "consults the advisor when consecutive failed reviews do not increase the grade",
+    () => {
+      const world = newWorld();
+      const advisorModel: ModelSelection = {
+        instanceId: ProviderInstanceId.make("advisor-provider"),
+        model: "advisor-deep",
+      };
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        // Start without advisor so round 1 begins directly, then enable advisor before reviews.
+        const item = yield* startItem(world, "Fix tricky layout bug");
+        yield* boards.updateBoard({ projectId, advisorModelSelection: advisorModel });
+
+        // Round 1 fails at C -> first failure, goes directly to builder (no advisor yet)
+        const round1 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, round1, failingGrades);
+        const afterRound1 = yield* getItem(item.itemId);
+        assert.strictEqual(afterRound1.status, "working");
+        assert.strictEqual(afterRound1.advisorThreadId, null);
+        yield* scheduler.drain; // dispatch revision 1
+
+        // Round 2 also fails at C (stalled!) -> triggers stuck advisor
+        const round2 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, round2, failingGrades);
+        const stuck = yield* getItem(item.itemId);
+        assert.strictEqual(stuck.status, "working");
+        assert.ok(stuck.advisorThreadId);
+        assert.strictEqual(stuck.advisorReason, "stuck");
+
+        // Create advisor chat and send stuck diagnosis prompt
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const advisorPrompt = lastTurnStart(world);
+        assert.strictEqual(advisorPrompt.threadId, stuck.advisorThreadId);
+        assert.include(advisorPrompt.message.text, "C -> C");
+
+        // Advisor replies with recovery plan -> injected into builder revision prompt
+        const advising = yield* getItem(item.itemId);
+        assert.ok(advising.advisorThreadId && advising.advisorPromptMessageId);
+        yield* settleTurn(world, {
+          threadId: advising.advisorThreadId,
+          messageId: advising.advisorPromptMessageId,
+          state: "completed",
+          reply: "Add aria-label on SaveButton in page.tsx:40.\n\nAGENT_STOP",
+        });
+        yield* drainSettled;
+
+        const revised = lastTurnStart(world);
+        assert.strictEqual(revised.threadId, item.workerThreadId);
+        assert.include(revised.message.text, "Advisor guidance:");
+        assert.include(revised.message.text, "Add aria-label on SaveButton in page.tsx:40.");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect("falls back to the builder if the advisor chat is interrupted", () => {
+    const world = newWorld();
+    const advisorModel: ModelSelection = {
+      instanceId: ProviderInstanceId.make("advisor-provider"),
+      model: "advisor-deep",
+    };
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      yield* boards.updateBoard({ projectId, advisorModelSelection: advisorModel });
+      const created = yield* boards.createItem({
+        projectId,
+        title: "Resilient build",
+        description: "Should proceed even if advisor stops.",
+      });
+      yield* scheduler.drain; // claim + worker chat
+      yield* scheduler.drain; // start advisor + create advisor chat
+      yield* scheduler.drain; // dispatch advisor prompt
+      const advising = yield* getItem(created.itemId);
+      assert.ok(advising.advisorThreadId && advising.advisorPromptMessageId);
+
+      yield* settleTurn(world, {
+        threadId: advising.advisorThreadId,
+        messageId: advising.advisorPromptMessageId,
+        state: "interrupted",
+      });
+      yield* drainSettled;
+
+      const working = yield* getItem(created.itemId);
+      assert.strictEqual(working.status, "working");
+      assert.strictEqual(working.advisorThreadId, null);
+      assert.ok(working.promptMessageId);
+      const builderTurn = lastTurnStart(world);
+      assert.strictEqual(builderTurn.threadId, working.workerThreadId);
+      assert.include(builderTurn.message.text, "Resilient build");
     }).pipe(Effect.provide(makeLayer(world)));
   });
 });

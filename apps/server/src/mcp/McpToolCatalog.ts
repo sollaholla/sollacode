@@ -1,5 +1,5 @@
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
-import { isVibeReviewThreadId, type ThreadId } from "@t3tools/contracts";
+import { isVibeAdvisorThreadId, isVibeReviewThreadId, type ThreadId } from "@t3tools/contracts";
 import { findSollaFeatureMentions } from "@t3tools/shared/sollaFeatureMentions";
 import { findSollaToolMentions, resolveSollaToolMention } from "@t3tools/shared/sollaToolMentions";
 import { Tool } from "effect/unstable/ai";
@@ -150,6 +150,7 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
     toolkit: VibeBoardToolkit,
     isAvailable: (scope) =>
       !isVibeReviewThreadId(scope.threadId) &&
+      !isVibeAdvisorThreadId(scope.threadId) &&
       (isOrchestratorThreadId(scope.threadId) || scope.capabilities.has("collaboration")),
   },
 ];

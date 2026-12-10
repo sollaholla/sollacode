@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertCircleIcon,
+  ArrowUpRightIcon,
   BotIcon,
   CheckCircle2Icon,
   KanbanSquareIcon,
@@ -44,19 +45,19 @@ function MiniTokenSparkline({
   if (series.length === 0) return null;
   return (
     <div
-      className="flex h-12 items-end gap-[2px] rounded-md bg-muted/40 px-1.5 py-1.5"
+      className="flex h-12 items-end gap-[2.5px] rounded-lg border border-border/50 bg-muted/30 px-2 py-1.5"
       aria-label="30-day token usage chart"
     >
       {series.map((point) => {
         const ratio = max > 0 ? point.tokens / max : 0;
-        const heightPct = point.tokens > 0 ? Math.max(10, Math.round(ratio * 100)) : 4;
+        const heightPct = point.tokens > 0 ? Math.max(12, Math.round(ratio * 100)) : 5;
         return (
           <div
             key={point.day}
             title={`${point.day}: ${formatTokenCount(point.tokens)} tokens`}
             className={cn(
-              "min-w-0 flex-1 rounded-t-[2px]",
-              point.tokens > 0 ? "bg-primary/75" : "bg-border/50",
+              "min-w-0 flex-1 rounded-t-xs transition-colors",
+              point.tokens > 0 ? "bg-primary/75 group-hover:bg-primary" : "bg-border/45",
             )}
             style={{ height: `${heightPct}%` }}
           />
@@ -124,32 +125,39 @@ function EnvironmentVibeOverviewSubscriber({
                 params: { environmentId, projectId: project.id } as never,
               });
             }}
-            className="group flex flex-col gap-3 rounded-xl border border-border bg-card p-4 text-left transition-colors hover:border-primary/40 hover:bg-card/80 focus-visible:outline-2 focus-visible:outline-ring"
+            className="group flex flex-col gap-3.5 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
           >
             <div className="flex items-start justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <ProjectFavicon
-                  environmentId={environmentId}
-                  cwd={project.cwd}
-                  projectName={project.name}
-                  className="size-4 shrink-0"
-                />
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background/80">
+                  <ProjectFavicon
+                    environmentId={environmentId}
+                    cwd={project.cwd}
+                    projectName={project.name}
+                    className="size-4 shrink-0"
+                  />
+                </div>
                 <div className="min-w-0">
-                  <div className="truncate text-sm font-semibold text-foreground group-hover:text-primary">
-                    {project.name}
+                  <div className="flex items-center gap-1 text-sm font-semibold text-foreground transition-colors group-hover:text-primary">
+                    <span className="truncate">{project.name}</span>
+                    <ArrowUpRightIcon className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-75" />
                   </div>
                   {showEnvironmentLabel ? (
                     <div className="truncate text-[11px] text-muted-foreground">
                       {environmentLabel}
                     </div>
-                  ) : null}
+                  ) : (
+                    <div className="truncate text-[11px] text-muted-foreground">
+                      Target {board?.targetGrade ?? "A"}
+                    </div>
+                  )}
                 </div>
               </div>
               <span
                 className={cn(
-                  "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
+                  "inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
                   status === "running"
-                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                    ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
                     : "bg-muted text-muted-foreground",
                 )}
               >
@@ -165,72 +173,110 @@ function EnvironmentVibeOverviewSubscriber({
             <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1.5">
                 <BotIcon className="size-3.5" />
-                <span className="tabular-nums font-medium text-foreground">{activeAgents}</span>
+                <span className="tabular-nums font-semibold text-foreground">{activeAgents}</span>
                 <span>/ {maxAgents} agents</span>
               </span>
               <span className="tabular-nums">
-                {formatTokenCount(tokens30d)} tokens <span className="opacity-70">(30d)</span>
+                <span className="font-medium text-foreground">{formatTokenCount(tokens30d)}</span>{" "}
+                <span className="opacity-75">tokens · 30d</span>
               </span>
             </div>
 
             {series.length > 0 ? (
               <MiniTokenSparkline series={series} />
             ) : (
-              <div className="flex h-12 items-center justify-center rounded-md bg-muted/30 text-[11px] text-muted-foreground">
+              <div className="flex h-12 items-center justify-center rounded-lg border border-dashed border-border/60 bg-muted/20 text-[11px] text-muted-foreground">
                 No token activity in the last 30 days
               </div>
             )}
 
             <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
-              <div className="rounded-md bg-muted/40 px-1.5 py-1">
+              <div className="rounded-lg bg-muted/45 px-1.5 py-1.5">
                 <div className="tabular-nums font-semibold text-foreground">
                   {board?.counts.queued ?? 0}
                 </div>
-                <div className="text-muted-foreground">Queue</div>
+                <div className="text-[10px] text-muted-foreground">Queue</div>
               </div>
-              <div className="rounded-md bg-muted/40 px-1.5 py-1">
-                <div className="tabular-nums font-semibold text-foreground">
+              <div
+                className={cn(
+                  "rounded-lg px-1.5 py-1.5",
+                  (board?.counts.working ?? 0) > 0 ? "bg-sky-500/12" : "bg-muted/45",
+                )}
+              >
+                <div
+                  className={cn(
+                    "tabular-nums font-semibold",
+                    (board?.counts.working ?? 0) > 0
+                      ? "text-sky-700 dark:text-sky-300"
+                      : "text-foreground",
+                  )}
+                >
                   {board?.counts.working ?? 0}
                 </div>
-                <div className="text-muted-foreground">Working</div>
+                <div className="text-[10px] text-muted-foreground">Working</div>
               </div>
-              <div className="rounded-md bg-muted/40 px-1.5 py-1">
-                <div className="tabular-nums font-semibold text-foreground">
+              <div
+                className={cn(
+                  "rounded-lg px-1.5 py-1.5",
+                  (board?.counts.reviewing ?? 0) > 0 ? "bg-violet-500/12" : "bg-muted/45",
+                )}
+              >
+                <div
+                  className={cn(
+                    "tabular-nums font-semibold",
+                    (board?.counts.reviewing ?? 0) > 0
+                      ? "text-violet-700 dark:text-violet-300"
+                      : "text-foreground",
+                  )}
+                >
                   {board?.counts.reviewing ?? 0}
                 </div>
-                <div className="text-muted-foreground">Review</div>
+                <div className="text-[10px] text-muted-foreground">Review</div>
               </div>
-              <div className="rounded-md bg-muted/40 px-1.5 py-1">
-                <div className="tabular-nums font-semibold text-foreground">
+              <div
+                className={cn(
+                  "rounded-lg px-1.5 py-1.5",
+                  (board?.counts.done ?? 0) > 0 ? "bg-emerald-500/12" : "bg-muted/45",
+                )}
+              >
+                <div
+                  className={cn(
+                    "tabular-nums font-semibold",
+                    (board?.counts.done ?? 0) > 0
+                      ? "text-emerald-700 dark:text-emerald-300"
+                      : "text-foreground",
+                  )}
+                >
                   {board?.counts.done ?? 0}
                 </div>
-                <div className="text-muted-foreground">Done</div>
+                <div className="text-[10px] text-muted-foreground">Done</div>
               </div>
             </div>
 
             {board && board.counts.needsYou > 0 ? (
-              <div className="flex items-center gap-1.5 rounded-md bg-amber-500/10 px-2 py-1 text-xs text-amber-700 dark:text-amber-300">
+              <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300">
                 <AlertCircleIcon className="size-3.5 shrink-0" />
                 <span>
                   {board.counts.needsYou}{" "}
-                  {board.counts.needsYou === 1 ? "item needs" : "items need"} you
+                  {board.counts.needsYou === 1 ? "item needs" : "items need"} your attention
                 </span>
               </div>
             ) : board && board.activeTitles.length > 0 ? (
               <div className="truncate text-xs text-muted-foreground">
-                Working on: <span className="text-foreground">{board.activeTitles.join(", ")}</span>
+                Active:{" "}
+                <span className="font-medium text-foreground">{board.activeTitles.join(", ")}</span>
               </div>
             ) : board && board.counts.done > 0 ? (
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <CheckCircle2Icon className="size-3.5 text-emerald-500" />
                 <span>
-                  Target {board.targetGrade} · {board.reviewsPassed} passed
+                  {board.reviewsPassed} passed
                   {board.reviewsFailed > 0 ? ` · ${board.reviewsFailed} revised` : ""}
                 </span>
               </div>
             ) : (
               <div className="text-xs text-muted-foreground">
-                Open board to queue work items (target {board?.targetGrade ?? "A"}).
+                Open board to queue work items and configure models.
               </div>
             )}
           </button>
@@ -295,39 +341,75 @@ export function VibeOverviewPage() {
     (sum, env) => sum + (projectsByEnv.get(env.environmentId)?.length ?? 0),
     0,
   );
+  const totalTokens30d = useMemo(() => {
+    let sum = 0;
+    for (const env of vibeEnvironments) {
+      const envStats = statsByEnvAndProject.get(env.environmentId);
+      if (!envStats) continue;
+      for (const project of projectsByEnv.get(env.environmentId) ?? []) {
+        const stats = envStats.get(project.id);
+        if (!stats?.statistics) continue;
+        for (const day of dailyTokenSeries(stats.statistics.tokens.daily, generatedAt, 30)) {
+          sum += day.tokens;
+        }
+      }
+    }
+    return sum;
+  }, [generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border pb-4">
-          <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
+          <div className="flex min-w-0 items-center gap-3">
             <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
-            <KanbanSquareIcon className="size-5 shrink-0 text-primary" />
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
+              <KanbanSquareIcon className="size-4.5" />
+            </div>
             <div className="min-w-0">
-              <h1 className="text-lg font-semibold text-foreground">Vibe</h1>
+              <h1 className="text-lg font-semibold tracking-tight text-foreground">Vibe</h1>
               <p className="text-xs text-muted-foreground">
-                Autonomous Kanban boards with independent expert review per item.
+                Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.
               </p>
             </div>
           </div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="max-md:min-h-9"
-            onClick={() => projectOverviews.refresh()}
-          >
-            <RefreshCwIcon className="size-3.5" />
-            Refresh stats
-          </Button>
+          <div className="flex items-center gap-2">
+            {totalProjects > 0 ? (
+              <div className="hidden items-center gap-3 rounded-xl border border-border/75 bg-card/70 px-3 py-1.5 text-xs sm:flex">
+                <span className="text-muted-foreground">
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {totalProjects}
+                  </span>{" "}
+                  {totalProjects === 1 ? "project" : "projects"}
+                </span>
+                <span className="h-3.5 w-px bg-border/80" />
+                <span className="text-muted-foreground">
+                  <span className="font-semibold tabular-nums text-foreground">
+                    {formatTokenCount(totalTokens30d)}
+                  </span>{" "}
+                  tokens (30d)
+                </span>
+              </div>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="max-md:min-h-9"
+              onClick={() => projectOverviews.refresh()}
+            >
+              <RefreshCwIcon className="size-3.5" />
+              Refresh stats
+            </Button>
+          </div>
         </div>
 
         {vibeEnvironments.length === 0 ? (
-          <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+          <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
             No connected environment currently supports Vibe boards.
           </div>
         ) : totalProjects === 0 ? (
-          <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
+          <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
             Add a project in the sidebar to start a Vibe board.
           </div>
         ) : (

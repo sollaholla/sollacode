@@ -118,8 +118,12 @@ export const VibeBoard = Schema.Struct({
   maxConcurrentAgents: NonNegativeInt,
   targetGrade: VibeGrade,
   maxReviewRounds: NonNegativeInt,
-  /** Model for new item and reviewer chats; `null` uses the project's default model. */
+  /** Builder model for new item chats; `null` uses the project's default model. */
   modelSelection: Schema.NullOr(ModelSelection),
+  /** Optional Advisor model for initial guidance and when grades stall; `null` disables Advisor. */
+  advisorModelSelection: Schema.NullOr(ModelSelection),
+  /** Optional Reviewer model for independent grading; `null` uses the Builder's model. */
+  reviewerModelSelection: Schema.NullOr(ModelSelection),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -134,6 +138,7 @@ export const VibeItem = Schema.Struct({
   /** Queue order: lower runs first. Only meaningful while queued. */
   position: Schema.Number,
   workerThreadId: Schema.NullOr(ThreadId),
+  advisorThreadId: Schema.NullOr(ThreadId),
   workspaceKind: Schema.NullOr(VibeWorkspaceKind),
   branch: Schema.NullOr(TrimmedNonEmptyString),
   baseBranch: Schema.NullOr(TrimmedNonEmptyString),
@@ -271,6 +276,8 @@ export const VibeBoardUpdateInput = Schema.Struct({
     ),
   ),
   modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
 });
 export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
 
@@ -357,12 +364,15 @@ export type VibeError = typeof VibeError.Type;
 // ---------------------------------------------------------------------------
 
 export const VIBE_WORKER_THREAD_ID_PREFIX = "vibe-item:";
+export const VIBE_ADVISOR_THREAD_ID_PREFIX = "vibe-advisor:";
 export const VIBE_REVIEW_THREAD_ID_PREFIX = "vibe-review:";
 /** Message-id prefix of every prompt the Vibe loop sends. */
 export const VIBE_PROMPT_MESSAGE_ID_PREFIX = "vibe:";
 
 export const isVibeWorkerThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_WORKER_THREAD_ID_PREFIX);
+export const isVibeAdvisorThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_ADVISOR_THREAD_ID_PREFIX);
 export const isVibeReviewThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX);
 export const isVibePromptMessageId = (messageId: string): boolean =>

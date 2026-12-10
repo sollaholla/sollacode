@@ -24,6 +24,7 @@ import {
   type ProviderSession,
   type ProviderTurnAdeInjection,
   type ThreadId,
+  isVibeAdvisorThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
@@ -220,13 +221,16 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         onSome: (query) =>
           query.getThreadShellById(threadId).pipe(Effect.orElseSucceed(() => Option.none())),
       });
-      // A Vibe reviewer grades work it must not change, so it gets only the
-      // tools that read (history, preview, artifacts) plus its grading tool.
+      // Vibe reviewers and advisors inspect work they must not change, so they
+      // get only read-only tools (history, preview, artifacts); reviewers also
+      // get the vibe capability to submit grades.
       const isVibeReviewer = isVibeReviewThreadId(threadId);
+      const isVibeAdvisor = isVibeAdvisorThreadId(threadId);
+      const isVibeReadOnly = isVibeReviewer || isVibeAdvisor;
       const isVibeChat = isVibeReviewer || isVibeWorkerThreadId(threadId);
       const canUpdateDesktopApp =
         !isVmAgent &&
-        !isVibeReviewer &&
+        !isVibeReadOnly &&
         Option.isSome(threadShell) &&
         threadShell.value.runtimeMode === "full-access" &&
         threadShell.value.interactionMode !== "plan";
@@ -251,13 +255,13 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
         ...(managesAgents ? ["agent-builder" as const] : []),
         ...(isVibeChat ? ["vibe" as const] : []),
       ];
-      const baseCapabilities = isVibeReviewer
+      const baseCapabilities = isVibeReadOnly
         ? McpSessionRegistry.VIBE_REVIEWER_MCP_CAPABILITIES
         : McpSessionRegistry.DEFAULT_MCP_CAPABILITIES;
       const credential = yield* McpSessionRegistry.issueActiveMcpCredential({
         threadId,
         providerInstanceId,
-        ...(extraCapabilities.length > 0
+        ...(extraCapabilities.length > 0 || isVibeReadOnly
           ? { capabilities: new Set([...baseCapabilities, ...extraCapabilities]) }
           : {}),
       });

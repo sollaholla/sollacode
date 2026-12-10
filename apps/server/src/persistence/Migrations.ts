@@ -41,6 +41,7 @@ import Migration0104 from "./Migrations/104_ProjectionTurnsAutomatedFlag.ts";
 import Migration0105 from "./Migrations/105_OpenUserInputAndSparkTeamIndexes.ts";
 import Migration0106 from "./Migrations/106_StreamingTriggerGuardsAndQueryIndexes.ts";
 import Migration0107 from "./Migrations/107_VibeBoards.ts";
+import Migration0108 from "./Migrations/108_VibeRoleModels.ts";
 import Migration0097 from "./Migrations/097_RemoteMessages.ts";
 
 // Import all migrations statically
@@ -240,6 +241,7 @@ export const migrationEntries = [
   [105, "OpenUserInputAndSparkTeamIndexes", Migration0105],
   [106, "StreamingTriggerGuardsAndQueryIndexes", Migration0106],
   [107, "VibeBoards", Migration0107],
+  [108, "VibeRoleModels", Migration0108],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

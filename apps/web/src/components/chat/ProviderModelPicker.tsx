@@ -82,6 +82,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   triggerAriaLabel?: string;
   /** Label shown on the trigger when `activeInstanceId` is unknown or unavailable. */
   unavailableLabel?: string;
+  /** Optional muted trigger label shown when no model is explicitly selected (e.g., an optional role). */
+  placeholderLabel?: string;
   onOpenChange?: (open: boolean) => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
@@ -103,8 +105,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   }, [props.activeInstanceId, props.instanceEntries]);
 
   const activeInstanceId = props.activeInstanceId;
+  const isPlaceholder = Boolean(props.placeholderLabel);
   const isActiveProviderUnavailable =
-    activeEntry === null || !activeEntry.enabled || !activeEntry.isAvailable;
+    !isPlaceholder && (activeEntry === null || !activeEntry.enabled || !activeEntry.isAvailable);
   const unavailableTriggerLabel =
     props.unavailableLabel ??
     (activeEntry ? `${activeEntry.displayName} unavailable` : "Provider unavailable");
@@ -116,16 +119,20 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const selectedModel =
     selectedInstanceOptions.find((option) => option.slug === props.model) ??
     selectedInstanceOptions[0];
-  const triggerTitle = isActiveProviderUnavailable
-    ? unavailableTriggerLabel
-    : selectedModel
-      ? getTriggerDisplayModelName(selectedModel)
-      : props.model;
-  const triggerLabel = isActiveProviderUnavailable
-    ? unavailableTriggerLabel
-    : selectedModel
-      ? getTriggerDisplayModelLabel(selectedModel)
-      : props.model;
+  const triggerTitle = isPlaceholder
+    ? props.placeholderLabel!
+    : isActiveProviderUnavailable
+      ? unavailableTriggerLabel
+      : selectedModel
+        ? getTriggerDisplayModelName(selectedModel)
+        : props.model;
+  const triggerLabel = isPlaceholder
+    ? props.placeholderLabel!
+    : isActiveProviderUnavailable
+      ? unavailableTriggerLabel
+      : selectedModel
+        ? getTriggerDisplayModelLabel(selectedModel)
+        : props.model;
   const duplicateDriverCount = props.instanceEntries.filter(
     (entry) => activeEntry !== null && entry.driverKind === activeEntry.driverKind,
   ).length;
@@ -215,7 +222,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       data-chat-composer-control-display={props.iconOnly ? "icon" : "label"}
       className={cn(
         "min-w-0 justify-between whitespace-nowrap",
-        isActiveProviderUnavailable && "text-muted-foreground",
+        (isPlaceholder || isActiveProviderUnavailable) && "text-muted-foreground",
         props.iconOnly
           ? "size-8 shrink-0 justify-center px-0"
           : props.compact
@@ -231,7 +238,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           props.iconOnly ? "justify-center" : "flex-1",
         )}
       >
-        {isActiveProviderUnavailable ? (
+        {isPlaceholder ? null : isActiveProviderUnavailable ? (
           <CircleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-warning-foreground" />
         ) : activeEntry ? (
           <ProviderInstanceIcon

@@ -4,6 +4,7 @@ import {
   CommandId,
   MessageId,
   ThreadId,
+  VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
@@ -16,7 +17,12 @@ import {
   type VibeBoard,
 } from "@t3tools/contracts";
 import { emittedAgentStop, stripAgentStopToken } from "@t3tools/shared/agentMode";
-import { lowestVibeGrade, vibeItemHoldsAgentSlot, vibeReviewPasses } from "@t3tools/shared/vibe";
+import {
+  lowestVibeGrade,
+  vibeGradeRank,
+  vibeItemHoldsAgentSlot,
+  vibeReviewPasses,
+} from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -39,6 +45,8 @@ import {
   workspaceFingerprint,
 } from "./vibeGit.ts";
 import {
+  vibeAdvisorStartPrompt,
+  vibeAdvisorStuckPrompt,
   vibeReviewerNudgePrompt,
   vibeReviewerPrompt,
   vibeWorkerMergeConflictPrompt,
@@ -84,13 +92,17 @@ type ChatObservation =
       readonly shell: OrchestrationThreadShell;
     };
 
+const VIBE_ADVISOR_GUIDANCE_MAX_LENGTH = 8_000;
+
 const randomSuffix = () => NodeCrypto.randomBytes(4).toString("hex");
 const isoMs = (iso: string | null) => (iso === null ? null : Date.parse(iso));
-/** `vibe-item:<itemId>:<suffix>` and `vibe-review:<itemId>:<round>:<suffix>` both lead with the item. */
+/** Vibe chat IDs (`vibe-item:`, `vibe-review:`, `vibe-advisor:`) all lead with the item id. */
 const itemIdOfVibeThread = (threadId: string) =>
   (threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX)
     ? threadId.slice(VIBE_REVIEW_THREAD_ID_PREFIX.length)
-    : threadId.slice(VIBE_WORKER_THREAD_ID_PREFIX.length)
+    : threadId.startsWith(VIBE_ADVISOR_THREAD_ID_PREFIX)
+      ? threadId.slice(VIBE_ADVISOR_THREAD_ID_PREFIX.length)
+      : threadId.slice(VIBE_WORKER_THREAD_ID_PREFIX.length)
   ).split(":", 1)[0] ?? "";
 const clip = (text: string, max: number) =>
   text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
@@ -496,6 +508,271 @@ export const make = Effect.gen(function* () {
       yield* note(saved, `Review round ${round} started with a fresh, independent reviewer.`);
     });
 
+  const failedReviewsForItem = (item: Pick<VibeItemRecord, "projectId" | "itemId">) =>
+    store.listReviews(item.projectId).pipe(
+      Effect.map((reviews) =>
+        reviews
+          .filter((entry) => entry.itemId === item.itemId && entry.status === "failed")
+          .toSorted((left, right) => left.round - right.round),
+      ),
+      Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []),
+    );
+
+  const buildAdvisorPrompt = (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+  ) =>
+    Effect.gen(function* () {
+      const brief = itemBrief(item, board, context);
+      if (item.advisorReason === "stuck") {
+        const failed = yield* failedReviewsForItem(item);
+        const latestFailed = failed.at(-1) ?? null;
+        const previousFailed = failed.length >= 2 ? (failed.at(-2) ?? null) : null;
+        if (latestFailed !== null) {
+          const latestGrade = lowestVibeGrade(latestFailed.grades) ?? "F";
+          const previousGrade =
+            (previousFailed ? lowestVibeGrade(previousFailed.grades) : null) ?? latestGrade;
+          return vibeAdvisorStuckPrompt({
+            item: brief,
+            previousGrade,
+            latestGrade,
+            latestGrades: latestFailed.grades,
+            latestSummary: latestFailed.summary,
+          });
+        }
+      }
+      return vibeAdvisorStartPrompt(brief);
+    });
+
+  const finishAdvisor = (input: {
+    readonly item: VibeItemRecord;
+    readonly board: VibeBoard;
+    readonly context: VibeProjectContext;
+    readonly guidance: string | null;
+    readonly fallbackNote?: string;
+  }) =>
+    Effect.gen(function* () {
+      const { item, board, context, guidance } = input;
+      const brief = itemBrief(item, board, context);
+      let promptText: string;
+      if (item.advisorReason === "stuck") {
+        const failed = yield* failedReviewsForItem(item);
+        const latestFailed = failed.at(-1) ?? null;
+        promptText =
+          latestFailed !== null
+            ? vibeWorkerRevisionPrompt({
+                item: brief,
+                grades: latestFailed.grades,
+                summary: latestFailed.summary,
+                advisorGuidance: guidance,
+              })
+            : vibeWorkerResumePrompt({
+                item: brief,
+                note: item.resumeNote,
+                openFindings: [],
+                advisorGuidance: guidance,
+              });
+      } else {
+        promptText = vibeWorkerStartPrompt(brief, guidance);
+      }
+
+      const saved = yield* patchItem(item, (latest, now) =>
+        latest.status === "working" && latest.advisorThreadId === item.advisorThreadId
+          ? {
+              ...latest,
+              advisorThreadId: null,
+              advisorPromptMessageId: null,
+              advisorPromptDispatchedAt: null,
+              advisorPromptAttempts: 0,
+              advisorReason: null,
+              promptText,
+              updatedAt: now,
+            }
+          : null,
+      );
+      if (saved === null) return;
+      if (input.fallbackNote) {
+        yield* note(saved, input.fallbackNote);
+      } else if (guidance) {
+        yield* note(
+          saved,
+          item.advisorReason === "stuck"
+            ? "Advisor shared recovery guidance with the builder."
+            : "Advisor shared initial implementation guidance with the builder.",
+        );
+      } else {
+        yield* note(saved, "Advisor finished without extra guidance; continuing with builder.");
+      }
+      yield* sendWorkerPrompt(saved, board, context);
+    });
+
+  const stepAdvisor = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
+    Effect.gen(function* () {
+      const advisorThreadId = item.advisorThreadId;
+      if (advisorThreadId === null) return;
+      const shell = yield* getShell(advisorThreadId);
+      const reason = item.advisorReason ?? "start";
+
+      if (item.advisorPromptDispatchedAt === null) {
+        if (Option.isNone(shell)) {
+          const modelSelection =
+            board.advisorModelSelection ?? (yield* resolveModel(board, context));
+          if (modelSelection === null) {
+            yield* finishAdvisor({
+              item,
+              board,
+              context,
+              guidance: null,
+              fallbackNote: "No advisor model available; continuing with builder.",
+            });
+            return;
+          }
+          const created = yield* createChat({
+            threadId: advisorThreadId,
+            item,
+            title: `Advisor (${reason === "stuck" ? "recovery" : "start"}): ${item.title}`,
+            modelSelection,
+            context,
+          }).pipe(Effect.result);
+          if (created._tag === "Failure") {
+            yield* finishAdvisor({
+              item,
+              board,
+              context,
+              guidance: null,
+              fallbackNote: `Advisor chat could not be opened (${created.failure.message}); continuing with builder.`,
+            });
+          }
+          return;
+        }
+        const messageId = MessageId.make(
+          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}advisor:${item.itemId}:${item.promptSeq}:${reason}`,
+        );
+        const promptText = yield* buildAdvisorPrompt(item, board, context);
+        const saved = yield* patchItem(item, (latest, now) =>
+          latest.status === "working" &&
+          latest.advisorThreadId === advisorThreadId &&
+          latest.advisorPromptDispatchedAt === null
+            ? {
+                ...latest,
+                advisorPromptMessageId: messageId,
+                advisorPromptDispatchedAt: now,
+                advisorPromptAttempts: 0,
+                updatedAt: now,
+              }
+            : null,
+        );
+        if (saved === null) return;
+        yield* dispatchTurn({
+          commandId: `vibe-advisor-turn:${saved.itemId}:${saved.promptSeq}:${reason}`,
+          threadId: advisorThreadId,
+          messageId,
+          text: promptText,
+        }).pipe(Effect.ignoreCause({ log: true }));
+        return;
+      }
+
+      if (item.advisorPromptMessageId === null) {
+        yield* finishAdvisor({
+          item,
+          board,
+          context,
+          guidance: null,
+          fallbackNote: "Advisor state reset; continuing with builder.",
+        });
+        return;
+      }
+
+      const observed = yield* observeChat({
+        threadId: advisorThreadId,
+        messageId: item.advisorPromptMessageId,
+        dispatchedAt: item.advisorPromptDispatchedAt,
+      });
+      switch (observed.kind) {
+        case "busy":
+          return;
+        case "missing-thread":
+          yield* finishAdvisor({
+            item,
+            board,
+            context,
+            guidance: null,
+            fallbackNote: "Advisor chat was deleted; continuing with builder.",
+          });
+          return;
+        case "not-started": {
+          if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
+          if (item.advisorPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+            yield* finishAdvisor({
+              item,
+              board,
+              context,
+              guidance: null,
+              fallbackNote: "Advisor did not start in time; continuing with builder.",
+            });
+            return;
+          }
+          const attempt = item.advisorPromptAttempts + 1;
+          const promptText = yield* buildAdvisorPrompt(item, board, context);
+          const saved = yield* patchItem(item, (latest, now) =>
+            latest.advisorThreadId === advisorThreadId &&
+            latest.advisorPromptMessageId === item.advisorPromptMessageId
+              ? {
+                  ...latest,
+                  advisorPromptAttempts: attempt,
+                  advisorPromptDispatchedAt: now,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (saved === null || saved.advisorPromptMessageId === null) return;
+          yield* dispatchTurn({
+            commandId: `vibe-advisor-turn:${saved.itemId}:${saved.promptSeq}:${reason}:retry:${attempt}`,
+            threadId: advisorThreadId,
+            messageId: saved.advisorPromptMessageId,
+            text: promptText,
+          }).pipe(Effect.ignoreCause({ log: true }));
+          return;
+        }
+        case "settled": {
+          if (observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
+          if (observed.state === "interrupted") {
+            yield* finishAdvisor({
+              item,
+              board,
+              context,
+              guidance: null,
+              fallbackNote: "Advisor was stopped; continuing with builder.",
+            });
+            return;
+          }
+          if (observed.state === "error") {
+            if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+            yield* finishAdvisor({
+              item,
+              board,
+              context,
+              guidance: null,
+              fallbackNote: "Advisor turn failed; continuing with builder.",
+            });
+            return;
+          }
+          const last = yield* store
+            .latestAssistantMessage({
+              threadId: advisorThreadId,
+              since: item.advisorPromptDispatchedAt ?? item.createdAt,
+            })
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          const cleaned = Option.isSome(last) ? stripAgentStopToken(last.value.text).trim() : "";
+          const guidance =
+            cleaned.length > 0 ? clip(cleaned, VIBE_ADVISOR_GUIDANCE_MAX_LENGTH) : null;
+          yield* finishAdvisor({ item, board, context, guidance });
+          return;
+        }
+      }
+    });
+
   const stepWorking = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       if (item.workerThreadId === null) {
@@ -529,7 +806,41 @@ export const make = Effect.gen(function* () {
         );
         return;
       }
+      if (item.advisorThreadId !== null) {
+        yield* stepAdvisor(item, board, context);
+        return;
+      }
       if (item.promptMessageId === null) {
+        if (
+          item.promptSeq === 0 &&
+          item.resumeNote === null &&
+          item.promptText === null &&
+          board.advisorModelSelection !== null
+        ) {
+          const advisorThreadId = ThreadId.make(
+            `${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}:start:${randomSuffix()}`,
+          );
+          const saved = yield* patchItem(item, (latest, now) =>
+            latest.status === "working" &&
+            latest.promptMessageId === null &&
+            latest.advisorThreadId === null
+              ? {
+                  ...latest,
+                  advisorThreadId,
+                  advisorPromptMessageId: null,
+                  advisorPromptDispatchedAt: null,
+                  advisorPromptAttempts: 0,
+                  advisorReason: "start",
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (saved !== null) {
+            yield* note(saved, "Consulting advisor for initial implementation guidance.");
+            yield* stepAdvisor(saved, board, context);
+          }
+          return;
+        }
         yield* sendWorkerPrompt(item, board, context);
         return;
       }
@@ -693,6 +1004,45 @@ export const make = Effect.gen(function* () {
         );
         return;
       }
+      const latestLowest = lowestVibeGrade(review.grades);
+      const previousFailed =
+        board.advisorModelSelection !== null
+          ? ((yield* failedReviewsForItem(item)).findLast((entry) => entry.round < review.round) ??
+            null)
+          : null;
+      const previousLowest = previousFailed ? lowestVibeGrade(previousFailed.grades) : null;
+      const gradeStalled =
+        board.advisorModelSelection !== null &&
+        previousLowest !== null &&
+        latestLowest !== null &&
+        vibeGradeRank(latestLowest) >= vibeGradeRank(previousLowest);
+      if (gradeStalled) {
+        const advisorThreadId = ThreadId.make(
+          `${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}:round-${review.round}:${randomSuffix()}`,
+        );
+        yield* patchItem(item, (latest, now) =>
+          latest.status === "reviewing"
+            ? {
+                ...latest,
+                status: "working",
+                activeReviewId: null,
+                promptText: null,
+                promptMessageId: null,
+                advisorThreadId,
+                advisorPromptMessageId: null,
+                advisorPromptDispatchedAt: null,
+                advisorPromptAttempts: 0,
+                advisorReason: "stuck",
+                updatedAt: now,
+              }
+            : null,
+        );
+        yield* note(
+          item,
+          `Review round ${review.round} stalled (lowest grade ${previousLowest} → ${latestLowest}, target ${review.targetGrade}). Consulting advisor before the next revision.`,
+        );
+        return;
+      }
       const prompt = vibeWorkerRevisionPrompt({
         item: itemBrief(item, board, context),
         grades: review.grades,
@@ -755,9 +1105,11 @@ export const make = Effect.gen(function* () {
           const workerShell = item.workerThreadId
             ? yield* getShell(item.workerThreadId)
             : Option.none();
-          const modelSelection = Option.isSome(workerShell)
-            ? workerShell.value.modelSelection
-            : yield* resolveModel(board, context);
+          const modelSelection =
+            board.reviewerModelSelection ??
+            (Option.isSome(workerShell)
+              ? workerShell.value.modelSelection
+              : yield* resolveModel(board, context));
           if (modelSelection === null) {
             yield* closeReview(review, "invalid");
             yield* needsYou(item, "setup-failed", "There is no model to run the reviewer.");

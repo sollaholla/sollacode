@@ -48,8 +48,14 @@ const itemBlock = (item: VibeItemBrief): ReadonlyArray<string> => [
   item.description.trim().length > 0 ? item.description.trim() : "(No further description.)",
 ];
 
+const advisorGuidanceBlock = (guidance: string | null | undefined): ReadonlyArray<string> =>
+  guidance && guidance.trim().length > 0 ? ["Advisor guidance:", guidance.trim(), ""] : [];
+
 /** The first prompt of an item's chat. */
-export function vibeWorkerStartPrompt(item: VibeItemBrief): string {
+export function vibeWorkerStartPrompt(
+  item: VibeItemBrief,
+  advisorGuidance?: string | null,
+): string {
   return [
     "You are working one item from this project's Vibe board.",
     "",
@@ -57,6 +63,7 @@ export function vibeWorkerStartPrompt(item: VibeItemBrief): string {
     "",
     ...workspaceLines(item.workspace),
     "",
+    ...advisorGuidanceBlock(advisorGuidance),
     `Finish the item to the highest standard. An independent expert reviewer grades it and it only counts as done at grade ${item.targetGrade} or better in every discipline the work touches.`,
     "Visually verify everything that can be visually verified, and prove behavior with tests.",
     "",
@@ -78,6 +85,7 @@ export function vibeWorkerRevisionPrompt(input: {
   readonly item: VibeItemBrief;
   readonly grades: ReadonlyArray<VibeDisciplineGrade>;
   readonly summary: string | null;
+  readonly advisorGuidance?: string | null;
 }): string {
   return [
     `An independent reviewer graded "${input.item.title}" below the target of ${input.item.targetGrade}. Fix every finding, not just the ones that cost the most.`,
@@ -86,6 +94,7 @@ export function vibeWorkerRevisionPrompt(input: {
     ...(input.summary && input.summary.trim().length > 0
       ? ["Reviewer's summary:", input.summary.trim(), ""]
       : []),
+    ...advisorGuidanceBlock(input.advisorGuidance),
     "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
     "",
     ...TOOLS_FOR_WORKER,
@@ -115,6 +124,7 @@ export function vibeWorkerResumePrompt(input: {
   readonly item: VibeItemBrief;
   readonly note: string | null;
   readonly openFindings: ReadonlyArray<VibeDisciplineGrade>;
+  readonly advisorGuidance?: string | null;
 }): string {
   return [
     `Pick "${input.item.title}" back up from where it stopped.`,
@@ -131,7 +141,57 @@ export function vibeWorkerResumePrompt(input: {
           ...findingsBlock(input.openFindings),
         ]
       : [""]),
+    ...advisorGuidanceBlock(input.advisorGuidance),
     ...TOOLS_FOR_WORKER,
+  ].join("\n");
+}
+
+/** Asks the advisor for an upfront plan before the builder begins work. */
+export function vibeAdvisorStartPrompt(item: VibeItemBrief): string {
+  return [
+    "You are the Advisor for an item on this project's Vibe board. A Builder agent is about to start implementing it.",
+    "",
+    ...itemBlock(item),
+    "",
+    `Inspect the codebase in ${item.workspace.directory}${item.workspace.kind === "worktree" ? ` (branch \`${item.workspace.branch}\`)` : ""} and give the Builder a concise, concrete implementation plan.`,
+    `Target review grade: ${item.targetGrade} or better across every discipline the work touches.`,
+    "",
+    "Focus on:",
+    "- Exact files, types, and entry points to update.",
+    "- Architectural fit, invariants, and edge cases the Builder could easily miss.",
+    "- What tests and visual/runtime checks will prove the work is complete.",
+    "",
+    "Read only. Do not edit, create, delete, or commit any files.",
+    "Write your guidance directly in your final message, then end with AGENT_STOP on its own line.",
+  ].join("\n");
+}
+
+/** Asks the advisor to diagnose why the builder's grade stalled across reviews. */
+export function vibeAdvisorStuckPrompt(input: {
+  readonly item: VibeItemBrief;
+  readonly previousGrade: VibeGrade;
+  readonly latestGrade: VibeGrade;
+  readonly latestGrades: ReadonlyArray<VibeDisciplineGrade>;
+  readonly latestSummary: string | null;
+}): string {
+  return [
+    `You are the Advisor for "${input.item.title}" on this project's Vibe board.`,
+    `The Builder has failed consecutive review rounds without improving its lowest grade (${input.previousGrade} -> ${input.latestGrade}; target ${input.item.targetGrade}).`,
+    "",
+    ...itemBlock(input.item),
+    "",
+    `Inspect the current workspace in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`)` : ""} and diagnose why the Builder is stuck.`,
+    "",
+    "Latest reviewer findings:",
+    "",
+    ...findingsBlock(input.latestGrades),
+    ...(input.latestSummary && input.latestSummary.trim().length > 0
+      ? ["Reviewer's summary:", input.latestSummary.trim(), ""]
+      : []),
+    "Give the Builder a clear root-cause diagnosis and a concrete step-by-step recovery plan to resolve every finding cleanly.",
+    "",
+    "Read only. Do not edit, create, delete, or commit any files.",
+    "Write your guidance directly in your final message, then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
 

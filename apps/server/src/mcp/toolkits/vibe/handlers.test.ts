@@ -134,6 +134,7 @@ it.effect("vibe_board resolves the calling thread's project and queues work item
       status: "queued",
       position: 0,
       workerThreadId: null,
+      advisorThreadId: null,
       workspaceKind: null,
       branch: null,
       baseBranch: null,
@@ -192,30 +193,35 @@ it.effect("vibe_board resolves the calling thread's project and queues work item
   }),
 );
 
-it.effect("vibe_board refuses Vibe reviewer threads to keep reviews isolated", () =>
+it.effect("vibe_board refuses Vibe reviewer and advisor threads to keep them isolated", () =>
   Effect.gen(function* () {
-    const error = yield* handleVibeBoard({ action: "list_boards" }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          Layer.succeed(McpInvocationContext.McpInvocationContext, {
-            environmentId: EnvironmentId.make("env-test"),
-            threadId: ThreadId.make("vibe-review:item-1:1"),
-            providerSessionId: "session-test",
-            providerInstanceId: ProviderInstanceId.make("mock-provider"),
-            capabilities: new Set<McpInvocationContext.McpCapability>(["vibe", "collaboration"]),
-            issuedAt: 1_700_000_000_000,
-          }),
-          Layer.mock(ProjectionSnapshotQuery)({}),
-          Layer.mock(VibeBoards)({
-            store: {} as VibeBoardsShape["store"],
-            git: {} as VibeBoardsShape["git"],
-          }),
+    for (const blockedThreadId of [
+      ThreadId.make("vibe-review:item-1:1"),
+      ThreadId.make("vibe-advisor:item-1:start"),
+    ]) {
+      const error = yield* handleVibeBoard({ action: "list_boards" }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(McpInvocationContext.McpInvocationContext, {
+              environmentId: EnvironmentId.make("env-test"),
+              threadId: blockedThreadId,
+              providerSessionId: "session-test",
+              providerInstanceId: ProviderInstanceId.make("mock-provider"),
+              capabilities: new Set<McpInvocationContext.McpCapability>(["vibe", "collaboration"]),
+              issuedAt: 1_700_000_000_000,
+            }),
+            Layer.mock(ProjectionSnapshotQuery)({}),
+            Layer.mock(VibeBoards)({
+              store: {} as VibeBoardsShape["store"],
+              git: {} as VibeBoardsShape["git"],
+            }),
+          ),
         ),
-      ),
-      Effect.flip,
-    );
+        Effect.flip,
+      );
 
-    assert.strictEqual(error._tag, "VibeToolError");
-    assert.include(error.message, "does not have access");
+      assert.strictEqual(error._tag, "VibeToolError");
+      assert.include(error.message, "does not have access");
+    }
   }),
 );
