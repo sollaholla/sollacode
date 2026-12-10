@@ -13,6 +13,7 @@ import {
   VibeReleaseHistoryEntry,
   VibeReview,
   type VibeItemId,
+  type VibeReleaseId,
   type VibeReviewId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -71,6 +72,16 @@ export const VibeReviewRecord = Schema.Struct({
   nudgedAt: Schema.NullOr(IsoDateTime),
 });
 export type VibeReviewRecord = typeof VibeReviewRecord.Type;
+
+/** A release history entry as stored, including Deploy Agent scheduler bookkeeping. */
+export const VibeReleaseRecord = Schema.Struct({
+  ...VibeReleaseHistoryEntry.fields,
+  deployPromptMessageId: Schema.NullOr(MessageId),
+  deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
+  deployPromptAttempts: NonNegativeInt,
+  deployNudgedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeReleaseRecord = typeof VibeReleaseRecord.Type;
 
 /** The turn a prompt started, as the projection last saw it. */
 export interface VibePromptTurn {
@@ -235,21 +246,37 @@ export interface VibeStoreShape {
     ReadonlyArray<ThreadId>,
     ProjectionRepositoryError
   >;
+  /** All non-archived, non-settled Vibe deploy threads in the projection. */
+  readonly listUnsettledDeployThreads: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionRepositoryError
+  >;
   /** All non-archived, non-settled Vibe Auto-intake and Auto-tag helper threads. */
   readonly listUnsettledHelperThreads: () => Effect.Effect<
     ReadonlyArray<ThreadId>,
     ProjectionRepositoryError
   >;
 
+  readonly getRelease: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<Option.Option<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly getReleaseByDeployThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeReleaseRecord>, ProjectionRepositoryError>;
+  /** Releases whose deploy is currently queued or running, oldest first. */
+  readonly listActiveDeploys: () => Effect.Effect<
+    ReadonlyArray<VibeReleaseRecord>,
+    ProjectionRepositoryError
+  >;
   readonly listReleases: (
     projectId: ProjectId,
     limit: number,
-  ) => Effect.Effect<ReadonlyArray<VibeReleaseHistoryEntry>, ProjectionRepositoryError>;
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
   readonly insertRelease: (
-    release: VibeReleaseHistoryEntry,
+    release: VibeReleaseRecord,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly saveRelease: (
-    release: VibeReleaseHistoryEntry,
+    release: VibeReleaseRecord,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
 }
 

@@ -1,5 +1,8 @@
 import {
+  VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH,
   VIBE_GRADES,
+  VIBE_MAX_DEPLOY_WORKFLOW_FILES,
+  type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
   type VibeGrade,
   type VibeItemStatus,
@@ -60,4 +63,82 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
 /** Whether an item holds one of its board's agent slots. */
 export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
   return status === "working" || status === "reviewing" || status === "merging";
+}
+
+/** True when a board has at least one workflow file or a non-empty custom deploy prompt. */
+export function hasVibeDeployConfig(board: {
+  readonly deployWorkflowFiles?: ReadonlyArray<string> | null | undefined;
+  readonly deployPrompt?: string | null | undefined;
+}): boolean {
+  const hasFiles = (board.deployWorkflowFiles ?? []).some((file) => file.trim().length > 0);
+  const hasPrompt = typeof board.deployPrompt === "string" && board.deployPrompt.trim().length > 0;
+  return hasFiles || hasPrompt;
+}
+
+/**
+ * Validates and normalizes a single repo-relative deploy workflow file path.
+ * Rejects empty strings, NUL bytes, absolute paths, drive letters, and `..` traversal segments.
+ */
+export function validateVibeDeployWorkflowPath(
+  raw: string,
+):
+  | { readonly ok: true; readonly normalized: VibeDeployWorkflowFile }
+  | { readonly ok: false; readonly detail: string } {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, detail: "Workflow file path cannot be empty." };
+  }
+  if (trimmed.includes("\0")) {
+    return { ok: false, detail: `Workflow file path "${trimmed}" contains an invalid NUL byte.` };
+  }
+  const slashed = trimmed.replaceAll("\\", "/");
+  if (slashed.startsWith("/") || /^[a-zA-Z]:/u.test(slashed)) {
+    return {
+      ok: false,
+      detail: `Workflow file path "${trimmed}" must be relative to the repository root.`,
+    };
+  }
+  const stripped = slashed.replace(/^(?:\.\/)+/u, "").replace(/\/+$/u, "");
+  if (stripped.length === 0) {
+    return { ok: false, detail: `Workflow file path "${trimmed}" must point to a file.` };
+  }
+  const segments = stripped.split("/").filter((segment) => segment.length > 0 && segment !== ".");
+  if (segments.length === 0 || segments.some((segment) => segment === "..")) {
+    return {
+      ok: false,
+      detail: `Workflow file path "${trimmed}" cannot escape the repository root with "..".`,
+    };
+  }
+  const normalized = segments.join("/");
+  if (normalized.length > VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH) {
+    return {
+      ok: false,
+      detail: `Workflow file path "${normalized.slice(0, 64)}…" exceeds the ${VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH}-character limit.`,
+    };
+  }
+  return { ok: true, normalized: normalized as VibeDeployWorkflowFile };
+}
+
+/** Validates, normalizes, deduplicates, and bounds a list of deploy workflow file paths. */
+export function normalizeVibeDeployWorkflowFiles(
+  files: ReadonlyArray<string>,
+):
+  | { readonly ok: true; readonly files: ReadonlyArray<VibeDeployWorkflowFile> }
+  | { readonly ok: false; readonly detail: string } {
+  const seen = new Set<string>();
+  const normalized: Array<VibeDeployWorkflowFile> = [];
+  for (const raw of files) {
+    const checked = validateVibeDeployWorkflowPath(raw);
+    if (!checked.ok) return checked;
+    if (seen.has(checked.normalized)) continue;
+    seen.add(checked.normalized);
+    normalized.push(checked.normalized);
+    if (normalized.length > VIBE_MAX_DEPLOY_WORKFLOW_FILES) {
+      return {
+        ok: false,
+        detail: `At most ${VIBE_MAX_DEPLOY_WORKFLOW_FILES} deploy workflow files are allowed.`,
+      };
+    }
+  }
+  return { ok: true, files: normalized };
 }

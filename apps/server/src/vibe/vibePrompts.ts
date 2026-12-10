@@ -328,6 +328,68 @@ export function vibeReleaseAgentNudgePrompt(): string {
   ].join("\n");
 }
 
+/** Deploy Agent prompt: executes configured workflow file(s) and/or custom prompt for a shipped release. */
+export function vibeDeployAgentPrompt(input: {
+  readonly projectTitle: string;
+  readonly workspaceRoot: string;
+  readonly releaseId: string;
+  readonly releaseVersion: string | null;
+  readonly targetBranch: string | null;
+  readonly itemTitles: ReadonlyArray<string>;
+  readonly landedCommits: ReadonlyArray<string>;
+  readonly workflowFiles: ReadonlyArray<string>;
+  readonly customPrompt: string | null;
+}): string {
+  const releaseLabel = input.releaseVersion
+    ? `${input.releaseVersion} (${input.releaseId})`
+    : input.releaseId;
+  const trimmedPrompt = input.customPrompt?.trim() ?? "";
+
+  return [
+    `You are the Deploy Agent for project "${input.projectTitle}".`,
+    `A Vibe release has finished merging and is ready to deploy: ${releaseLabel}.`,
+    "",
+    "Release context:",
+    `- Workspace: ${input.workspaceRoot}`,
+    `- Release ID: ${input.releaseId}`,
+    ...(input.releaseVersion ? [`- Release version: ${input.releaseVersion}`] : []),
+    ...(input.targetBranch ? [`- Target branch: \`${input.targetBranch}\``] : []),
+    ...(input.landedCommits.length > 0
+      ? [`- Landed commits: ${input.landedCommits.map((sha) => `\`${sha}\``).join(", ")}`]
+      : []),
+    ...(input.itemTitles.length > 0
+      ? ["- Included items:", ...input.itemTitles.map((title) => `  - ${title}`)]
+      : []),
+    "",
+    "Important execution notes:",
+    input.targetBranch
+      ? `- Target branch awareness: Vibe may have fast-forwarded \`${input.targetBranch}\` via \`git update-ref\` without checking it out in ${input.workspaceRoot}. Before running deploy steps, verify the active branch/ref in ${input.workspaceRoot} matches \`${input.targetBranch}\`${input.landedCommits.length > 0 ? ` (including ${input.landedCommits.at(-1)?.slice(0, 12)})` : ""} so you never deploy stale HEAD.`
+      : `- Verify the repository state in ${input.workspaceRoot} before running deploy steps.`,
+    "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
+    ...(input.workflowFiles.length > 0
+      ? [
+          "",
+          "Configured deploy workflow file(s) — read and execute each in order:",
+          ...input.workflowFiles.map((filePath, index) => `${index + 1}. \`${filePath}\``),
+        ]
+      : []),
+    ...(trimmedPrompt.length > 0 ? ["", "Custom deploy instructions:", trimmedPrompt] : []),
+    "",
+    "When finished, verify the deployment outcome and call the t3-code MCP tool `vibe_submit_deploy_result` exactly once:",
+    '- On success: `status: "succeeded"` with a concise `summary` of what was deployed and how it was verified.',
+    '- On failure: `status: "failed"` with a concise `summary` and actionable `error` explaining what failed.',
+    "Then end with AGENT_STOP on its own line.",
+  ].join("\n");
+}
+
+/** Reminds a Deploy Agent that stopped without reporting its result. */
+export function vibeDeployAgentNudgePrompt(): string {
+  return [
+    "Your deploy result has not been submitted yet.",
+    'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary` and `error`), then end with AGENT_STOP on its own line.',
+  ].join("\n");
+}
+
 /** Sends Release Agent findings back to the item's Builder chat with top priority. */
 export function vibeWorkerReleaseKickbackPrompt(input: {
   readonly item: VibeItemBrief;

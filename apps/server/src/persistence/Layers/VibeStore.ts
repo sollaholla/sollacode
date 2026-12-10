@@ -10,6 +10,8 @@ import {
   VibeAttentionKind,
   type VibeBoard,
   VibeBoardStatus,
+  VibeDeployMode,
+  VibeDeployWorkflowFile,
   VibeDisciplineGrade,
   VibeGrade,
   VibeItemId,
@@ -20,7 +22,7 @@ import {
   VibeNoteId,
   VibeNoteKind,
   VibeReleaseApprovalMode,
-  VibeReleaseHistoryEntry,
+  VibeReleaseDeployStatus,
   VibeReleaseId,
   VibeReleaseStatus,
   VibeReviewId,
@@ -42,6 +44,7 @@ import {
   VibeStore,
   type VibeImageRow,
   type VibeItemRecord,
+  type VibeReleaseRecord,
   type VibeReviewRecord,
   type VibeStoreShape,
 } from "../Services/VibeStore.ts";
@@ -52,6 +55,8 @@ const IMAGE_SCAN_ROWS_PER_THREAD = 2_000;
 const IMAGE_PAYLOAD_MAX_CHARS = 256_000;
 
 const NullableString = Schema.NullOr(Schema.String);
+
+const DeployWorkflowFilesJson = Schema.fromJsonString(Schema.Array(VibeDeployWorkflowFile));
 
 const BoardDbRow = Schema.Struct({
   projectId: ProjectId,
@@ -66,6 +71,10 @@ const BoardDbRow = Schema.Struct({
   releaseApproval: VibeReleaseApprovalMode,
   targetBranch: NullableString,
   autoReleaseReview: Schema.Number,
+  deployMode: VibeDeployMode,
+  deployWorkflowFiles: DeployWorkflowFilesJson,
+  deployPrompt: NullableString,
+  deployModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   autoDequeue: Schema.Number,
   reuseChats: Schema.Number,
   tagStyles: Schema.fromJsonString(VibeTagStylesMap),
@@ -78,6 +87,7 @@ const toBoard = (row: BoardDbRow): VibeBoard => ({
   ...row,
   targetBranch: nonEmptyOrNull(row.targetBranch) as VibeBoard["targetBranch"],
   autoReleaseReview: row.autoReleaseReview !== 0,
+  deployPrompt: nonEmptyOrNull(row.deployPrompt),
   autoDequeue: row.autoDequeue !== 0,
   reuseChats: row.reuseChats !== 0,
 });
@@ -99,14 +109,24 @@ const ReleaseDbRow = Schema.Struct({
   landedCommits: StringsJson,
   createdAt: IsoDateTime,
   shippedAt: Schema.NullOr(IsoDateTime),
+  deployStatus: Schema.NullOr(VibeReleaseDeployStatus),
+  deployThreadId: Schema.NullOr(ThreadId),
+  deploySummary: NullableString,
+  deployError: NullableString,
+  deployStartedAt: Schema.NullOr(IsoDateTime),
+  deployCompletedAt: Schema.NullOr(IsoDateTime),
+  deployPromptMessageId: Schema.NullOr(MessageId),
+  deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
+  deployPromptAttempts: NonNegativeInt,
+  deployNudgedAt: Schema.NullOr(IsoDateTime),
 });
 type ReleaseDbRow = typeof ReleaseDbRow.Type;
 
-const toReleaseEntry = (row: ReleaseDbRow): VibeReleaseHistoryEntry => ({
+const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   releaseId: row.releaseId,
   projectId: row.projectId,
   baseBranch: nonEmptyOrNull(row.baseBranch),
-  releaseVersion: nonEmptyOrNull(row.releaseVersion) as VibeReleaseHistoryEntry["releaseVersion"],
+  releaseVersion: nonEmptyOrNull(row.releaseVersion) as VibeReleaseRecord["releaseVersion"],
   status: row.status,
   autoApproved: row.autoApproved !== 0,
   itemIds: row.itemIds,
@@ -114,6 +134,16 @@ const toReleaseEntry = (row: ReleaseDbRow): VibeReleaseHistoryEntry => ({
   landedCommits: row.landedCommits,
   createdAt: row.createdAt,
   shippedAt: row.shippedAt,
+  deployStatus: row.deployStatus,
+  deployThreadId: row.deployThreadId,
+  deploySummary: nonEmptyOrNull(row.deploySummary),
+  deployError: nonEmptyOrNull(row.deployError),
+  deployStartedAt: row.deployStartedAt,
+  deployCompletedAt: row.deployCompletedAt,
+  deployPromptMessageId: row.deployPromptMessageId,
+  deployPromptDispatchedAt: row.deployPromptDispatchedAt,
+  deployPromptAttempts: row.deployPromptAttempts,
+  deployNudgedAt: row.deployNudgedAt,
 });
 
 const ItemDbRow = Schema.Struct({
@@ -360,6 +390,10 @@ const BOARD_COLUMNS = `
   release_approval AS "releaseApproval",
   target_branch AS "targetBranch",
   auto_release_review AS "autoReleaseReview",
+  deploy_mode AS "deployMode",
+  deploy_workflow_files_json AS "deployWorkflowFiles",
+  deploy_prompt AS "deployPrompt",
+  deploy_model_selection_json AS "deployModelSelection",
   auto_dequeue AS "autoDequeue",
   reuse_chats AS "reuseChats",
   tag_styles_json AS "tagStyles",
@@ -378,7 +412,17 @@ const RELEASE_COLUMNS = `
   item_titles_json AS "itemTitles",
   landed_commits_json AS "landedCommits",
   created_at AS "createdAt",
-  shipped_at AS "shippedAt"
+  shipped_at AS "shippedAt",
+  deploy_status AS "deployStatus",
+  deploy_thread_id AS "deployThreadId",
+  deploy_summary AS "deploySummary",
+  deploy_error AS "deployError",
+  deploy_started_at AS "deployStartedAt",
+  deploy_completed_at AS "deployCompletedAt",
+  deploy_prompt_message_id AS "deployPromptMessageId",
+  deploy_prompt_dispatched_at AS "deployPromptDispatchedAt",
+  deploy_prompt_attempts AS "deployPromptAttempts",
+  deploy_nudged_at AS "deployNudgedAt"
 `;
 
 interface ImageBlock {
@@ -458,6 +502,7 @@ const makeVibeStore = Effect.gen(function* () {
         project_id, status, max_concurrent_agents, target_grade, max_review_rounds,
         model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
         release_model_selection_json, release_approval, target_branch, auto_release_review,
+        deploy_mode, deploy_workflow_files_json, deploy_prompt, deploy_model_selection_json,
         auto_dequeue, reuse_chats, tag_styles_json, created_at, updated_at
       ) VALUES (
         ${board.projectId}, ${board.status}, ${board.maxConcurrentAgents}, ${board.targetGrade},
@@ -466,6 +511,8 @@ const makeVibeStore = Effect.gen(function* () {
         ${encodeModel(board.releaseModelSelection)},
         ${board.releaseApproval ?? "manual"}, ${board.targetBranch ?? null},
         ${board.autoReleaseReview === false ? 0 : 1},
+        ${board.deployMode ?? "manual"}, ${JSON.stringify(board.deployWorkflowFiles ?? [])},
+        ${board.deployPrompt ?? null}, ${encodeModel(board.deployModelSelection ?? null)},
         ${board.autoDequeue === false ? 0 : 1},
         ${board.reuseChats === false ? 0 : 1}, ${JSON.stringify(board.tagStyles ?? {})},
         ${board.createdAt}, ${board.updatedAt}
@@ -486,6 +533,10 @@ const makeVibeStore = Effect.gen(function* () {
         release_approval = ${board.releaseApproval ?? "manual"},
         target_branch = ${board.targetBranch ?? null},
         auto_release_review = ${board.autoReleaseReview === false ? 0 : 1},
+        deploy_mode = ${board.deployMode ?? "manual"},
+        deploy_workflow_files_json = ${JSON.stringify(board.deployWorkflowFiles ?? [])},
+        deploy_prompt = ${board.deployPrompt ?? null},
+        deploy_model_selection_json = ${encodeModel(board.deployModelSelection ?? null)},
         auto_dequeue = ${board.autoDequeue === false ? 0 : 1},
         reuse_chats = ${board.reuseChats === false ? 0 : 1},
         tag_styles_json = ${JSON.stringify(board.tagStyles ?? {})},
@@ -547,6 +598,36 @@ const makeVibeStore = Effect.gen(function* () {
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
       WHERE status IN ('done', 'ready-to-release')
       ORDER BY completed_at DESC, updated_at DESC
+    `,
+  });
+
+  const getReleaseRow = SqlSchema.findOneOption({
+    Request: Schema.Struct({ releaseId: VibeReleaseId }),
+    Result: ReleaseDbRow,
+    execute: ({ releaseId }) =>
+      sql`SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases WHERE release_id = ${releaseId}`,
+  });
+
+  const getReleaseByDeployThreadRow = SqlSchema.findOneOption({
+    Request: Schema.Struct({ threadId: ThreadId }),
+    Result: ReleaseDbRow,
+    execute: ({ threadId }) => sql`
+      SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
+      WHERE deploy_thread_id = ${threadId}
+      ORDER BY
+        CASE WHEN deploy_status IN ('queued', 'running') THEN 0 ELSE 1 END ASC,
+        created_at DESC
+      LIMIT 1
+    `,
+  });
+
+  const listActiveDeployRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: ReleaseDbRow,
+    execute: () => sql`
+      SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
+      WHERE deploy_status IN ('queued', 'running')
+      ORDER BY created_at ASC
     `,
   });
 
@@ -904,6 +985,18 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const unsettledDeployThreadRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({ threadId: ThreadId }),
+    execute: () => sql`
+      SELECT thread_id AS "threadId"
+      FROM projection_threads
+      WHERE thread_id LIKE 'vibe-deploy:%'
+        AND archived_at IS NULL
+        AND (settled_override IS NULL OR settled_override != 'settled')
+    `,
+  });
+
   const unsettledHelperThreadRows = SqlSchema.findAll({
     Request: Schema.Void,
     Result: Schema.Struct({ threadId: ThreadId }),
@@ -1170,26 +1263,54 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map((row) => row.threadId)),
         Effect.mapError(mapStoreError("VibeStore.listUnsettledReleaseThreads")),
       ),
+    listUnsettledDeployThreads: () =>
+      unsettledDeployThreadRows(undefined).pipe(
+        Effect.map((rows) => rows.map((row) => row.threadId)),
+        Effect.mapError(mapStoreError("VibeStore.listUnsettledDeployThreads")),
+      ),
     listUnsettledHelperThreads: () =>
       unsettledHelperThreadRows(undefined).pipe(
         Effect.map((rows) => rows.map((row) => row.threadId)),
         Effect.mapError(mapStoreError("VibeStore.listUnsettledHelperThreads")),
       ),
+    getRelease: (releaseId) =>
+      getReleaseRow({ releaseId }).pipe(
+        Effect.map(Option.map(toReleaseRecord)),
+        Effect.mapError(mapStoreError("VibeStore.getRelease")),
+      ),
+    getReleaseByDeployThread: (threadId) =>
+      getReleaseByDeployThreadRow({ threadId }).pipe(
+        Effect.map(Option.map(toReleaseRecord)),
+        Effect.mapError(mapStoreError("VibeStore.getReleaseByDeployThread")),
+      ),
+    listActiveDeploys: () =>
+      listActiveDeployRows(undefined).pipe(
+        Effect.map((rows) => rows.map(toReleaseRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listActiveDeploys")),
+      ),
     listReleases: (projectId, limit) =>
       listReleaseRows({ projectId, limit: NonNegativeInt.make(limit) }).pipe(
-        Effect.map((rows) => rows.map(toReleaseEntry)),
+        Effect.map((rows) => rows.map(toReleaseRecord)),
         Effect.mapError(mapStoreError("VibeStore.listReleases")),
       ),
     insertRelease: (release) =>
       sql`
         INSERT INTO vibe_releases (
           release_id, project_id, base_branch, release_version, status, auto_approved,
-          item_ids_json, item_titles_json, landed_commits_json, created_at, shipped_at
+          item_ids_json, item_titles_json, landed_commits_json, created_at, shipped_at,
+          deploy_status, deploy_thread_id, deploy_summary, deploy_error,
+          deploy_started_at, deploy_completed_at, deploy_prompt_message_id,
+          deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at
         ) VALUES (
           ${release.releaseId}, ${release.projectId}, ${release.baseBranch},
           ${release.releaseVersion ?? null}, ${release.status}, ${release.autoApproved ? 1 : 0},
           ${JSON.stringify(release.itemIds)}, ${JSON.stringify(release.itemTitles)},
-          ${JSON.stringify(release.landedCommits)}, ${release.createdAt}, ${release.shippedAt}
+          ${JSON.stringify(release.landedCommits)}, ${release.createdAt}, ${release.shippedAt},
+          ${release.deployStatus ?? null}, ${release.deployThreadId ?? null},
+          ${release.deploySummary ?? null}, ${release.deployError ?? null},
+          ${release.deployStartedAt ?? null}, ${release.deployCompletedAt ?? null},
+          ${release.deployPromptMessageId ?? null}, ${release.deployPromptDispatchedAt ?? null},
+          ${release.deployPromptAttempts ?? 0}, ${release.deployNudgedAt ?? null}
         )
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertRelease"))),
     saveRelease: (release) =>
@@ -1202,7 +1323,17 @@ const makeVibeStore = Effect.gen(function* () {
           item_ids_json = ${JSON.stringify(release.itemIds)},
           item_titles_json = ${JSON.stringify(release.itemTitles)},
           landed_commits_json = ${JSON.stringify(release.landedCommits)},
-          shipped_at = ${release.shippedAt}
+          shipped_at = ${release.shippedAt},
+          deploy_status = ${release.deployStatus ?? null},
+          deploy_thread_id = ${release.deployThreadId ?? null},
+          deploy_summary = ${release.deploySummary ?? null},
+          deploy_error = ${release.deployError ?? null},
+          deploy_started_at = ${release.deployStartedAt ?? null},
+          deploy_completed_at = ${release.deployCompletedAt ?? null},
+          deploy_prompt_message_id = ${release.deployPromptMessageId ?? null},
+          deploy_prompt_dispatched_at = ${release.deployPromptDispatchedAt ?? null},
+          deploy_prompt_attempts = ${release.deployPromptAttempts ?? 0},
+          deploy_nudged_at = ${release.deployNudgedAt ?? null}
         WHERE release_id = ${release.releaseId}
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveRelease"))),
   };

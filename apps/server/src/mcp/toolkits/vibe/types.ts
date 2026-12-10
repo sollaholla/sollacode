@@ -1,9 +1,12 @@
 import {
   ProjectId,
   ThreadId,
+  VIBE_DEPLOY_PROMPT_MAX_LENGTH,
+  VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
   VIBE_ITEM_DESCRIPTION_MAX_LENGTH,
   VIBE_ITEM_TITLE_MAX_LENGTH,
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
+  VIBE_MAX_DEPLOY_WORKFLOW_FILES,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_REVIEW_DISCIPLINES,
   VIBE_MAX_REVIEW_ROUNDS_LIMIT,
@@ -12,6 +15,8 @@ import {
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VibeBoardSnapshot,
   VibeBoardStatus,
+  VibeDeployMode,
+  VibeDeployWorkflowFile,
   VibeDisciplineGrade,
   VibeGrade,
   VibeItem,
@@ -20,6 +25,8 @@ import {
   VibeItemType,
   VibeOverview,
   VibeReleaseApprovalMode,
+  VibeReleaseHistoryEntry,
+  VibeReleaseId,
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
   VibeReviewId,
@@ -86,6 +93,22 @@ export const VibeSubmitReleaseDecisionInput = Schema.Struct({
 });
 export type VibeSubmitReleaseDecisionInput = typeof VibeSubmitReleaseDecisionInput.Type;
 
+export const VibeSubmitDeployResultInput = Schema.Struct({
+  status: Schema.Literals(["succeeded", "failed"]).annotate({
+    description:
+      "'succeeded' when the release deployed cleanly and passed verification, or 'failed' when deployment failed.",
+  }),
+  summary: NonBlank(VIBE_DEPLOY_SUMMARY_MAX_LENGTH).annotate({
+    description: "Concise summary of what was deployed and how it was verified (or what failed).",
+  }),
+  error: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_SUMMARY_MAX_LENGTH))),
+  ).annotate({
+    description: "Actionable error details when status='failed'.",
+  }),
+});
+export type VibeSubmitDeployResultInput = typeof VibeSubmitDeployResultInput.Type;
+
 export const VibeToolResult = Schema.Struct({
   status: Schema.Literal("recorded"),
   detail: Schema.String,
@@ -132,6 +155,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "preview_release",
   "ship_release",
   "reject_release",
+  "deploy_release",
   "auto_tag",
   "rename_tag",
 ]);
@@ -156,6 +180,9 @@ export const VibeBoardToolInput = Schema.Struct({
   itemIds: Schema.optional(Schema.NullOr(Schema.Array(VibeItemId))).annotate({
     description:
       "For ship_release: optional subset of staged ready-to-release item ids to ship. Omit to ship all staged items.",
+  }),
+  releaseId: Schema.optional(Schema.NullOr(VibeReleaseId)).annotate({
+    description: "For deploy_release: target shipped release id to deploy or retry deploying.",
   }),
   beforeItemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
@@ -281,6 +308,30 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For update_board: set Release Agent model ({ instanceId, model, effort? }), or pass null to match the Reviewer model.",
   }),
+  deployMode: Schema.optional(Schema.NullOr(VibeDeployMode)).annotate({
+    description:
+      "For update_board: 'manual' (default; wait for explicit trigger) or 'auto' (launch Deploy Agent automatically once a release lands cleanly).",
+  }),
+  deployWorkflowFiles: Schema.optional(
+    Schema.NullOr(
+      Schema.Array(VibeDeployWorkflowFile).check(
+        Schema.isMaxLength(VIBE_MAX_DEPLOY_WORKFLOW_FILES),
+      ),
+    ),
+  ).annotate({
+    description:
+      "For update_board: repo-relative workflow file paths the Deploy Agent reads and executes in order. Pass [] to clear.",
+  }),
+  deployPrompt: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_PROMPT_MAX_LENGTH))),
+  ).annotate({
+    description:
+      "For update_board: optional custom instructions prompt for the Deploy Agent. Pass null or empty string to clear.",
+  }),
+  deployModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
+    description:
+      "For update_board: set Deploy Agent model ({ instanceId, model, effort? }), or pass null to fall back to the Release/Reviewer model.",
+  }),
 });
 export type VibeBoardToolInput = typeof VibeBoardToolInput.Type;
 
@@ -293,6 +344,7 @@ export const VibeBoardToolResult = Schema.Struct({
   providers: Schema.optional(Schema.Array(ProviderUsageSummary)),
   releasePreview: Schema.optional(VibeReleasePreviewResult),
   releaseShip: Schema.optional(VibeReleaseShipResult),
+  release: Schema.optional(VibeReleaseHistoryEntry),
   autoTag: Schema.optional(
     Schema.Struct({
       threadId: ThreadId,

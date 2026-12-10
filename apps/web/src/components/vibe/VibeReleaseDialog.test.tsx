@@ -3,7 +3,11 @@
 import type {
   EnvironmentId,
   ProjectId,
+  ThreadId,
+  VibeDeployWorkflowFile,
   VibeItemId,
+  VibeReleaseHistoryEntry,
+  VibeReleaseId,
   VibeReleasePreviewResult,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -36,6 +40,7 @@ vi.mock("../../state/vibe", () => ({
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     updateBoard: { _tag: "updateBoard" },
+    deployRelease: { _tag: "deployRelease" },
   },
 }));
 
@@ -70,6 +75,10 @@ function makePreview(reviewSummary: string): VibeReleasePreviewResult {
     availableBranches: ["main"],
     releaseApproval: "manual",
     autoReleaseReview: true,
+    deployMode: "manual",
+    deployWorkflowFiles: [],
+    deployPrompt: null,
+    deployModelSelection: null,
     stagedItems: [
       {
         itemId: "item-1" as VibeItemId,
@@ -168,6 +177,94 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(fixture.lastChatMarkdownProps?.cwd).toBe("/Users/me/acme");
       expect(fixture.lastChatMarkdownProps?.environmentId).toBe(ENV_ID);
       expect(fixture.lastChatMarkdownProps?.minSemanticHeadingLevel).toBe(4);
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("configures Deploy mode, workflow files, custom prompt, and triggers manual deploy on shipped releases", async () => {
+    fixture.noopCommand.mockClear();
+    const shippedRelease: VibeReleaseHistoryEntry = {
+      releaseId: "rel-deploy-1" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v2.0.0",
+      status: "shipped",
+      autoApproved: false,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Render Markdown in Activity feed"],
+      landedCommits: ["abcdef1234567890"],
+      createdAt: "2026-12-10T10:00:00.000Z",
+      shippedAt: "2026-12-10T10:05:00.000Z",
+      deployStatus: "failed",
+      deployThreadId: "vibe-deploy:rel-deploy-1:abc" as ThreadId,
+      deploySummary: "Smoke check failed",
+      deployError: "Timeout reaching staging",
+      deployStartedAt: "2026-12-10T10:06:00.000Z",
+      deployCompletedAt: "2026-12-10T10:07:00.000Z",
+    };
+    const onOpenThread = vi.fn();
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              deployMode="manual"
+              deployWorkflowFiles={[".github/workflows/deploy.yml" as VibeDeployWorkflowFile]}
+              deployPrompt="Run production smoke check."
+              recentReleases={[shippedRelease]}
+              onOpenThread={onOpenThread}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const deployTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
+      ).find((el) => el.textContent?.includes("Deploy"));
+      expect(deployTab).toBeDefined();
+
+      await act(async () => {
+        deployTab!.click();
+      });
+
+      expect(document.body.textContent).toContain(".github/workflows/deploy.yml");
+      expect(document.body.textContent).toContain("Timeout reaching staging");
+
+      const retryButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.includes("Retry Deploy"));
+      expect(retryButton).toBeDefined();
+      await act(async () => {
+        retryButton!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: "rel-deploy-1" },
+      });
+
+      const openChatButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.includes("Open Deploy chat"));
+      expect(openChatButton).toBeDefined();
+      await act(async () => {
+        openChatButton!.click();
+      });
+      expect(onOpenThread).toHaveBeenCalledWith("vibe-deploy:rel-deploy-1:abc");
     } finally {
       await act(async () => {
         root.unmount();

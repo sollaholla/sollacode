@@ -12,6 +12,8 @@ import {
   ThreadId,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   VIBE_DEFAULT_TARGET_GRADE,
+  VIBE_DEPLOY_PROMPT_MAX_LENGTH,
+  VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
   VIBE_INTAKE_THREAD_ID_PREFIX,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
@@ -54,6 +56,7 @@ import {
   type VibeNoteKind,
   type VibeOverview,
   type VibeOverviewStreamItem,
+  type VibeReleaseDeployInput,
   type VibeReleaseHistoryEntry,
   type VibeReleasePreviewItem,
   type VibeReleasePreviewResult,
@@ -65,7 +68,12 @@ import {
   type VibeTagRenameInput,
   type VibeTagStyle,
 } from "@t3tools/contracts";
-import { lowestVibeGrade, vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
+import {
+  hasVibeDeployConfig,
+  lowestVibeGrade,
+  normalizeVibeDeployWorkflowFiles,
+  vibeItemHoldsAgentSlot,
+} from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -88,6 +96,7 @@ import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
 import {
   VibeStore,
   type VibeItemRecord,
+  type VibeReleaseRecord,
   type VibeReviewRecord,
   type VibeStoreShape,
 } from "../persistence/Services/VibeStore.ts";
@@ -182,6 +191,10 @@ export interface VibeBoardsShape {
     input: VibeReleaseShipInput,
   ) => Effect.Effect<VibeReleaseShipResult, VibeError>;
   readonly rejectReleaseItem: (input: VibeReleaseRejectInput) => Effect.Effect<VibeItem, VibeError>;
+  /** Manually queues (or retries) the Deploy Agent for a shipped release. */
+  readonly deployRelease: (
+    input: VibeReleaseDeployInput,
+  ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
 
   /** MCP: a worker or reviewer chat notes its progress on its own item. */
   readonly reportProgress: (input: {
@@ -207,6 +220,13 @@ export interface VibeBoardsShape {
     readonly issues?: string | undefined;
     readonly blocker?: boolean | undefined;
     readonly releaseVersion?: string | undefined;
+  }) => Effect.Effect<void, VibeError>;
+  /** MCP: the Deploy Agent submits the final outcome of a release deployment. */
+  readonly submitDeployResult: (input: {
+    readonly threadId: ThreadId;
+    readonly status: "succeeded" | "failed";
+    readonly summary: string;
+    readonly error?: string | undefined;
   }) => Effect.Effect<void, VibeError>;
 }
 
@@ -271,6 +291,60 @@ export function toVibeReview(record: VibeReviewRecord): VibeReview {
     reviewedCommit: record.reviewedCommit ?? null,
     createdAt: record.createdAt,
     completedAt: record.completedAt,
+  };
+}
+
+/** The client-facing release history entry, without Deploy Agent scheduler bookkeeping. */
+export function toVibeReleaseHistoryEntry(record: VibeReleaseRecord): VibeReleaseHistoryEntry {
+  return {
+    releaseId: record.releaseId,
+    projectId: record.projectId,
+    baseBranch: record.baseBranch,
+    releaseVersion: record.releaseVersion ?? null,
+    status: record.status,
+    autoApproved: record.autoApproved,
+    itemIds: record.itemIds,
+    itemTitles: record.itemTitles,
+    landedCommits: record.landedCommits,
+    createdAt: record.createdAt,
+    shippedAt: record.shippedAt,
+    deployStatus: record.deployStatus ?? null,
+    deployThreadId: record.deployThreadId ?? null,
+    deploySummary: record.deploySummary ?? null,
+    deployError: record.deployError ?? null,
+    deployStartedAt: record.deployStartedAt ?? null,
+    deployCompletedAt: record.deployCompletedAt ?? null,
+  };
+}
+
+export function makeInitialReleaseRecord(
+  input: Pick<
+    VibeReleaseRecord,
+    | "releaseId"
+    | "projectId"
+    | "baseBranch"
+    | "releaseVersion"
+    | "status"
+    | "autoApproved"
+    | "itemIds"
+    | "itemTitles"
+    | "landedCommits"
+    | "createdAt"
+    | "shippedAt"
+  >,
+): VibeReleaseRecord {
+  return {
+    ...input,
+    deployStatus: null,
+    deployThreadId: null,
+    deploySummary: null,
+    deployError: null,
+    deployStartedAt: null,
+    deployCompletedAt: null,
+    deployPromptMessageId: null,
+    deployPromptDispatchedAt: null,
+    deployPromptAttempts: NonNegativeInt.make(0),
+    deployNudgedAt: null,
   };
 }
 
@@ -435,6 +509,10 @@ export const make = Effect.gen(function* () {
         releaseApproval: "manual",
         targetBranch: null,
         autoReleaseReview: true,
+        deployMode: "manual",
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
         autoDequeue: true,
         reuseChats: true,
         tagStyles: {},
@@ -476,10 +554,11 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const board = yield* ensureBoard(projectId);
       const context = yield* projectContext(projectId);
-      const [items, notes, reviews] = yield* Effect.all([
+      const [items, notes, reviews, releases] = yield* Effect.all([
         store.listItems(projectId),
         store.listRecentNotes(projectId, VIBE_SNAPSHOT_NOTES_PER_ITEM),
         store.listReviews(projectId),
+        store.listReleases(projectId, 20),
       ]).pipe(Effect.mapError(storeFailure("reading the board")));
       const usesWorktrees = Option.isSome(context) && context.value.detection.kind === "worktree";
       const baseBranch =
@@ -495,6 +574,7 @@ export const make = Effect.gen(function* () {
         items: items.map(toVibeItem),
         notes,
         reviews: reviews.map(toVibeReview),
+        recentReleases: releases.map(toVibeReleaseHistoryEntry),
         usesWorktrees,
         baseBranch,
         availableBranches,
@@ -606,6 +686,28 @@ export const make = Effect.gen(function* () {
             });
           }
         }
+        let nextDeployWorkflowFiles: VibeBoard["deployWorkflowFiles"] | undefined;
+        if (input.deployWorkflowFiles !== undefined) {
+          const normalizedFiles = normalizeVibeDeployWorkflowFiles(input.deployWorkflowFiles);
+          if (!normalizedFiles.ok) {
+            return yield* new VibeInvalidRequestError({ detail: normalizedFiles.detail });
+          }
+          nextDeployWorkflowFiles = normalizedFiles.files;
+        }
+        let nextDeployPrompt: string | null | undefined;
+        if (input.deployPrompt !== undefined) {
+          if (input.deployPrompt === null) {
+            nextDeployPrompt = null;
+          } else {
+            const trimmed = input.deployPrompt.trim();
+            if (trimmed.length > VIBE_DEPLOY_PROMPT_MAX_LENGTH) {
+              return yield* new VibeInvalidRequestError({
+                detail: `Deploy prompt exceeds the ${VIBE_DEPLOY_PROMPT_MAX_LENGTH}-character limit.`,
+              });
+            }
+            nextDeployPrompt = trimmed.length > 0 ? trimmed : null;
+          }
+        }
         const now = yield* nowIso;
         const next: VibeBoard = {
           ...board,
@@ -634,6 +736,14 @@ export const make = Effect.gen(function* () {
           ...(input.autoReleaseReview !== undefined
             ? { autoReleaseReview: input.autoReleaseReview }
             : {}),
+          ...(input.deployMode !== undefined ? { deployMode: input.deployMode } : {}),
+          ...(nextDeployWorkflowFiles !== undefined
+            ? { deployWorkflowFiles: nextDeployWorkflowFiles }
+            : {}),
+          ...(nextDeployPrompt !== undefined ? { deployPrompt: nextDeployPrompt } : {}),
+          ...(input.deployModelSelection !== undefined
+            ? { deployModelSelection: input.deployModelSelection }
+            : {}),
           ...(input.autoDequeue !== undefined ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats !== undefined ? { reuseChats: input.reuseChats } : {}),
           ...(input.tagStyles !== undefined ? { tagStyles: input.tagStyles } : {}),
@@ -652,7 +762,7 @@ export const make = Effect.gen(function* () {
               next.targetBranch ??
               staged[0]?.baseBranch ??
               (context.detection.kind === "worktree" ? context.detection.baseBranch : null);
-            const releaseEntry: VibeReleaseHistoryEntry = {
+            const releaseEntry = makeInitialReleaseRecord({
               releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
               projectId: input.projectId,
               baseBranch: effectiveBranch,
@@ -664,7 +774,7 @@ export const make = Effect.gen(function* () {
               landedCommits: [],
               createdAt: now,
               shippedAt: null,
-            };
+            });
             yield* store
               .insertRelease(releaseEntry)
               .pipe(Effect.mapError(storeFailure("recording the release")));
@@ -1487,19 +1597,21 @@ export const make = Effect.gen(function* () {
 
         if (shouldMergeNow) {
           yield* store
-            .insertRelease({
-              releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
-              projectId: item.projectId,
-              baseBranch: board.targetBranch ?? item.baseBranch,
-              releaseVersion: null,
-              status: "shipping",
-              autoApproved: false,
-              itemIds: [item.itemId],
-              itemTitles: [item.title],
-              landedCommits: [],
-              createdAt: now,
-              shippedAt: null,
-            })
+            .insertRelease(
+              makeInitialReleaseRecord({
+                releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+                projectId: item.projectId,
+                baseBranch: board.targetBranch ?? item.baseBranch,
+                releaseVersion: null,
+                status: "shipping",
+                autoApproved: false,
+                itemIds: [item.itemId],
+                itemTitles: [item.title],
+                landedCommits: [],
+                createdAt: now,
+                shippedAt: null,
+              }),
+            )
             .pipe(Effect.ignoreCause({ log: true }));
         }
 
@@ -2004,13 +2116,17 @@ export const make = Effect.gen(function* () {
         availableBranches,
         releaseApproval: board.releaseApproval ?? "manual",
         autoReleaseReview: board.autoReleaseReview !== false,
+        deployMode: board.deployMode ?? "manual",
+        deployWorkflowFiles: board.deployWorkflowFiles ?? [],
+        deployPrompt: board.deployPrompt ?? null,
+        deployModelSelection: board.deployModelSelection ?? null,
         stagedItems,
         shippingItems,
         overlappingFiles,
         totalFiles: NonNegativeInt.make(uniqueFiles.size),
         totalAdditions: NonNegativeInt.make(totalAdditions),
         totalDeletions: NonNegativeInt.make(totalDeletions),
-        recentReleases,
+        recentReleases: recentReleases.map(toVibeReleaseHistoryEntry),
       } satisfies VibeReleasePreviewResult;
     });
 
@@ -2055,7 +2171,7 @@ export const make = Effect.gen(function* () {
           targets[0]?.baseBranch ??
           (context.detection.kind === "worktree" ? context.detection.baseBranch : null);
         const requestedVersion = input.releaseVersion ?? null;
-        const releaseEntry: VibeReleaseHistoryEntry = {
+        const releaseEntry = makeInitialReleaseRecord({
           releaseId,
           projectId: input.projectId,
           baseBranch,
@@ -2067,7 +2183,7 @@ export const make = Effect.gen(function* () {
           landedCommits: [],
           createdAt: now,
           shippedAt: null,
-        };
+        });
         yield* store
           .insertRelease(releaseEntry)
           .pipe(Effect.mapError(storeFailure("recording the release")));
@@ -2451,6 +2567,102 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
 
+  const deployRelease: VibeBoardsShape["deployRelease"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const stored = yield* store
+          .getRelease(input.releaseId)
+          .pipe(Effect.mapError(storeFailure("loading the release")));
+        if (Option.isNone(stored)) {
+          return yield* new VibeNotFoundError({ detail: "That release no longer exists." });
+        }
+        const release = stored.value;
+        yield* requireProject(release.projectId);
+        if (release.status !== "shipped") {
+          return yield* new VibeInvalidRequestError({
+            detail: "Wait for this release to finish shipping before deploying it.",
+          });
+        }
+        const board = yield* ensureBoard(release.projectId);
+        if (!hasVibeDeployConfig(board)) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Configure at least one deploy workflow file or a custom deploy prompt before triggering a deploy.",
+          });
+        }
+        if (release.deployStatus === "queued" || release.deployStatus === "running") {
+          return yield* new VibeInvalidRequestError({
+            detail: "A deploy is already queued or running for this release.",
+          });
+        }
+        const next: VibeReleaseRecord = {
+          ...release,
+          deployStatus: "queued",
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: null,
+          deployStartedAt: null,
+          deployCompletedAt: null,
+          deployPromptMessageId: null,
+          deployPromptDispatchedAt: null,
+          deployPromptAttempts: NonNegativeInt.make(0),
+          deployNudgedAt: null,
+        };
+        yield* store
+          .saveRelease(next)
+          .pipe(Effect.mapError(storeFailure("queueing release deploy")));
+        return next;
+      }),
+    ).pipe(
+      Effect.tap((record) => finishChange(record.projectId)),
+      Effect.map(toVibeReleaseHistoryEntry),
+    );
+
+  const submitDeployResult: VibeBoardsShape["submitDeployResult"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const stored = yield* store
+          .getReleaseByDeployThread(input.threadId)
+          .pipe(Effect.mapError(storeFailure("loading the release deploy")));
+        if (Option.isNone(stored)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This chat is not bound to an active Vibe release deploy.",
+          });
+        }
+        const release = stored.value;
+        if (release.deployStatus !== "running" && release.deployStatus !== "queued") {
+          return yield* new VibeInvalidRequestError({
+            detail: "This release deploy has already completed.",
+          });
+        }
+        const cleanSummary = clip(input.summary, VIBE_DEPLOY_SUMMARY_MAX_LENGTH);
+        if (cleanSummary.length === 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Provide a concise summary of the deployment outcome.",
+          });
+        }
+        const cleanError =
+          input.status === "failed"
+            ? clip(
+                input.error && input.error.trim().length > 0 ? input.error : cleanSummary,
+                VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
+              )
+            : null;
+        const now = yield* nowIso;
+        const updated: VibeReleaseRecord = {
+          ...release,
+          deployStatus: input.status,
+          deploySummary: cleanSummary,
+          deployError: cleanError,
+          deployCompletedAt: now,
+        };
+        yield* store
+          .saveRelease(updated)
+          .pipe(Effect.mapError(storeFailure("saving the deploy result")));
+        return updated;
+      }),
+    ).pipe(Effect.flatMap((record) => finishChange(record.projectId)));
+
   return {
     withLock,
     changed,
@@ -2482,10 +2694,12 @@ export const make = Effect.gen(function* () {
     releasePreview,
     shipRelease,
     rejectReleaseItem,
+    deployRelease,
     reportProgress,
     submitWork,
     submitReview,
     submitReleaseDecision,
+    submitDeployResult,
   } satisfies VibeBoardsShape;
 });
 

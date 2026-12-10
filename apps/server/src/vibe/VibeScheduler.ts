@@ -3,8 +3,10 @@ import * as NodeCrypto from "node:crypto";
 import {
   CommandId,
   MessageId,
+  NonNegativeInt,
   ThreadId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
+  VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_RELEASE_THREAD_ID_PREFIX,
@@ -21,12 +23,12 @@ import {
   type VibeAttentionKind,
   type VibeBoard,
   type VibeError,
-  type VibeReleaseHistoryEntry,
 } from "@t3tools/contracts";
 import { emittedAgentStop, stripAgentStopToken } from "@t3tools/shared/agentMode";
 import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
 import { isPausedFailedSession, isUsageLockedError } from "@t3tools/shared/threadPause";
 import {
+  hasVibeDeployConfig,
   lowestVibeGrade,
   vibeGradeRank,
   vibeItemHoldsAgentSlot,
@@ -44,8 +46,18 @@ import type * as Scope from "effect/Scope";
 
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
-import type { VibeItemRecord, VibeReviewRecord } from "../persistence/Services/VibeStore.ts";
-import { nowIso, storeFailure, VibeBoards, type VibeProjectContext } from "./VibeBoards.ts";
+import type {
+  VibeItemRecord,
+  VibeReleaseRecord,
+  VibeReviewRecord,
+} from "../persistence/Services/VibeStore.ts";
+import {
+  makeInitialReleaseRecord,
+  nowIso,
+  storeFailure,
+  VibeBoards,
+  type VibeProjectContext,
+} from "./VibeBoards.ts";
 import {
   cleanUpVibeItem,
   commitVibeWorktreeLeftovers,
@@ -61,6 +73,8 @@ import {
 import {
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
+  vibeDeployAgentNudgePrompt,
+  vibeDeployAgentPrompt,
   vibeReleaseAgentNudgePrompt,
   vibeReleaseAgentPrompt,
   vibeReviewerFollowUpPrompt,
@@ -454,6 +468,23 @@ export const make = Effect.gen(function* () {
       yield* settleSingleThreadIfReady(threadId, "vibe-settle-release");
     }
 
+    // Automatically settle finished Deploy Agent threads once deployment has concluded.
+    const activeDeploys = yield* store
+      .listActiveDeploys()
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReleaseRecord> => []));
+    const activeDeployThreadIds = new Set<string>(
+      activeDeploys
+        .map((entry) => entry.deployThreadId)
+        .filter((id): id is ThreadId => id !== null),
+    );
+    const dbUnsettledDeployThreads = yield* store
+      .listUnsettledDeployThreads()
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
+    for (const threadId of dbUnsettledDeployThreads) {
+      if (activeDeployThreadIds.has(threadId)) continue;
+      yield* settleSingleThreadIfReady(threadId, "vibe-settle-deploy");
+    }
+
     // Also auto-settle finished auto-intake (`vibe-intake:`) and auto-tag (`vibe-tag:`)
     // helper chats once their turn completes (including ones left idle before a restart).
     const trackedAutoTags = yield* boards.listTrackedAutoTagThreads();
@@ -502,15 +533,26 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const releases = yield* store
             .listReleases(item.projectId, 20)
-            .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReleaseHistoryEntry> => []));
+            .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReleaseRecord> => []));
           const shipping = releases.filter(
             (release) => release.status === "shipping" && release.itemIds.includes(item.itemId),
           );
-          if (shipping.length === 0) return;
-          const items = yield* store
-            .listItems(item.projectId)
-            .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+          if (shipping.length === 0) return { updated: false, autoDeployQueued: false };
+          const [items, boardOpt] = yield* Effect.all([
+            store
+              .listItems(item.projectId)
+              .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => [])),
+            store
+              .getBoard(item.projectId)
+              .pipe(Effect.orElseSucceed(() => Option.none<VibeBoard>())),
+          ]);
+          const board = Option.getOrNull(boardOpt);
+          const shouldAutoDeploy =
+            board !== null &&
+            (board.deployMode ?? "manual") === "auto" &&
+            hasVibeDeployConfig(board);
           const statusByItem = new Map(items.map((entry) => [entry.itemId, entry.status]));
+          let autoDeployQueued = false;
           for (const release of shipping) {
             const landedCommits = release.landedCommits.includes(commit)
               ? release.landedCommits
@@ -519,6 +561,13 @@ export const make = Effect.gen(function* () {
               const status = statusByItem.get(id);
               return status === undefined || status === "done";
             });
+            const nextDeployStatus =
+              allLanded && shouldAutoDeploy && release.deployStatus === null
+                ? ("queued" as const)
+                : release.deployStatus;
+            if (nextDeployStatus === "queued" && release.deployStatus !== "queued") {
+              autoDeployQueued = true;
+            }
             yield* store
               .saveRelease({
                 ...release,
@@ -526,12 +575,24 @@ export const make = Effect.gen(function* () {
                 landedCommits,
                 status: allLanded ? "shipped" : "shipping",
                 shippedAt: allLanded ? now : null,
+                deployStatus: nextDeployStatus,
               })
               .pipe(Effect.ignoreCause({ log: true }));
           }
+          return { updated: true, autoDeployQueued };
         }),
       )
-      .pipe(Effect.ignoreCause({ log: true }));
+      .pipe(
+        Effect.tap(({ updated, autoDeployQueued }) =>
+          updated
+            ? autoDeployQueued
+              ? Effect.andThen(boards.changed(item.projectId), boards.wake)
+              : boards.changed(item.projectId)
+            : Effect.void,
+        ),
+        Effect.asVoid,
+        Effect.ignoreCause({ log: true }),
+      );
 
   /** Re-reads the item under the board lock and saves what `patch` returns. */
   const patchItem = (
@@ -1829,19 +1890,21 @@ export const make = Effect.gen(function* () {
         if (saved !== null && autoRelease && !alreadyApproved && !item.mergePriority) {
           const now = saved.updatedAt;
           yield* store
-            .insertRelease({
-              releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
-              projectId: item.projectId,
-              baseBranch: effectiveTargetBranch,
-              releaseVersion: null,
-              status: "shipping",
-              autoApproved: true,
-              itemIds: [item.itemId],
-              itemTitles: [item.title],
-              landedCommits: [],
-              createdAt: now,
-              shippedAt: null,
-            })
+            .insertRelease(
+              makeInitialReleaseRecord({
+                releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+                projectId: item.projectId,
+                baseBranch: effectiveTargetBranch,
+                releaseVersion: null,
+                status: "shipping",
+                autoApproved: true,
+                itemIds: [item.itemId],
+                itemTitles: [item.title],
+                landedCommits: [],
+                createdAt: now,
+                shippedAt: null,
+              }),
+            )
             .pipe(Effect.ignoreCause({ log: true }));
         }
         yield* note(
@@ -3038,6 +3101,287 @@ export const make = Effect.gen(function* () {
     }
   }).pipe(Effect.ignoreCause({ log: true }));
 
+  const patchRelease = (
+    release: VibeReleaseRecord,
+    patch: (current: VibeReleaseRecord, now: string) => VibeReleaseRecord | null,
+  ) =>
+    boards
+      .withLock(
+        Effect.gen(function* () {
+          const current = yield* store.getRelease(release.releaseId);
+          if (Option.isNone(current)) return null;
+          const next = patch(current.value, yield* nowIso);
+          if (next === null) return null;
+          yield* store.saveRelease(next);
+          return next;
+        }),
+      )
+      .pipe(
+        Effect.mapError(storeFailure("saving the release")),
+        Effect.tap((saved) => (saved !== null ? boards.changed(release.projectId) : Effect.void)),
+      );
+
+  const failDeploy = (release: VibeReleaseRecord, errorMessage: string) =>
+    patchRelease(release, (latest, now) =>
+      latest.deployStatus === "queued" || latest.deployStatus === "running"
+        ? {
+            ...latest,
+            deployStatus: "failed",
+            deployError: errorMessage,
+            deployCompletedAt: now,
+          }
+        : null,
+    ).pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+
+  const stepDeploy = (release: VibeReleaseRecord) =>
+    Effect.gen(function* () {
+      if (release.deployStatus !== "queued" && release.deployStatus !== "running") return;
+      const contextOpt = yield* boards.projectContext(release.projectId);
+      if (Option.isNone(contextOpt)) {
+        yield* failDeploy(release, "Project no longer exists.");
+        return;
+      }
+      const context = contextOpt.value;
+      const board = yield* boards.ensureBoard(release.projectId);
+      const baseModel = yield* resolveModel(board, context);
+      const deployModel =
+        board.deployModelSelection ??
+        board.releaseModelSelection ??
+        board.reviewerModelSelection ??
+        baseModel;
+
+      // Phase 1: Launch a fresh Deploy Agent chat for a queued deploy.
+      if (release.deployStatus === "queued" || release.deployThreadId === null) {
+        if (!hasVibeDeployConfig(board)) {
+          yield* failDeploy(release, "Deploy instructions were cleared before deployment started.");
+          return;
+        }
+        if (deployModel === null) {
+          yield* failDeploy(
+            release,
+            "No model available for the Deploy Agent. Select a Deploy Agent model in Release settings.",
+          );
+          return;
+        }
+        const deployThreadId = ThreadId.make(
+          `${VIBE_DEPLOY_THREAD_ID_PREFIX}${release.releaseId}:${randomSuffix()}`,
+        );
+        const targetBranch =
+          release.baseBranch ??
+          board.targetBranch ??
+          (context.detection.kind === "worktree" ? context.detection.baseBranch : null);
+        const now = yield* nowIso;
+        const created = yield* engine
+          .dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`vibe-deploy-thread:${deployThreadId}`),
+            threadId: deployThreadId,
+            projectId: release.projectId,
+            title: `Deploy ${release.releaseVersion ?? targetBranch ?? "release"}`,
+            modelSelection: deployModel,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            branch: targetBranch,
+            worktreePath: null,
+            createdAt: now,
+          })
+          .pipe(Effect.result);
+        if (created._tag === "Failure") {
+          yield* failDeploy(
+            release,
+            `Could not start Deploy Agent chat: ${created.failure.message}`,
+          );
+          return;
+        }
+
+        const promptMessageId = MessageId.make(
+          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy:${release.releaseId}:${randomSuffix()}`,
+        );
+        const prompt = vibeDeployAgentPrompt({
+          projectTitle: context.title,
+          workspaceRoot: context.workspaceRoot,
+          releaseId: release.releaseId,
+          releaseVersion: release.releaseVersion ?? null,
+          targetBranch,
+          itemTitles: release.itemTitles,
+          landedCommits: release.landedCommits,
+          workflowFiles: board.deployWorkflowFiles ?? [],
+          customPrompt: board.deployPrompt ?? null,
+        });
+        const saved = yield* patchRelease(release, (latest, ts) =>
+          latest.deployStatus === "queued" || latest.deployThreadId === null
+            ? {
+                ...latest,
+                deployStatus: "running",
+                deployThreadId,
+                deploySummary: null,
+                deployError: null,
+                deployStartedAt: ts,
+                deployCompletedAt: null,
+                deployPromptMessageId: promptMessageId,
+                deployPromptDispatchedAt: ts,
+                deployPromptAttempts: NonNegativeInt.make(1),
+                deployNudgedAt: null,
+              }
+            : null,
+        );
+        if (saved === null) return;
+        settleSeen.delete(deployThreadId);
+        const dispatched = yield* dispatchTurn({
+          commandId: `vibe-deploy-send:${deployThreadId}:${randomSuffix()}`,
+          threadId: deployThreadId,
+          messageId: promptMessageId,
+          text: prompt,
+          modelSelection: deployModel,
+        }).pipe(Effect.result);
+        if (dispatched._tag === "Failure") {
+          yield* failDeploy(
+            saved,
+            `Deploy Agent chat failed to start: ${dispatched.failure.message}`,
+          );
+        }
+        return;
+      }
+
+      // Phase 2: Monitor the running Deploy Agent thread until it reports a result or fails.
+      const deployThreadId = release.deployThreadId;
+      if (release.deployPromptMessageId === null) {
+        yield* failDeploy(release, "Deploy Agent prompt state was lost.");
+        return;
+      }
+      const observed = yield* observeChat({
+        threadId: deployThreadId,
+        messageId: release.deployPromptMessageId,
+        dispatchedAt: release.deployPromptDispatchedAt,
+      });
+      if (observed.kind === "missing-thread") {
+        yield* failDeploy(release, "Deploy Agent chat was deleted before completing.");
+        return;
+      }
+      if (observed.kind === "not-started") {
+        if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
+        if (release.deployPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
+          yield* failDeploy(release, "Deploy Agent did not start a turn after retries.");
+          return;
+        }
+        if (deployModel === null) return;
+        const retryMsgId = MessageId.make(
+          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-retry:${release.releaseId}:${randomSuffix()}`,
+        );
+        const sent = yield* dispatchTurn({
+          commandId: `vibe-deploy-retry:${deployThreadId}:${randomSuffix()}`,
+          threadId: deployThreadId,
+          messageId: retryMsgId,
+          text: vibeDeployAgentNudgePrompt(),
+          modelSelection: deployModel,
+        }).pipe(Effect.result);
+        if (sent._tag === "Success") {
+          yield* patchRelease(release, (latest, now) =>
+            latest.deployStatus === "running" && latest.deployThreadId === deployThreadId
+              ? {
+                  ...latest,
+                  deployPromptMessageId: retryMsgId,
+                  deployPromptDispatchedAt: now,
+                  deployPromptAttempts: NonNegativeInt.make(latest.deployPromptAttempts + 1),
+                }
+              : null,
+          );
+        }
+        return;
+      }
+      if (observed.kind !== "settled" || observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
+
+      const lastError = observed.shell.session?.lastError ?? null;
+      if (isUsageLockedError(lastError)) {
+        yield* failDeploy(release, `Deploy Agent paused on provider usage limit: ${lastError}`);
+        return;
+      }
+      if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
+        if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+        yield* failDeploy(
+          release,
+          lastError
+            ? `Deploy Agent turn failed: ${lastError}`
+            : "Deploy Agent turn ended with an error.",
+        );
+        return;
+      }
+      if (observed.state === "incomplete") {
+        if (observed.settledForMs < VIBE_RESTART_RESUME_GRACE_MS) return;
+        const turnKey = observed.shell.latestTurn?.turnId ?? "incomplete";
+        if (resumedIncompleteTurns.get(deployThreadId) !== turnKey && deployModel !== null) {
+          resumedIncompleteTurns.set(deployThreadId, turnKey);
+          const resumeMsgId = MessageId.make(
+            `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-resume:${release.releaseId}:${randomSuffix()}`,
+          );
+          const sent = yield* dispatchTurn({
+            commandId: `vibe-deploy-resume:${deployThreadId}:${randomSuffix()}`,
+            threadId: deployThreadId,
+            messageId: resumeMsgId,
+            text: "Continue the release deployment from where it was interrupted, then call `vibe_submit_deploy_result` and end with AGENT_STOP.",
+            modelSelection: deployModel,
+          }).pipe(Effect.result);
+          if (sent._tag === "Success") {
+            settleSeen.delete(deployThreadId);
+            yield* patchRelease(release, (latest, now) =>
+              latest.deployStatus === "running" && latest.deployThreadId === deployThreadId
+                ? {
+                    ...latest,
+                    deployPromptMessageId: resumeMsgId,
+                    deployPromptDispatchedAt: now,
+                  }
+                : null,
+            );
+            return;
+          }
+        }
+      }
+      if (observed.state === "interrupted") {
+        yield* failDeploy(release, "Deploy Agent chat was stopped before submitting a result.");
+        return;
+      }
+
+      // Completed without calling `vibe_submit_deploy_result`: nudge once, then mark failed.
+      if (release.deployNudgedAt === null && deployModel !== null) {
+        const nudgeId = MessageId.make(
+          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy-nudge:${release.releaseId}:${randomSuffix()}`,
+        );
+        const sent = yield* dispatchTurn({
+          commandId: `vibe-deploy-nudge:${deployThreadId}:${randomSuffix()}`,
+          threadId: deployThreadId,
+          messageId: nudgeId,
+          text: vibeDeployAgentNudgePrompt(),
+          modelSelection: deployModel,
+        }).pipe(Effect.result);
+        if (sent._tag === "Success") {
+          settleSeen.delete(deployThreadId);
+          yield* patchRelease(release, (latest, now) =>
+            latest.deployStatus === "running" && latest.deployThreadId === deployThreadId
+              ? {
+                  ...latest,
+                  deployPromptMessageId: nudgeId,
+                  deployPromptDispatchedAt: now,
+                  deployNudgedAt: now,
+                }
+              : null,
+          );
+          return;
+        }
+      }
+
+      yield* failDeploy(
+        release,
+        "Deploy Agent finished without submitting a deploy result, even after a reminder.",
+      );
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("vibe.scheduler.step-deploy-failed", {
+          releaseId: release.releaseId,
+          cause,
+        }),
+      ),
+    );
+
   const drain: VibeSchedulerShape["drain"] = Effect.gen(function* () {
     yield* reconcileNeedsYou;
     const active = yield* store.listActiveItems();
@@ -3053,7 +3397,9 @@ export const make = Effect.gen(function* () {
         yield* stepItem(item);
       }
     }
-    // Forget in-memory observations for chats of items the loop no longer runs,
+    const activeDeploys = yield* store.listActiveDeploys();
+    for (const release of activeDeploys) yield* stepDeploy(release);
+    // Forget in-memory observations for chats of items/deploys the loop no longer runs,
     // and clear settledDoneItems for any item that re-entered active work.
     const activeItemIds = new Set<string>(claimed.map((item) => item.itemId));
     const activeThreadIds = new Set<string>();
@@ -3062,6 +3408,10 @@ export const make = Effect.gen(function* () {
       if (item.workerThreadId) activeThreadIds.add(item.workerThreadId);
       if (item.advisorThreadId) activeThreadIds.add(item.advisorThreadId);
       if (item.releaseThreadId) activeThreadIds.add(item.releaseThreadId);
+    }
+    const remainingDeploys = yield* store.listActiveDeploys();
+    for (const release of remainingDeploys) {
+      if (release.deployThreadId) activeThreadIds.add(release.deployThreadId);
     }
     const isTrackedActive = (threadId: string) =>
       activeItemIds.has(itemIdOfVibeThread(threadId)) || activeThreadIds.has(threadId);

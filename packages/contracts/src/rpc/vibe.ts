@@ -21,6 +21,8 @@ import {
   VibeItemRef,
   VibeItemUpdateInput,
   VibeOverviewStreamItem,
+  VibeReleaseDeployInput,
+  VibeReleaseHistoryEntry,
   VibeReleasePreviewResult,
   VibeReleaseRejectInput,
   VibeReleaseShipInput,
@@ -154,5 +156,12 @@ export const WsVibeReleaseShipRpc = Rpc.make(WS_METHODS.vibeReleaseShip, {
 export const WsVibeReleaseRejectRpc = Rpc.make(WS_METHODS.vibeReleaseReject, {
   payload: VibeReleaseRejectInput,
   success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Manually triggers or retries the Deploy Agent for a shipped release. */
+export const WsVibeReleaseDeployRpc = Rpc.make(WS_METHODS.vibeReleaseDeploy, {
+  payload: VibeReleaseDeployInput,
+  success: VibeReleaseHistoryEntry,
   error: VibeRpcError,
 });

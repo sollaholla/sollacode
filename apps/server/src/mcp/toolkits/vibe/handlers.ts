@@ -1,5 +1,6 @@
 import {
   isVibeAdvisorThreadId,
+  isVibeDeployThreadId,
   isVibeReleaseThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
@@ -26,6 +27,7 @@ import {
   type VibeBoardToolAction,
   type VibeBoardToolInput,
   type VibeReportProgressInput,
+  type VibeSubmitDeployResultInput,
   type VibeSubmitReleaseDecisionInput,
   type VibeSubmitReviewInput,
   type VibeSubmitWorkInput,
@@ -120,11 +122,34 @@ export const handleVibeSubmitReleaseDecision = Effect.fn("VibeToolkit.submitRele
   },
 );
 
+export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployResult")(function* (
+  input: VibeSubmitDeployResultInput,
+) {
+  const { threadId, boards } = yield* invokingVibeChat;
+  yield* boards
+    .submitDeployResult({
+      threadId,
+      status: input.status,
+      summary: input.summary,
+      error: input.error ?? undefined,
+    })
+    .pipe(Effect.mapError(toToolError(threadId)));
+  yield* boards.wake;
+  return {
+    status: "recorded" as const,
+    detail:
+      input.status === "succeeded"
+        ? "Deployment marked succeeded. End your turn with AGENT_STOP."
+        : "Deployment failure recorded. End your turn with AGENT_STOP.",
+  };
+});
+
 export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
   vibe_report_progress: handleVibeReportProgress,
   vibe_submit_work: handleVibeSubmitWork,
   vibe_submit_review: handleVibeSubmitReview,
   vibe_submit_release_decision: handleVibeSubmitReleaseDecision,
+  vibe_submit_deploy_result: handleVibeSubmitDeployResult,
 } satisfies Parameters<typeof VibeToolkit.toLayer>[0]);
 
 const requireItemId = (
@@ -199,6 +224,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     isVibeReviewThreadId(threadId) ||
     isVibeAdvisorThreadId(threadId) ||
     isVibeReleaseThreadId(threadId) ||
+    isVibeDeployThreadId(threadId) ||
     (!isOrchestratorThreadId(threadId) && !invocation.capabilities.has("collaboration"))
   ) {
     return yield* new VibeToolError({
@@ -378,12 +404,14 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       let advisorModelSelection: ModelSelection | null | undefined;
       let reviewerModelSelection: ModelSelection | null | undefined;
       let releaseModelSelection: ModelSelection | null | undefined;
+      let deployModelSelection: ModelSelection | null | undefined;
 
       if (
         input.builderModel !== undefined ||
         input.advisorModel !== undefined ||
         input.reviewerModel !== undefined ||
-        input.releaseModel !== undefined
+        input.releaseModel !== undefined ||
+        input.deployModel !== undefined
       ) {
         const [providers, currentBoard] = yield* Effect.all([
           (yield* ProviderRegistry).getProviders,
@@ -425,6 +453,15 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             providers,
           });
         }
+        if (input.deployModel !== undefined) {
+          deployModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "deployModel",
+            requested: input.deployModel,
+            current: currentBoard.deployModelSelection ?? null,
+            providers,
+          });
+        }
       }
 
       const board = yield* boards
@@ -441,17 +478,23 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.autoReleaseReview != null
             ? { autoReleaseReview: input.autoReleaseReview }
             : {}),
+          ...(input.deployMode != null ? { deployMode: input.deployMode } : {}),
+          ...(input.deployWorkflowFiles != null
+            ? { deployWorkflowFiles: input.deployWorkflowFiles }
+            : {}),
+          ...(input.deployPrompt !== undefined ? { deployPrompt: input.deployPrompt } : {}),
           ...(input.autoDequeue != null ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats != null ? { reuseChats: input.reuseChats } : {}),
           ...(modelSelection !== undefined ? { modelSelection } : {}),
           ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
           ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
           ...(releaseModelSelection !== undefined ? { releaseModelSelection } : {}),
+          ...(deployModelSelection !== undefined ? { deployModelSelection } : {}),
         })
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval ?? "manual"}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval ?? "manual"}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}).`,
         board,
       };
     }
@@ -492,6 +535,22 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         action: input.action,
         detail: `Sent "${item.title}" back from Release for revision.`,
         item,
+      };
+    }
+    case "deploy_release": {
+      if (input.releaseId == null) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "releaseId is required for deploy_release.",
+        });
+      }
+      const release = yield* boards
+        .deployRelease({ releaseId: input.releaseId })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
+        release,
       };
     }
     case "auto_tag": {

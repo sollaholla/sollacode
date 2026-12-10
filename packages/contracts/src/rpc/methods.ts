@@ -274,4 +274,5 @@ export const WS_METHODS = {
   vibeReleasePreview: "vibe.release.preview",
   vibeReleaseShip: "vibe.release.ship",
   vibeReleaseReject: "vibe.release.reject",
+  vibeReleaseDeploy: "vibe.release.deploy",
 } as const;

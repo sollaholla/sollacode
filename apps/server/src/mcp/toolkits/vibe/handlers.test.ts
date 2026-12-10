@@ -396,6 +396,10 @@ it.effect(
               releaseApproval: "manual",
               targetBranch: null,
               autoReleaseReview: true,
+              deployMode: "manual",
+              deployWorkflowFiles: [],
+              deployPrompt: null,
+              deployModelSelection: null,
               autoDequeue: true,
               reuseChats: true,
               tagStyles: {},
@@ -419,6 +423,10 @@ it.effect(
                   releaseApproval: input.releaseApproval ?? "manual",
                   targetBranch: input.targetBranch ?? null,
                   autoReleaseReview: input.autoReleaseReview ?? true,
+                  deployMode: input.deployMode ?? "manual",
+                  deployWorkflowFiles: input.deployWorkflowFiles ?? [],
+                  deployPrompt: input.deployPrompt ?? null,
+                  deployModelSelection: input.deployModelSelection ?? null,
                   autoDequeue: input.autoDequeue ?? true,
                   reuseChats: input.reuseChats ?? true,
                   tagStyles: {},
@@ -428,6 +436,7 @@ it.effect(
                 items: [],
                 notes: [],
                 reviews: [],
+                recentReleases: [],
                 usesWorktrees: true,
                 baseBranch: "main",
                 availableBranches: ["main"],
@@ -441,6 +450,26 @@ it.effect(
                 shippedCount: 1,
               };
             }),
+          deployRelease: (input) =>
+            Effect.succeed({
+              releaseId: input.releaseId,
+              projectId,
+              baseBranch: "main",
+              releaseVersion: "v1.0.0" as never,
+              status: "shipped" as const,
+              autoApproved: false,
+              itemIds: [],
+              itemTitles: [],
+              landedCommits: [],
+              createdAt: "2026-12-10T00:00:00.000Z",
+              shippedAt: "2026-12-10T00:05:00.000Z",
+              deployStatus: "queued" as const,
+              deployThreadId: null,
+              deploySummary: null,
+              deployError: null,
+              deployStartedAt: null,
+              deployCompletedAt: null,
+            }),
         }),
       );
 
@@ -453,9 +482,13 @@ it.effect(
       const updated = yield* handleVibeBoard({
         action: "update_board",
         releaseApproval: "manual",
+        deployMode: "auto",
+        deployWorkflowFiles: [".github/workflows/deploy.yml" as never],
+        deployPrompt: "Verify health check.",
         builderModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "medium" },
         advisorModel: { instanceId: "antigravity", model: "gemini-4-neon-xhigh" },
         reviewerModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "high" },
+        deployModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "high" },
       }).pipe(Effect.provide(layer));
       assert.strictEqual(updated.action, "update_board");
       assert.deepStrictEqual((updates[0] as { modelSelection?: unknown }).modelSelection, {
@@ -463,11 +496,27 @@ it.effect(
         model: "gemini-4-neon",
         options: [{ id: "effort", value: "medium" }],
       });
+      assert.strictEqual((updates[0] as { deployMode?: unknown }).deployMode, "auto");
+      assert.deepStrictEqual(
+        (updates[0] as { deployModelSelection?: unknown }).deployModelSelection,
+        {
+          instanceId: "antigravity",
+          model: "gemini-4-neon",
+          options: [{ id: "effort", value: "high" }],
+        },
+      );
 
       const release = yield* handleVibeBoard({ action: "ship_release" }).pipe(
         Effect.provide(layer),
       );
       assert.strictEqual(release.action, "ship_release");
       assert.strictEqual(shipped.length, 1);
+
+      const deployed = yield* handleVibeBoard({
+        action: "deploy_release",
+        releaseId: "rel-1" as never,
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(deployed.action, "deploy_release");
+      assert.strictEqual(deployed.release?.deployStatus, "queued");
     }),
 );

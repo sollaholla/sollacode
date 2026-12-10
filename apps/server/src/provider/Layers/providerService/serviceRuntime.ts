@@ -25,6 +25,7 @@ import {
   type ProviderTurnAdeInjection,
   type ThreadId,
   isVibeAdvisorThreadId,
+  isVibeDeployThreadId,
   isVibeReleaseThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
@@ -228,8 +229,10 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       const isVibeReviewer = isVibeReviewThreadId(threadId);
       const isVibeAdvisor = isVibeAdvisorThreadId(threadId);
       const isVibeRelease = isVibeReleaseThreadId(threadId);
+      const isVibeDeploy = isVibeDeployThreadId(threadId);
       const isVibeReadOnly = isVibeReviewer || isVibeAdvisor || isVibeRelease;
-      const isVibeChat = isVibeReviewer || isVibeRelease || isVibeWorkerThreadId(threadId);
+      const isVibeChat =
+        isVibeReviewer || isVibeRelease || isVibeDeploy || isVibeWorkerThreadId(threadId);
       const canUpdateDesktopApp =
         !isVmAgent &&
         !isVibeReadOnly &&

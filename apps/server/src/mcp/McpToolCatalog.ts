@@ -1,6 +1,7 @@
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
 import {
   isVibeAdvisorThreadId,
+  isVibeDeployThreadId,
   isVibeReleaseThreadId,
   isVibeReviewThreadId,
   type ThreadId,
@@ -157,6 +158,7 @@ const MCP_TOOLKIT_CATALOG_SPECS: ReadonlyArray<McpToolkitCatalogSpec> = [
       !isVibeReviewThreadId(scope.threadId) &&
       !isVibeAdvisorThreadId(scope.threadId) &&
       !isVibeReleaseThreadId(scope.threadId) &&
+      !isVibeDeployThreadId(scope.threadId) &&
       (isOrchestratorThreadId(scope.threadId) || scope.capabilities.has("collaboration")),
   },
 ];

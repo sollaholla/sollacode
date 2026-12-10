@@ -62,6 +62,7 @@ import {
   ArrowUpToLineIcon,
   CheckCircle2Icon,
   CheckIcon,
+  CloudUploadIcon,
   CompassIcon,
   FolderIcon,
   GitBranchIcon,
@@ -1056,6 +1057,7 @@ export function VibeBoardPage({
   const [draftAdvisor, setDraftAdvisor] = useState<ModelSelection | null | undefined>(undefined);
   const [draftReviewer, setDraftReviewer] = useState<ModelSelection | null | undefined>(undefined);
   const [draftRelease, setDraftRelease] = useState<ModelSelection | null | undefined>(undefined);
+  const [draftDeploy, setDraftDeploy] = useState<ModelSelection | null | undefined>(undefined);
   const [applyingModels, setApplyingModels] = useState(false);
   const [showShippedArchive, setShowShippedArchive] = useState(false);
 
@@ -1318,14 +1320,23 @@ export function VibeBoardPage({
     board !== undefined &&
     draftRelease !== undefined &&
     !sameNullableSelection(draftRelease, board.releaseModelSelection ?? null);
+  const deployDirty =
+    board !== undefined &&
+    draftDeploy !== undefined &&
+    !sameNullableSelection(draftDeploy, board.deployModelSelection ?? null);
   const dirtyRoleCount =
-    Number(builderDirty) + Number(advisorDirty) + Number(reviewerDirty) + Number(releaseDirty);
+    Number(builderDirty) +
+    Number(advisorDirty) +
+    Number(reviewerDirty) +
+    Number(releaseDirty) +
+    Number(deployDirty);
 
   async function applyModelChanges(patch: {
     readonly modelSelection?: ModelSelection | null;
     readonly advisorModelSelection?: ModelSelection | null;
     readonly reviewerModelSelection?: ModelSelection | null;
     readonly releaseModelSelection?: ModelSelection | null;
+    readonly deployModelSelection?: ModelSelection | null;
   }) {
     if (applyingModels) return;
     setApplyingModels(true);
@@ -1339,6 +1350,7 @@ export function VibeBoardPage({
       if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
       if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
       if ("releaseModelSelection" in patch) setDraftRelease(undefined);
+      if ("deployModelSelection" in patch) setDraftDeploy(undefined);
     }
   }
 
@@ -2207,6 +2219,7 @@ export function VibeBoardPage({
                         setDraftAdvisor(undefined);
                         setDraftReviewer(undefined);
                         setDraftRelease(undefined);
+                        setDraftDeploy(undefined);
                       }}
                     >
                       <Undo2Icon className="size-3" />
@@ -2225,6 +2238,7 @@ export function VibeBoardPage({
                             ? { reviewerModelSelection: draftReviewer ?? null }
                             : {}),
                           ...(releaseDirty ? { releaseModelSelection: draftRelease ?? null } : {}),
+                          ...(deployDirty ? { deployModelSelection: draftDeploy ?? null } : {}),
                         })
                       }
                     >
@@ -2236,7 +2250,7 @@ export function VibeBoardPage({
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4">
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-5">
               <RoleModelCard
                 environmentId={environmentId}
                 role="Builder"
@@ -2368,6 +2382,41 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftRelease(undefined)}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSignInAccount={(instanceId) =>
+                  void accountSwitch.beginProviderAccountSwitch(instanceId)
+                }
+                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+              />
+
+              <RoleModelCard
+                environmentId={environmentId}
+                role="Deploy"
+                subtitle="Runs release deploy workflows & verification"
+                icon={<CloudUploadIcon className="size-3.5" />}
+                accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
+                savedSelection={board.deployModelSelection ?? null}
+                draftSelection={draftDeploy}
+                fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
+                defaultTag="Same as Release"
+                resetLabel="Reset Deploy Agent to match Release model"
+                resetIcon="reset"
+                applying={applyingModels}
+                instanceEntries={instanceEntries}
+                envProviders={envProviders}
+                environmentSettings={environmentSettings}
+                activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                onChangeDraft={setDraftDeploy}
+                onApply={() =>
+                  void applyModelChanges({
+                    deployModelSelection:
+                      draftDeploy !== undefined
+                        ? draftDeploy
+                        : (board.deployModelSelection ?? null),
+                  })
+                }
+                onRevert={() => setDraftDeploy(undefined)}
                 onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
@@ -3179,11 +3228,22 @@ export function VibeBoardPage({
           releaseApproval={releaseApproval}
           releaseModelSelection={board?.releaseModelSelection ?? null}
           fallbackReleaseSelection={effectiveReviewerSelection}
+          deployMode={board?.deployMode ?? "manual"}
+          deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
+          deployPrompt={board?.deployPrompt ?? null}
+          deployModelSelection={board?.deployModelSelection ?? null}
+          recentReleases={snapshot.recentReleases ?? []}
           instanceEntries={instanceEntries}
           envProviders={envProviders}
           environmentSettings={environmentSettings}
           tagStyles={board?.tagStyles}
           onInspectItem={(itemId) => setSelectedItemId(itemId)}
+          onOpenThread={(threadId) =>
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(scopeThreadRef(environmentId, threadId)),
+            })
+          }
         />
       ) : null}
 

@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  isVibeDeployThreadId,
   NonNegativeInt,
   ProjectId,
   ProviderInstanceId,
@@ -18,6 +19,7 @@ import {
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
   type UploadChatImageAttachment,
+  type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
   type VibeItemId,
   type VibeTag,
@@ -2067,6 +2069,234 @@ describe("VibeBoards", () => {
         assert.strictEqual(resumedManually.status, "working");
         assert.strictEqual(resumedManually.attention, null);
       }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "defaults to manual deploy mode, persists per-project deploy config, validates paths, and runs manual deploy with remembered model",
+    () => {
+      const world = newWorld();
+      const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-manual-"));
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "one\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const initialSnapshot = yield* boards.snapshot(projectId);
+        assert.strictEqual(initialSnapshot.board.deployMode, "manual");
+        assert.deepStrictEqual(initialSnapshot.board.deployWorkflowFiles, []);
+        assert.strictEqual(initialSnapshot.board.deployPrompt, null);
+        assert.strictEqual(initialSnapshot.board.deployModelSelection, null);
+
+        // Rejects path traversal and absolute workflow file paths.
+        const badPathResult = yield* boards
+          .updateBoard({
+            projectId,
+            deployWorkflowFiles: ["../secrets.sh" as VibeDeployWorkflowFile],
+          })
+          .pipe(Effect.result);
+        assert.strictEqual(badPathResult._tag, "Failure");
+
+        const deployModel: ModelSelection = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        };
+        const updated = yield* boards.updateBoard({
+          projectId,
+          autoReleaseReview: false,
+          deployMode: "manual",
+          deployWorkflowFiles: [
+            "./.github/workflows/deploy.yml" as VibeDeployWorkflowFile,
+            "scripts/smoke-test.sh" as VibeDeployWorkflowFile,
+          ],
+          deployPrompt: "Verify health endpoint after deploy.",
+          deployModelSelection: deployModel,
+        });
+        assert.strictEqual(updated.board.deployMode, "manual");
+        assert.deepStrictEqual(updated.board.deployWorkflowFiles, [
+          ".github/workflows/deploy.yml",
+          "scripts/smoke-test.sh",
+        ]);
+        assert.strictEqual(updated.board.deployPrompt, "Verify health endpoint after deploy.");
+        assert.deepStrictEqual(updated.board.deployModelSelection, deployModel);
+
+        // Ship a release in manual deploy mode -> lands cleanly, does NOT auto-launch Deploy Agent.
+        const item = yield* startItem(world, "Ship feature for manual deploy");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "one\ntwo\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        const shipped = yield* boards.shipRelease({ projectId, releaseVersion: "v1.4.0" });
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+
+        const afterShip = yield* boards.snapshot(projectId);
+        const release = afterShip.recentReleases.find(
+          (entry) => entry.releaseId === shipped.releaseId,
+        );
+        assert.ok(release);
+        assert.strictEqual(release.status, "shipped");
+        assert.strictEqual(release.releaseVersion, "v1.4.0");
+        assert.strictEqual(release.deployStatus, null);
+        assert.strictEqual(release.deployThreadId, null);
+        assert.isFalse(
+          world.commands.some(
+            (command) => command.type === "thread.create" && isVibeDeployThreadId(command.threadId),
+          ),
+        );
+
+        // Manual trigger -> queues deploy, scheduler launches Deploy Agent with remembered model & prompt.
+        const queued = yield* boards.deployRelease({ releaseId: shipped.releaseId });
+        assert.strictEqual(queued.deployStatus, "queued");
+        yield* scheduler.drain;
+
+        const runningSnap = yield* boards.snapshot(projectId);
+        const runningRelease = runningSnap.recentReleases.find(
+          (entry) => entry.releaseId === shipped.releaseId,
+        );
+        assert.ok(runningRelease?.deployThreadId);
+        assert.strictEqual(runningRelease.deployStatus, "running");
+        assert.isTrue(isVibeDeployThreadId(runningRelease.deployThreadId));
+
+        const deployTurn = world.commands.find(
+          (command) =>
+            command.type === "thread.turn.start" &&
+            command.threadId === runningRelease.deployThreadId,
+        );
+        assert.ok(deployTurn && deployTurn.type === "thread.turn.start");
+        assert.deepStrictEqual(deployTurn.modelSelection, deployModel);
+        assert.include(deployTurn.message.text, ".github/workflows/deploy.yml");
+        assert.include(deployTurn.message.text, "scripts/smoke-test.sh");
+        assert.include(deployTurn.message.text, "Verify health endpoint after deploy.");
+        assert.include(deployTurn.message.text, "v1.4.0");
+        assert.include(deployTurn.message.text, "present_ship_it");
+
+        // Deploy Agent reports success via MCP tool.
+        yield* boards.submitDeployResult({
+          threadId: runningRelease.deployThreadId,
+          status: "succeeded",
+          summary: "Deployed v1.4.0 to production and passed smoke tests.",
+        });
+        const finalSnap = yield* boards.snapshot(projectId);
+        const deployed = finalSnap.recentReleases.find(
+          (entry) => entry.releaseId === shipped.releaseId,
+        );
+        assert.strictEqual(deployed?.deployStatus, "succeeded");
+        assert.strictEqual(
+          deployed?.deploySummary,
+          "Deployed v1.4.0 to production and passed smoke tests.",
+        );
+        assert.strictEqual(deployed?.deployError, null);
+        assert.ok(deployed?.deployCompletedAt);
+
+        // Clearing deploy configuration cleanly disables deploy.
+        const cleared = yield* boards.updateBoard({
+          projectId,
+          deployMode: "manual",
+          deployWorkflowFiles: [],
+          deployPrompt: null,
+          deployModelSelection: null,
+        });
+        assert.deepStrictEqual(cleared.board.deployWorkflowFiles, []);
+        assert.strictEqual(cleared.board.deployPrompt, null);
+        assert.strictEqual(cleared.board.deployModelSelection, null);
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => NodeFS.rmSync(repo, { recursive: true, force: true }))),
+        Effect.provide(makeLayer(world, { realGit: true })),
+      );
+    },
+  );
+
+  it.effect(
+    "auto-triggers Deploy Agent after release lands when deployMode is auto and keeps release shipped on deploy failure for retry",
+    () => {
+      const world = newWorld();
+      const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-auto-"));
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "one\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({
+          projectId,
+          autoReleaseReview: false,
+          deployMode: "auto",
+          deployWorkflowFiles: ["scripts/deploy.sh" as VibeDeployWorkflowFile],
+        });
+
+        const item = yield* startItem(world, "Ship feature for auto deploy");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "one\ntwo\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        const shipped = yield* boards.shipRelease({ projectId });
+
+        const scheduler = yield* VibeScheduler;
+        // First drain lands the merge and queues auto-deploy; second drain launches Deploy Agent.
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const runningSnap = yield* boards.snapshot(projectId);
+        const runningRelease = runningSnap.recentReleases.find(
+          (entry) => entry.releaseId === shipped.releaseId,
+        );
+        assert.ok(runningRelease?.deployThreadId);
+        assert.strictEqual(runningRelease.status, "shipped");
+        assert.strictEqual(runningRelease.deployStatus, "running");
+
+        // Deploy fails -> release remains shipped, error recorded, and retry works cleanly.
+        const firstThreadId = runningRelease.deployThreadId;
+        yield* boards.submitDeployResult({
+          threadId: firstThreadId,
+          status: "failed",
+          summary: "Deploy script exited with code 1.",
+          error: "Transient registry timeout",
+        });
+
+        const failedSnap = yield* boards.snapshot(projectId);
+        const failedRelease = failedSnap.recentReleases.find(
+          (entry) => entry.releaseId === shipped.releaseId,
+        );
+        assert.strictEqual(failedRelease?.status, "shipped");
+        assert.strictEqual(failedRelease?.deployStatus, "failed");
+        assert.strictEqual(failedRelease?.deployError, "Transient registry timeout");
+
+        // Retry deploy launches a fresh Deploy Agent thread.
+        yield* boards.deployRelease({ releaseId: shipped.releaseId });
+        yield* scheduler.drain;
+
+        const retriedSnap = yield* boards.snapshot(projectId);
+        const retriedRelease = retriedSnap.recentReleases.find(
+          (entry) => entry.releaseId === shipped.releaseId,
+        );
+        assert.strictEqual(retriedRelease?.deployStatus, "running");
+        assert.ok(retriedRelease?.deployThreadId);
+        assert.notStrictEqual(retriedRelease.deployThreadId, firstThreadId);
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => NodeFS.rmSync(repo, { recursive: true, force: true }))),
+        Effect.provide(makeLayer(world, { realGit: true })),
+      );
     },
   );
 });

@@ -58,6 +58,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "thread_terminals",
   "vibe_board",
   "vibe_report_progress",
+  "vibe_submit_deploy_result",
   "vibe_submit_release_decision",
   "vibe_submit_review",
   "vibe_submit_work",
@@ -908,6 +909,8 @@ export function describeSollaToolCall(
           return described("task", "Requeued a Vibe board item");
         case "update_board":
           return described("task", "Updated Vibe board settings");
+        case "deploy_release":
+          return described("rocket", "Triggered release deploy");
         default:
           return described("task", "Updated the Vibe board");
       }
@@ -918,6 +921,14 @@ export function describeSollaToolCall(
       return described("send", "Handed the work in for review", text(args, "summary"));
     case "vibe_submit_review":
       return described("approval", "Submitted the review grades", text(args, "summary"));
+    case "vibe_submit_deploy_result":
+      return described(
+        "rocket",
+        text(args, "status") === "succeeded"
+          ? "Completed release deployment"
+          : "Reported release deployment failure",
+        text(args, "summary"),
+      );
     case "vibe_submit_release_decision":
       return described(
         "approval",
