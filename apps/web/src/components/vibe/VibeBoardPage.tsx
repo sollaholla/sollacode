@@ -3,10 +3,12 @@ import {
   DndContext,
   PointerSensor,
   closestCenter,
+  pointerWithin,
   useDraggable,
   useDroppable,
   useSensor,
   useSensors,
+  type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
 } from "@dnd-kit/core";
@@ -839,6 +841,14 @@ export function VibeBoardPage({
   const draggingActiveItem =
     draggingItem?.status === "working" || draggingItem?.status === "reviewing";
 
+  // Active cards (in-progress / in-review) must only hit the Queue when the
+  // pointer is actually inside the Queue dropzone — using `closestCenter`
+  // matched the Queue even when releasing an active card in its original spot.
+  const collisionDetection = useCallback<CollisionDetection>(
+    (args) => (draggingActiveItem ? pointerWithin(args) : closestCenter(args)),
+    [draggingActiveItem],
+  );
+
   const envProviders = useMemo(() => config?.providers ?? [], [config?.providers]);
   const fallbackModelSelection = useMemo(
     () => resolveAppModelSelectionState(environmentSettings, envProviders),
@@ -1056,16 +1066,18 @@ export function VibeBoardPage({
 
     // Reordering inside the Queue
     if (activeItem.status !== "queued" || activeId === overId) return;
+    const oldIndex = columns.queued.findIndex((item) => item.itemId === activeId);
+    if (oldIndex === -1) return;
     if (overId === QUEUE_DROPPABLE_ID) {
+      if (oldIndex === columns.queued.length - 1) return;
       void moveItem({
         environmentId,
         input: { itemId: activeId, beforeItemId: null },
       });
       return;
     }
-    const oldIndex = columns.queued.findIndex((item) => item.itemId === activeId);
     const newIndex = columns.queued.findIndex((item) => item.itemId === overId);
-    if (oldIndex === -1 || newIndex === -1) return;
+    if (newIndex === -1 || newIndex === oldIndex) return;
     const remaining = columns.queued.filter((item) => item.itemId !== activeId);
     const beforeItem = remaining[newIndex] ?? null;
     void moveItem({
@@ -1575,7 +1587,7 @@ export function VibeBoardPage({
         {/* Board columns wrapped in shared DndContext so in-progress & in-review items can be dragged back to Queue */}
         <DndContext
           sensors={sensors}
-          collisionDetection={closestCenter}
+          collisionDetection={collisionDetection}
           onDragStart={handleDragStart}
           onDragCancel={() => setDraggingItemId(null)}
           onDragEnd={handleBoardDragEnd}

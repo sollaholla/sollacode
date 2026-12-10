@@ -1085,6 +1085,12 @@ describe("VibeBoards", () => {
       });
       assert.strictEqual(reviewMoved.status, "queued");
       assert.strictEqual(reviewMoved.reviewRoundLimit, beforeLimit + 1);
+      // Dropped at the front of the queue: board pauses so it does not bounce
+      // immediately back into working with a confusing resume message.
+      assert.strictEqual((yield* boards.ensureBoard(projectId)).status, "paused");
+      const turnsBeforeDrain = turnStarts(world).length;
+      yield* scheduler.drain;
+      assert.strictEqual(turnStarts(world).length, turnsBeforeDrain);
       assert.ok(
         world.commands.some(
           (command) =>

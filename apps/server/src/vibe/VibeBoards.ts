@@ -850,9 +850,19 @@ export const make = Effect.gen(function* () {
         const listed = yield* store
           .listItems(item.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
-        let queue = listed.filter(
-          (entry) => entry.status === "queued" && entry.itemId !== item.itemId,
-        );
+        const allQueued = listed.filter((entry) => entry.status === "queued");
+        if (item.status === "queued") {
+          const currentIndex = allQueued.findIndex((entry) => entry.itemId === item.itemId);
+          const alreadyInPlace =
+            currentIndex >= 0 &&
+            (input.beforeItemId === null
+              ? currentIndex === allQueued.length - 1
+              : allQueued[currentIndex + 1]?.itemId === input.beforeItemId);
+          if (alreadyInPlace) {
+            return { next: item, returningToQueue: false };
+          }
+        }
+        let queue = allQueued.filter((entry) => entry.itemId !== item.itemId);
         const now = yield* nowIso;
 
         const threadsToInterrupt: Array<ThreadId> = [];
@@ -906,9 +916,11 @@ export const make = Effect.gen(function* () {
             : { ...item, position, updatedAt: now };
 
         let position: number;
+        let placedAtFront = false;
         if (input.beforeItemId === null) {
           const last = queue.at(-1);
           position = (last?.position ?? 0) + 1;
+          placedAtFront = queue.length === 0;
         } else {
           let beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
           if (beforeIndex < 0) {
@@ -916,6 +928,7 @@ export const make = Effect.gen(function* () {
               detail: "The item to move before is not queued on this board.",
             });
           }
+          placedAtFront = beforeIndex === 0;
           const candidate = positionBefore(queue, beforeIndex);
           if (candidate === null) {
             // Positions ran out of room after many moves into one gap; renumber.
@@ -944,7 +957,10 @@ export const make = Effect.gen(function* () {
             yield* interruptThreadIfRunning(threadId);
           }
           const board = yield* ensureBoard(item.projectId);
-          if (queue.length === 0 && board.status === "running") {
+          // If the returned item is now first in line, pause the board so the
+          // scheduler doesn't immediately reclaim the exact same item with a
+          // confusing resume prompt.
+          if (placedAtFront && board.status === "running") {
             yield* store
               .saveBoard({ ...board, status: "paused", updatedAt: now })
               .pipe(Effect.mapError(storeFailure("pausing the board")));
@@ -953,8 +969,8 @@ export const make = Effect.gen(function* () {
               kind: "system",
               text:
                 item.status === "reviewing"
-                  ? "Returned from review to the queue (board paused since no other items were queued)."
-                  : "Returned to the queue (board paused since no other items were queued).",
+                  ? "Returned from review to the front of the queue (board paused)."
+                  : "Returned to the front of the queue (board paused).",
             });
           } else {
             yield* addNote({
