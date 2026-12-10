@@ -62,7 +62,7 @@ describe("VibeSidebarEntry", () => {
     }
   });
 
-  it("opens overview when no last board is stored, restores last board when valid, and toggles back", async () => {
+  it("opens overview when no last board is stored, restores last board when valid, and stays open when clicked again", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -95,7 +95,8 @@ describe("VibeSidebarEntry", () => {
         params: { environmentId: "env-1", projectId: "proj-1" },
       });
 
-      // Clicking while already on a Vibe route toggles back to the saved chat route.
+      // Clicking while already on a Vibe route keeps Vibe open (no toggle-close).
+      fixture.navigate.mockClear();
       fixture.pathname = "/vibe/env-1/proj-1";
       await act(async () =>
         root.render(
@@ -104,10 +105,13 @@ describe("VibeSidebarEntry", () => {
           </SidebarProvider>,
         ),
       );
-      await act(async () =>
-        container.querySelector<HTMLButtonElement>('[data-testid="vibe-sidebar-entry"]')!.click(),
-      );
-      expect(fixture.navigate).toHaveBeenLastCalledWith({ to: "/env-1/thread-1" });
+      const activeButton = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-sidebar-entry"]',
+      )!;
+      expect(activeButton.getAttribute("aria-pressed")).toBeNull();
+      expect(activeButton.getAttribute("aria-current")).toBe("page");
+      await act(async () => activeButton.click());
+      expect(fixture.navigate).not.toHaveBeenCalled();
     } finally {
       await act(async () => root.unmount());
       container.remove();

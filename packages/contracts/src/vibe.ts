@@ -255,6 +255,10 @@ export const VibeReview = Schema.Struct({
   targetGrade: VibeGrade,
   grades: Schema.Array(VibeDisciplineGrade),
   summary: Schema.NullOr(Schema.String),
+  /** Worktree commit SHA snapshotted when this review round started, enabling rollback on accept. */
+  reviewedCommit: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   createdAt: IsoDateTime,
   completedAt: Schema.NullOr(IsoDateTime),
 });
@@ -338,6 +342,15 @@ export type VibeBoardRef = typeof VibeBoardRef.Type;
 
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
+
+export const VibeItemAcceptInput = Schema.Struct({
+  itemId: VibeItemId,
+  /** Optional specific graded review round to accept; resets worktree back to its reviewedCommit. */
+  reviewId: Schema.optional(VibeReviewId),
+  /** When true on a worktree board, ships straight into the base branch instead of staging in Release. */
+  shipImmediately: Schema.optional(Schema.Boolean),
+});
+export type VibeItemAcceptInput = typeof VibeItemAcceptInput.Type;
 
 export const VibeBoardUpdateInput = Schema.Struct({
   projectId: ProjectId,

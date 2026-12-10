@@ -13,11 +13,7 @@ import {
   resolveCanonicalThreadStatus,
 } from "@t3tools/client-runtime/state/thread-status";
 import * as React from "react";
-import {
-  isVibeAdvisorThreadId,
-  isVibeReviewThreadId,
-  type ContextMenuItem,
-} from "@t3tools/contracts";
+import type { ContextMenuItem } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import type { SidebarInboxThreadStatus } from "@t3tools/client-runtime/state/sidebar-inbox-grouping";
 import {
@@ -375,14 +371,6 @@ export function isSidebarListedThread(thread: {
   readonly projectId?: string | undefined;
 }) {
   if (thread.id !== undefined && isOrchestratorThreadId(thread.id)) return false;
-  // Vibe reviewer and advisor chats are reached from the Vibe board's item
-  // detail panel; worker chats stay listed in the sidebar under their project.
-  if (
-    thread.id !== undefined &&
-    (isVibeReviewThreadId(thread.id) || isVibeAdvisorThreadId(thread.id))
-  ) {
-    return false;
-  }
   // Threads under the reserved agents project stay out of the normal list:
   // agent chats surface in the Agents sidebar section, and the Agent Builder
   // chat is reached only through the section's ✨ button.

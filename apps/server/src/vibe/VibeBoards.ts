@@ -46,6 +46,7 @@ import {
   type VibeDisciplineGrade,
   type VibeError,
   type VibeItem,
+  type VibeItemAcceptInput,
   type VibeItemCreateInput,
   type VibeItemImagesResult,
   type VibeItemMoveInput,
@@ -92,8 +93,10 @@ import {
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
+  commitVibeWorktreeLeftovers,
   detectVibeWorkspace,
   inspectVibeItemChanges,
+  resetVibeWorktreeToCommit,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
 } from "./vibeGit.ts";
@@ -155,6 +158,7 @@ export interface VibeBoardsShape {
     itemId: VibeItemId,
     placement: "front" | "end",
   ) => Effect.Effect<VibeItem, VibeError>;
+  readonly acceptItem: (input: VibeItemAcceptInput) => Effect.Effect<VibeItem, VibeError>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
   readonly autoIntake: (
     input: VibeAutoIntakeInput,
@@ -243,6 +247,7 @@ export function toVibeReview(record: VibeReviewRecord): VibeReview {
     targetGrade: record.targetGrade,
     grades: record.grades,
     summary: record.summary,
+    reviewedCommit: record.reviewedCommit ?? null,
     createdAt: record.createdAt,
     completedAt: record.completedAt,
   };
@@ -1213,6 +1218,159 @@ export const make = Effect.gen(function* () {
       Effect.map(toVibeItem),
     );
 
+  const acceptItem: VibeBoardsShape["acceptItem"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(input.itemId);
+        if (item.status === "done" || item.status === "merging") {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              item.status === "done"
+                ? "This item is already done."
+                : "This item is already merging into its base branch.",
+          });
+        }
+        const board = yield* ensureBoard(item.projectId);
+        const now = yield* nowIso;
+
+        // Interrupt any active Builder, Advisor, or Reviewer chats cleanly.
+        if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
+        if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
+        if (item.activeReviewId !== null) {
+          const activeReview = yield* store
+            .getReview(VibeReviewId.make(item.activeReviewId))
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
+          if (Option.isSome(activeReview) && activeReview.value.status === "running") {
+            yield* interruptThreadIfRunning(activeReview.value.reviewerThreadId);
+            yield* store
+              .saveReview({
+                ...activeReview.value,
+                status: "invalid",
+                completedAt: now,
+              })
+              .pipe(Effect.mapError(storeFailure("closing the running review")));
+          }
+        }
+
+        // Resolve the target graded review (explicit reviewId, or latest graded review).
+        const allReviews = yield* store
+          .listReviews(item.projectId)
+          .pipe(Effect.mapError(storeFailure("listing reviews")));
+        const itemReviews = allReviews.filter((entry) => entry.itemId === item.itemId);
+        let targetReview: VibeReviewRecord | null = null;
+        if (input.reviewId !== undefined) {
+          targetReview = itemReviews.find((entry) => entry.reviewId === input.reviewId) ?? null;
+          if (targetReview === null) {
+            return yield* new VibeNotFoundError({
+              detail: "That review round no longer exists for this item.",
+            });
+          }
+        } else {
+          const graded = itemReviews
+            .filter((entry) => entry.grades.length > 0 && entry.status !== "invalid")
+            .toSorted((left, right) => right.round - left.round);
+          targetReview = graded[0] ?? null;
+        }
+
+        const lowest = targetReview ? lowestVibeGrade(targetReview.grades) : null;
+        let resetNote = "";
+        if (item.workspaceKind === "worktree" && item.worktreePath !== null) {
+          if (targetReview?.reviewedCommit) {
+            const reset = yield* resetVibeWorktreeToCommit(git, {
+              worktree: item.worktreePath,
+              commit: targetReview.reviewedCommit,
+            }).pipe(
+              Effect.mapError(
+                (error) =>
+                  new VibeOperationError({
+                    operation: "resetting worktree to reviewed snapshot",
+                    detail: error.detail,
+                  }),
+              ),
+            );
+            if (!reset.ok) {
+              return yield* new VibeOperationError({
+                operation: "resetting worktree to reviewed snapshot",
+                detail: reset.detail,
+              });
+            }
+            resetNote = ` Reset worktree to Round ${targetReview.round} (${targetReview.reviewedCommit.slice(0, 8)}).`;
+          } else {
+            yield* commitVibeWorktreeLeftovers(git, {
+              worktree: item.worktreePath,
+              title: item.title,
+            }).pipe(Effect.ignoreCause({ log: true }));
+          }
+        }
+
+        const isWorktree = item.workspaceKind === "worktree";
+        const shouldMergeNow =
+          isWorktree &&
+          ((board.releaseApproval ?? "manual") === "auto" || input.shipImmediately === true);
+        const nextStatus: VibeItemRecord["status"] = !isWorktree
+          ? "done"
+          : shouldMergeNow
+            ? "merging"
+            : "ready-to-release";
+
+        const next: VibeItemRecord = {
+          ...item,
+          status: nextStatus,
+          attention: null,
+          activeReviewId: null,
+          advisorThreadId: null,
+          advisorPromptMessageId: null,
+          advisorPromptDispatchedAt: null,
+          advisorPromptAttempts: 0,
+          advisorReason: null,
+          promptText: null,
+          promptMessageId: null,
+          promptDispatchedAt: null,
+          promptAttempts: 0,
+          releaseApprovedAt: shouldMergeNow ? now : null,
+          completedAt: nextStatus === "done" ? now : item.completedAt,
+          updatedAt: now,
+        };
+        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("accepting the item")));
+
+        if (shouldMergeNow) {
+          yield* store
+            .insertRelease({
+              releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+              projectId: item.projectId,
+              baseBranch: item.baseBranch,
+              status: "shipping",
+              autoApproved: false,
+              itemIds: [item.itemId],
+              itemTitles: [item.title],
+              landedCommits: [],
+              createdAt: now,
+              shippedAt: null,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
+
+        const gradeSummary =
+          targetReview && lowest
+            ? `Accepted Round ${targetReview.round} (min grade ${lowest}) as-is.`
+            : "Accepted current work as-is.";
+        const destinationNote = !isWorktree
+          ? " Marked Done."
+          : shouldMergeNow
+            ? ` Merging into ${item.baseBranch ?? "base branch"}.`
+            : " Staged in Release for approval.";
+        yield* addNote({
+          item: next,
+          kind: "system",
+          text: `${gradeSummary}${resetNote}${destinationNote}`,
+        });
+        return next;
+      }),
+    ).pipe(
+      Effect.tap((item) => finishChange(item.projectId)),
+      Effect.map(toVibeItem),
+    );
+
   const itemImages: VibeBoardsShape["itemImages"] = (itemId) =>
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
@@ -1927,6 +2085,7 @@ export const make = Effect.gen(function* () {
     moveItem,
     deleteItem,
     retryItem,
+    acceptItem,
     itemImages,
     autoIntake,
     autoTag,

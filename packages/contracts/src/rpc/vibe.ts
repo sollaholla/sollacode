@@ -13,6 +13,7 @@ import {
   VibeBoardUpdateInput,
   VibeError,
   VibeItem,
+  VibeItemAcceptInput,
   VibeItemCreateInput,
   VibeItemImagesInput,
   VibeItemImagesResult,
@@ -89,6 +90,13 @@ export const WsVibeItemRetryRpc = Rpc.make(WS_METHODS.vibeItemRetry, {
 /** Puts a needs-you item at the end of the queue; it picks up in its own chat and worktree. */
 export const WsVibeItemRequeueRpc = Rpc.make(WS_METHODS.vibeItemRequeue, {
   payload: VibeItemRef,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
+/** Accepts the item's current work as-is regardless of target grade, moving it to Done or Release. */
+export const WsVibeItemAcceptRpc = Rpc.make(WS_METHODS.vibeItemAccept, {
+  payload: VibeItemAcceptInput,
   success: VibeItem,
   error: VibeRpcError,
 });

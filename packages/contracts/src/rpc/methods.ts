@@ -265,6 +265,7 @@ export const WS_METHODS = {
   vibeItemDelete: "vibe.item.delete",
   vibeItemRetry: "vibe.item.retry",
   vibeItemRequeue: "vibe.item.requeue",
+  vibeItemAccept: "vibe.item.accept",
   vibeItemImages: "vibe.item.images",
   vibeAutoIntake: "vibe.autoIntake",
   vibeAutoTag: "vibe.autoTag",

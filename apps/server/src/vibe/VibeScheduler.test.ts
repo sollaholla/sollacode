@@ -396,7 +396,7 @@ describe("VibeScheduler in a folder project", () => {
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
-  it.effect("stops at the review cap and lets the person allow more rounds", () => {
+  it.effect("allows unlimited review rounds without pausing at a review cap", () => {
     const world = newWorld();
     return Effect.gen(function* () {
       const boards = yield* setUp;
@@ -405,14 +405,10 @@ describe("VibeScheduler in a folder project", () => {
       const review = yield* handInAndOpenReview(world, item.itemId);
       yield* gradeAndSettle(world, review, failingGrades);
 
-      const capped = yield* getItem(item.itemId);
-      assert.strictEqual(capped.status, "needs-you");
-      assert.strictEqual(capped.attention?.kind, "review-cap");
-
-      const retried = yield* boards.retryItem(item.itemId, "front");
-      assert.strictEqual(retried.status, "queued");
-      assert.strictEqual(retried.reviewRoundLimit, 2);
-      assert.strictEqual(retried.workerThreadId, item.workerThreadId, "it keeps its chat");
+      const continuing = yield* getItem(item.itemId);
+      assert.strictEqual(continuing.status, "working");
+      assert.strictEqual(continuing.attention, null);
+      assert.strictEqual(continuing.workerThreadId, item.workerThreadId, "it keeps its chat");
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
@@ -967,6 +963,97 @@ describe("VibeScheduler in a git project", () => {
       );
     },
   );
+
+  it.effect(
+    "accepting a lower-graded review resets in-progress worktree edits back to that reviewed commit and settles closed reviewer chats",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-accept-review-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "feature.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Accept grade C snapshot");
+        assert.ok(item.worktreePath);
+
+        // Round 1 work: produces "grade-c-version" and fails with a C grade.
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "feature.txt"), "grade-c-version\n");
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        assert.ok(review1.reviewedCommit, "startReview records reviewedCommit for worktree");
+        yield* gradeAndSettle(world, review1, [
+          { discipline: "Quality", grade: "C", findings: "Could be cleaner." },
+        ]);
+
+        // Closed reviewer chat is automatically settled even though the item failed and moved back to working.
+        yield* scheduler.drain;
+        assert.ok(
+          world.commands.some(
+            (command) =>
+              command.type === "thread.settle" && command.threadId === review1.reviewerThreadId,
+          ),
+          "finished failed reviewer chat is settled automatically",
+        );
+
+        // Builder starts Round 2 in-progress edits (both modified and untracked files).
+        NodeFS.writeFileSync(
+          NodePath.join(item.worktreePath, "feature.txt"),
+          "broken-in-progress-round-2\n",
+        );
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "wip-scratch.txt"), "untracked\n");
+
+        // User accepts Round 1 (C grade) and ships straight to Done -> interrupts worker, resets worktree to Round 1!
+        const accepted = yield* boards.acceptItem({
+          itemId: item.itemId,
+          reviewId: review1.reviewId,
+          shipImmediately: true,
+        });
+        assert.strictEqual(accepted.status, "merging");
+        assert.ok(
+          world.commands.some(
+            (command) =>
+              command.type === "thread.turn.interrupt" && command.threadId === item.workerThreadId,
+          ),
+        );
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(item.worktreePath, "feature.txt"), "utf8"),
+          "grade-c-version\n",
+        );
+        assert.isFalse(
+          NodeFS.existsSync(NodePath.join(item.worktreePath, "wip-scratch.txt")),
+          "untracked in-progress files are cleaned when resetting to the reviewed snapshot",
+        );
+
+        // Drain lands Round 1 on main and marks Done.
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "feature.txt"), "utf8"),
+          "grade-c-version\n",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
 });
 
 describe("VibeBoards", () => {
@@ -1478,4 +1565,94 @@ describe("VibeBoards", () => {
       assert.deepStrictEqual(secondAfter?.tags, ["roads"]);
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  it.effect(
+    "clears needs-you automatically when the user resumes the chat or switches the Builder model",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world, "Recover from usage limit");
+        assert.ok(item.workerThreadId && item.promptMessageId);
+
+        // Simulate a usage-limit pause on the worker chat.
+        const existingShell = world.shells.get(item.workerThreadId)!;
+        world.shells.set(item.workerThreadId, {
+          ...existingShell,
+          session: {
+            ...(existingShell.session ?? {
+              threadId: item.workerThreadId,
+              providerName: "mock-provider",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            }),
+            status: "error",
+            activeTurnId: null,
+            lastError: "Usage limit exceeded",
+          },
+        });
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId,
+          messageId: item.promptMessageId,
+          state: "error",
+        });
+        yield* drainSettled;
+        const paused = yield* getItem(item.itemId);
+        assert.strictEqual(paused.status, "needs-you");
+        assert.strictEqual(paused.attention?.kind, "usage-limit");
+
+        // 1) Switching the board's Builder model auto-resumes the usage-limited item.
+        const nextModel: ModelSelection = {
+          instanceId: ProviderInstanceId.make("antigravity"),
+          model: "gemini-4-neon",
+          options: [{ id: "effort", value: "medium" }],
+        };
+        yield* boards.updateBoard({ projectId, modelSelection: nextModel });
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+
+        const resumedByModel = yield* getItem(item.itemId);
+        assert.strictEqual(resumedByModel.status, "working");
+        assert.strictEqual(resumedByModel.attention, null);
+        const switchTurn = lastTurnStart(world);
+        assert.strictEqual(switchTurn.threadId, item.workerThreadId);
+        assert.deepStrictEqual(switchTurn.modelSelection, nextModel);
+
+        // 2) If stopped again and the user manually resumes the chat, needs-you clears automatically.
+        assert.ok(resumedByModel.promptMessageId);
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId,
+          messageId: resumedByModel.promptMessageId,
+          state: "interrupted",
+        });
+        yield* drainSettled;
+        const stopped = yield* getItem(item.itemId);
+        assert.strictEqual(stopped.status, "needs-you");
+
+        const stoppedShell = world.shells.get(item.workerThreadId)!;
+        world.shells.set(item.workerThreadId, {
+          ...stoppedShell,
+          session: {
+            ...(stoppedShell.session ?? {
+              threadId: item.workerThreadId,
+              providerName: "antigravity",
+              runtimeMode: "full-access",
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+            }),
+            status: "running",
+            activeTurnId: TurnId.make("turn-manual-resume"),
+            lastError: null,
+          },
+        });
+        yield* scheduler.drain;
+
+        const resumedManually = yield* getItem(item.itemId);
+        assert.strictEqual(resumedManually.status, "working");
+        assert.strictEqual(resumedManually.attention, null);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

@@ -156,6 +156,47 @@ export const workspaceFingerprint = (git: VibeGitRunner, cwd: string) =>
       .digest("hex");
   });
 
+/** Returns the worktree's current HEAD commit SHA, or `null` if unavailable. */
+export const headCommit = (git: VibeGitRunner, worktree: string) =>
+  git
+    .run(worktree, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    .pipe(
+      Effect.map((result) => (result.exitCode === 0 ? firstLine(result.stdout) || null : null)),
+    );
+
+/**
+ * Resets an isolated item worktree cleanly back to a specific reviewed commit,
+ * discarding any subsequent in-progress tracked and untracked edits. Only used
+ * when the user explicitly confirms accepting an earlier graded snapshot.
+ */
+export const resetVibeWorktreeToCommit = (
+  git: VibeGitRunner,
+  input: { readonly worktree: string; readonly commit: string },
+) =>
+  Effect.gen(function* () {
+    const verified = yield* git.run(input.worktree, [
+      "rev-parse",
+      "--verify",
+      "--quiet",
+      `${input.commit}^{commit}`,
+    ]);
+    if (verified.exitCode !== 0) {
+      return {
+        ok: false as const,
+        detail: `Reviewed commit ${input.commit.slice(0, 10)} is no longer available in the worktree.`,
+      };
+    }
+    const reset = yield* git.run(input.worktree, ["reset", "--hard", input.commit]);
+    if (reset.exitCode !== 0) {
+      return { ok: false as const, detail: brief(reset) };
+    }
+    const clean = yield* git.run(input.worktree, ["clean", "-fd"]);
+    if (clean.exitCode !== 0) {
+      return { ok: false as const, detail: brief(clean) };
+    }
+    return { ok: true as const };
+  });
+
 /** Commits whatever the agent left uncommitted, so nothing stays behind when the item stages or lands. */
 export const commitVibeWorktreeLeftovers = (
   git: VibeGitRunner,

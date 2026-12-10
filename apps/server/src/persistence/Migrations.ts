@@ -45,6 +45,7 @@ import Migration0108 from "./Migrations/108_VibeRoleModels.ts";
 import Migration0109 from "./Migrations/109_VibeItemMetadataAndAttachments.ts";
 import Migration0110 from "./Migrations/110_VibeReleases.ts";
 import Migration0111 from "./Migrations/111_VibeTagStyles.ts";
+import Migration0112 from "./Migrations/112_VibeReviewCommit.ts";
 import Migration0097 from "./Migrations/097_RemoteMessages.ts";
 
 // Import all migrations statically
@@ -248,6 +249,7 @@ export const migrationEntries = [
   [109, "VibeItemMetadataAndAttachments", Migration0109],
   [110, "VibeReleases", Migration0110],
   [111, "VibeTagStyles", Migration0111],
+  [112, "VibeReviewCommit", Migration0112],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

@@ -160,6 +160,7 @@ const ReviewDbRow = Schema.Struct({
   targetGrade: VibeGrade,
   grades: Schema.fromJsonString(Schema.Array(VibeDisciplineGrade)),
   summary: NullableString,
+  reviewedCommit: NullableString,
   workspaceFingerprint: NullableString,
   promptMessageId: MessageId,
   promptDispatchedAt: Schema.NullOr(IsoDateTime),
@@ -224,7 +225,10 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
   };
 };
 
-const toReviewRecord = (row: ReviewDbRow): VibeReviewRecord => ({ ...row });
+const toReviewRecord = (row: ReviewDbRow): VibeReviewRecord => ({
+  ...row,
+  reviewedCommit: nonEmptyOrNull(row.reviewedCommit) as VibeReviewRecord["reviewedCommit"],
+});
 
 const mapStoreError = (operation: string) => (cause: unknown) =>
   Schema.isSchemaError(cause)
@@ -283,6 +287,7 @@ const REVIEW_COLUMNS = `
   target_grade AS "targetGrade",
   grades_json AS "grades",
   summary,
+  reviewed_commit AS "reviewedCommit",
   workspace_fingerprint AS "workspaceFingerprint",
   prompt_message_id AS "promptMessageId",
   prompt_dispatched_at AS "promptDispatchedAt",
@@ -657,11 +662,12 @@ const makeVibeStore = Effect.gen(function* () {
       ? sql`
           INSERT INTO vibe_reviews (
             review_id, item_id, round, reviewer_thread_id, status, target_grade, grades_json,
-            summary, workspace_fingerprint, prompt_message_id, prompt_dispatched_at,
+            summary, reviewed_commit, workspace_fingerprint, prompt_message_id, prompt_dispatched_at,
             prompt_attempts, nudged_at, created_at, completed_at
           ) VALUES (
             ${review.reviewId}, ${review.itemId}, ${review.round}, ${review.reviewerThreadId},
             ${review.status}, ${review.targetGrade}, ${grades}, ${review.summary},
+            ${review.reviewedCommit ?? null},
             ${review.workspaceFingerprint}, ${review.promptMessageId}, ${review.promptDispatchedAt},
             ${review.promptAttempts}, ${review.nudgedAt}, ${review.createdAt}, ${review.completedAt}
           )
@@ -671,6 +677,7 @@ const makeVibeStore = Effect.gen(function* () {
             status = ${review.status},
             grades_json = ${grades},
             summary = ${review.summary},
+            reviewed_commit = ${review.reviewedCommit ?? null},
             workspace_fingerprint = ${review.workspaceFingerprint},
             prompt_message_id = ${review.promptMessageId},
             prompt_dispatched_at = ${review.promptDispatchedAt},
@@ -787,33 +794,52 @@ const makeVibeStore = Effect.gen(function* () {
 
   const listThreadImages: VibeStoreShape["listThreadImages"] = ({ threadIds, limit }) =>
     Effect.gen(function* () {
-      const images: Array<VibeImageRow> = [];
+      const images: Array<VibeImageRow & { readonly rowOrder: number }> = [];
       for (const threadId of threadIds) {
         const rows = yield* sql<{
           readonly payloadJson: string;
           readonly createdAt: string;
+          readonly rowId: number;
         }>`
-          SELECT payload_json AS "payloadJson", created_at AS "createdAt"
+          SELECT payload_json AS "payloadJson", created_at AS "createdAt", rowid AS "rowId"
           FROM (
-            SELECT payload_json, created_at
+            SELECT payload_json, created_at, rowid
             FROM projection_thread_activities
             WHERE thread_id = ${threadId} AND kind = 'tool.completed'
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, rowid DESC
             LIMIT ${IMAGE_SCAN_ROWS_PER_THREAD}
           )
           WHERE instr(payload_json, '"attachmentId"') > 0
-          ORDER BY created_at DESC
+          ORDER BY created_at DESC, rowid DESC
           LIMIT ${limit}
         `;
         for (const row of rows) {
-          for (const image of extractToolResultImages(row.payloadJson)) {
-            images.push({ threadId, ...image, createdAt: row.createdAt });
+          const extracted = extractToolResultImages(row.payloadJson);
+          for (let index = extracted.length - 1; index >= 0; index -= 1) {
+            const image = extracted[index]!;
+            images.push({
+              threadId,
+              ...image,
+              createdAt: row.createdAt,
+              rowOrder: row.rowId * 1_000 + index,
+            });
           }
         }
       }
       return images
-        .toSorted((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
-        .slice(0, limit);
+        .toSorted((a, b) => {
+          const bMs = Date.parse(b.createdAt);
+          const aMs = Date.parse(a.createdAt);
+          if (!Number.isNaN(bMs) && !Number.isNaN(aMs) && bMs !== aMs) {
+            return bMs - aMs;
+          }
+          if (a.createdAt !== b.createdAt) {
+            return a.createdAt < b.createdAt ? 1 : -1;
+          }
+          return b.rowOrder - a.rowOrder;
+        })
+        .slice(0, limit)
+        .map(({ rowOrder: _rowOrder, ...rest }) => rest);
     }).pipe(Effect.mapError(mapStoreError("VibeStore.listThreadImages")));
 
   const store: VibeStoreShape = {

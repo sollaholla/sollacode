@@ -11,10 +11,10 @@ import { SidebarMenuButton, useSidebar } from "../ui/sidebar";
 import { navigateAfterMobileSidebarClose } from "../ui/sidebarState";
 
 /**
- * Toggleable Vibe entry point in the sidebar (directly under All Projects in
- * v2, and beside Orchestrator in v1). Clicking it restores the last open
- * project board (or the Vibe overview if none), and clicking again returns to
- * the previous chat view.
+ * Vibe entry point in the sidebar (directly under All Projects in v2, and
+ * beside Orchestrator in v1). Clicking it restores the last open project board
+ * (or the Vibe overview if none). Clicking again while already in Vibe keeps
+ * Vibe open (closing only the mobile sidebar drawer) rather than toggling back.
  */
 export function VibeSidebarEntry({ onNavigate }: { onNavigate?: (() => void) | undefined }) {
   const router = useRouter();
@@ -23,7 +23,6 @@ export function VibeSidebarEntry({ onNavigate }: { onNavigate?: (() => void) | u
   const configs = useAtomValue(environmentServerConfigsAtom);
   const projects = useProjects();
   const lastBoard = useVibeNavigationStore((state) => state.lastBoard);
-  const returnPath = useVibeNavigationStore((state) => state.returnPath);
   const setReturnPath = useVibeNavigationStore((state) => state.setReturnPath);
 
   const hasVibeEnvironment = useMemo(() => {
@@ -43,17 +42,16 @@ export function VibeSidebarEntry({ onNavigate }: { onNavigate?: (() => void) | u
     }
   }, [isMobile, onNavigate, setOpenMobile]);
 
-  const handleToggle = useCallback(() => {
+  const handleOpenVibe = useCallback(() => {
+    if (isActive) {
+      closeSidebarIfMobile();
+      return;
+    }
     navigateAfterMobileSidebarClose({
       isMobile: isMobile || onNavigate !== undefined,
       closeMobileSidebar: closeSidebarIfMobile,
       startTransition,
       navigate: () => {
-        if (isActive) {
-          const target = returnPath && !returnPath.startsWith("/vibe") ? returnPath : "/";
-          void router.navigate({ to: target as never });
-          return;
-        }
         setReturnPath(pathname);
         const canRestoreLastBoard =
           lastBoard !== null &&
@@ -85,7 +83,6 @@ export function VibeSidebarEntry({ onNavigate }: { onNavigate?: (() => void) | u
     onNavigate,
     pathname,
     projects,
-    returnPath,
     router,
     setReturnPath,
   ]);
@@ -96,10 +93,10 @@ export function VibeSidebarEntry({ onNavigate }: { onNavigate?: (() => void) | u
     <SidebarMenuButton
       type="button"
       isActive={isActive}
-      aria-pressed={isActive}
+      aria-current={isActive ? "page" : undefined}
       aria-label="Vibe"
       data-testid="vibe-sidebar-entry"
-      onClick={handleToggle}
+      onClick={handleOpenVibe}
       className="focus-visible:ring-offset-2 focus-visible:ring-offset-sidebar"
     >
       <KanbanSquareIcon className={cn(isActive && "text-primary")} />

@@ -54,14 +54,22 @@ import {
   type DragEvent as ReactDragEvent,
 } from "react";
 
-import { useAssetUrl } from "../../assets/assetUrls";
+import { displayAssetThumbnailUrl, useAssetUrl } from "../../assets/assetUrls";
 import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogPanel, DialogTitle } from "../ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogTitle,
+} from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
@@ -135,7 +143,11 @@ function VibeAttachmentTile({
   readonly attachment: ChatImageAttachment;
   readonly canRemove: boolean;
   readonly removing: boolean;
-  readonly onOpen: (url: string, title: string) => void;
+  readonly onOpen: (image: {
+    readonly fullUrl: string;
+    readonly thumbUrl: string;
+    readonly title: string;
+  }) => void;
   readonly onRemove: () => void;
 }) {
   const resource = useMemo(
@@ -143,19 +155,23 @@ function VibeAttachmentTile({
     [attachment.id],
   );
   const url = useAssetUrl(environmentId, resource);
+  const thumbUrl = url ? displayAssetThumbnailUrl(url, "tile") : null;
   return (
     <div className="group relative overflow-hidden rounded-xl border border-border/80 bg-muted/30">
       <button
         type="button"
-        disabled={!url}
-        onClick={() => url && onOpen(url, attachment.name)}
+        disabled={!url || !thumbUrl}
+        onClick={() =>
+          url && thumbUrl && onOpen({ fullUrl: url, thumbUrl, title: attachment.name })
+        }
         className="block w-full text-left focus-visible:outline-2 focus-visible:outline-ring"
       >
-        {url ? (
+        {thumbUrl ? (
           <img
-            src={url}
+            src={thumbUrl}
             alt={attachment.name}
             loading="lazy"
+            decoding="async"
             className="aspect-video w-full object-cover transition-transform group-hover:scale-[1.02]"
           />
         ) : (
@@ -189,7 +205,11 @@ function VibeScreenshotTile({
 }: {
   readonly environmentId: EnvironmentId;
   readonly image: VibeItemImage;
-  readonly onOpen: (url: string, title: string) => void;
+  readonly onOpen: (image: {
+    readonly fullUrl: string;
+    readonly thumbUrl: string;
+    readonly title: string;
+  }) => void;
 }) {
   const resource = useMemo(
     () => ({ _tag: "attachment" as const, attachmentId: image.attachmentId }),
@@ -204,16 +224,18 @@ function VibeScreenshotTile({
     );
   }
   const label = image.title ?? "Screenshot";
+  const thumbUrl = displayAssetThumbnailUrl(url, "tile");
   return (
     <button
       type="button"
-      onClick={() => onOpen(url, label)}
+      onClick={() => onOpen({ fullUrl: url, thumbUrl, title: label })}
       className="group relative overflow-hidden rounded-xl border border-border/80 bg-muted/30 text-left transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-ring"
     >
       <img
-        src={url}
+        src={thumbUrl}
         alt={label}
         loading="lazy"
+        decoding="async"
         className="aspect-video w-full object-cover transition-transform group-hover:scale-[1.02]"
       />
       {image.title ? (
@@ -225,20 +247,105 @@ function VibeScreenshotTile({
   );
 }
 
+/**
+ * Displays the cached low-res thumbnail immediately, fetches the full-resolution
+ * asset only while the lightbox is open, and aborts the download immediately on close.
+ */
+function VibeProgressiveLightboxImage({
+  fullUrl,
+  thumbUrl,
+  title,
+}: {
+  readonly fullUrl: string;
+  readonly thumbUrl: string;
+  readonly title: string;
+}) {
+  const [highResUrl, setHighResUrl] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(fullUrl !== thumbUrl);
+
+  useEffect(() => {
+    if (fullUrl === thumbUrl) {
+      setHighResUrl(null);
+      setDownloading(false);
+      return;
+    }
+    const controller = new AbortController();
+    let createdObjectUrl: string | null = null;
+    setHighResUrl(null);
+    setDownloading(true);
+
+    void fetch(fullUrl, { signal: controller.signal, credentials: "include" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const blob = await response.blob();
+        if (controller.signal.aborted) return;
+        createdObjectUrl = URL.createObjectURL(blob);
+        setHighResUrl(createdObjectUrl);
+        setDownloading(false);
+      })
+      .catch((error: unknown) => {
+        if (
+          controller.signal.aborted ||
+          (error instanceof DOMException && error.name === "AbortError")
+        ) {
+          return;
+        }
+        setDownloading(false);
+      });
+
+    return () => {
+      controller.abort();
+      if (createdObjectUrl !== null) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [fullUrl, thumbUrl]);
+
+  return (
+    <div className="relative flex min-h-48 items-center justify-center overflow-hidden rounded-lg bg-muted/25">
+      <img
+        src={highResUrl ?? thumbUrl}
+        alt={title}
+        className="max-h-[75dvh] w-full rounded-lg object-contain"
+      />
+      {downloading ? (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute top-2.5 right-2.5 inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-background/90 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm backdrop-blur-xs"
+        >
+          <span className="size-1.5 rounded-full bg-primary" />
+          Loading high-res…
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function VibeReviewCard({
   environmentId,
   markdownCwd,
   review,
   defaultExpanded,
+  canAccept,
+  onAcceptReview,
 }: {
   readonly environmentId: EnvironmentId;
   readonly markdownCwd: string | undefined;
   readonly review: VibeReview;
   readonly defaultExpanded: boolean;
+  readonly canAccept: boolean;
+  readonly onAcceptReview?: ((review: VibeReview) => void) | undefined;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const lowest = lowestVibeGrade(review.grades);
   const reviewThreadRef = scopeThreadRef(environmentId, review.reviewerThreadId);
+  const acceptEligible =
+    canAccept &&
+    onAcceptReview !== undefined &&
+    review.grades.length > 0 &&
+    review.status !== "running" &&
+    review.status !== "invalid";
 
   return (
     <div className="flex flex-col rounded-xl border border-border/80 bg-background/70 text-xs">
@@ -263,14 +370,28 @@ function VibeReviewCard({
             {lowest ? ` (min ${lowest} / target ${review.targetGrade})` : ""}
           </span>
         </button>
-        <Link
-          to="/$environmentId/$threadId"
-          params={buildThreadRouteParams(reviewThreadRef)}
-          className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
-        >
-          Review chat
-          <ExternalLinkIcon className="size-3" />
-        </Link>
+        <div className="flex shrink-0 items-center gap-2">
+          {acceptEligible ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="h-6 border-emerald-500/40 bg-emerald-500/10 px-2 text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+              onClick={() => onAcceptReview(review)}
+            >
+              <CheckCircle2Icon className="size-3" />
+              Accept
+            </Button>
+          ) : null}
+          <Link
+            to="/$environmentId/$threadId"
+            params={buildThreadRouteParams(reviewThreadRef)}
+            className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+          >
+            Review chat
+            <ExternalLinkIcon className="size-3" />
+          </Link>
+        </div>
       </div>
 
       {expanded ? (
@@ -328,7 +449,7 @@ function VibeReviewCard({
   );
 }
 
-const SCREENSHOT_PAGE_SIZE = 8;
+const SCREENSHOT_PAGE_SIZE = 4;
 
 export function VibeItemDetailPanel({
   environmentId,
@@ -361,9 +482,13 @@ export function VibeItemDetailPanel({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedImage, setExpandedImage] = useState<{
-    readonly url: string;
+    readonly fullUrl: string;
+    readonly thumbUrl: string;
     readonly title: string;
   } | null>(null);
+  const [pendingAcceptReview, setPendingAcceptReview] = useState<VibeReview | "latest" | null>(
+    null,
+  );
   const [visibleScreenshotCount, setVisibleScreenshotCount] = useState(SCREENSHOT_PAGE_SIZE);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -382,6 +507,7 @@ export function VibeItemDetailPanel({
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
+  const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const rejectReleaseItem = useAtomCommand(vibeEnvironment.rejectReleaseItem, {
     reportFailure: false,
@@ -393,15 +519,63 @@ export function VibeItemDetailPanel({
     [environmentId, item.itemId],
   );
   const imagesResult = useAtomValue(imagesAtom);
-  const images = useMemo(
-    () => Option.getOrNull(AsyncResult.value(imagesResult))?.images ?? [],
-    [imagesResult],
-  );
+  const images = useMemo(() => {
+    const raw = Option.getOrNull(AsyncResult.value(imagesResult))?.images ?? [];
+    return raw.toSorted((left, right) => {
+      const rightMs = Date.parse(right.createdAt);
+      const leftMs = Date.parse(left.createdAt);
+      if (!Number.isNaN(rightMs) && !Number.isNaN(leftMs) && rightMs !== leftMs) {
+        return rightMs - leftMs;
+      }
+      return right.createdAt.localeCompare(left.createdAt);
+    });
+  }, [imagesResult]);
 
   const canEditBrief = item.status === "queued";
   const canReturnToQueue = item.status === "working" || item.status === "reviewing";
+  const canAcceptAsIs =
+    item.status === "working" || item.status === "reviewing" || item.status === "needs-you";
   const canEditAttachments = item.status !== "done";
   const canDelete = !vibeItemHoldsAgentSlot(item.status);
+  const latestGradedReview = useMemo(
+    () =>
+      reviews
+        .filter((entry) => entry.grades.length > 0 && entry.status !== "invalid")
+        .toSorted((left, right) => right.round - left.round)[0] ?? null,
+    [reviews],
+  );
+
+  async function handleConfirmAccept(target: VibeReview | "latest") {
+    const review = target === "latest" ? latestGradedReview : target;
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await acceptItem({
+        environmentId,
+        input: {
+          itemId: item.itemId,
+          ...(review ? { reviewId: review.reviewId } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        setError("Could not accept this item.");
+      } else {
+        setPendingAcceptReview(null);
+        toastManager.add({
+          type: "success",
+          title: review ? `Accepted Round ${review.round}` : "Accepted item",
+          description:
+            result.value.status === "done"
+              ? "Marked as Done."
+              : result.value.status === "merging"
+                ? "Approved and merging into the base branch."
+                : "Staged in Release for final shipping.",
+        });
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
   const isDirty = title.trim() !== item.title || description !== item.description;
   const badge = statusMeta(item);
   const itemAttachments = item.attachments ?? [];
@@ -582,9 +756,11 @@ export function VibeItemDetailPanel({
               >
                 {badge.label}
               </span>
-              <span className="text-[11px] tabular-nums text-muted-foreground">
-                Round {item.reviewRound}/{item.reviewRoundLimit}
-              </span>
+              {item.reviewRound > 0 ? (
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  Round {item.reviewRound}
+                </span>
+              ) : null}
             </div>
             <h2 className="line-clamp-2 text-sm font-semibold leading-snug text-foreground">
               {item.title}
@@ -708,13 +884,29 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
-          {/* Workspace / chat links & Return to queue */}
+          {/* Workspace / chat links & Return to queue / Accept as-is */}
           {item.workerThreadId ||
           item.advisorThreadId ||
           item.branch ||
           item.mergedCommit ||
-          canReturnToQueue ? (
+          canReturnToQueue ||
+          canAcceptAsIs ? (
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              {canAcceptAsIs ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={saving}
+                  className="border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                  onClick={() => setPendingAcceptReview("latest")}
+                >
+                  <CheckCircle2Icon className="size-3" />
+                  {latestGradedReview
+                    ? `Accept Round ${latestGradedReview.round} (${lowestVibeGrade(latestGradedReview.grades) ?? "graded"})`
+                    : "Accept as Done"}
+                </Button>
+              ) : null}
               {canReturnToQueue ? (
                 <Button
                   type="button"
@@ -1065,7 +1257,7 @@ export function VibeItemDetailPanel({
                     attachment={attachment}
                     canRemove={canEditAttachments}
                     removing={uploadingAttachments}
-                    onOpen={(url, label) => setExpandedImage({ url, title: label })}
+                    onOpen={setExpandedImage}
                     onRemove={() => void handleRemoveAttachment(attachment.id)}
                   />
                 ))}
@@ -1094,8 +1286,9 @@ export function VibeItemDetailPanel({
                 onScroll={(event) => {
                   const target = event.currentTarget;
                   if (
+                    target.scrollTop > 0 &&
                     visibleScreenshotCount < images.length &&
-                    target.scrollHeight - target.scrollTop - target.clientHeight < 120
+                    target.scrollHeight - target.scrollTop - target.clientHeight < 100
                   ) {
                     setVisibleScreenshotCount((prev) =>
                       Math.min(images.length, prev + SCREENSHOT_PAGE_SIZE),
@@ -1110,7 +1303,7 @@ export function VibeItemDetailPanel({
                       key={`${image.threadId}:${image.attachmentId}`}
                       environmentId={environmentId}
                       image={image}
-                      onOpen={(url, label) => setExpandedImage({ url, title: label })}
+                      onOpen={setExpandedImage}
                     />
                   ))}
                 </div>
@@ -1153,6 +1346,8 @@ export function VibeItemDetailPanel({
                     markdownCwd={markdownCwd}
                     review={review}
                     defaultExpanded={index === 0}
+                    canAccept={canAcceptAsIs}
+                    onAcceptReview={(selected) => setPendingAcceptReview(selected)}
                   />
                 ))}
               </div>
@@ -1231,6 +1426,67 @@ export function VibeItemDetailPanel({
       </aside>
 
       <Dialog
+        open={pendingAcceptReview !== null}
+        onOpenChange={(open) => !open && setPendingAcceptReview(null)}
+      >
+        <DialogContent className="sm:max-w-md">
+          {(() => {
+            const target =
+              pendingAcceptReview === "latest" ? latestGradedReview : pendingAcceptReview;
+            const lowest = target ? lowestVibeGrade(target.grades) : null;
+            const hasInProgressWork = item.status === "working" || item.status === "reviewing";
+            const willResetWorktree =
+              item.workspaceKind === "worktree" && Boolean(target?.reviewedCommit);
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2 text-base">
+                    <AlertTriangleIcon className="size-4 text-amber-500" />
+                    {target
+                      ? `Accept Round ${target.round}${lowest ? ` (min ${lowest})` : ""}?`
+                      : "Accept current work as-is?"}
+                  </DialogTitle>
+                  <DialogDescription className="text-xs leading-relaxed">
+                    {hasInProgressWork || willResetWorktree
+                      ? `Warning: You are going to lose all in-progress work if you approve this right now.${
+                          willResetWorktree && target?.reviewedCommit
+                            ? ` The worktree will be reset back to Round ${target.round}'s reviewed commit (${target.reviewedCommit.slice(0, 8)}) and any active agent turn will be stopped.`
+                            : " Any active agent turn will be stopped immediately."
+                        }`
+                      : target
+                        ? `Accept Round ${target.round}${lowest ? ` (lowest grade ${lowest})` : ""} without waiting for the target grade.`
+                        : "Accept the item's current state without further review rounds."}
+                  </DialogDescription>
+                </DialogHeader>
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={saving}
+                    onClick={() => setPendingAcceptReview(null)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={saving}
+                    onClick={() =>
+                      pendingAcceptReview !== null && void handleConfirmAccept(pendingAcceptReview)
+                    }
+                  >
+                    <CheckCircle2Icon className="size-3.5" />
+                    {saving ? "Accepting…" : willResetWorktree ? "Reset & Accept" : "Accept"}
+                  </Button>
+                </DialogFooter>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
         open={expandedImage !== null}
         onOpenChange={(open) => !open && setExpandedImage(null)}
       >
@@ -1240,10 +1496,10 @@ export function VibeItemDetailPanel({
           </DialogHeader>
           <DialogPanel>
             {expandedImage ? (
-              <img
-                src={expandedImage.url}
-                alt={expandedImage.title}
-                className="max-h-[75dvh] w-full rounded-lg object-contain"
+              <VibeProgressiveLightboxImage
+                fullUrl={expandedImage.fullUrl}
+                thumbUrl={expandedImage.thumbUrl}
+                title={expandedImage.title}
               />
             ) : null}
           </DialogPanel>

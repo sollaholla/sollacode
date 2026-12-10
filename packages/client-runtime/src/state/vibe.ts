@@ -80,6 +80,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeItemRequeue,
       scheduler: mutationScheduler,
     }),
+    acceptItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:item-accept",
+      tag: WS_METHODS.vibeItemAccept,
+      scheduler: mutationScheduler,
+    }),
     autoIntake: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:auto-intake",
       tag: WS_METHODS.vibeAutoIntake,

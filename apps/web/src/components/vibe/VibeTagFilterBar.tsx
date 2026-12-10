@@ -118,6 +118,8 @@ export function VibeTagFilterBar({
   const [nameDraft, setNameDraft] = useState("");
   const [colorDraft, setColorDraft] = useState<VibeTagColor | null>(null);
   const [saving, setSaving] = useState(false);
+  const [mobileEditMode, setMobileEditMode] = useState(false);
+  const [desktopShowAll, setDesktopShowAll] = useState(false);
 
   const counts = useMemo(() => {
     const priorities = new Map<VibeItemPriority, number>();
@@ -280,13 +282,35 @@ export function VibeTagFilterBar({
     }
   };
 
+  const DESKTOP_VISIBLE_CUSTOM_LIMIT = 10;
+  const hiddenCustomCount = Math.max(
+    0,
+    counts.customEntries.filter(
+      (entry, index) => index >= DESKTOP_VISIBLE_CUSTOM_LIMIT && !filter.tags.has(entry.lower),
+    ).length,
+  );
+
   return (
     <>
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-border/70 bg-card/30 px-3 py-2 md:px-5">
+      <div className="flex items-center gap-1.5 border-b border-border/70 bg-card/30 px-3 py-1.5 max-md:flex-nowrap max-md:overflow-x-auto max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden md:flex-wrap md:px-5 md:py-2">
         <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
           <TagIcon className="size-3" />
-          <span className="max-sm:hidden">Filter</span>
+          <span className="max-md:hidden">Filter</span>
         </span>
+
+        {/* Mobile compact Clear pill pinned at the start when filters are active */}
+        {activeFilter ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="secondary"
+            className="h-6 shrink-0 rounded-full px-2 text-[11px] md:hidden"
+            onClick={() => onChangeFilter(EMPTY_VIBE_TAG_FILTER)}
+          >
+            <XIcon className="size-3" />
+            {filteredCount}/{items.length}
+          </Button>
+        ) : null}
 
         {/* Priorities */}
         {counts.priorityEntries.map(({ key, count, presentation }) => {
@@ -295,7 +319,7 @@ export function VibeTagFilterBar({
             <div
               key={`priority:${key}`}
               className={cn(
-                "group/pill inline-flex items-center rounded-full border text-[11px] font-medium transition-opacity",
+                "group/pill inline-flex shrink-0 items-center rounded-full border text-[11px] font-medium transition-opacity",
                 presentation.badgeClassName,
                 selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
                 activeFilter && !selected && "opacity-55 hover:opacity-95",
@@ -305,7 +329,10 @@ export function VibeTagFilterBar({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => togglePriority(key)}
-                className="inline-flex items-center gap-1.5 py-0.5 pl-2.5 pr-1.5"
+                className={cn(
+                  "inline-flex items-center gap-1.5 py-0.5 pl-2.5",
+                  mobileEditMode ? "pr-1.5" : "max-md:pr-2 md:pr-1.5",
+                )}
               >
                 <span>{presentation.label}</span>
                 <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
@@ -324,7 +351,10 @@ export function VibeTagFilterBar({
                     currentColor: presentation.color,
                   })
                 }
-                className="inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100"
+                className={cn(
+                  "inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
+                  !mobileEditMode && "max-md:hidden",
+                )}
               >
                 <PencilIcon className="size-2.5" />
               </button>
@@ -339,7 +369,7 @@ export function VibeTagFilterBar({
             <div
               key={`type:${key}`}
               className={cn(
-                "group/pill inline-flex items-center rounded-full border text-[11px] font-medium transition-opacity",
+                "group/pill inline-flex shrink-0 items-center rounded-full border text-[11px] font-medium transition-opacity",
                 presentation.badgeClassName,
                 selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
                 activeFilter && !selected && "opacity-55 hover:opacity-95",
@@ -349,7 +379,10 @@ export function VibeTagFilterBar({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => toggleType(key)}
-                className="inline-flex items-center gap-1.5 py-0.5 pl-2.5 pr-1.5"
+                className={cn(
+                  "inline-flex items-center gap-1.5 py-0.5 pl-2.5",
+                  mobileEditMode ? "pr-1.5" : "max-md:pr-2 md:pr-1.5",
+                )}
               >
                 <span>{presentation.label}</span>
                 <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
@@ -368,7 +401,10 @@ export function VibeTagFilterBar({
                     currentColor: presentation.color,
                   })
                 }
-                className="inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100"
+                className={cn(
+                  "inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
+                  !mobileEditMode && "max-md:hidden",
+                )}
               >
                 <PencilIcon className="size-2.5" />
               </button>
@@ -378,27 +414,33 @@ export function VibeTagFilterBar({
 
         {counts.customEntries.length > 0 &&
         (counts.priorityEntries.length > 0 || counts.typeEntries.length > 0) ? (
-          <span className="mx-0.5 h-4 w-px bg-border/70" />
+          <span className="mx-0.5 h-4 w-px shrink-0 bg-border/70" />
         ) : null}
 
         {/* Custom tags */}
-        {counts.customEntries.map(({ lower, display, count, presentation }) => {
+        {counts.customEntries.map(({ lower, display, count, presentation }, index) => {
           const selected = filter.tags.has(lower);
+          const collapsedOnDesktop =
+            !desktopShowAll && index >= DESKTOP_VISIBLE_CUSTOM_LIMIT && !selected;
           return (
             <div
               key={`tag:${lower}`}
               className={cn(
-                "group/pill inline-flex items-center rounded-full border text-[11px] font-medium transition-opacity",
+                "group/pill inline-flex shrink-0 items-center rounded-full border text-[11px] font-medium transition-opacity",
                 presentation.badgeClassName,
                 selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
                 activeFilter && !selected && "opacity-55 hover:opacity-95",
+                collapsedOnDesktop && "md:hidden",
               )}
             >
               <button
                 type="button"
                 aria-pressed={selected}
                 onClick={() => toggleCustomTag(lower)}
-                className="inline-flex items-center gap-1.5 py-0.5 pl-2.5 pr-1.5"
+                className={cn(
+                  "inline-flex items-center gap-1.5 py-0.5 pl-2.5",
+                  mobileEditMode ? "pr-1.5" : "max-md:pr-2 md:pr-1.5",
+                )}
               >
                 <span>{display}</span>
                 <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
@@ -417,7 +459,10 @@ export function VibeTagFilterBar({
                     currentColor: presentation.color,
                   })
                 }
-                className="inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100"
+                className={cn(
+                  "inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
+                  !mobileEditMode && "max-md:hidden",
+                )}
               >
                 <PencilIcon className="size-2.5" />
               </button>
@@ -425,8 +470,36 @@ export function VibeTagFilterBar({
           );
         })}
 
+        {/* Desktop overflow toggle when a board accumulates many custom tags */}
+        {hiddenCustomCount > 0 || desktopShowAll ? (
+          <button
+            type="button"
+            onClick={() => setDesktopShowAll((prev) => !prev)}
+            className="hidden shrink-0 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:inline-flex"
+          >
+            {desktopShowAll ? "Less" : `+${hiddenCustomCount} more`}
+          </button>
+        ) : null}
+
+        {/* Mobile toggle to reveal inline tag edit buttons without cluttering every pill */}
+        <button
+          type="button"
+          aria-pressed={mobileEditMode}
+          aria-label={mobileEditMode ? "Done editing tags" : "Edit tags"}
+          onClick={() => setMobileEditMode((prev) => !prev)}
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors md:hidden",
+            mobileEditMode
+              ? "border-primary/50 bg-primary/12 text-primary"
+              : "border-border/70 bg-background/70 text-muted-foreground",
+          )}
+        >
+          <PencilIcon className="size-2.5" />
+          {mobileEditMode ? "Done" : "Edit"}
+        </button>
+
         {activeFilter ? (
-          <div className="ml-auto flex shrink-0 items-center gap-2 pl-2 text-[11px]">
+          <div className="ml-auto hidden shrink-0 items-center gap-2 pl-2 text-[11px] md:flex">
             <span className="tabular-nums text-muted-foreground">
               Showing {filteredCount} of {items.length}
             </span>

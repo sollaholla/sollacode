@@ -47,6 +47,7 @@ import { nowIso, storeFailure, VibeBoards, type VibeProjectContext } from "./Vib
 import {
   cleanUpVibeItem,
   commitVibeWorktreeLeftovers,
+  headCommit,
   itemWorkingDirectory,
   landVibeItem,
   vibeBranchName,
@@ -160,12 +161,47 @@ export const make = Effect.gen(function* () {
   const resumedIncompleteTurns = new Map<string, string>();
   /** Done items whose worker, advisor, and reviewer threads have all been verified settled. */
   const settledDoneItems = new Set<string>();
-  /** Retry counter per thread for automatic settlement of Done items. */
+  /** Closed reviews whose reviewer chat has been verified settled. */
+  const settledClosedReviews = new Set<string>();
+  /** Finished advisor threads awaiting settlement once idle. */
+  const pendingSettleThreads = new Set<ThreadId>();
+  /** Retry counter per thread for automatic settlement of Done items and closed reviews. */
   const settleThreadAttempts = new Map<string, number>();
   const MAX_DONE_SETTLE_ATTEMPTS = 5;
 
   const getShell = (threadId: ThreadId) =>
     projections.getThreadShellById(threadId).pipe(Effect.orElseSucceed(() => Option.none()));
+
+  const settleSingleThreadIfReady = (threadId: ThreadId, prefix: string) =>
+    Effect.gen(function* () {
+      const shell = yield* getShell(threadId);
+      if (Option.isNone(shell)) return true;
+      if (shell.value.archivedAt !== null) return true;
+      if (shell.value.settledOverride === "settled" && shell.value.settledAt !== null) return true;
+      if (
+        shell.value.session?.status === "starting" ||
+        shell.value.session?.status === "running" ||
+        shell.value.hasPendingApprovals
+      ) {
+        return false;
+      }
+      const attempts = settleThreadAttempts.get(threadId) ?? 0;
+      if (attempts >= MAX_DONE_SETTLE_ATTEMPTS) return true;
+      settleThreadAttempts.set(threadId, attempts + 1);
+      const settled = yield* engine
+        .dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(`${prefix}:${threadId}:${randomSuffix()}`),
+          threadId,
+        })
+        .pipe(Effect.result);
+      if (settled._tag === "Failure") {
+        // May still be inside the short queued-turn adoption window; retry next tick.
+        return false;
+      }
+      settleThreadAttempts.delete(threadId);
+      return true;
+    }).pipe(Effect.orElseSucceed(() => false));
 
   /**
    * Automatically settles every thread belonging to a Done Vibe item (worker,
@@ -187,34 +223,8 @@ export const make = Effect.gen(function* () {
       }
       let allSettled = true;
       for (const threadId of threadIds) {
-        const shell = yield* getShell(threadId);
-        if (Option.isNone(shell)) continue;
-        if (shell.value.archivedAt !== null) continue;
-        if (shell.value.settledOverride === "settled" && shell.value.settledAt !== null) continue;
-        if (
-          shell.value.session?.status === "starting" ||
-          shell.value.session?.status === "running" ||
-          shell.value.hasPendingApprovals
-        ) {
-          allSettled = false;
-          continue;
-        }
-        const attempts = settleThreadAttempts.get(threadId) ?? 0;
-        if (attempts >= MAX_DONE_SETTLE_ATTEMPTS) continue;
-        settleThreadAttempts.set(threadId, attempts + 1);
-        const settled = yield* engine
-          .dispatch({
-            type: "thread.settle",
-            commandId: CommandId.make(`vibe-settle:${threadId}:${randomSuffix()}`),
-            threadId,
-          })
-          .pipe(Effect.result);
-        if (settled._tag === "Failure") {
-          // May still be inside the short queued-turn adoption window; retry next tick.
-          allSettled = false;
-        } else {
-          settleThreadAttempts.delete(threadId);
-        }
+        const done = yield* settleSingleThreadIfReady(threadId, "vibe-settle");
+        if (!done) allSettled = false;
       }
       if (allSettled) {
         settledDoneItems.add(item.itemId);
@@ -228,6 +238,35 @@ export const make = Effect.gen(function* () {
     for (const item of doneItems) {
       if (settledDoneItems.has(item.itemId)) continue;
       yield* settleDoneItemThreads(item);
+    }
+
+    // Automatically settle every closed review chat (passed, failed, or cancelled/moved out of review)
+    // once its turn is idle so reviewer chats stay visible while working and settle cleanly when done.
+    const allBoards = yield* store
+      .listBoards()
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeBoard> => []));
+    for (const board of allBoards) {
+      const reviews = yield* store
+        .listReviews(board.projectId)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
+      for (const review of reviews) {
+        if (review.status === "running" || settledClosedReviews.has(review.reviewId)) continue;
+        const settled = yield* settleSingleThreadIfReady(
+          review.reviewerThreadId,
+          "vibe-settle-review",
+        );
+        if (settled) {
+          settledClosedReviews.add(review.reviewId);
+        }
+      }
+    }
+
+    // Automatically settle finished advisor threads once idle.
+    for (const threadId of pendingSettleThreads) {
+      const settled = yield* settleSingleThreadIfReady(threadId, "vibe-settle-advisor");
+      if (settled) {
+        pendingSettleThreads.delete(threadId);
+      }
     }
 
     // Also auto-settle finished auto-tag helper chats once their turn completes.
@@ -552,12 +591,12 @@ export const make = Effect.gen(function* () {
         input.hasActivePrompt &&
         (isPausedFailedSession(input.shell) || session?.status === "error");
 
-      if (runningTurnId !== null || pausedFailed) {
+      if (runningTurnId !== null || input.hasActivePrompt) {
         const switchMessageId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}switch:${input.threadId}:${randomSuffix()}`,
         );
         const switchText = buildSettingsUpdatePrompt(description);
-        const switched = yield* dispatchTurn({
+        let switched = yield* dispatchTurn({
           commandId: `vibe-model-switch:${input.threadId}:${randomSuffix()}`,
           threadId: input.threadId,
           messageId: switchMessageId,
@@ -565,6 +604,17 @@ export const make = Effect.gen(function* () {
           modelSelection: input.desiredModel,
           ...(runningTurnId !== null ? { expectedActiveTurnId: runningTurnId } : {}),
         }).pipe(Effect.result);
+        // If the running turn finished right before our guarded switch landed,
+        // retry once unguarded so an active Vibe prompt never stalls idle.
+        if (switched._tag === "Failure" && runningTurnId !== null && input.hasActivePrompt) {
+          switched = yield* dispatchTurn({
+            commandId: `vibe-model-switch-resume:${input.threadId}:${randomSuffix()}`,
+            threadId: input.threadId,
+            messageId: switchMessageId,
+            text: switchText,
+            modelSelection: input.desiredModel,
+          }).pipe(Effect.result);
+        }
         if (switched._tag === "Success") {
           settleSeen.delete(input.threadId);
           yield* input
@@ -572,7 +622,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.ignoreCause({ log: true }));
           yield* note(
             input.item,
-            pausedFailed
+            pausedFailed || runningTurnId === null
               ? `Switched ${input.roleLabel} model to ${description} and resumed.`
               : `Switched ${input.roleLabel} model to ${description}.`,
           );
@@ -745,6 +795,17 @@ export const make = Effect.gen(function* () {
         item.workspaceKind === "worktree" && item.worktreePath
           ? item.worktreePath
           : context.workspaceRoot;
+      let reviewedCommit: VibeReviewRecord["reviewedCommit"] = null;
+      if (item.workspaceKind === "worktree" && item.worktreePath) {
+        yield* commitVibeWorktreeLeftovers(boards.git, {
+          worktree: item.worktreePath,
+          title: `${item.title} (review round ${round})`,
+        }).pipe(Effect.ignoreCause({ log: true }));
+        const head = yield* headCommit(boards.git, item.worktreePath).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        reviewedCommit = head as VibeReviewRecord["reviewedCommit"];
+      }
       const fingerprint = yield* workspaceFingerprint(boards.git, checkout).pipe(
         Effect.orElseSucceed(() => null),
       );
@@ -758,6 +819,7 @@ export const make = Effect.gen(function* () {
         targetGrade: board.targetGrade,
         grades: [],
         summary: null,
+        reviewedCommit,
         createdAt: now,
         completedAt: null,
         workspaceFingerprint: fingerprint,
@@ -873,6 +935,16 @@ export const make = Effect.gen(function* () {
           : null,
       );
       if (saved === null) return;
+      if (item.advisorThreadId !== null) {
+        pendingSettleThreads.add(item.advisorThreadId);
+        yield* settleSingleThreadIfReady(item.advisorThreadId, "vibe-settle-advisor").pipe(
+          Effect.tap((settled) =>
+            settled
+              ? Effect.sync(() => pendingSettleThreads.delete(item.advisorThreadId!))
+              : Effect.void,
+          ),
+        );
+      }
       if (input.fallbackNote) {
         yield* note(saved, input.fallbackNote);
       } else if (guidance) {
@@ -1481,14 +1553,6 @@ export const make = Effect.gen(function* () {
         );
         return;
       }
-      if (item.reviewRound >= item.reviewRoundLimit) {
-        yield* needsYou(
-          item,
-          "review-cap",
-          `It failed ${item.reviewRound} review rounds (latest lowest grade ${lowest}). The findings are on the item; retry to allow more rounds.`,
-        );
-        return;
-      }
       const latestLowest = lowestVibeGrade(review.grades);
       const previousFailed =
         board.advisorModelSelection !== null
@@ -1524,7 +1588,7 @@ export const make = Effect.gen(function* () {
         );
         yield* note(
           item,
-          `Review round ${review.round} stalled (lowest grade ${previousLowest} → ${latestLowest}, target ${review.targetGrade}). Consulting advisor before the next revision.`,
+          `Grade did not improve in round ${review.round} (lowest grade ${previousLowest} → ${latestLowest}, target ${review.targetGrade}). Consulting advisor before the next revision.`,
         );
         return;
       }
@@ -2011,14 +2075,132 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  const isThreadActivelyWorking = (shell: OrchestrationThreadShell): boolean =>
+    shell.archivedAt === null &&
+    (shell.session?.status === "running" ||
+      shell.session?.status === "starting" ||
+      (shell.session?.activeTurnId ?? null) !== null ||
+      shell.latestTurn?.state === "running" ||
+      (shell.pendingWork ?? null) !== null);
+
+  /**
+   * Automatically clears "Needs you" when the user manually resumes an item's
+   * chat or switches the board's model/account for a usage-limited/errored item.
+   */
+  const reconcileNeedsYou = Effect.gen(function* () {
+    const allBoards = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
+    for (const board of allBoards) {
+      const context = yield* boards.projectContext(board.projectId);
+      if (Option.isNone(context)) continue;
+      const items = yield* store.listItems(board.projectId).pipe(Effect.orElseSucceed(() => []));
+      const waiting = items.filter((item) => item.status === "needs-you");
+      if (waiting.length === 0) continue;
+      const desiredBuilderModel = yield* resolveModel(board, context.value);
+      for (const item of waiting) {
+        if (item.workerThreadId === null) continue;
+        const shell = yield* getShell(item.workerThreadId);
+        if (Option.isNone(shell)) continue;
+
+        // 1. If the user manually resumed the chat and it is actively running again,
+        //    clear the Needs-you alert immediately and return the item to Working.
+        if (isThreadActivelyWorking(shell.value)) {
+          const saved = yield* patchItem(item, (latest, now) =>
+            latest.status === "needs-you" && latest.workerThreadId === item.workerThreadId
+              ? {
+                  ...latest,
+                  status: "working",
+                  attention: null,
+                  promptDispatchedAt: now,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (saved !== null) {
+            settleSeen.delete(item.workerThreadId);
+            yield* note(saved, "Resumed automatically — agent is working again.");
+          }
+          continue;
+        }
+
+        // 2. If the item stalled on a usage limit or provider/dispatch error and
+        //    the user switched the board's Builder model/account, resume it
+        //    automatically on the newly selected model.
+        const recoverableByModelSwitch =
+          item.attention?.kind === "usage-limit" ||
+          item.attention?.kind === "turn-failed" ||
+          item.attention?.kind === "dispatch-failed";
+        if (
+          board.status === "running" &&
+          recoverableByModelSwitch &&
+          desiredBuilderModel !== null &&
+          !sameModelSelection(shell.value.modelSelection, desiredBuilderModel)
+        ) {
+          const metaUpdated = yield* engine
+            .dispatch({
+              type: "thread.meta.update",
+              commandId: CommandId.make(
+                `vibe-needs-you-sync:${item.workerThreadId}:${randomSuffix()}`,
+              ),
+              threadId: item.workerThreadId,
+              modelSelection: desiredBuilderModel,
+            })
+            .pipe(Effect.result);
+          if (metaUpdated._tag === "Failure") continue;
+
+          const description = describeModelSelection(desiredBuilderModel);
+          const resumeMessageId = MessageId.make(
+            `${VIBE_PROMPT_MESSAGE_ID_PREFIX}switch:${item.workerThreadId}:${randomSuffix()}`,
+          );
+          const resumeText = buildSettingsUpdatePrompt(description);
+          const dispatched = yield* dispatchTurn({
+            commandId: `vibe-needs-you-resume:${item.workerThreadId}:${randomSuffix()}`,
+            threadId: item.workerThreadId,
+            messageId: resumeMessageId,
+            text: resumeText,
+            modelSelection: desiredBuilderModel,
+          }).pipe(Effect.result);
+          if (dispatched._tag === "Success") {
+            const saved = yield* patchItem(item, (latest, now) =>
+              latest.status === "needs-you" && latest.workerThreadId === item.workerThreadId
+                ? {
+                    ...latest,
+                    status: "working",
+                    attention: null,
+                    promptMessageId: resumeMessageId,
+                    promptText: resumeText,
+                    promptDispatchedAt: now,
+                    promptAttempts: 0,
+                    updatedAt: now,
+                  }
+                : null,
+            );
+            if (saved !== null) {
+              settleSeen.delete(item.workerThreadId);
+              yield* note(
+                saved,
+                `Switched builder model to ${description} and resumed automatically.`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }).pipe(Effect.ignoreCause({ log: true }));
+
   const drain: VibeSchedulerShape["drain"] = Effect.gen(function* () {
+    yield* reconcileNeedsYou;
     const active = yield* store.listActiveItems();
     for (const item of active) yield* stepItem(item);
     yield* claim;
-    // Newly claimed items get their worktree and chat in the same pass.
+    // Newly claimed items (both fresh and retried/revived) advance in the same pass.
     const claimed = yield* store.listActiveItems();
     for (const item of claimed) {
-      if (item.status === "working" && item.workerThreadId === null) yield* stepItem(item);
+      if (
+        item.status === "working" &&
+        (item.workerThreadId === null || item.promptMessageId === null)
+      ) {
+        yield* stepItem(item);
+      }
     }
     // Forget in-memory observations for chats of items the loop no longer runs.
     const activeItemIds = new Set<string>(claimed.map((item) => item.itemId));
