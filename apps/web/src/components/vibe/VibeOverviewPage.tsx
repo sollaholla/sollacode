@@ -24,7 +24,7 @@ import {
   PlayCircleIcon,
   RefreshCwIcon,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
@@ -67,27 +67,16 @@ function MiniTokenSparkline({
   );
 }
 
-function EnvironmentVibeOverviewSubscriber({
+function EnvironmentVibeOverviewWatcher({
   environmentId,
-  environmentLabel,
-  showEnvironmentLabel,
-  projects,
-  statsByProjectId,
-  generatedAt,
+  onBoardsChange,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly environmentLabel: string;
-  readonly showEnvironmentLabel: boolean;
-  readonly projects: ReadonlyArray<{
-    readonly id: ProjectId;
-    readonly name: string;
-    readonly cwd: string;
-  }>;
-  readonly statsByProjectId: ReadonlyMap<ProjectId, ProjectOverview>;
-  readonly generatedAt: string;
+  readonly onBoardsChange: (
+    environmentId: EnvironmentId,
+    boards: ReadonlyMap<ProjectId, VibeBoardSummary>,
+  ) => void;
 }) {
-  const navigate = useNavigate();
-  const setLastBoard = useVibeNavigationStore((state) => state.setLastBoard);
   const overviewAtom = useMemo(
     () => vibeEnvironment.overview({ environmentId, input: {} }),
     [environmentId],
@@ -99,193 +88,240 @@ function EnvironmentVibeOverviewSubscriber({
     return new Map(value.boards.map((board) => [board.projectId, board]));
   }, [overviewResult]);
 
-  if (projects.length === 0) return null;
+  useEffect(() => {
+    onBoardsChange(environmentId, boards);
+  }, [boards, environmentId, onBoardsChange]);
+
+  return null;
+}
+
+interface OverviewCardEntry {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly project: {
+    readonly id: ProjectId;
+    readonly name: string;
+    readonly cwd: string;
+  };
+  readonly board: VibeBoardSummary | null;
+  readonly series: ReadonlyArray<OrchestrationProjectDailyTokens>;
+  readonly tokens30d: number;
+  readonly activeAgents: number;
+  readonly needsYou: number;
+  readonly readyToRelease: number;
+  readonly queued: number;
+  readonly done: number;
+  readonly status: "running" | "paused";
+}
+
+function overviewPriorityRank(entry: OverviewCardEntry): number {
+  if (entry.activeAgents > 0 || entry.needsYou > 0 || entry.readyToRelease > 0) return 0;
+  if (entry.status === "running" && entry.queued > 0) return 1;
+  if (entry.status === "running" || entry.queued > 0 || entry.done > 0) return 2;
+  if (entry.tokens30d > 0) return 3;
+  return 4;
+}
+
+function compareOverviewEntries(left: OverviewCardEntry, right: OverviewCardEntry): number {
+  const rankDiff = overviewPriorityRank(left) - overviewPriorityRank(right);
+  if (rankDiff !== 0) return rankDiff;
+  if (right.activeAgents !== left.activeAgents) return right.activeAgents - left.activeAgents;
+  if (right.needsYou !== left.needsYou) return right.needsYou - left.needsYou;
+  if (right.readyToRelease !== left.readyToRelease) {
+    return right.readyToRelease - left.readyToRelease;
+  }
+  if (right.queued !== left.queued) return right.queued - left.queued;
+  if (right.tokens30d !== left.tokens30d) return right.tokens30d - left.tokens30d;
+  return left.project.name.localeCompare(right.project.name);
+}
+
+function VibeProjectCard({
+  entry,
+  showEnvironmentLabel,
+}: {
+  readonly entry: OverviewCardEntry;
+  readonly showEnvironmentLabel: boolean;
+}) {
+  const navigate = useNavigate();
+  const setLastBoard = useVibeNavigationStore((state) => state.setLastBoard);
+  const {
+    environmentId,
+    environmentLabel,
+    project,
+    board,
+    series,
+    tokens30d,
+    activeAgents,
+    status,
+  } = entry;
+  const maxAgents = board?.maxConcurrentAgents ?? 1;
 
   return (
-    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-      {projects.map((project) => {
-        const board = boards.get(project.id) ?? null;
-        const stats = statsByProjectId.get(project.id);
-        const activeAgents = board ? board.counts.working + board.counts.reviewing : 0;
-        const maxAgents = board?.maxConcurrentAgents ?? 1;
-        const series = stats?.statistics
-          ? dailyTokenSeries(stats.statistics.tokens.daily, generatedAt, 30)
-          : [];
-        const tokens30d = series.reduce((sum, entry) => sum + entry.tokens, 0);
-        const status = board?.status ?? "paused";
+    <button
+      type="button"
+      onClick={() => {
+        setLastBoard({ environmentId, projectId: project.id });
+        void navigate({
+          to: "/vibe/$environmentId/$projectId" as never,
+          params: { environmentId, projectId: project.id } as never,
+        });
+      }}
+      className="group flex flex-col gap-3.5 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background/80">
+            <ProjectFavicon
+              environmentId={environmentId}
+              cwd={project.cwd}
+              projectName={project.name}
+              className="size-4 shrink-0"
+            />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1 text-sm font-semibold text-foreground transition-colors group-hover:text-primary">
+              <span className="truncate">{project.name}</span>
+              <ArrowUpRightIcon className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-75" />
+            </div>
+            {showEnvironmentLabel ? (
+              <div className="truncate text-[11px] text-muted-foreground">{environmentLabel}</div>
+            ) : (
+              <div className="truncate text-[11px] text-muted-foreground">
+                Target {board?.targetGrade ?? "A"}
+              </div>
+            )}
+          </div>
+        </div>
+        <span
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
+            status === "running"
+              ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+              : "bg-muted text-muted-foreground",
+          )}
+        >
+          {status === "running" ? (
+            <PlayCircleIcon className="size-3" />
+          ) : (
+            <PauseCircleIcon className="size-3" />
+          )}
+          {status === "running" ? "Running" : "Paused"}
+        </span>
+      </div>
 
-        return (
-          <button
-            key={`${environmentId}:${project.id}`}
-            type="button"
-            onClick={() => {
-              setLastBoard({ environmentId, projectId: project.id });
-              void navigate({
-                to: "/vibe/$environmentId/$projectId" as never,
-                params: { environmentId, projectId: project.id } as never,
-              });
-            }}
-            className="group flex flex-col gap-3.5 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
+      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <BotIcon className="size-3.5" />
+          <span className="tabular-nums font-semibold text-foreground">{activeAgents}</span>
+          <span>/ {maxAgents} agents</span>
+        </span>
+        <span className="tabular-nums">
+          <span className="font-medium text-foreground">{formatTokenCount(tokens30d)}</span>{" "}
+          <span className="opacity-75">tokens · 30d</span>
+        </span>
+      </div>
+
+      {series.length > 0 ? (
+        <MiniTokenSparkline series={series} />
+      ) : (
+        <div className="flex h-12 items-center justify-center rounded-lg border border-dashed border-border/60 bg-muted/20 text-[11px] text-muted-foreground">
+          No token activity in the last 30 days
+        </div>
+      )}
+
+      <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
+        <div className="rounded-lg bg-muted/45 px-1.5 py-1.5">
+          <div className="tabular-nums font-semibold text-foreground">
+            {board?.counts.queued ?? 0}
+          </div>
+          <div className="text-[10px] text-muted-foreground">Queue</div>
+        </div>
+        <div
+          className={cn(
+            "rounded-lg px-1.5 py-1.5",
+            (board?.counts.working ?? 0) > 0 ? "bg-sky-500/12" : "bg-muted/45",
+          )}
+        >
+          <div
+            className={cn(
+              "tabular-nums font-semibold",
+              (board?.counts.working ?? 0) > 0
+                ? "text-sky-700 dark:text-sky-300"
+                : "text-foreground",
+            )}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background/80">
-                  <ProjectFavicon
-                    environmentId={environmentId}
-                    cwd={project.cwd}
-                    projectName={project.name}
-                    className="size-4 shrink-0"
-                  />
-                </div>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1 text-sm font-semibold text-foreground transition-colors group-hover:text-primary">
-                    <span className="truncate">{project.name}</span>
-                    <ArrowUpRightIcon className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-75" />
-                  </div>
-                  {showEnvironmentLabel ? (
-                    <div className="truncate text-[11px] text-muted-foreground">
-                      {environmentLabel}
-                    </div>
-                  ) : (
-                    <div className="truncate text-[11px] text-muted-foreground">
-                      Target {board?.targetGrade ?? "A"}
-                    </div>
-                  )}
-                </div>
-              </div>
-              <span
-                className={cn(
-                  "inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
-                  status === "running"
-                    ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                    : "bg-muted text-muted-foreground",
-                )}
-              >
-                {status === "running" ? (
-                  <PlayCircleIcon className="size-3" />
-                ) : (
-                  <PauseCircleIcon className="size-3" />
-                )}
-                {status === "running" ? "Running" : "Paused"}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-              <span className="inline-flex items-center gap-1.5">
-                <BotIcon className="size-3.5" />
-                <span className="tabular-nums font-semibold text-foreground">{activeAgents}</span>
-                <span>/ {maxAgents} agents</span>
-              </span>
-              <span className="tabular-nums">
-                <span className="font-medium text-foreground">{formatTokenCount(tokens30d)}</span>{" "}
-                <span className="opacity-75">tokens · 30d</span>
-              </span>
-            </div>
-
-            {series.length > 0 ? (
-              <MiniTokenSparkline series={series} />
-            ) : (
-              <div className="flex h-12 items-center justify-center rounded-lg border border-dashed border-border/60 bg-muted/20 text-[11px] text-muted-foreground">
-                No token activity in the last 30 days
-              </div>
+            {board?.counts.working ?? 0}
+          </div>
+          <div className="text-[10px] text-muted-foreground">Working</div>
+        </div>
+        <div
+          className={cn(
+            "rounded-lg px-1.5 py-1.5",
+            (board?.counts.reviewing ?? 0) > 0 ? "bg-violet-500/12" : "bg-muted/45",
+          )}
+        >
+          <div
+            className={cn(
+              "tabular-nums font-semibold",
+              (board?.counts.reviewing ?? 0) > 0
+                ? "text-violet-700 dark:text-violet-300"
+                : "text-foreground",
             )}
-
-            <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
-              <div className="rounded-lg bg-muted/45 px-1.5 py-1.5">
-                <div className="tabular-nums font-semibold text-foreground">
-                  {board?.counts.queued ?? 0}
-                </div>
-                <div className="text-[10px] text-muted-foreground">Queue</div>
-              </div>
-              <div
-                className={cn(
-                  "rounded-lg px-1.5 py-1.5",
-                  (board?.counts.working ?? 0) > 0 ? "bg-sky-500/12" : "bg-muted/45",
-                )}
-              >
-                <div
-                  className={cn(
-                    "tabular-nums font-semibold",
-                    (board?.counts.working ?? 0) > 0
-                      ? "text-sky-700 dark:text-sky-300"
-                      : "text-foreground",
-                  )}
-                >
-                  {board?.counts.working ?? 0}
-                </div>
-                <div className="text-[10px] text-muted-foreground">Working</div>
-              </div>
-              <div
-                className={cn(
-                  "rounded-lg px-1.5 py-1.5",
-                  (board?.counts.reviewing ?? 0) > 0 ? "bg-violet-500/12" : "bg-muted/45",
-                )}
-              >
-                <div
-                  className={cn(
-                    "tabular-nums font-semibold",
-                    (board?.counts.reviewing ?? 0) > 0
-                      ? "text-violet-700 dark:text-violet-300"
-                      : "text-foreground",
-                  )}
-                >
-                  {board?.counts.reviewing ?? 0}
-                  {(board?.counts.readyToRelease ?? 0) > 0
-                    ? ` · ${board?.counts.readyToRelease} ready`
-                    : ""}
-                </div>
-                <div className="text-[10px] text-muted-foreground">Review</div>
-              </div>
-              <div
-                className={cn(
-                  "rounded-lg px-1.5 py-1.5",
-                  (board?.counts.done ?? 0) > 0 ? "bg-emerald-500/12" : "bg-muted/45",
-                )}
-              >
-                <div
-                  className={cn(
-                    "tabular-nums font-semibold",
-                    (board?.counts.done ?? 0) > 0
-                      ? "text-emerald-700 dark:text-emerald-300"
-                      : "text-foreground",
-                  )}
-                >
-                  {board?.counts.done ?? 0}
-                </div>
-                <div className="text-[10px] text-muted-foreground">Done</div>
-              </div>
-            </div>
-
-            {board && board.counts.needsYou > 0 ? (
-              <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300">
-                <AlertCircleIcon className="size-3.5 shrink-0" />
-                <span>
-                  {board.counts.needsYou}{" "}
-                  {board.counts.needsYou === 1 ? "item needs" : "items need"} your attention
-                </span>
-              </div>
-            ) : board && board.activeTitles.length > 0 ? (
-              <div className="truncate text-xs text-muted-foreground">
-                Active:{" "}
-                <span className="font-medium text-foreground">{board.activeTitles.join(", ")}</span>
-              </div>
-            ) : board && board.counts.done > 0 ? (
-              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <CheckCircle2Icon className="size-3.5 text-emerald-500" />
-                <span>
-                  {board.reviewsPassed} passed
-                  {board.reviewsFailed > 0 ? ` · ${board.reviewsFailed} revised` : ""}
-                </span>
-              </div>
-            ) : (
-              <div className="text-xs text-muted-foreground">
-                Open board to queue work items and configure models.
-              </div>
+          >
+            {board?.counts.reviewing ?? 0}
+            {(board?.counts.readyToRelease ?? 0) > 0
+              ? ` · ${board?.counts.readyToRelease} ready`
+              : ""}
+          </div>
+          <div className="text-[10px] text-muted-foreground">Review</div>
+        </div>
+        <div
+          className={cn(
+            "rounded-lg px-1.5 py-1.5",
+            (board?.counts.done ?? 0) > 0 ? "bg-emerald-500/12" : "bg-muted/45",
+          )}
+        >
+          <div
+            className={cn(
+              "tabular-nums font-semibold",
+              (board?.counts.done ?? 0) > 0
+                ? "text-emerald-700 dark:text-emerald-300"
+                : "text-foreground",
             )}
-          </button>
-        );
-      })}
-    </div>
+          >
+            {board?.counts.done ?? 0}
+          </div>
+          <div className="text-[10px] text-muted-foreground">Done</div>
+        </div>
+      </div>
+
+      {board && board.counts.needsYou > 0 ? (
+        <div className="flex items-center gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300">
+          <AlertCircleIcon className="size-3.5 shrink-0" />
+          <span>
+            {board.counts.needsYou} {board.counts.needsYou === 1 ? "item needs" : "items need"} your
+            attention
+          </span>
+        </div>
+      ) : board && board.activeTitles.length > 0 ? (
+        <div className="truncate text-xs text-muted-foreground">
+          Active:{" "}
+          <span className="font-medium text-foreground">{board.activeTitles.join(", ")}</span>
+        </div>
+      ) : board && board.counts.done > 0 ? (
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <CheckCircle2Icon className="size-3.5 text-emerald-500" />
+          <span>
+            {board.reviewsPassed} passed
+            {board.reviewsFailed > 0 ? ` · ${board.reviewsFailed} revised` : ""}
+          </span>
+        </div>
+      ) : (
+        <div className="text-xs text-muted-foreground">
+          Open board to queue work items and configure models.
+        </div>
+      )}
+    </button>
   );
 }
 
@@ -293,6 +329,21 @@ export function VibeOverviewPage() {
   const configs = useAtomValue(environmentServerConfigsAtom);
   const allProjects = useProjects();
   const projectOverviews = useProjectOverviews();
+  const [boardsByEnv, setBoardsByEnv] = useState<
+    ReadonlyMap<EnvironmentId, ReadonlyMap<ProjectId, VibeBoardSummary>>
+  >(() => new Map());
+
+  const handleEnvBoardsChange = useCallback(
+    (environmentId: EnvironmentId, boards: ReadonlyMap<ProjectId, VibeBoardSummary>) => {
+      setBoardsByEnv((prev) => {
+        if (prev.get(environmentId) === boards) return prev;
+        const next = new Map(prev);
+        next.set(environmentId, boards);
+        return next;
+      });
+    },
+    [],
+  );
 
   const vibeEnvironments = useMemo(
     () =>
@@ -360,8 +411,48 @@ export function VibeOverviewPage() {
     return sum;
   }, [generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
 
+  const sortedEntries = useMemo(() => {
+    const entries: OverviewCardEntry[] = [];
+    for (const env of vibeEnvironments) {
+      const envBoards = boardsByEnv.get(env.environmentId);
+      const envStats = statsByEnvAndProject.get(env.environmentId);
+      for (const project of projectsByEnv.get(env.environmentId) ?? []) {
+        const board = envBoards?.get(project.id) ?? null;
+        const stats = envStats?.get(project.id);
+        const series = stats?.statistics
+          ? dailyTokenSeries(stats.statistics.tokens.daily, generatedAt, 30)
+          : [];
+        const tokens30d = series.reduce((sum, point) => sum + point.tokens, 0);
+        const activeAgents = board ? board.counts.working + board.counts.reviewing : 0;
+        entries.push({
+          environmentId: env.environmentId,
+          environmentLabel: env.label,
+          project,
+          board,
+          series,
+          tokens30d,
+          activeAgents,
+          needsYou: board?.counts.needsYou ?? 0,
+          readyToRelease: board?.counts.readyToRelease ?? 0,
+          queued: board?.counts.queued ?? 0,
+          done: board?.counts.done ?? 0,
+          status: board?.status ?? "paused",
+        });
+      }
+    }
+    entries.sort(compareOverviewEntries);
+    return entries;
+  }, [boardsByEnv, generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
+      {vibeEnvironments.map((env) => (
+        <EnvironmentVibeOverviewWatcher
+          key={env.environmentId}
+          environmentId={env.environmentId}
+          onBoardsChange={handleEnvBoardsChange}
+        />
+      ))}
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
           <div className="flex min-w-0 items-center gap-3">
@@ -416,16 +507,12 @@ export function VibeOverviewPage() {
             Add a project in the sidebar to start a Vibe board.
           </div>
         ) : (
-          <div className="flex flex-col gap-6">
-            {vibeEnvironments.map((env) => (
-              <EnvironmentVibeOverviewSubscriber
-                key={env.environmentId}
-                environmentId={env.environmentId}
-                environmentLabel={env.label}
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {sortedEntries.map((entry) => (
+              <VibeProjectCard
+                key={`${entry.environmentId}:${entry.project.id}`}
+                entry={entry}
                 showEnvironmentLabel={vibeEnvironments.length > 1}
-                projects={projectsByEnv.get(env.environmentId) ?? []}
-                statsByProjectId={statsByEnvAndProject.get(env.environmentId) ?? new Map()}
-                generatedAt={generatedAt}
               />
             ))}
           </div>
