@@ -1,0 +1,130 @@
+import type { VibeBoardStatus, VibeItemCounts, VibeItemStatus } from "@t3tools/contracts";
+import { vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
+
+export type VibeBoardDisplayStatusKind = "running" | "idle" | "paused";
+
+export interface VibeBoardDisplayStatus {
+  readonly kind: VibeBoardDisplayStatusKind;
+  readonly label: "Running" | "Idle" | "Paused";
+  /** Persisted scheduler toggle: true unless explicitly paused (uninitialized boards default to enabled on open). */
+  readonly isSchedulerEnabled: boolean;
+  /** Active items currently holding an agent slot (working, reviewing, or merging). */
+  readonly activeAgents: number;
+  /** Board is paused for new queue claims while in-flight agents are still finishing. */
+  readonly isDraining: boolean;
+}
+
+/**
+ * Counts active agents from a `VibeBoardSummary`'s `counts`.
+ * Note: server `VibeBoards.overview` folds `"merging"` items into `counts.reviewing`.
+ */
+export function countActiveVibeAgentsFromSummary(
+  counts: Pick<VibeItemCounts, "working" | "reviewing">,
+): number {
+  return Math.max(0, counts.working) + Math.max(0, counts.reviewing);
+}
+
+/** Counts active agents from a full board snapshot's item list. */
+export function countActiveVibeAgentsFromItems(
+  items: ReadonlyArray<{ readonly status: VibeItemStatus }>,
+): number {
+  let count = 0;
+  for (const item of items) {
+    if (vibeItemHoldsAgentSlot(item.status)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Derives the user-facing display status of a Vibe board from its persisted
+ * scheduler toggle (`board.status`) and the number of currently active agents.
+ *
+ * A board only displays as `"Running"` when its scheduler is enabled AND at
+ * least one agent is actively working, reviewing, or merging. An enabled (or
+ * not-yet-initialized) board with zero active agents displays as `"Idle"`,
+ * while an explicitly paused board displays as `"Paused"` (with `isDraining`
+ * set when in-flight agents are still finishing).
+ */
+export function resolveVibeBoardDisplayStatus(input: {
+  readonly boardStatus: VibeBoardStatus | null | undefined;
+  readonly activeAgents: number;
+}): VibeBoardDisplayStatus {
+  const activeAgents = Number.isFinite(input.activeAgents)
+    ? Math.max(0, Math.trunc(input.activeAgents))
+    : 0;
+  const isSchedulerEnabled = input.boardStatus !== "paused";
+
+  if (!isSchedulerEnabled) {
+    return {
+      kind: "paused",
+      label: "Paused",
+      isSchedulerEnabled: false,
+      activeAgents,
+      isDraining: activeAgents > 0,
+    };
+  }
+
+  if (activeAgents > 0) {
+    return {
+      kind: "running",
+      label: "Running",
+      isSchedulerEnabled: true,
+      activeAgents,
+      isDraining: false,
+    };
+  }
+
+  return {
+    kind: "idle",
+    label: "Idle",
+    isSchedulerEnabled: true,
+    activeAgents: 0,
+    isDraining: false,
+  };
+}
+
+/** Accessible tooltip describing what the board's display status means. */
+export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus): string {
+  switch (status.kind) {
+    case "running":
+      return `${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} running`;
+    case "idle":
+      return "Board is enabled and idle — no active agents";
+    case "paused":
+      if (status.isDraining) {
+        return `Board is paused — ${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} finishing`;
+      }
+      return "Board is paused — queued items will not start automatically";
+  }
+}
+
+export interface VibeOverviewRankInput {
+  readonly displayStatus: Pick<VibeBoardDisplayStatus, "isSchedulerEnabled" | "activeAgents">;
+  readonly needsYou: number;
+  readonly readyToRelease: number;
+  readonly queued: number;
+  readonly done: number;
+  readonly tokens30d: number;
+}
+
+/**
+ * Priority tier for sorting project cards on the Vibe overview page (lower sorts first).
+ * Empty idle boards do not outrank active non-Vibe projects with recent token usage.
+ */
+export function vibeOverviewPriorityRank(entry: VibeOverviewRankInput): number {
+  if (entry.displayStatus.activeAgents > 0 || entry.needsYou > 0 || entry.readyToRelease > 0) {
+    return 0;
+  }
+  if (entry.displayStatus.isSchedulerEnabled && entry.queued > 0) {
+    return 1;
+  }
+  if (entry.queued > 0 || entry.done > 0) {
+    return 2;
+  }
+  if (entry.tokens30d > 0) {
+    return 3;
+  }
+  return 4;
+}

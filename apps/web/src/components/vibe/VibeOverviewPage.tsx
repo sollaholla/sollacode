@@ -5,6 +5,13 @@ import {
   isBuiltInProject,
   type ProjectOverview,
 } from "@t3tools/client-runtime/state/project-statistics";
+import {
+  countActiveVibeAgentsFromSummary,
+  formatVibeBoardDisplayStatusTitle,
+  resolveVibeBoardDisplayStatus,
+  vibeOverviewPriorityRank,
+  type VibeBoardDisplayStatus,
+} from "@t3tools/client-runtime/state/vibe-board-status";
 import type {
   EnvironmentId,
   OrchestrationProjectDailyTokens,
@@ -111,19 +118,11 @@ interface OverviewCardEntry {
   readonly readyToRelease: number;
   readonly queued: number;
   readonly done: number;
-  readonly status: "running" | "paused";
-}
-
-function overviewPriorityRank(entry: OverviewCardEntry): number {
-  if (entry.activeAgents > 0 || entry.needsYou > 0 || entry.readyToRelease > 0) return 0;
-  if (entry.status === "running" && entry.queued > 0) return 1;
-  if (entry.status === "running" || entry.queued > 0 || entry.done > 0) return 2;
-  if (entry.tokens30d > 0) return 3;
-  return 4;
+  readonly displayStatus: VibeBoardDisplayStatus;
 }
 
 function compareOverviewEntries(left: OverviewCardEntry, right: OverviewCardEntry): number {
-  const rankDiff = overviewPriorityRank(left) - overviewPriorityRank(right);
+  const rankDiff = vibeOverviewPriorityRank(left) - vibeOverviewPriorityRank(right);
   if (rankDiff !== 0) return rankDiff;
   if (right.activeAgents !== left.activeAgents) return right.activeAgents - left.activeAgents;
   if (right.needsYou !== left.needsYou) return right.needsYou - left.needsYou;
@@ -152,7 +151,7 @@ function VibeProjectCard({
     series,
     tokens30d,
     activeAgents,
-    status,
+    displayStatus,
   } = entry;
   const maxAgents = board?.maxConcurrentAgents ?? 1;
 
@@ -193,19 +192,25 @@ function VibeProjectCard({
           </div>
         </div>
         <span
+          title={formatVibeBoardDisplayStatusTitle(displayStatus)}
+          data-testid="vibe-board-status-badge"
           className={cn(
             "inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
-            status === "running"
+            displayStatus.kind === "running"
               ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-              : "bg-muted text-muted-foreground",
+              : displayStatus.kind === "paused"
+                ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                : "bg-muted text-muted-foreground",
           )}
         >
-          {status === "running" ? (
+          {displayStatus.kind === "running" ? (
             <PlayCircleIcon className="size-3" />
-          ) : (
+          ) : displayStatus.kind === "paused" ? (
             <PauseCircleIcon className="size-3" />
+          ) : (
+            <span className="size-1.5 rounded-full bg-muted-foreground/60" />
           )}
-          {status === "running" ? "Running" : "Paused"}
+          {displayStatus.label}
         </span>
       </div>
 
@@ -423,7 +428,11 @@ export function VibeOverviewPage() {
           ? dailyTokenSeries(stats.statistics.tokens.daily, generatedAt, 30)
           : [];
         const tokens30d = series.reduce((sum, point) => sum + point.tokens, 0);
-        const activeAgents = board ? board.counts.working + board.counts.reviewing : 0;
+        const activeAgents = board ? countActiveVibeAgentsFromSummary(board.counts) : 0;
+        const displayStatus = resolveVibeBoardDisplayStatus({
+          boardStatus: board?.status ?? null,
+          activeAgents,
+        });
         entries.push({
           environmentId: env.environmentId,
           environmentLabel: env.label,
@@ -436,7 +445,7 @@ export function VibeOverviewPage() {
           readyToRelease: board?.counts.readyToRelease ?? 0,
           queued: board?.counts.queued ?? 0,
           done: board?.counts.done ?? 0,
-          status: board?.status ?? "paused",
+          displayStatus,
         });
       }
     }

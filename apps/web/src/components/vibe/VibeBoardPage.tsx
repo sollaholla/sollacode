@@ -16,6 +16,12 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
+import {
+  countActiveVibeAgentsFromItems,
+  formatVibeBoardDisplayStatusTitle,
+  resolveVibeBoardDisplayStatus,
+} from "@t3tools/client-runtime/state/vibe-board-status";
 import {
   isVibeTagThreadId,
   ProviderDriverKind,
@@ -1503,7 +1509,19 @@ export function VibeBoardPage({
     });
   }
 
-  const isRunning = board?.status === "running";
+  const activeAgents = useMemo(
+    () => countActiveVibeAgentsFromItems(snapshot?.items ?? []),
+    [snapshot?.items],
+  );
+  const displayStatus = useMemo(
+    () =>
+      resolveVibeBoardDisplayStatus({
+        boardStatus: board?.status ?? null,
+        activeAgents,
+      }),
+    [activeAgents, board?.status],
+  );
+  const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
   const reuseChats = board?.reuseChats !== false;
 
@@ -1588,20 +1606,15 @@ export function VibeBoardPage({
     [environmentId, projectId],
   );
   const projectThreads = useThreadShellsForProjectRefs(projectRefs);
-  const autoTagRunning = useMemo(
-    () =>
-      projectThreads.some(
-        (thread) =>
-          isVibeTagThreadId(thread.id) &&
-          thread.archivedAt === null &&
-          (thread.session?.status === "starting" ||
-            thread.session?.status === "running" ||
-            thread.session?.activeTurnId != null ||
-            thread.latestTurn?.state === "running" ||
-            thread.pendingWork != null),
-      ),
-    [projectThreads],
-  );
+  const autoTagRunning = useMemo(() => {
+    const nowMs = Date.now();
+    return projectThreads.some(
+      (thread) =>
+        isVibeTagThreadId(thread.id) &&
+        thread.archivedAt === null &&
+        isThreadWorking(thread, nowMs),
+    );
+  }, [projectThreads]);
 
   const handleAutoTagBoard = async () => {
     if (untaggedItemCount === 0 || autoTaggingBoard || autoTagRunning) return;
@@ -1686,20 +1699,28 @@ export function VibeBoardPage({
               </h1>
               {board ? (
                 <span
+                  title={formatVibeBoardDisplayStatusTitle(displayStatus)}
+                  data-testid="vibe-board-status-badge"
                   className={cn(
                     "hidden shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium sm:inline-flex",
-                    isRunning
+                    displayStatus.kind === "running"
                       ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                      : "bg-muted text-muted-foreground",
+                      : displayStatus.kind === "paused"
+                        ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                        : "bg-muted text-muted-foreground",
                   )}
                 >
                   <span
                     className={cn(
                       "size-1.5 rounded-full",
-                      isRunning ? "bg-emerald-500" : "bg-muted-foreground/60",
+                      displayStatus.kind === "running"
+                        ? "bg-emerald-500"
+                        : displayStatus.kind === "paused"
+                          ? "bg-amber-500"
+                          : "bg-muted-foreground/60",
                     )}
                   />
-                  {isRunning ? "Running" : "Paused"}
+                  {displayStatus.label}
                 </span>
               ) : null}
               {snapshot ? (
@@ -1723,21 +1744,21 @@ export function VibeBoardPage({
                 <Button
                   type="button"
                   size="xs"
-                  variant={isRunning ? "outline" : "default"}
+                  variant={isSchedulerEnabled ? "outline" : "default"}
                   className="h-8 px-2.5 text-xs"
                   onClick={() =>
                     void updateBoard({
                       environmentId,
-                      input: { projectId, status: isRunning ? "paused" : "running" },
+                      input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
                     })
                   }
                 >
-                  {isRunning ? (
+                  {isSchedulerEnabled ? (
                     <PauseIcon className="size-3.5" />
                   ) : (
                     <PlayIcon className="size-3.5" />
                   )}
-                  {isRunning ? "Pause" : "Run"}
+                  {isSchedulerEnabled ? "Pause" : "Run"}
                 </Button>
                 <Button
                   type="button"
@@ -1958,17 +1979,21 @@ export function VibeBoardPage({
               <Button
                 type="button"
                 size="sm"
-                variant={isRunning ? "outline" : "default"}
+                variant={isSchedulerEnabled ? "outline" : "default"}
                 className="max-md:hidden"
                 onClick={() =>
                   void updateBoard({
                     environmentId,
-                    input: { projectId, status: isRunning ? "paused" : "running" },
+                    input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
                   })
                 }
               >
-                {isRunning ? <PauseIcon className="size-3.5" /> : <PlayIcon className="size-3.5" />}
-                {isRunning ? "Pause" : "Run"}
+                {isSchedulerEnabled ? (
+                  <PauseIcon className="size-3.5" />
+                ) : (
+                  <PlayIcon className="size-3.5" />
+                )}
+                {isSchedulerEnabled ? "Pause" : "Run"}
               </Button>
 
               <Button

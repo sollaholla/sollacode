@@ -391,6 +391,10 @@
       "types": "./src/state/vibe.ts",
       "default": "./src/state/vibe.ts"
     },
+    "./state/vibe-board-status": {
+      "types": "./src/state/vibeBoardStatus.ts",
+      "default": "./src/state/vibeBoardStatus.ts"
+    },
     "./files/file-path": {
       "types": "./src/files/filePath.ts",
       "default": "./src/files/filePath.ts"

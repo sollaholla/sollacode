@@ -1,0 +1,285 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  countActiveVibeAgentsFromItems,
+  countActiveVibeAgentsFromSummary,
+  formatVibeBoardDisplayStatusTitle,
+  resolveVibeBoardDisplayStatus,
+  vibeOverviewPriorityRank,
+} from "./vibeBoardStatus.ts";
+
+describe("countActiveVibeAgentsFromSummary", () => {
+  it("sums working and reviewing counts and clamps negative values", () => {
+    expect(countActiveVibeAgentsFromSummary({ working: 0, reviewing: 0 })).toBe(0);
+    expect(countActiveVibeAgentsFromSummary({ working: 2, reviewing: 1 })).toBe(3);
+    expect(countActiveVibeAgentsFromSummary({ working: -1, reviewing: 2 })).toBe(2);
+  });
+});
+
+describe("countActiveVibeAgentsFromItems", () => {
+  it("counts only items that hold an agent slot (working, reviewing, merging)", () => {
+    expect(
+      countActiveVibeAgentsFromItems([
+        { status: "queued" },
+        { status: "working" },
+        { status: "reviewing" },
+        { status: "ready-to-release" },
+        { status: "merging" },
+        { status: "done" },
+        { status: "needs-you" },
+      ]),
+    ).toBe(3);
+  });
+
+  it("returns 0 when no items are actively worked, reviewed, or merging", () => {
+    expect(
+      countActiveVibeAgentsFromItems([
+        { status: "queued" },
+        { status: "ready-to-release" },
+        { status: "done" },
+        { status: "needs-you" },
+      ]),
+    ).toBe(0);
+    expect(countActiveVibeAgentsFromItems([])).toBe(0);
+  });
+});
+
+describe("resolveVibeBoardDisplayStatus", () => {
+  it("returns Idle when scheduler is enabled (running) but 0 agents are active", () => {
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: "running",
+        activeAgents: 0,
+      }),
+    ).toEqual({
+      kind: "idle",
+      label: "Idle",
+      isSchedulerEnabled: true,
+      activeAgents: 0,
+      isDraining: false,
+    });
+  });
+
+  it("returns Idle for an uninitialized board (null or undefined) instead of Paused", () => {
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: null,
+        activeAgents: 0,
+      }),
+    ).toEqual({
+      kind: "idle",
+      label: "Idle",
+      isSchedulerEnabled: true,
+      activeAgents: 0,
+      isDraining: false,
+    });
+
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: undefined,
+        activeAgents: 0,
+      }).kind,
+    ).toBe("idle");
+  });
+
+  it("returns Running only when scheduler is enabled and at least one agent is active", () => {
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: "running",
+        activeAgents: 2,
+      }),
+    ).toEqual({
+      kind: "running",
+      label: "Running",
+      isSchedulerEnabled: true,
+      activeAgents: 2,
+      isDraining: false,
+    });
+  });
+
+  it("returns Paused (not draining) when board is explicitly paused with 0 active agents", () => {
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: "paused",
+        activeAgents: 0,
+      }),
+    ).toEqual({
+      kind: "paused",
+      label: "Paused",
+      isSchedulerEnabled: false,
+      activeAgents: 0,
+      isDraining: false,
+    });
+  });
+
+  it("returns Paused with isDraining=true when board is paused while agents are still finishing", () => {
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: "paused",
+        activeAgents: 1,
+      }),
+    ).toEqual({
+      kind: "paused",
+      label: "Paused",
+      isSchedulerEnabled: false,
+      activeAgents: 1,
+      isDraining: true,
+    });
+  });
+
+  it("sanitizes negative or non-finite activeAgents inputs", () => {
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: "running",
+        activeAgents: -3,
+      }).kind,
+    ).toBe("idle");
+
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: "running",
+        activeAgents: Number.NaN,
+      }).kind,
+    ).toBe("idle");
+  });
+});
+
+describe("formatVibeBoardDisplayStatusTitle", () => {
+  it("describes running, idle, paused, and draining states clearly", () => {
+    expect(
+      formatVibeBoardDisplayStatusTitle(
+        resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 1 }),
+      ),
+    ).toBe("1 active agent running");
+
+    expect(
+      formatVibeBoardDisplayStatusTitle(
+        resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 3 }),
+      ),
+    ).toBe("3 active agents running");
+
+    expect(
+      formatVibeBoardDisplayStatusTitle(
+        resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 0 }),
+      ),
+    ).toBe("Board is enabled and idle — no active agents");
+
+    expect(
+      formatVibeBoardDisplayStatusTitle(
+        resolveVibeBoardDisplayStatus({ boardStatus: "paused", activeAgents: 0 }),
+      ),
+    ).toBe("Board is paused — queued items will not start automatically");
+
+    expect(
+      formatVibeBoardDisplayStatusTitle(
+        resolveVibeBoardDisplayStatus({ boardStatus: "paused", activeAgents: 2 }),
+      ),
+    ).toBe("Board is paused — 2 active agents finishing");
+  });
+});
+
+describe("vibeOverviewPriorityRank", () => {
+  it("ranks active, needs-you, and ready-to-release boards highest (rank 0)", () => {
+    const running = resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 1 });
+    const draining = resolveVibeBoardDisplayStatus({ boardStatus: "paused", activeAgents: 1 });
+    const idle = resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 0 });
+
+    expect(
+      vibeOverviewPriorityRank({
+        displayStatus: running,
+        needsYou: 0,
+        readyToRelease: 0,
+        queued: 0,
+        done: 0,
+        tokens30d: 0,
+      }),
+    ).toBe(0);
+
+    expect(
+      vibeOverviewPriorityRank({
+        displayStatus: draining,
+        needsYou: 0,
+        readyToRelease: 0,
+        queued: 0,
+        done: 0,
+        tokens30d: 0,
+      }),
+    ).toBe(0);
+
+    expect(
+      vibeOverviewPriorityRank({
+        displayStatus: idle,
+        needsYou: 1,
+        readyToRelease: 0,
+        queued: 0,
+        done: 0,
+        tokens30d: 0,
+      }),
+    ).toBe(0);
+
+    expect(
+      vibeOverviewPriorityRank({
+        displayStatus: idle,
+        needsYou: 0,
+        readyToRelease: 2,
+        queued: 0,
+        done: 0,
+        tokens30d: 0,
+      }),
+    ).toBe(0);
+  });
+
+  it("does not promote an empty enabled board ahead of a project with 30d token usage", () => {
+    const emptyEnabledBoard = vibeOverviewPriorityRank({
+      displayStatus: resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 0 }),
+      needsYou: 0,
+      readyToRelease: 0,
+      queued: 0,
+      done: 0,
+      tokens30d: 0,
+    });
+    const activeNonVibeProject = vibeOverviewPriorityRank({
+      displayStatus: resolveVibeBoardDisplayStatus({ boardStatus: null, activeAgents: 0 }),
+      needsYou: 0,
+      readyToRelease: 0,
+      queued: 0,
+      done: 0,
+      tokens30d: 12_500,
+    });
+
+    expect(emptyEnabledBoard).toBe(4);
+    expect(activeNonVibeProject).toBe(3);
+    expect(activeNonVibeProject).toBeLessThan(emptyEnabledBoard);
+  });
+
+  it("ranks enabled queued boards ahead of paused queued or done-only boards", () => {
+    const enabledQueued = vibeOverviewPriorityRank({
+      displayStatus: resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 0 }),
+      needsYou: 0,
+      readyToRelease: 0,
+      queued: 2,
+      done: 0,
+      tokens30d: 0,
+    });
+    const pausedQueued = vibeOverviewPriorityRank({
+      displayStatus: resolveVibeBoardDisplayStatus({ boardStatus: "paused", activeAgents: 0 }),
+      needsYou: 0,
+      readyToRelease: 0,
+      queued: 2,
+      done: 0,
+      tokens30d: 0,
+    });
+    const doneOnly = vibeOverviewPriorityRank({
+      displayStatus: resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 0 }),
+      needsYou: 0,
+      readyToRelease: 0,
+      queued: 0,
+      done: 5,
+      tokens30d: 0,
+    });
+
+    expect(enabledQueued).toBe(1);
+    expect(pausedQueued).toBe(2);
+    expect(doneOnly).toBe(2);
+  });
+});
