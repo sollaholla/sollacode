@@ -1,10 +1,12 @@
 import { resolveReadImagePreview } from "@t3tools/client-runtime/state/read-image-preview";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeftIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   LoaderCircleIcon,
+  MinusIcon,
+  PlusIcon,
   SparklesIcon,
   XIcon,
 } from "lucide-react";
@@ -31,13 +33,17 @@ import {
   type ExpandedImagePreview,
 } from "./ExpandedImagePreview";
 import { SwipeableImageArea } from "./SwipeableImageArea";
-import { ZoomableImage } from "./ZoomableImage";
+import { ZoomableImage, type ZoomableImageHandle } from "./ZoomableImage";
+
+const KEYBOARD_PAN_STEP_PX = 60;
 
 interface ExpandedImageDialogProps {
   preview: ExpandedImagePreview;
   onClose: () => void;
   fullScreenMobile?: boolean;
   onApplyMarkup?: ImageMarkupProps["onApply"];
+  /** Optional ref populated with the dialog's clean dismiss handler (including mobile history pop). */
+  dismissRef?: RefObject<(() => void) | null>;
 }
 
 const MOBILE_IMAGE_VIEWER_HISTORY_KEY = "__t3MobileImageViewer";
@@ -51,6 +57,9 @@ function currentMobileImageViewerHistoryEntry(): unknown {
 interface ImageViewProps {
   readonly className: string;
   readonly surfaceClassName: string;
+  readonly controlsRef?: RefObject<ZoomableImageHandle | null>;
+  readonly onZoomChange?: (zoomPercent: number) => void;
+  readonly wheelZoom?: boolean;
 }
 
 /**
@@ -166,6 +175,9 @@ function ExpandedImageContent({
         alt={item.name}
         className={view.className}
         surfaceClassName={view.surfaceClassName}
+        controlsRef={view.controlsRef}
+        onZoomChange={view.onZoomChange}
+        wheelZoom={view.wheelZoom}
         onError={() => onUnavailable(itemKey)}
       />
     );
@@ -190,6 +202,9 @@ function ExpandedAssetImage({
   onUnavailable,
   className,
   surfaceClassName,
+  controlsRef,
+  onZoomChange,
+  wheelZoom,
 }: ImageViewProps & Omit<ItemProps, "item"> & { asset: ExpandedImageAsset; name: string }) {
   const { preview, fail } = useAssetImageSource(asset);
   useReportUnavailable(preview._tag === "Unavailable", itemKey, onUnavailable);
@@ -202,6 +217,9 @@ function ExpandedAssetImage({
         alt={name}
         className={className}
         surfaceClassName={surfaceClassName}
+        controlsRef={controlsRef}
+        onZoomChange={onZoomChange}
+        wheelZoom={wheelZoom}
         onError={() => fail(src)}
       />
     );
@@ -281,8 +299,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   onClose,
   fullScreenMobile = false,
   onApplyMarkup,
+  dismissRef,
 }: ExpandedImageDialogProps) {
   const [editing, setEditing] = useState(false);
+  const [zoomPercent, setZoomPercent] = useState(100);
+  const zoomControlsRef = useRef<ZoomableImageHandle | null>(null);
   // Which side the shown image came in from, so it slides in from there.
   const [enterFrom, setEnterFrom] = useState<-1 | 1 | null>(null);
   const [mobileHistoryEntryId] = useState(
@@ -359,8 +380,69 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   }, [fullScreenMobile, mobileHistoryEntryId, onClose]);
 
   useEffect(() => {
-    if (editing || count <= 1) return;
+    if (!dismissRef) return;
+    dismissRef.current = dismiss;
+    return () => {
+      if (dismissRef.current === dismiss) {
+        dismissRef.current = null;
+      }
+    };
+  }, [dismiss, dismissRef]);
+
+  const currentItemKey = visible[index]?.key ?? "";
+  useEffect(() => {
+    setZoomPercent(100);
+  }, [currentItemKey]);
+
+  useEffect(() => {
+    if (editing) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        event.stopPropagation();
+        zoomControlsRef.current?.zoomIn();
+        return;
+      }
+      if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        event.stopPropagation();
+        zoomControlsRef.current?.zoomOut();
+        return;
+      }
+      if (event.key === "0") {
+        event.preventDefault();
+        event.stopPropagation();
+        zoomControlsRef.current?.resetZoom();
+        return;
+      }
+      if (zoomPercent > 100) {
+        if (event.key === "ArrowLeft") {
+          event.preventDefault();
+          event.stopPropagation();
+          zoomControlsRef.current?.panBy(KEYBOARD_PAN_STEP_PX, 0);
+          return;
+        }
+        if (event.key === "ArrowRight") {
+          event.preventDefault();
+          event.stopPropagation();
+          zoomControlsRef.current?.panBy(-KEYBOARD_PAN_STEP_PX, 0);
+          return;
+        }
+        if (event.key === "ArrowUp") {
+          event.preventDefault();
+          event.stopPropagation();
+          zoomControlsRef.current?.panBy(0, KEYBOARD_PAN_STEP_PX);
+          return;
+        }
+        if (event.key === "ArrowDown") {
+          event.preventDefault();
+          event.stopPropagation();
+          zoomControlsRef.current?.panBy(0, -KEYBOARD_PAN_STEP_PX);
+          return;
+        }
+      }
+      if (count <= 1) return;
       if (event.key === "ArrowLeft") {
         event.preventDefault();
         event.stopPropagation();
@@ -374,7 +456,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [count, editing, navigateImage]);
+  }, [count, editing, navigateImage, zoomPercent]);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const [initialInvokingControl] = useState<HTMLElement | null>(() =>
@@ -467,6 +549,51 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     </>
   );
 
+  const zoomToolbar = (
+    <div
+      role="group"
+      aria-label="Zoom controls"
+      className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-black/65 px-1.5 py-0.5 text-white shadow-sm backdrop-blur-xs"
+    >
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        disabled={zoomPercent <= 100}
+        aria-label="Zoom out"
+        title="Zoom out (-)"
+        className="size-7 rounded-full text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15 disabled:opacity-40"
+        onClick={() => zoomControlsRef.current?.zoomOut()}
+      >
+        <MinusIcon className="size-3.5 text-current opacity-100" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="xs"
+        disabled={zoomPercent <= 100}
+        aria-label={zoomPercent > 100 ? `Reset zoom (${zoomPercent}%)` : "Zoom level 100%"}
+        title={zoomPercent > 100 ? "Reset zoom (0)" : "100%"}
+        className="h-7 min-w-11 rounded-full px-1.5 font-mono text-[11px] tabular-nums text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15 disabled:opacity-80"
+        onClick={() => zoomControlsRef.current?.resetZoom()}
+      >
+        {zoomPercent}%
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        disabled={zoomPercent >= 600}
+        aria-label="Zoom in"
+        title="Zoom in (+)"
+        className="size-7 rounded-full text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15 disabled:opacity-40"
+        onClick={() => zoomControlsRef.current?.zoomIn()}
+      >
+        <PlusIcon className="size-3.5 text-current opacity-100" />
+      </Button>
+    </div>
+  );
+
   if (fullScreenMobile) {
     return (
       <div
@@ -480,7 +607,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         {/* One dismissal control only. The back arrow doubles as the phone's
             own back gesture, which this viewer already registers, so the extra
             X beside it just asked the same question twice. */}
-        <header className="relative z-20 flex shrink-0 items-center px-2 py-2">
+        <header className="relative z-20 flex shrink-0 items-center justify-between px-2 py-2">
           <Button
             type="button"
             size="icon"
@@ -491,6 +618,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
           >
             <ArrowLeftIcon className="size-5 text-current opacity-100" />
           </Button>
+          {zoomToolbar}
         </header>
 
         <div className="relative flex min-h-0 flex-1 items-center justify-center px-2">
@@ -521,6 +649,9 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               itemKey={itemKey}
               compactScreen
               onUnavailable={markUnavailable}
+              controlsRef={zoomControlsRef}
+              onZoomChange={setZoomPercent}
+              wheelZoom
               // Fitted to the area from the picture's shape: a small image
               // scales up and a huge one down, both to the same fit.
               className="h-auto w-[min(100cqw,calc(100cqh*var(--image-aspect)))] object-contain"
@@ -559,7 +690,12 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       aria-modal="true"
       aria-label="Expanded image preview"
     >
-      <div aria-hidden="true" className="absolute inset-0 z-0 cursor-zoom-out" onClick={dismiss} />
+      <div
+        aria-hidden="true"
+        data-lightbox-backdrop=""
+        className="absolute inset-0 z-0 cursor-zoom-out"
+        onClick={dismiss}
+      />
       <Button
         type="button"
         size="icon"
@@ -600,13 +736,16 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               item={item}
               itemKey={itemKey}
               onUnavailable={markUnavailable}
+              controlsRef={zoomControlsRef}
+              onZoomChange={setZoomPercent}
+              wheelZoom
               // One fitted size from the picture's shape, so a small copy
               // shows at the same size as the original that replaces it.
               className={cn(
-                "block h-auto max-h-[86vh] object-contain",
+                "block h-auto max-h-[82vh] object-contain",
                 count > 1
-                  ? "w-[min(calc(92vw-6.5rem),calc(86vh*var(--image-aspect)))]"
-                  : "w-[min(92vw,calc(86vh*var(--image-aspect)))]",
+                  ? "w-[min(calc(92vw-6.5rem),calc(82vh*var(--image-aspect)))]"
+                  : "w-[min(92vw,calc(82vh*var(--image-aspect)))]",
               )}
               surfaceClassName="flex items-center justify-center overflow-hidden rounded-lg border border-border/70 bg-background shadow-2xl"
             />
@@ -625,11 +764,14 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
           )}
         </div>
         {preloads}
-        <div className="absolute bottom-7 left-1/2 z-20 -translate-x-1/2">{markupButton}</div>
-        <p className="pointer-events-auto mt-2 max-w-[92vw] truncate text-center text-xs text-white/80">
-          {item.name}
-          {count > 1 ? ` (${index + 1}/${count})` : ""}
-        </p>
+        <div className="mt-2 flex max-w-[92vw] flex-wrap items-center justify-center gap-2">
+          {markupButton}
+          {zoomToolbar}
+          <p className="pointer-events-auto max-w-[70vw] truncate text-center text-xs text-white/80">
+            {item.name}
+            {count > 1 ? ` (${index + 1}/${count})` : ""}
+          </p>
+        </div>
       </div>
     </div>
   );

@@ -734,12 +734,45 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
 describe("VibeItemDetailPanel image preview lightbox", () => {
   const originalMatchMedia = window.matchMedia;
 
-  function mockViewport(matchesMobilePortrait: boolean) {
+  function evaluateMediaQuery(
+    query: string,
+    viewport: { readonly width: number; readonly height: number; readonly coarsePointer: boolean },
+  ): boolean {
+    const evalClause = (clause: string): boolean => {
+      const checks: boolean[] = [];
+      for (const match of clause.matchAll(/\(\s*max-width\s*:\s*(\d+)px\s*\)/g)) {
+        checks.push(viewport.width <= Number(match[1]));
+      }
+      for (const match of clause.matchAll(/\(\s*min-width\s*:\s*(\d+)px\s*\)/g)) {
+        checks.push(viewport.width >= Number(match[1]));
+      }
+      for (const match of clause.matchAll(/\(\s*max-height\s*:\s*(\d+)px\s*\)/g)) {
+        checks.push(viewport.height <= Number(match[1]));
+      }
+      if (clause.includes("orientation: portrait")) {
+        checks.push(viewport.height >= viewport.width);
+      }
+      if (clause.includes("orientation: landscape")) {
+        checks.push(viewport.width > viewport.height);
+      }
+      if (clause.includes("pointer: coarse")) {
+        checks.push(viewport.coarsePointer);
+      }
+      return checks.length > 0 && checks.every(Boolean);
+    };
+    return query.split(",").some((clause) => evalClause(clause));
+  }
+
+  function mockViewport(viewport: {
+    readonly width: number;
+    readonly height: number;
+    readonly coarsePointer: boolean;
+  }) {
     Object.defineProperty(window, "matchMedia", {
       configurable: true,
       writable: true,
       value: vi.fn((query: string) => ({
-        matches: matchesMobilePortrait && query.includes("max-width: 639px"),
+        matches: evaluateMediaQuery(query, viewport),
         media: query,
         onchange: null,
         addEventListener: () => {},
@@ -749,6 +782,29 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
         dispatchEvent: () => false,
       })),
     });
+  }
+
+  function createFakeImageLoader() {
+    const loading: Array<{ src: string; listeners: Map<string, () => void> }> = [];
+    class FakeImage {
+      readonly listeners = new Map<string, () => void>();
+      src = "";
+      addEventListener(type: string, listener: () => void) {
+        this.listeners.set(type, listener);
+        if (type === "load") loading.push(this);
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+    return {
+      loading,
+      load: async (src: string) => {
+        await act(async () => {
+          for (const entry of loading) {
+            if (entry.src === src) entry.listeners.get("load")?.();
+          }
+        });
+      },
+    };
   }
 
   function sizeElement(element: Element, width: number, height: number) {
@@ -782,6 +838,67 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     );
   }
 
+  function parseTranslate3d(transform: string): { x: number; y: number; scale: number } | null {
+    const match = /translate3d\(([-\d.]+)px,\s*([-\d.]+)px,\s*0(?:px)?\)\s*scale\(([-\d.]+)\)/.exec(
+      transform,
+    );
+    if (!match) return null;
+    return { x: Number(match[1]), y: Number(match[2]), scale: Number(match[3]) };
+  }
+
+  async function renderInAppRoot(options: {
+    readonly item?: VibeItem;
+    readonly notes?: ReadonlyArray<VibeNote>;
+    readonly reviews?: ReadonlyArray<VibeReview>;
+    readonly onClose?: () => void;
+  }) {
+    const appRoot = document.createElement("div");
+    appRoot.id = "root";
+    document.body.appendChild(appRoot);
+    const root = createRoot(appRoot);
+    let current = {
+      item: options.item ?? makeItem(),
+      notes: options.notes ?? [],
+      reviews: options.reviews ?? [],
+    };
+    const renderWith = async (next: {
+      readonly item?: VibeItem;
+      readonly notes?: ReadonlyArray<VibeNote>;
+      readonly reviews?: ReadonlyArray<VibeReview>;
+    }) => {
+      current = {
+        item: next.item ?? current.item,
+        notes: next.notes ?? current.notes,
+        reviews: next.reviews ?? current.reviews,
+      };
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeItemDetailPanel
+              environmentId={ENV_ID}
+              workspaceRoot="/Users/me/acme"
+              item={current.item}
+              notes={current.notes}
+              reviews={current.reviews}
+              onClose={options.onClose ?? (() => {})}
+            />
+          </TooltipProvider>,
+        );
+      });
+    };
+    await renderWith(current);
+    return {
+      container: appRoot,
+      rerender: renderWith,
+      unmount: async () => {
+        await act(async () => {
+          root.unmount();
+        });
+        appRoot.remove();
+      },
+    };
+  }
+
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     HTMLElement.prototype.setPointerCapture ??= () => {};
@@ -801,24 +918,43 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     document.body.innerHTML = "";
   });
 
-  it("opens Attachments in a centered zoomable lightbox with progressive loading and clean dismissal on desktop", async () => {
-    mockViewport(false);
-    const loadingImages: Array<{ src: string; listeners: Map<string, () => void> }> = [];
-    class FakeImage {
-      readonly listeners = new Map<string, () => void>();
-      src = "";
-      addEventListener(type: string, listener: () => void) {
-        this.listeners.set(type, listener);
-        if (type === "load") loadingImages.push(this);
-      }
-    }
-    vi.stubGlobal("Image", FakeImage);
+  it("opens Attachments in a centered zoomable lightbox with progressive loading, controls/keyboard/wheel zoom, clamped pan, inert isolation, and clean dismissal on desktop", async () => {
+    mockViewport({ width: 1280, height: 800, coarsePointer: false });
+    const fakeImages = createFakeImageLoader();
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.getAttribute("role") === "dialog") {
+          return {
+            width: 1280,
+            height: 800,
+            top: 0,
+            left: 0,
+            bottom: 800,
+            right: 1280,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+          };
+        }
+        return {
+          width: 0,
+          height: 0,
+          top: 0,
+          left: 0,
+          bottom: 0,
+          right: 0,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        };
+      });
 
     const fullUrl = "https://example.test/api/assets/att-desktop/design.png";
     fixture.assetUrls.set("att-desktop", fullUrl);
     const onClose = vi.fn();
 
-    const { container, unmount } = await renderPanel({
+    const { container, unmount } = await renderInAppRoot({
       item: makeItem({
         attachments: [
           {
@@ -834,99 +970,146 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     });
 
     try {
-      const tileImg = container.querySelector<HTMLImageElement>('img[alt="design.png"]')!;
-      expect(tileImg).not.toBeNull();
+      const aside = container.querySelector<HTMLElement>('aside[aria-label="Item details"]')!;
+      const tileButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Preview design.png"]',
+      )!;
+      expect(tileButton).not.toBeNull();
+      const tileImg = tileButton.querySelector<HTMLImageElement>("img")!;
+      expect(tileImg.getAttribute("alt")).toBe("");
       expect(tileImg.getAttribute("src")).toBe(`${fullUrl}?thumbnail=1`);
 
-      // Tile finishing load registers the cached thumbnail for progressive display.
       await act(async () => {
         tileImg.dispatchEvent(new Event("load"));
       });
 
-      const tileButton = tileImg.closest("button")!;
+      tileButton.focus();
       await act(async () => {
         tileButton.click();
       });
 
       const dialog = document.querySelector<HTMLElement>(
         '[role="dialog"][aria-label="Expanded image preview"]',
-      );
+      )!;
       expect(dialog).not.toBeNull();
-      expect(dialog?.className).toContain("flex items-center justify-center");
-      expect(dialog?.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+      expect(dialog.className).toContain("flex items-center justify-center");
+      expect(dialog.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+      // Background panel is isolated via inert while lightbox is open.
+      expect(aside.inert).toBe(true);
 
       // Progressive loading: cached tile thumbnail displays immediately while screen copy loads.
-      const lightboxSurface = dialog!.querySelector<HTMLElement>("[data-zoomable-image]")!;
+      const lightboxSurface = dialog.querySelector<HTMLElement>("[data-zoomable-image]")!;
       const lightboxImg = lightboxSurface.querySelector<HTMLImageElement>("img")!;
       expect(lightboxImg.getAttribute("src")).toBe(`${fullUrl}?thumbnail=1`);
-      expect(loadingImages.some((entry) => entry.src === `${fullUrl}?thumbnail=2048`)).toBe(true);
-
-      await act(async () => {
-        for (const entry of loadingImages) {
-          if (entry.src === `${fullUrl}?thumbnail=2048`) entry.listeners.get("load")?.();
-        }
-      });
+      expect(fakeImages.loading.some((entry) => entry.src === `${fullUrl}?thumbnail=2048`)).toBe(
+        true,
+      );
+      await fakeImages.load(`${fullUrl}?thumbnail=2048`);
       expect(lightboxImg.getAttribute("src")).toBe(`${fullUrl}?thumbnail=2048`);
 
-      // Desktop zoom and pan work without dismissing the lightbox.
       sizeElement(lightboxSurface, 800, 600);
       sizeElement(lightboxImg, 800, 450);
 
-      const wheelZoomEvent = new WheelEvent("wheel", {
-        bubbles: true,
-        cancelable: true,
-        deltaY: -100,
-      });
-      Object.defineProperties(wheelZoomEvent, {
-        ctrlKey: { value: true },
-        clientX: { value: 400 },
-        clientY: { value: 300 },
-      });
+      // Visible zoom controls & keyboard shortcuts work cleanly.
+      const zoomInBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')!;
+      const zoomOutBtn = dialog.querySelector<HTMLButtonElement>('button[aria-label="Zoom out"]')!;
+      expect(zoomOutBtn.disabled).toBe(true);
+
       await act(async () => {
-        lightboxSurface.dispatchEvent(wheelZoomEvent);
+        zoomInBtn.click();
       });
       expect(lightboxSurface.getAttribute("data-zoomable-image")).toBe("zoomed");
-      expect(lightboxImg.style.transform).toContain("scale(");
-      expect(
-        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
-      ).not.toBeNull();
+      expect(dialog.textContent).toContain("150%");
+      const afterZoomIn = parseTranslate3d(lightboxImg.style.transform);
+      expect(afterZoomIn?.scale).toBeCloseTo(1.5, 2);
 
-      // Drag-panning while zoomed keeps the lightbox open and clamps pan cleanly.
+      // Keyboard '+' zooms in further, '-' zooms back, '0' resets to fit.
       await act(async () => {
-        dispatchPointer(lightboxSurface, "pointerdown", 1, 0, 0, "mouse");
-        dispatchPointer(lightboxSurface, "pointermove", 1, 40, 20, "mouse");
-        dispatchPointer(lightboxSurface, "pointerup", 1, 40, 20, "mouse");
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", bubbles: true }));
       });
-      expect(lightboxSurface.getAttribute("data-zoomable-image")).toBe("zoomed");
-      expect(
-        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
-      ).not.toBeNull();
+      expect(parseTranslate3d(lightboxImg.style.transform)?.scale).toBeCloseTo(2.25, 2);
 
-      // Mouse click resets zoom back to fit.
       await act(async () => {
-        dispatchPointer(lightboxSurface, "pointerdown", 1, 0, 0, "mouse");
-        dispatchPointer(lightboxSurface, "pointerup", 1, 0, 0, "mouse");
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "-", bubbles: true }));
+      });
+      expect(parseTranslate3d(lightboxImg.style.transform)?.scale).toBeCloseTo(1.5, 2);
+
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true }));
       });
       expect(lightboxSurface.getAttribute("data-zoomable-image")).toBe("fit");
       expect(lightboxImg.style.transform).toBe("");
 
-      // Escape dismisses only the lightbox and does not close the underlying detail panel.
+      // Plain wheel zoom works on desktop without Ctrl.
+      const plainWheel = new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        deltaY: -200,
+      });
+      Object.defineProperties(plainWheel, {
+        clientX: { value: 400 },
+        clientY: { value: 300 },
+      });
+      await act(async () => {
+        lightboxSurface.dispatchEvent(plainWheel);
+      });
+      expect(lightboxSurface.getAttribute("data-zoomable-image")).toBe("zoomed");
+      const beforeDrag = parseTranslate3d(lightboxImg.style.transform)!;
+      expect(beforeDrag.scale).toBeGreaterThan(1.4);
+
+      // Moderate drag updates translate3d; excessive drag clamps strictly to maxX/maxY bounds.
+      await act(async () => {
+        dispatchPointer(lightboxSurface, "pointerdown", 1, 0, 0, "mouse");
+        dispatchPointer(lightboxSurface, "pointermove", 1, 30, 10, "mouse");
+        dispatchPointer(lightboxSurface, "pointerup", 1, 30, 10, "mouse");
+      });
+      const afterModerateDrag = parseTranslate3d(lightboxImg.style.transform)!;
+      expect(afterModerateDrag.x).toBeGreaterThan(beforeDrag.x);
+
+      const expectedMaxX = (800 * afterModerateDrag.scale - 800) / 2;
+      const expectedMaxY = Math.max(0, (450 * afterModerateDrag.scale - 600) / 2);
+      await act(async () => {
+        dispatchPointer(lightboxSurface, "pointerdown", 1, 0, 0, "mouse");
+        dispatchPointer(lightboxSurface, "pointermove", 1, 5000, 5000, "mouse");
+        dispatchPointer(lightboxSurface, "pointerup", 1, 5000, 5000, "mouse");
+      });
+      const afterClampedDrag = parseTranslate3d(lightboxImg.style.transform)!;
+      expect(afterClampedDrag.x).toBeCloseTo(expectedMaxX, 2);
+      expect(afterClampedDrag.y).toBeCloseTo(expectedMaxY, 2);
+
+      // Escape dismisses only the lightbox, releases inert, and restores focus to the trigger tile.
       await act(async () => {
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       });
       expect(
         document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
       ).toBeNull();
+      expect(aside.inert).toBe(false);
+      expect(document.activeElement).toBe(tileButton);
       expect(onClose).not.toHaveBeenCalled();
 
-      // Reopen and verify backdrop click dismissal.
+      // Reopen and verify Close (X) button dismissal.
       await act(async () => {
         tileButton.click();
       });
-      const reopened = document.querySelector<HTMLElement>(
-        '[role="dialog"][aria-label="Expanded image preview"]',
+      const closeBtn = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Close image preview"]',
       )!;
-      const backdrop = reopened.querySelector<HTMLElement>('[aria-hidden="true"].cursor-zoom-out')!;
+      expect(closeBtn).not.toBeNull();
+      await act(async () => {
+        closeBtn.click();
+      });
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
+      ).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Reopen and verify backdrop click dismissal via semantic attribute.
+      await act(async () => {
+        tileButton.click();
+      });
+      const backdrop = document.querySelector<HTMLElement>("[data-lightbox-backdrop]")!;
+      expect(backdrop).not.toBeNull();
       await act(async () => {
         backdrop.click();
       });
@@ -935,22 +1118,15 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
       ).toBeNull();
       expect(onClose).not.toHaveBeenCalled();
     } finally {
+      rectSpy.mockRestore();
       await unmount();
     }
   });
 
-  it("opens Verification screenshots centered full-screen on mobile portrait with pinch/double-tap zoom, gallery navigation, and abort cleanup on close", async () => {
-    mockViewport(true);
-    const loadingImages: Array<{ src: string; listeners: Map<string, () => void> }> = [];
-    class FakeImage {
-      readonly listeners = new Map<string, () => void>();
-      src = "";
-      addEventListener(type: string, listener: () => void) {
-        this.listeners.set(type, listener);
-        if (type === "load") loadingImages.push(this);
-      }
-    }
-    vi.stubGlobal("Image", FakeImage);
+  it("opens Verification screenshots centered full-screen on narrow portrait and mobile landscape with pinch/double-tap zoom, real gallery navigation, and abort cleanup on close", async () => {
+    // Narrow non-coarse viewport (like a device preview preset) still enters full-screen darkroom mode.
+    mockViewport({ width: 390, height: 844, coarsePointer: false });
+    const fakeImages = createFakeImageLoader();
 
     const shot1Url = "https://example.test/api/assets/shot-1/downtown.png";
     const shot2Url = "https://example.test/api/assets/shot-2/uptown.png";
@@ -972,39 +1148,42 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     ];
 
     const onClose = vi.fn();
-    const { container, unmount } = await renderPanel({ onClose });
+    const { container, unmount } = await renderInAppRoot({ onClose });
 
     try {
-      const tileImg = container.querySelector<HTMLImageElement>('img[alt="Downtown view"]')!;
-      expect(tileImg).not.toBeNull();
+      const tileButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Preview Downtown view"]',
+      )!;
+      expect(tileButton).not.toBeNull();
+      const tileImg = tileButton.querySelector<HTMLImageElement>("img")!;
+      expect(tileImg.getAttribute("alt")).toBe("");
       await act(async () => {
         tileImg.dispatchEvent(new Event("load"));
       });
 
       await act(async () => {
-        tileImg.closest("button")!.click();
+        tileButton.click();
       });
 
       const dialog = document.querySelector<HTMLElement>(
         '[role="dialog"][aria-label="Expanded image preview"]',
-      );
+      )!;
       expect(dialog).not.toBeNull();
-      // Full-screen centered mobile viewer (never a bottom-stuck sheet).
-      expect(dialog?.hasAttribute("data-mobile-fullscreen-image-viewer")).toBe(true);
-      expect(dialog?.className).toContain("fixed inset-0");
-      expect(dialog?.className).toContain("h-[100dvh]");
-      expect(dialog?.textContent).toContain("Downtown view (1/2)");
+      expect(dialog.hasAttribute("data-mobile-fullscreen-image-viewer")).toBe(true);
+      expect(dialog.className).toContain("fixed inset-0");
+      expect(dialog.className).toContain("h-[100dvh]");
+      expect(dialog.textContent).toContain("Downtown view (1/2)");
 
       // Starts on cached tile thumbnail while requesting the compact 1024px mobile screen copy.
-      const surface = dialog!.querySelector<HTMLElement>("[data-zoomable-image]")!;
+      const surface = dialog.querySelector<HTMLElement>("[data-zoomable-image]")!;
       const img = surface.querySelector<HTMLImageElement>("img")!;
       expect(img.getAttribute("src")).toBe(`${shot1Url}?thumbnail=1`);
-      const activeLoader = loadingImages.find(
+      const activeLoader = fakeImages.loading.find(
         (entry) => entry.src === `${shot1Url}?thumbnail=1024`,
       );
       expect(activeLoader).toBeDefined();
 
-      // Pinch-to-zoom and double-tap reset work on touch.
+      // Pinch-to-zoom and single-finger pan update transform cleanly.
       sizeElement(surface, 390, 700);
       sizeElement(img, 390, 220);
 
@@ -1016,26 +1195,53 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
         dispatchPointer(surface, "pointerup", 1, -40, 0, "touch");
       });
       expect(surface.getAttribute("data-zoomable-image")).toBe("zoomed");
-      expect(img.style.transform).toContain("scale(2)");
+      expect(parseTranslate3d(img.style.transform)?.scale).toBeCloseTo(2, 2);
 
-      // Double-tap resets zoom to fit.
+      // Navigating to the next gallery slide switches image and resets zoom to fit.
+      const nextButton = dialog.querySelector<HTMLButtonElement>(
+        'button[aria-label="Next image"]',
+      )!;
       await act(async () => {
-        dispatchPointer(surface, "pointerdown", 3, 20, 0, "touch");
-        dispatchPointer(surface, "pointerup", 3, 20, 0, "touch");
-        dispatchPointer(surface, "pointerdown", 4, 20, 0, "touch");
-        dispatchPointer(surface, "pointerup", 4, 20, 0, "touch");
+        nextButton.click();
       });
-      expect(surface.getAttribute("data-zoomable-image")).toBe("fit");
-      expect(img.style.transform).toBe("");
+      expect(dialog.textContent).toContain("Uptown view (2/2)");
+      const slide2Surface = dialog.querySelector<HTMLElement>("[data-zoomable-image]")!;
+      expect(slide2Surface.getAttribute("data-zoomable-image")).toBe("fit");
 
-      // Closing while high-res load is still pending aborts the in-flight loader and releases img src.
-      const backButton = dialog!.querySelector<HTMLButtonElement>(
+      // ArrowLeft navigates back to slide 1.
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      });
+      expect(dialog.textContent).toContain("Downtown view (1/2)");
+
+      // Double-tap zooms in and second double-tap resets to fit.
+      const slide1Surface = dialog.querySelector<HTMLElement>("[data-zoomable-image]")!;
+      const slide1Img = slide1Surface.querySelector<HTMLImageElement>("img")!;
+      sizeElement(slide1Surface, 390, 700);
+      sizeElement(slide1Img, 390, 220);
+      await act(async () => {
+        dispatchPointer(slide1Surface, "pointerdown", 3, 20, 0, "touch");
+        dispatchPointer(slide1Surface, "pointerup", 3, 20, 0, "touch");
+        dispatchPointer(slide1Surface, "pointerdown", 4, 20, 0, "touch");
+        dispatchPointer(slide1Surface, "pointerup", 4, 20, 0, "touch");
+      });
+      expect(slide1Surface.getAttribute("data-zoomable-image")).toBe("zoomed");
+      await act(async () => {
+        dispatchPointer(slide1Surface, "pointerdown", 5, 20, 0, "touch");
+        dispatchPointer(slide1Surface, "pointerup", 5, 20, 0, "touch");
+        dispatchPointer(slide1Surface, "pointerdown", 6, 20, 0, "touch");
+        dispatchPointer(slide1Surface, "pointerup", 6, 20, 0, "touch");
+      });
+      expect(slide1Surface.getAttribute("data-zoomable-image")).toBe("fit");
+      expect(slide1Img.style.transform).toBe("");
+
+      // Closing while high-res load is still pending aborts the loader and releases img src.
+      const backButton = dialog.querySelector<HTMLButtonElement>(
         'button[aria-label="Back from image preview"]',
       )!;
       await act(async () => {
         backButton.click();
       });
-      // In happy-dom window.history.back() may be async; Escape or popstate closes cleanly.
       if (document.querySelector('[role="dialog"][aria-label="Expanded image preview"]')) {
         await act(async () => {
           window.dispatchEvent(new PopStateEvent("popstate"));
@@ -1045,9 +1251,95 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
         document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
       ).toBeNull();
       expect(activeLoader?.src).toBe("");
-      expect(img.getAttribute("src")).toBeNull();
+      expect(slide1Img.getAttribute("src")).toBeNull();
       expect(onClose).not.toHaveBeenCalled();
     } finally {
+      await unmount();
+    }
+
+    // Mobile landscape (844x390) also stays in full-screen darkroom mode with safe-area classes.
+    mockViewport({ width: 844, height: 390, coarsePointer: true });
+    const landscapeRender = await renderInAppRoot({});
+    try {
+      const tileButton = landscapeRender.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Preview Downtown view"]',
+      )!;
+      await act(async () => {
+        tileButton.click();
+      });
+      const dialog = document.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Expanded image preview"]',
+      )!;
+      expect(dialog.hasAttribute("data-mobile-fullscreen-image-viewer")).toBe(true);
+      expect(dialog.className).toContain("pt-safe");
+      expect(dialog.className).toContain("pl-safe");
+    } finally {
+      await landscapeRender.unmount();
+    }
+  });
+
+  it("isolates ExpandedImageDialog from live panel updates and cleanly dismisses mobile history on item switch", async () => {
+    mockViewport({ width: 390, height: 844, coarsePointer: true });
+    createFakeImageLoader();
+    const url = "https://example.test/api/assets/att-switch/shot.png";
+    fixture.assetUrls.set("att-switch", url);
+
+    const addListenerSpy = vi.spyOn(window, "addEventListener");
+    const historyBackSpy = vi.spyOn(window.history, "back").mockImplementation(() => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+
+    const itemA = makeItem({
+      itemId: "item-a" as VibeItemId,
+      attachments: [
+        {
+          type: "image",
+          id: "att-switch",
+          name: "shot.png",
+          mimeType: "image/png",
+          sizeBytes: 512,
+        },
+      ],
+    });
+    const { container, rerender, unmount } = await renderInAppRoot({ item: itemA, notes: [] });
+
+    try {
+      const tileButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Preview shot.png"]',
+      )!;
+      await act(async () => {
+        tileButton.click();
+      });
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
+      ).not.toBeNull();
+
+      const popstateCallsBefore = addListenerSpy.mock.calls.filter(
+        ([eventName]) => String(eventName) === "popstate",
+      ).length;
+      expect(popstateCallsBefore).toBe(1);
+
+      // Incoming live notes re-render VibeItemDetailPanel but must NOT re-register popstate on ExpandedImageDialog.
+      await rerender({
+        item: itemA,
+        notes: [makeNote({ noteId: "note-live-1", text: "Live update while inspecting image" })],
+      });
+      const popstateCallsAfter = addListenerSpy.mock.calls.filter(
+        ([eventName]) => String(eventName) === "popstate",
+      ).length;
+      expect(popstateCallsAfter).toBe(1);
+
+      // Switching to another item dismisses the lightbox cleanly and pops the mobile history entry.
+      await rerender({
+        item: makeItem({ itemId: "item-b" as VibeItemId, title: "Item B" }),
+      });
+      expect(historyBackSpy).toHaveBeenCalledTimes(1);
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
+      ).toBeNull();
+    } finally {
+      addListenerSpy.mockRestore();
+      historyBackSpy.mockRestore();
       await unmount();
     }
   });

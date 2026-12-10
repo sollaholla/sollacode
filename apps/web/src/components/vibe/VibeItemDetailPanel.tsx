@@ -47,12 +47,16 @@ import {
   XIcon,
 } from "lucide-react";
 import {
+  memo,
+  useCallback,
   useEffect,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
+  type RefObject,
 } from "react";
 
 import { displayAssetThumbnailUrl, markDisplayedImage, useAssetUrl } from "../../assets/assetUrls";
@@ -63,8 +67,12 @@ import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
-import { expandedImagePreviewKey, type ExpandedImagePreview } from "../chat/ExpandedImagePreview";
-import { THIN_PORTRAIT_MOBILE_MEDIA_QUERY } from "../chat/mobileImageViewer";
+import {
+  ExpandedImagePreviewProvider,
+  expandedImagePreviewKey,
+  type ExpandedImagePreview,
+} from "../chat/ExpandedImagePreview";
+import { COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY } from "../chat/mobileImageViewer";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import {
@@ -135,6 +143,72 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
   }
 }
 
+interface VibeLightboxHostHandle {
+  readonly open: (preview: ExpandedImagePreview) => void;
+  readonly close: () => void;
+}
+
+/**
+ * Isolates lightbox modal state from live Vibe detail panel updates so incoming
+ * progress notes, reviews, or status changes never re-render ExpandedImageDialog.
+ */
+const VibeLightboxHost = memo(function VibeLightboxHost({
+  fullScreenMobile,
+  hostRef,
+}: {
+  readonly fullScreenMobile: boolean;
+  readonly hostRef: RefObject<VibeLightboxHostHandle | null>;
+}) {
+  const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  const dismissRef = useRef<(() => void) | null>(null);
+  const handleClose = useCallback(() => setExpandedImage(null), []);
+
+  useImperativeHandle(
+    hostRef,
+    () => ({
+      open: (preview) => setExpandedImage(preview),
+      close: () => {
+        if (dismissRef.current) {
+          dismissRef.current();
+        } else {
+          setExpandedImage(null);
+        }
+      },
+    }),
+    [],
+  );
+
+  if (!expandedImage) return null;
+  return (
+    <ExpandedImageDialog
+      key={expandedImagePreviewKey(expandedImage)}
+      preview={expandedImage}
+      onClose={handleClose}
+      fullScreenMobile={fullScreenMobile}
+      dismissRef={dismissRef}
+    />
+  );
+});
+
+function buildAttachmentGalleryPreview(
+  environmentId: EnvironmentId,
+  entries: ReadonlyArray<{ readonly attachmentId: string; readonly name: string }>,
+  index: number,
+): ExpandedImagePreview | null {
+  if (!entries[index]) return null;
+  return {
+    images: entries.map((entry) => ({
+      name: entry.name,
+      asset: {
+        environmentId,
+        resource: { _tag: "attachment" as const, attachmentId: entry.attachmentId },
+        revision: "",
+      },
+    })),
+    index,
+  };
+}
+
 function VibeAttachmentTile({
   environmentId,
   attachment,
@@ -147,7 +221,7 @@ function VibeAttachmentTile({
   readonly attachment: ChatImageAttachment;
   readonly canRemove: boolean;
   readonly removing: boolean;
-  readonly onOpen: (url: string) => void;
+  readonly onOpen: () => void;
   readonly onRemove: () => void;
 }) {
   const resource = useMemo(
@@ -161,13 +235,14 @@ function VibeAttachmentTile({
       <button
         type="button"
         disabled={!url}
-        onClick={() => url && onOpen(url)}
+        aria-label={`Preview ${attachment.name}`}
+        onClick={onOpen}
         className="block w-full text-left focus-visible:outline-2 focus-visible:outline-ring"
       >
         {thumbUrl ? (
           <img
             src={thumbUrl}
-            alt={attachment.name}
+            alt=""
             loading="lazy"
             decoding="async"
             onLoad={() => markDisplayedImage(thumbUrl)}
@@ -204,7 +279,7 @@ function VibeScreenshotTile({
 }: {
   readonly environmentId: EnvironmentId;
   readonly image: VibeItemImage;
-  readonly onOpen: (url: string) => void;
+  readonly onOpen: () => void;
 }) {
   const resource = useMemo(
     () => ({ _tag: "attachment" as const, attachmentId: image.attachmentId }),
@@ -223,12 +298,13 @@ function VibeScreenshotTile({
   return (
     <button
       type="button"
-      onClick={() => onOpen(url)}
+      aria-label={`Preview ${label}`}
+      onClick={onOpen}
       className="group relative overflow-hidden rounded-xl border border-border/80 bg-muted/30 text-left transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-ring"
     >
       <img
         src={thumbUrl}
-        alt={label}
+        alt=""
         loading="lazy"
         decoding="async"
         onLoad={() => markDisplayedImage(thumbUrl)}
@@ -415,8 +491,11 @@ export function VibeItemDetailPanel({
   const [autoTagging, setAutoTagging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
-  const isPhonePortraitViewport = useMediaQuery(THIN_PORTRAIT_MOBILE_MEDIA_QUERY);
+  const lightboxRef = useRef<VibeLightboxHostHandle | null>(null);
+  const isCompactMobileViewer = useMediaQuery(COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY);
+  const openExpandedImage = useCallback((preview: ExpandedImagePreview) => {
+    lightboxRef.current?.open(preview);
+  }, []);
   const [pendingAcceptReview, setPendingAcceptReview] = useState<VibeReview | "latest" | null>(
     null,
   );
@@ -435,7 +514,7 @@ export function VibeItemDetailPanel({
     activeItemIdRef.current = item.itemId;
     uploadingAttachmentsRef.current = false;
     setUploadingAttachments(false);
-    setExpandedImage(null);
+    lightboxRef.current?.close();
   }, [item.itemId]);
 
   useEffect(() => {
@@ -740,46 +819,36 @@ export function VibeItemDetailPanel({
 
   const orderedReviews = useMemo(() => [...reviews].sort((a, b) => b.round - a.round), [reviews]);
 
-  function openAttachmentPreview(attachmentIndex: number, url: string) {
-    if (!itemAttachments[attachmentIndex]) return;
-    setExpandedImage({
-      images: itemAttachments.map((entry, idx) =>
-        idx === attachmentIndex
-          ? { name: entry.name, src: url }
-          : {
-              name: entry.name,
-              asset: {
-                environmentId,
-                resource: { _tag: "attachment" as const, attachmentId: entry.id },
-                revision: "",
-              },
-            },
-      ),
-      index: attachmentIndex,
-    });
-  }
+  const attachmentGalleryEntries = useMemo(
+    () =>
+      itemAttachments.map((entry) => ({
+        attachmentId: entry.id,
+        name: entry.name,
+      })),
+    [itemAttachments],
+  );
+  const screenshotGalleryEntries = useMemo(
+    () =>
+      images.map((entry) => ({
+        attachmentId: entry.attachmentId,
+        name: entry.title ?? "Screenshot",
+      })),
+    [images],
+  );
 
-  function openScreenshotPreview(screenshotIndex: number, url: string) {
-    if (!images[screenshotIndex]) return;
-    setExpandedImage({
-      images: images.map((entry, idx) =>
-        idx === screenshotIndex
-          ? { name: entry.title ?? "Screenshot", src: url }
-          : {
-              name: entry.title ?? "Screenshot",
-              asset: {
-                environmentId,
-                resource: { _tag: "attachment" as const, attachmentId: entry.attachmentId },
-                revision: "",
-              },
-            },
-      ),
-      index: screenshotIndex,
-    });
+  function openGalleryAt(
+    entries: ReadonlyArray<{ readonly attachmentId: string; readonly name: string }>,
+    index: number,
+  ) {
+    const preview = buildAttachmentGalleryPreview(environmentId, entries, index);
+    if (preview) openExpandedImage(preview);
   }
 
   return (
-    <>
+    <ExpandedImagePreviewProvider
+      fullScreenMobile={isCompactMobileViewer}
+      onOpen={openExpandedImage}
+    >
       <aside
         aria-label="Item details"
         onPaste={handlePaste}
@@ -1320,7 +1389,7 @@ export function VibeItemDetailPanel({
                     attachment={attachment}
                     canRemove={canEditAttachments}
                     removing={uploadingAttachments}
-                    onOpen={(url) => openAttachmentPreview(index, url)}
+                    onOpen={() => openGalleryAt(attachmentGalleryEntries, index)}
                     onRemove={() => void handleRemoveAttachment(attachment.id)}
                   />
                 ))}
@@ -1366,7 +1435,7 @@ export function VibeItemDetailPanel({
                       key={`${image.threadId}:${image.attachmentId}`}
                       environmentId={environmentId}
                       image={image}
-                      onOpen={(url) => openScreenshotPreview(index, url)}
+                      onOpen={() => openGalleryAt(screenshotGalleryEntries, index)}
                     />
                   ))}
                 </div>
@@ -1674,14 +1743,7 @@ export function VibeItemDetailPanel({
         </DialogContent>
       </Dialog>
 
-      {expandedImage ? (
-        <ExpandedImageDialog
-          key={expandedImagePreviewKey(expandedImage)}
-          preview={expandedImage}
-          onClose={() => setExpandedImage(null)}
-          fullScreenMobile={isPhonePortraitViewport}
-        />
-      ) : null}
-    </>
+      <VibeLightboxHost fullScreenMobile={isCompactMobileViewer} hostRef={lightboxRef} />
+    </ExpandedImagePreviewProvider>
   );
 }
