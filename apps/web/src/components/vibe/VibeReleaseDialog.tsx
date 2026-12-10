@@ -44,6 +44,7 @@ import {
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
+import ChatMarkdown from "../ChatMarkdown";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
@@ -162,6 +163,7 @@ function UnifiedDiffView({
 
 function ReleaseItemCard({
   item,
+  workspaceRoot,
   tagStyles,
   selectable,
   selected,
@@ -171,6 +173,7 @@ function ReleaseItemCard({
   onReject,
 }: {
   readonly item: VibeReleasePreviewItem;
+  readonly workspaceRoot?: string | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selectable: boolean;
   readonly selected: boolean;
@@ -334,11 +337,16 @@ function ReleaseItemCard({
               ) : null}
 
               {item.reviewSummary ? (
-                <div className="rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs leading-relaxed text-foreground/90">
-                  <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                <div className="min-w-0 rounded-xl border border-border/60 bg-muted/25 px-3 py-2 text-xs leading-relaxed text-foreground/90">
+                  <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Reviewer verdict
                   </div>
-                  {item.reviewSummary}
+                  <ChatMarkdown
+                    text={item.reviewSummary}
+                    cwd={workspaceRoot}
+                    lineBreaks
+                    className="chat-markdown-compact text-xs leading-relaxed text-foreground/90"
+                  />
                 </div>
               ) : null}
 
@@ -614,6 +622,7 @@ export function VibeReleaseDialog({
   environmentId,
   projectId,
   projectTitle,
+  workspaceRoot,
   releaseApproval,
   releaseModelSelection,
   fallbackReleaseSelection,
@@ -628,6 +637,7 @@ export function VibeReleaseDialog({
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly projectTitle: string;
+  readonly workspaceRoot?: string | undefined;
   readonly releaseApproval: VibeReleaseApprovalMode;
   readonly releaseModelSelection?: ModelSelection | null | undefined;
   readonly fallbackReleaseSelection?: ModelSelection | undefined;
@@ -1251,6 +1261,7 @@ export function VibeReleaseDialog({
                     <ReleaseItemCard
                       key={item.itemId}
                       item={item}
+                      workspaceRoot={workspaceRoot}
                       tagStyles={tagStyles}
                       selectable={false}
                       selected={false}
@@ -1286,6 +1297,7 @@ export function VibeReleaseDialog({
                     <ReleaseItemCard
                       key={item.itemId}
                       item={item}
+                      workspaceRoot={workspaceRoot}
                       tagStyles={tagStyles}
                       selectable
                       selected={selectedIds.has(item.itemId)}

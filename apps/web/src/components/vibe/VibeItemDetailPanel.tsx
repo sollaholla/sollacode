@@ -340,7 +340,10 @@ function VibeReviewCard({
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
   const lowest = lowestVibeGrade(review.grades);
-  const reviewThreadRef = scopeThreadRef(environmentId, review.reviewerThreadId);
+  const reviewThreadRef = useMemo(
+    () => scopeThreadRef(environmentId, review.reviewerThreadId),
+    [environmentId, review.reviewerThreadId],
+  );
   const acceptEligible =
     canAccept &&
     onAcceptReview !== undefined &&
@@ -398,12 +401,13 @@ function VibeReviewCard({
       {expanded ? (
         <div className="flex flex-col gap-2.5 border-t border-border/60 p-3">
           {review.summary ? (
-            <div className="max-h-36 overflow-y-auto rounded-lg border border-border/50 bg-muted/20 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
+            <div className="max-h-36 min-w-0 overflow-x-hidden overflow-y-auto rounded-lg border border-border/50 bg-muted/20 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
               <ChatMarkdown
                 text={review.summary}
                 cwd={markdownCwd}
                 threadRef={reviewThreadRef}
                 lineBreaks
+                className="chat-markdown-compact text-xs leading-relaxed text-muted-foreground"
               />
             </div>
           ) : null}
@@ -430,12 +434,13 @@ function VibeReviewCard({
                       </span>
                     </div>
                     {entry.findings ? (
-                      <div className="mt-1.5 max-h-36 overflow-y-auto pr-1 text-[11px] leading-relaxed text-muted-foreground">
+                      <div className="mt-1.5 max-h-36 min-w-0 overflow-x-hidden overflow-y-auto pr-1 text-[11px] leading-relaxed text-muted-foreground">
                         <ChatMarkdown
                           text={entry.findings}
                           cwd={markdownCwd}
                           threadRef={reviewThreadRef}
                           lineBreaks
+                          className="chat-markdown-compact text-[11px] leading-relaxed text-muted-foreground"
                         />
                       </div>
                     ) : null}
@@ -608,9 +613,16 @@ export function VibeItemDetailPanel({
   const itemAttachments = item.attachments ?? [];
   const itemTags = item.tags ?? [];
   const markdownCwd = item.worktreePath ?? workspaceRoot;
-  const activeThreadRef = item.workerThreadId
-    ? scopeThreadRef(environmentId, item.workerThreadId)
-    : undefined;
+  const activeThreadRef = useMemo(
+    () => (item.workerThreadId ? scopeThreadRef(environmentId, item.workerThreadId) : undefined),
+    [environmentId, item.workerThreadId],
+  );
+  const releaseThreadRef = useMemo(
+    () =>
+      item.releaseThreadId ? scopeThreadRef(environmentId, item.releaseThreadId) : activeThreadRef,
+    [activeThreadRef, environmentId, item.releaseThreadId],
+  );
+  const orderedNotes = useMemo(() => notes.toReversed(), [notes]);
 
   async function handleSaveBrief() {
     const trimmed = title.trim();
@@ -1230,12 +1242,13 @@ export function VibeItemDetailPanel({
                 ) : null}
               </div>
             ) : item.description.trim().length > 0 ? (
-              <div className="max-h-60 overflow-y-auto rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
+              <div className="max-h-60 min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
                 <ChatMarkdown
                   text={item.description}
                   cwd={markdownCwd}
                   threadRef={activeThreadRef}
                   lineBreaks
+                  className="chat-markdown-compact text-xs leading-relaxed text-foreground"
                 />
               </div>
             ) : (
@@ -1375,12 +1388,13 @@ export function VibeItemDetailPanel({
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Builder summary
               </h3>
-              <div className="max-h-48 overflow-y-auto rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
+              <div className="max-h-48 min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
                 <ChatMarkdown
                   text={item.submittedSummary}
                   cwd={markdownCwd}
                   threadRef={activeThreadRef}
                   lineBreaks
+                  className="chat-markdown-compact text-xs leading-relaxed text-foreground"
                 />
               </div>
             </section>
@@ -1419,16 +1433,13 @@ export function VibeItemDetailPanel({
                 ) : null}
               </div>
               {item.releaseSummary ? (
-                <div className="max-h-48 overflow-y-auto rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
+                <div className="max-h-48 min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
                   <ChatMarkdown
                     text={item.releaseSummary}
                     cwd={markdownCwd}
-                    threadRef={
-                      item.releaseThreadId
-                        ? scopeThreadRef(environmentId, item.releaseThreadId)
-                        : activeThreadRef
-                    }
+                    threadRef={releaseThreadRef}
                     lineBreaks
+                    className="chat-markdown-compact text-xs leading-relaxed text-foreground"
                   />
                 </div>
               ) : null}
@@ -1471,18 +1482,27 @@ export function VibeItemDetailPanel({
                 No activity recorded yet.
               </p>
             ) : (
-              <div className="flex max-h-52 flex-col gap-1.5 overflow-y-auto pr-0.5">
-                {notes.toReversed().map((note) => (
+              <div className="flex max-h-52 min-w-0 flex-col gap-1.5 overflow-x-hidden overflow-y-auto pr-0.5">
+                {orderedNotes.map((note) => (
                   <div
                     key={note.noteId}
                     className={cn(
-                      "rounded-lg border border-border/70 px-3 py-2 text-xs leading-relaxed",
+                      "min-w-0 shrink-0 rounded-lg border border-border/70 px-3 py-2 text-xs leading-relaxed",
                       note.kind === "system"
                         ? "bg-muted/30 text-muted-foreground"
                         : "bg-background/80 text-foreground",
                     )}
                   >
-                    <p className="whitespace-pre-wrap">{note.text}</p>
+                    <ChatMarkdown
+                      text={note.text}
+                      cwd={markdownCwd}
+                      threadRef={activeThreadRef}
+                      lineBreaks
+                      className={cn(
+                        "chat-markdown-compact text-xs leading-relaxed",
+                        note.kind === "system" ? "text-muted-foreground" : "text-foreground",
+                      )}
+                    />
                   </div>
                 ))}
               </div>

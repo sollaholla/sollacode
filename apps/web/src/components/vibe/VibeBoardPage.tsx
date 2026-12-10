@@ -3153,6 +3153,7 @@ export function VibeBoardPage({
           environmentId={environmentId}
           projectId={projectId}
           projectTitle={project?.title ?? "Vibe board"}
+          workspaceRoot={project?.workspaceRoot}
           releaseApproval={releaseApproval}
           releaseModelSelection={board?.releaseModelSelection ?? null}
           fallbackReleaseSelection={effectiveReviewerSelection}

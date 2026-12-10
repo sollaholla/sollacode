@@ -2134,6 +2134,118 @@ label:has(> select#reasoning-effort) select {
   margin-top: 0.125rem;
 }
 
+/* Compact variant for dense surfaces (Vibe Activity cards, review summaries, release verdicts) */
+.chat-markdown.chat-markdown-compact p,
+.chat-markdown.chat-markdown-compact ul,
+.chat-markdown.chat-markdown-compact ol,
+.chat-markdown.chat-markdown-compact blockquote,
+.chat-markdown.chat-markdown-compact pre,
+.chat-markdown.chat-markdown-compact .chat-markdown-codeblock,
+.chat-markdown.chat-markdown-compact .chat-markdown-table-container {
+  margin: 0.35rem 0;
+}
+
+.chat-markdown.chat-markdown-compact h1,
+.chat-markdown.chat-markdown-compact h2,
+.chat-markdown.chat-markdown-compact h3,
+.chat-markdown.chat-markdown-compact h4,
+.chat-markdown.chat-markdown-compact h5,
+.chat-markdown.chat-markdown-compact h6 {
+  margin: 0.6rem 0 0.25rem;
+  line-height: 1.3;
+}
+
+.chat-markdown.chat-markdown-compact h1,
+.chat-markdown.chat-markdown-compact [data-md-heading="1"] {
+  font-size: 0.875rem;
+}
+
+.chat-markdown.chat-markdown-compact h2,
+.chat-markdown.chat-markdown-compact [data-md-heading="2"] {
+  font-size: 0.8125rem;
+}
+
+.chat-markdown.chat-markdown-compact h3,
+.chat-markdown.chat-markdown-compact h4,
+.chat-markdown.chat-markdown-compact h5,
+.chat-markdown.chat-markdown-compact h6,
+.chat-markdown.chat-markdown-compact [data-md-heading="3"],
+.chat-markdown.chat-markdown-compact [data-md-heading="4"],
+.chat-markdown.chat-markdown-compact [data-md-heading="5"],
+.chat-markdown.chat-markdown-compact [data-md-heading="6"] {
+  font-size: 0.75rem;
+}
+
+.chat-markdown.chat-markdown-compact ul {
+  --list-gutter: 1.1rem;
+  padding-left: 1.1rem;
+}
+
+.chat-markdown.chat-markdown-compact ol {
+  --list-gutter: 1.1rem;
+  padding-left: var(--list-gutter, 1.1rem);
+}
+
+.chat-markdown.chat-markdown-compact li + li {
+  margin-top: 0.15rem;
+}
+
+.chat-markdown.chat-markdown-compact blockquote {
+  padding-left: 0.6rem;
+}
+
+.chat-markdown.chat-markdown-compact :not(pre) > code {
+  border-radius: 0.3rem;
+  padding: 0.05rem 0.275rem;
+  font-size: 0.6875rem;
+}
+
+.chat-markdown.chat-markdown-compact a.chat-markdown-file-link {
+  min-height: 1.25rem;
+  padding: 0.0625rem 0.35rem;
+  font-size: 0.6875rem;
+}
+
+.chat-markdown.chat-markdown-compact pre {
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.65rem;
+}
+
+.chat-markdown.chat-markdown-compact pre code {
+  font-size: 0.6875rem;
+}
+
+.chat-markdown.chat-markdown-compact .chat-markdown-codeblock pre {
+  margin: 0;
+  border-radius: 0;
+}
+
+.chat-markdown.chat-markdown-compact .chat-markdown-codeblock-header {
+  padding: 0.25rem 0.25rem 0 0.5rem;
+}
+
+.chat-markdown.chat-markdown-compact table {
+  font-size: 0.6875rem;
+}
+
+.chat-markdown.chat-markdown-compact th,
+.chat-markdown.chat-markdown-compact td {
+  padding: 0.3rem 0.5rem;
+}
+
+.chat-markdown.chat-markdown-compact img {
+  max-height: 12rem;
+}
+
+/* Keep first/last child margin reset last so it beats compact block margins above. */
+.chat-markdown.chat-markdown-compact > :first-child {
+  margin-top: 0;
+}
+
+.chat-markdown.chat-markdown-compact > :last-child {
+  margin-bottom: 0;
+}
+
 @keyframes provider-update-pill-countdown {
   from {
     transform: scaleX(1);
