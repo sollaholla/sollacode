@@ -69,6 +69,7 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  TagIcon,
   Undo2Icon,
   XIcon,
 } from "lucide-react";
@@ -134,6 +135,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
+  activeVibeTagFilterCount,
   EMPTY_VIBE_TAG_FILTER,
   hasActiveVibeTagFilter,
   itemMatchesVibeTagFilter,
@@ -838,6 +840,7 @@ export function VibeBoardPage({
   const [pendingDoneDropItem, setPendingDoneDropItem] = useState<VibeItem | null>(null);
   const [acceptingDoneDrop, setAcceptingDoneDrop] = useState(false);
   const [tagFilter, setTagFilter] = useState<VibeTagFilterState>(EMPTY_VIBE_TAG_FILTER);
+  const [mobileTagFilterOpen, setMobileTagFilterOpen] = useState(false);
   const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
   const [mobileModelsOpen, setMobileModelsOpen] = useState(false);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
@@ -1250,10 +1253,6 @@ export function VibeBoardPage({
   }
 
   const isRunning = board?.status === "running";
-  const customRoleCount =
-    (board?.modelSelection ? 1 : 0) +
-    (board?.advisorModelSelection ? 1 : 0) +
-    (board?.reviewerModelSelection ? 1 : 0);
   const effectiveMobileColumn: MobileColumnKey =
     mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
   const mobileColumnTabs: ReadonlyArray<{
@@ -1294,6 +1293,14 @@ export function VibeBoardPage({
     [snapshot?.items],
   );
   const releaseApproval = board?.releaseApproval ?? "manual";
+  const activeTagFilterCount = activeVibeTagFilterCount(tagFilter);
+  const hasAnyBoardTags = useMemo(
+    () =>
+      (snapshot?.items ?? []).some(
+        (item) => item.priority != null || item.itemType != null || (item.tags?.length ?? 0) > 0,
+      ),
+    [snapshot?.items],
+  );
   const untaggedItemCount = useMemo(
     () =>
       (snapshot?.items ?? []).filter(
@@ -1472,120 +1479,146 @@ export function VibeBoardPage({
           </div>
 
           {board ? (
-            <div className="flex items-center gap-1.5 max-md:flex-nowrap max-md:overflow-x-auto max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden md:flex-wrap md:gap-2">
-              {snapshot?.usesWorktrees ? (
+            <div className="flex items-center gap-1.5 max-md:justify-between md:flex-wrap md:gap-2">
+              {/* Mobile fixed, non-scrolling compact action strip (zero horizontal rubber-banding) */}
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 md:hidden">
+                {snapshot?.usesWorktrees ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={readyToReleaseItems.length > 0 ? "secondary" : "outline"}
+                    className={cn(
+                      "h-8 shrink-0 px-2.5 text-xs",
+                      readyToReleaseItems.length > 0 &&
+                        "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
+                    )}
+                    onClick={() => setReleaseOpen(true)}
+                  >
+                    <RocketIcon className="size-3.5" />
+                    Release
+                    {readyToReleaseItems.length > 0 ? (
+                      <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                        {readyToReleaseItems.length}
+                      </span>
+                    ) : null}
+                  </Button>
+                ) : null}
+
+                {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
+                    className={cn(
+                      "h-8 shrink-0 px-2.5 text-xs",
+                      activeTagFilterCount > 0 && "border-primary/40 bg-primary/12 text-primary",
+                    )}
+                    onClick={() => setMobileTagFilterOpen(true)}
+                  >
+                    <TagIcon className="size-3.5" />
+                    Filter
+                    {activeTagFilterCount > 0 ? (
+                      <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">
+                        {activeTagFilterCount}
+                      </span>
+                    ) : null}
+                  </Button>
+                ) : null}
+
                 <Button
                   type="button"
                   size="xs"
-                  variant={readyToReleaseItems.length > 0 ? "secondary" : "outline"}
-                  className={cn(
-                    "h-8 shrink-0 px-2.5 text-xs md:hidden",
-                    readyToReleaseItems.length > 0 &&
-                      "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
-                  )}
-                  onClick={() => setReleaseOpen(true)}
+                  variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
+                  className="h-8 min-w-0 flex-1 justify-center px-2.5 text-xs"
+                  aria-expanded={mobileModelsOpen}
+                  onClick={() => setMobileModelsOpen((prev) => !prev)}
                 >
-                  <RocketIcon className="size-3.5" />
-                  Release
-                  {readyToReleaseItems.length > 0 ? (
-                    <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                      {readyToReleaseItems.length}
+                  <SlidersHorizontalIcon className="size-3.5 shrink-0" />
+                  <span className="truncate">
+                    {board.maxConcurrentAgents}× · {board.targetGrade}
+                  </span>
+                  {dirtyRoleCount > 0 ? (
+                    <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">
+                      {dirtyRoleCount}
                     </span>
                   ) : null}
                 </Button>
-              ) : null}
+              </div>
 
-              <Button
-                type="button"
-                size="xs"
-                variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
-                className="h-8 shrink-0 px-2.5 text-xs md:hidden"
-                aria-expanded={mobileModelsOpen}
-                onClick={() => setMobileModelsOpen((prev) => !prev)}
-              >
-                <SlidersHorizontalIcon className="size-3.5" />
-                Models
-                {dirtyRoleCount > 0 ? (
-                  <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">
-                    {dirtyRoleCount}
-                  </span>
-                ) : customRoleCount > 0 ? (
-                  <span className="rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold text-primary">
-                    {customRoleCount}
-                  </span>
-                ) : null}
-              </Button>
-
-              <Select
-                value={String(board.maxConcurrentAgents)}
-                onValueChange={(value) => {
-                  if (value === CUSTOM_AGENTS_VALUE) {
-                    setCustomAgentsInput(String(board.maxConcurrentAgents));
-                    setCustomAgentsError(null);
-                    setCustomAgentsOpen(true);
-                    return;
-                  }
-                  const next = Number(value);
-                  if (
-                    Number.isInteger(next) &&
-                    next >= 1 &&
-                    next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
-                  ) {
-                    void updateBoard({
-                      environmentId,
-                      input: { projectId, maxConcurrentAgents: next },
-                    });
-                  }
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label="Concurrent agents"
-                  className="h-8 w-auto min-w-[6.25rem] shrink-0 text-xs md:w-28"
+              {/* Desktop inline concurrency & target grade selectors */}
+              <div className="hidden items-center gap-2 md:flex">
+                <Select
+                  value={String(board.maxConcurrentAgents)}
+                  onValueChange={(value) => {
+                    if (value === CUSTOM_AGENTS_VALUE) {
+                      setCustomAgentsInput(String(board.maxConcurrentAgents));
+                      setCustomAgentsError(null);
+                      setCustomAgentsOpen(true);
+                      return;
+                    }
+                    const next = Number(value);
+                    if (
+                      Number.isInteger(next) &&
+                      next >= 1 &&
+                      next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                    ) {
+                      void updateBoard({
+                        environmentId,
+                        input: { projectId, maxConcurrentAgents: next },
+                      });
+                    }
+                  }}
                 >
-                  {board.maxConcurrentAgents} {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
-                </SelectTrigger>
-                <SelectPopup>
-                  {PRESET_AGENT_COUNTS.map((count) => (
-                    <SelectItem key={count} value={String(count)}>
-                      {count} {count === 1 ? "agent" : "agents"}
-                    </SelectItem>
-                  ))}
-                  {board.maxConcurrentAgents > 4 ? (
-                    <SelectItem value={String(board.maxConcurrentAgents)}>
-                      {board.maxConcurrentAgents} agents
-                    </SelectItem>
-                  ) : null}
-                  <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
-                </SelectPopup>
-              </Select>
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="Concurrent agents"
+                    className="h-8 w-28 shrink-0 text-xs"
+                  >
+                    {board.maxConcurrentAgents}{" "}
+                    {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {PRESET_AGENT_COUNTS.map((count) => (
+                      <SelectItem key={count} value={String(count)}>
+                        {count} {count === 1 ? "agent" : "agents"}
+                      </SelectItem>
+                    ))}
+                    {board.maxConcurrentAgents > 4 ? (
+                      <SelectItem value={String(board.maxConcurrentAgents)}>
+                        {board.maxConcurrentAgents} agents
+                      </SelectItem>
+                    ) : null}
+                    <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
+                  </SelectPopup>
+                </Select>
 
-              <Select
-                value={board.targetGrade}
-                onValueChange={(value) => {
-                  if (value) {
-                    void updateBoard({
-                      environmentId,
-                      input: { projectId, targetGrade: value as VibeGrade },
-                    });
-                  }
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label="Target grade"
-                  className="h-8 w-auto min-w-[6rem] shrink-0 text-xs md:w-28"
+                <Select
+                  value={board.targetGrade}
+                  onValueChange={(value) => {
+                    if (value) {
+                      void updateBoard({
+                        environmentId,
+                        input: { projectId, targetGrade: value as VibeGrade },
+                      });
+                    }
+                  }}
                 >
-                  Target {board.targetGrade}
-                </SelectTrigger>
-                <SelectPopup>
-                  {VIBE_GRADES.map((grade) => (
-                    <SelectItem key={grade} value={grade}>
-                      Target {grade}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="Target grade"
+                    className="h-8 w-28 shrink-0 text-xs"
+                  >
+                    Target {board.targetGrade}
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {VIBE_GRADES.map((grade) => (
+                      <SelectItem key={grade} value={grade}>
+                        Target {grade}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
 
               <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
 
@@ -1685,6 +1718,76 @@ export function VibeBoardPage({
               !mobileModelsOpen && dirtyRoleCount === 0 && "max-md:hidden",
             )}
           >
+            {/* Mobile board concurrency & target grade controls inside the collapsible drawer */}
+            <div className="grid grid-cols-2 gap-2 md:hidden">
+              <Select
+                value={String(board.maxConcurrentAgents)}
+                onValueChange={(value) => {
+                  if (value === CUSTOM_AGENTS_VALUE) {
+                    setCustomAgentsInput(String(board.maxConcurrentAgents));
+                    setCustomAgentsError(null);
+                    setCustomAgentsOpen(true);
+                    return;
+                  }
+                  const next = Number(value);
+                  if (
+                    Number.isInteger(next) &&
+                    next >= 1 &&
+                    next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                  ) {
+                    void updateBoard({
+                      environmentId,
+                      input: { projectId, maxConcurrentAgents: next },
+                    });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label="Concurrent agents"
+                  className="h-9 w-full text-xs"
+                >
+                  {board.maxConcurrentAgents} {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
+                </SelectTrigger>
+                <SelectPopup>
+                  {PRESET_AGENT_COUNTS.map((count) => (
+                    <SelectItem key={count} value={String(count)}>
+                      {count} {count === 1 ? "agent" : "agents"}
+                    </SelectItem>
+                  ))}
+                  {board.maxConcurrentAgents > 4 ? (
+                    <SelectItem value={String(board.maxConcurrentAgents)}>
+                      {board.maxConcurrentAgents} agents
+                    </SelectItem>
+                  ) : null}
+                  <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
+                </SelectPopup>
+              </Select>
+
+              <Select
+                value={board.targetGrade}
+                onValueChange={(value) => {
+                  if (value) {
+                    void updateBoard({
+                      environmentId,
+                      input: { projectId, targetGrade: value as VibeGrade },
+                    });
+                  }
+                }}
+              >
+                <SelectTrigger size="sm" aria-label="Target grade" className="h-9 w-full text-xs">
+                  Target {board.targetGrade}
+                </SelectTrigger>
+                <SelectPopup>
+                  {VIBE_GRADES.map((grade) => (
+                    <SelectItem key={grade} value={grade}>
+                      Target {grade}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+
             {envProviders.length > 0 || rolePresets.length > 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1968,7 +2071,7 @@ export function VibeBoardPage({
           </div>
         ) : null}
 
-        {/* Filterable & editable tag bar right above the Kanban columns */}
+        {/* Filterable & editable tag bar (inline on desktop, popup dialog on mobile) */}
         {snapshot ? (
           <VibeTagFilterBar
             environmentId={environmentId}
@@ -1978,6 +2081,8 @@ export function VibeBoardPage({
             tagStyles={board?.tagStyles}
             filter={tagFilter}
             onChangeFilter={setTagFilter}
+            mobilePopupOpen={mobileTagFilterOpen}
+            onMobilePopupOpenChange={setMobileTagFilterOpen}
           />
         ) : null}
 

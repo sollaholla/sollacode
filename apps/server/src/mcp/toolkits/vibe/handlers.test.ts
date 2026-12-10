@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards, type VibeBoardsShape } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
@@ -168,6 +169,9 @@ it.effect("vibe_board resolves the calling thread's project and queues work item
           Layer.mock(ProjectionSnapshotQuery)({
             getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
           }),
+          Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([]),
+          }),
           Layer.mock(VibeBoards)({
             store: {} as VibeBoardsShape["store"],
             git: {} as VibeBoardsShape["git"],
@@ -211,6 +215,9 @@ it.effect("vibe_board refuses Vibe reviewer and advisor threads to keep them iso
               issuedAt: 1_700_000_000_000,
             }),
             Layer.mock(ProjectionSnapshotQuery)({}),
+            Layer.mock(ProviderRegistry)({
+              getProviders: Effect.succeed([]),
+            }),
             Layer.mock(VibeBoards)({
               store: {} as VibeBoardsShape["store"],
               git: {} as VibeBoardsShape["git"],
@@ -224,4 +231,221 @@ it.effect("vibe_board refuses Vibe reviewer and advisor threads to keep them iso
       assert.include(error.message, "does not have access");
     }
   }),
+);
+
+it.effect(
+  "vibe_board restricts Vibe worker threads to read + create_item and blocks workflow management",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const workerThreadId = ThreadId.make("vibe-item:item-1:abcd");
+      const baseLayer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: workerThreadId,
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["vibe", "collaboration"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          createItem: (input) =>
+            Effect.succeed({
+              itemId: VibeItemId.make("item-bug"),
+              projectId: input.projectId,
+              title: input.title,
+              description: input.description,
+              status: "queued",
+              position: 1,
+              workerThreadId: null,
+              advisorThreadId: null,
+              workspaceKind: null,
+              branch: null,
+              baseBranch: null,
+              worktreePath: null,
+              reviewRound: 0,
+              reviewRoundLimit: 6,
+              submittedSummary: null,
+              attention: null,
+              mergedCommit: null,
+              createdAt: "2026-12-10T00:00:00.000Z",
+              updatedAt: "2026-12-10T00:00:00.000Z",
+              startedAt: null,
+              completedAt: null,
+            }),
+        }),
+      );
+
+      // Filing a separate follow-up bug is allowed.
+      const created = yield* handleVibeBoard({
+        action: "create_item",
+        title: "Follow-up bug found during work",
+        description: "Repro details",
+      }).pipe(Effect.provide(baseLayer));
+      assert.strictEqual(created.action, "create_item");
+
+      // Self-approving, shipping releases, or changing board settings is blocked.
+      for (const blockedAction of [
+        { action: "accept_item" as const, itemId: VibeItemId.make("item-1") },
+        { action: "ship_release" as const },
+        { action: "update_board" as const, releaseApproval: "auto" as const },
+        { action: "delete_item" as const, itemId: VibeItemId.make("item-1") },
+      ]) {
+        const error = yield* handleVibeBoard(blockedAction).pipe(
+          Effect.provide(baseLayer),
+          Effect.flip,
+        );
+        assert.strictEqual(error._tag, "VibeToolError");
+        assert.include(error.message, "Vibe worker chats cannot manage");
+      }
+    }),
+);
+
+it.effect(
+  "vibe_board lets external agents check provider_usage, configure role models, and ship manual releases",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const updates: Array<unknown> = [];
+      const shipped: Array<unknown> = [];
+      const fakeProvider = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        driver: "antigravity",
+        displayName: "Antigravity",
+        enabled: true,
+        installed: true,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt: "2026-12-10T00:00:00.000Z",
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isCustom: false,
+            isDefault: true,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "effort",
+                  label: "Effort",
+                  type: "select",
+                  options: [
+                    { id: "medium", label: "Medium" },
+                    { id: "high", label: "High" },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            slug: "gemini-4-neon-xhigh",
+            name: "Gemini 4 Neon (XHigh)",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      };
+
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("agent-manager-1"),
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "history"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([fakeProvider as never]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          ensureBoard: () =>
+            Effect.succeed({
+              projectId,
+              status: "running",
+              maxConcurrentAgents: 2,
+              targetGrade: "A",
+              maxReviewRounds: 6,
+              modelSelection: null,
+              advisorModelSelection: null,
+              reviewerModelSelection: null,
+              releaseApproval: "manual",
+              tagStyles: {},
+              createdAt: "2026-12-10T00:00:00.000Z",
+              updatedAt: "2026-12-10T00:00:00.000Z",
+            }),
+          updateBoard: (input) =>
+            Effect.sync(() => {
+              updates.push(input);
+              return {
+                board: {
+                  projectId,
+                  status: "running" as const,
+                  maxConcurrentAgents: 2,
+                  targetGrade: "A" as const,
+                  maxReviewRounds: 6,
+                  modelSelection: input.modelSelection ?? null,
+                  advisorModelSelection: input.advisorModelSelection ?? null,
+                  reviewerModelSelection: input.reviewerModelSelection ?? null,
+                  releaseApproval: input.releaseApproval ?? "manual",
+                  tagStyles: {},
+                  createdAt: "2026-12-10T00:00:00.000Z",
+                  updatedAt: "2026-12-10T00:00:00.000Z",
+                },
+                items: [],
+                notes: [],
+                reviews: [],
+                usesWorktrees: true,
+              };
+            }),
+          shipRelease: (input) =>
+            Effect.sync(() => {
+              shipped.push(input);
+              return {
+                releaseId: "rel-1" as never,
+                shippedCount: 1,
+              };
+            }),
+        }),
+      );
+
+      const usage = yield* handleVibeBoard({ action: "provider_usage" }).pipe(
+        Effect.provide(layer),
+      );
+      assert.strictEqual(usage.action, "provider_usage");
+      assert.strictEqual(usage.providers?.length, 1);
+
+      const updated = yield* handleVibeBoard({
+        action: "update_board",
+        releaseApproval: "manual",
+        builderModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "medium" },
+        advisorModel: { instanceId: "antigravity", model: "gemini-4-neon-xhigh" },
+        reviewerModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "high" },
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(updated.action, "update_board");
+      assert.deepStrictEqual((updates[0] as { modelSelection?: unknown }).modelSelection, {
+        instanceId: "antigravity",
+        model: "gemini-4-neon",
+        options: [{ id: "effort", value: "medium" }],
+      });
+
+      const release = yield* handleVibeBoard({ action: "ship_release" }).pipe(
+        Effect.provide(layer),
+      );
+      assert.strictEqual(release.action, "ship_release");
+      assert.strictEqual(shipped.length, 1);
+    }),
 );

@@ -53,8 +53,12 @@ export const EMPTY_VIBE_TAG_FILTER: VibeTagFilterState = {
   tags: new Set(),
 };
 
+export function activeVibeTagFilterCount(filter: VibeTagFilterState): number {
+  return filter.priorities.size + filter.types.size + filter.tags.size;
+}
+
 export function hasActiveVibeTagFilter(filter: VibeTagFilterState): boolean {
-  return filter.priorities.size > 0 || filter.types.size > 0 || filter.tags.size > 0;
+  return activeVibeTagFilterCount(filter) > 0;
 }
 
 export function itemMatchesVibeTagFilter(item: VibeItem, filter: VibeTagFilterState): boolean {
@@ -102,6 +106,8 @@ export function VibeTagFilterBar({
   tagStyles,
   filter,
   onChangeFilter,
+  mobilePopupOpen,
+  onMobilePopupOpenChange,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -110,6 +116,8 @@ export function VibeTagFilterBar({
   readonly tagStyles: VibeTagStylesMap | undefined;
   readonly filter: VibeTagFilterState;
   readonly onChangeFilter: (next: VibeTagFilterState) => void;
+  readonly mobilePopupOpen?: boolean;
+  readonly onMobilePopupOpenChange?: (open: boolean) => void;
 }) {
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const renameTag = useAtomCommand(vibeEnvironment.renameTag, { reportFailure: false });
@@ -118,7 +126,6 @@ export function VibeTagFilterBar({
   const [nameDraft, setNameDraft] = useState("");
   const [colorDraft, setColorDraft] = useState<VibeTagColor | null>(null);
   const [saving, setSaving] = useState(false);
-  const [mobileEditMode, setMobileEditMode] = useState(false);
   const [desktopShowAll, setDesktopShowAll] = useState(false);
 
   const counts = useMemo(() => {
@@ -289,217 +296,196 @@ export function VibeTagFilterBar({
       (entry, index) => index >= DESKTOP_VISIBLE_CUSTOM_LIMIT && !filter.tags.has(entry.lower),
     ).length,
   );
+  const activeCount = activeVibeTagFilterCount(filter);
+
+  const renderPriorityPill = (entry: (typeof counts.priorityEntries)[number], inPopup: boolean) => {
+    const { key, count, presentation } = entry;
+    const selected = filter.priorities.has(key);
+    return (
+      <div
+        key={`priority:${key}`}
+        className={cn(
+          "group/pill inline-flex shrink-0 items-center rounded-full border text-[11px] font-medium transition-opacity",
+          presentation.badgeClassName,
+          selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
+          activeFilter && !selected && "opacity-55 hover:opacity-95",
+        )}
+      >
+        <button
+          type="button"
+          aria-pressed={selected}
+          onClick={() => togglePriority(key)}
+          className={cn(
+            "inline-flex items-center gap-1.5 pl-2.5 pr-1.5",
+            inPopup ? "py-1" : "py-0.5",
+          )}
+        >
+          <span>{presentation.label}</span>
+          <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
+            {count}
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label={`Edit ${presentation.label} tag`}
+          onClick={() =>
+            openEditor({
+              kind: "priority",
+              key,
+              currentLabel: presentation.label,
+              defaultLabel: VIBE_PRIORITY_META[key].label,
+              currentColor: presentation.color,
+            })
+          }
+          className={cn(
+            "inline-flex items-center rounded-r-full pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
+            inPopup ? "py-1" : "py-0.5",
+          )}
+        >
+          <PencilIcon className="size-2.5" />
+        </button>
+      </div>
+    );
+  };
+
+  const renderTypePill = (entry: (typeof counts.typeEntries)[number], inPopup: boolean) => {
+    const { key, count, presentation } = entry;
+    const selected = filter.types.has(key);
+    return (
+      <div
+        key={`type:${key}`}
+        className={cn(
+          "group/pill inline-flex shrink-0 items-center rounded-full border text-[11px] font-medium transition-opacity",
+          presentation.badgeClassName,
+          selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
+          activeFilter && !selected && "opacity-55 hover:opacity-95",
+        )}
+      >
+        <button
+          type="button"
+          aria-pressed={selected}
+          onClick={() => toggleType(key)}
+          className={cn(
+            "inline-flex items-center gap-1.5 pl-2.5 pr-1.5",
+            inPopup ? "py-1" : "py-0.5",
+          )}
+        >
+          <span>{presentation.label}</span>
+          <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
+            {count}
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label={`Edit ${presentation.label} tag`}
+          onClick={() =>
+            openEditor({
+              kind: "type",
+              key,
+              currentLabel: presentation.label,
+              defaultLabel: VIBE_ITEM_TYPE_META[key].label,
+              currentColor: presentation.color,
+            })
+          }
+          className={cn(
+            "inline-flex items-center rounded-r-full pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
+            inPopup ? "py-1" : "py-0.5",
+          )}
+        >
+          <PencilIcon className="size-2.5" />
+        </button>
+      </div>
+    );
+  };
+
+  const renderCustomTagPill = (
+    entry: (typeof counts.customEntries)[number],
+    index: number,
+    inPopup: boolean,
+  ) => {
+    const { lower, display, count, presentation } = entry;
+    const selected = filter.tags.has(lower);
+    const collapsedOnDesktop =
+      !inPopup && !desktopShowAll && index >= DESKTOP_VISIBLE_CUSTOM_LIMIT && !selected;
+    return (
+      <div
+        key={`tag:${lower}`}
+        className={cn(
+          "group/pill inline-flex shrink-0 items-center rounded-full border text-[11px] font-medium transition-opacity",
+          presentation.badgeClassName,
+          selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
+          activeFilter && !selected && "opacity-55 hover:opacity-95",
+          collapsedOnDesktop && "hidden",
+        )}
+      >
+        <button
+          type="button"
+          aria-pressed={selected}
+          onClick={() => toggleCustomTag(lower)}
+          className={cn(
+            "inline-flex items-center gap-1.5 pl-2.5 pr-1.5",
+            inPopup ? "py-1" : "py-0.5",
+          )}
+        >
+          <span>{display}</span>
+          <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
+            {count}
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label={`Edit ${display} tag`}
+          onClick={() =>
+            openEditor({
+              kind: "tag",
+              key: lower,
+              originalTag: display,
+              currentLabel: display,
+              currentColor: presentation.color,
+            })
+          }
+          className={cn(
+            "inline-flex items-center rounded-r-full pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
+            inPopup ? "py-1" : "py-0.5",
+          )}
+        >
+          <PencilIcon className="size-2.5" />
+        </button>
+      </div>
+    );
+  };
 
   return (
     <>
-      <div className="flex items-center gap-1.5 border-b border-border/70 bg-card/30 px-3 py-1.5 max-md:flex-nowrap max-md:overflow-x-auto max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden md:flex-wrap md:px-5 md:py-2">
+      {/* Desktop inline tag filter bar (hidden on mobile where tags open in a popup) */}
+      <div className="hidden flex-wrap items-center gap-1.5 border-b border-border/70 bg-card/30 px-5 py-2 md:flex">
         <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
           <TagIcon className="size-3" />
-          <span className="max-md:hidden">Filter</span>
+          <span>Filter</span>
         </span>
 
-        {/* Mobile compact Clear pill pinned at the start when filters are active */}
-        {activeFilter ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="secondary"
-            className="h-6 shrink-0 rounded-full px-2 text-[11px] md:hidden"
-            onClick={() => onChangeFilter(EMPTY_VIBE_TAG_FILTER)}
-          >
-            <XIcon className="size-3" />
-            {filteredCount}/{items.length}
-          </Button>
-        ) : null}
-
-        {/* Priorities */}
-        {counts.priorityEntries.map(({ key, count, presentation }) => {
-          const selected = filter.priorities.has(key);
-          return (
-            <div
-              key={`priority:${key}`}
-              className={cn(
-                "group/pill inline-flex shrink-0 items-center rounded-full border text-[11px] font-medium transition-opacity",
-                presentation.badgeClassName,
-                selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
-                activeFilter && !selected && "opacity-55 hover:opacity-95",
-              )}
-            >
-              <button
-                type="button"
-                aria-pressed={selected}
-                onClick={() => togglePriority(key)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 py-0.5 pl-2.5",
-                  mobileEditMode ? "pr-1.5" : "max-md:pr-2 md:pr-1.5",
-                )}
-              >
-                <span>{presentation.label}</span>
-                <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
-                  {count}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label={`Edit ${presentation.label} tag`}
-                onClick={() =>
-                  openEditor({
-                    kind: "priority",
-                    key,
-                    currentLabel: presentation.label,
-                    defaultLabel: VIBE_PRIORITY_META[key].label,
-                    currentColor: presentation.color,
-                  })
-                }
-                className={cn(
-                  "inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
-                  !mobileEditMode && "max-md:hidden",
-                )}
-              >
-                <PencilIcon className="size-2.5" />
-              </button>
-            </div>
-          );
-        })}
-
-        {/* Types */}
-        {counts.typeEntries.map(({ key, count, presentation }) => {
-          const selected = filter.types.has(key);
-          return (
-            <div
-              key={`type:${key}`}
-              className={cn(
-                "group/pill inline-flex shrink-0 items-center rounded-full border text-[11px] font-medium transition-opacity",
-                presentation.badgeClassName,
-                selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
-                activeFilter && !selected && "opacity-55 hover:opacity-95",
-              )}
-            >
-              <button
-                type="button"
-                aria-pressed={selected}
-                onClick={() => toggleType(key)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 py-0.5 pl-2.5",
-                  mobileEditMode ? "pr-1.5" : "max-md:pr-2 md:pr-1.5",
-                )}
-              >
-                <span>{presentation.label}</span>
-                <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
-                  {count}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label={`Edit ${presentation.label} tag`}
-                onClick={() =>
-                  openEditor({
-                    kind: "type",
-                    key,
-                    currentLabel: presentation.label,
-                    defaultLabel: VIBE_ITEM_TYPE_META[key].label,
-                    currentColor: presentation.color,
-                  })
-                }
-                className={cn(
-                  "inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
-                  !mobileEditMode && "max-md:hidden",
-                )}
-              >
-                <PencilIcon className="size-2.5" />
-              </button>
-            </div>
-          );
-        })}
+        {counts.priorityEntries.map((entry) => renderPriorityPill(entry, false))}
+        {counts.typeEntries.map((entry) => renderTypePill(entry, false))}
 
         {counts.customEntries.length > 0 &&
         (counts.priorityEntries.length > 0 || counts.typeEntries.length > 0) ? (
           <span className="mx-0.5 h-4 w-px shrink-0 bg-border/70" />
         ) : null}
 
-        {/* Custom tags */}
-        {counts.customEntries.map(({ lower, display, count, presentation }, index) => {
-          const selected = filter.tags.has(lower);
-          const collapsedOnDesktop =
-            !desktopShowAll && index >= DESKTOP_VISIBLE_CUSTOM_LIMIT && !selected;
-          return (
-            <div
-              key={`tag:${lower}`}
-              className={cn(
-                "group/pill inline-flex shrink-0 items-center rounded-full border text-[11px] font-medium transition-opacity",
-                presentation.badgeClassName,
-                selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
-                activeFilter && !selected && "opacity-55 hover:opacity-95",
-                collapsedOnDesktop && "md:hidden",
-              )}
-            >
-              <button
-                type="button"
-                aria-pressed={selected}
-                onClick={() => toggleCustomTag(lower)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 py-0.5 pl-2.5",
-                  mobileEditMode ? "pr-1.5" : "max-md:pr-2 md:pr-1.5",
-                )}
-              >
-                <span>{display}</span>
-                <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
-                  {count}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label={`Edit ${display} tag`}
-                onClick={() =>
-                  openEditor({
-                    kind: "tag",
-                    key: lower,
-                    originalTag: display,
-                    currentLabel: display,
-                    currentColor: presentation.color,
-                  })
-                }
-                className={cn(
-                  "inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
-                  !mobileEditMode && "max-md:hidden",
-                )}
-              >
-                <PencilIcon className="size-2.5" />
-              </button>
-            </div>
-          );
-        })}
+        {counts.customEntries.map((entry, index) => renderCustomTagPill(entry, index, false))}
 
-        {/* Desktop overflow toggle when a board accumulates many custom tags */}
         {hiddenCustomCount > 0 || desktopShowAll ? (
           <button
             type="button"
             onClick={() => setDesktopShowAll((prev) => !prev)}
-            className="hidden shrink-0 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:inline-flex"
+            className="inline-flex shrink-0 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             {desktopShowAll ? "Less" : `+${hiddenCustomCount} more`}
           </button>
         ) : null}
 
-        {/* Mobile toggle to reveal inline tag edit buttons without cluttering every pill */}
-        <button
-          type="button"
-          aria-pressed={mobileEditMode}
-          aria-label={mobileEditMode ? "Done editing tags" : "Edit tags"}
-          onClick={() => setMobileEditMode((prev) => !prev)}
-          className={cn(
-            "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors md:hidden",
-            mobileEditMode
-              ? "border-primary/50 bg-primary/12 text-primary"
-              : "border-border/70 bg-background/70 text-muted-foreground",
-          )}
-        >
-          <PencilIcon className="size-2.5" />
-          {mobileEditMode ? "Done" : "Edit"}
-        </button>
-
         {activeFilter ? (
-          <div className="ml-auto hidden shrink-0 items-center gap-2 pl-2 text-[11px] md:flex">
+          <div className="ml-auto flex shrink-0 items-center gap-2 pl-2 text-[11px]">
             <span className="tabular-nums text-muted-foreground">
               Showing {filteredCount} of {items.length}
             </span>
@@ -516,6 +502,107 @@ export function VibeTagFilterBar({
           </div>
         ) : null}
       </div>
+
+      {/* Slim mobile active-filter indicator (only shown when at least one tag filter is active) */}
+      {activeFilter ? (
+        <div className="flex items-center justify-between gap-2 border-b border-primary/25 bg-primary/[0.06] px-3 py-1.5 text-[11px] md:hidden">
+          <button
+            type="button"
+            onClick={() => onMobilePopupOpenChange?.(true)}
+            className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground"
+          >
+            <TagIcon className="size-3 shrink-0 text-primary" />
+            <span className="truncate">
+              {activeCount} {activeCount === 1 ? "filter" : "filters"} active · Showing{" "}
+              {filteredCount} of {items.length}
+            </span>
+          </button>
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            className="h-6 shrink-0 px-2 text-[11px]"
+            onClick={() => onChangeFilter(EMPTY_VIBE_TAG_FILTER)}
+          >
+            <XIcon className="size-3" />
+            Clear
+          </Button>
+        </div>
+      ) : null}
+
+      {/* Mobile Tag Filter & Edit popup */}
+      <Dialog
+        open={Boolean(mobilePopupOpen)}
+        onOpenChange={(open) => onMobilePopupOpenChange?.(open)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base">
+              <TagIcon className="size-4 text-muted-foreground" />
+              Filter & edit tags
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Tap a tag to filter the board, or tap the pencil to rename it or change its color.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto">
+            {counts.priorityEntries.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Priority
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {counts.priorityEntries.map((entry) => renderPriorityPill(entry, true))}
+                </div>
+              </div>
+            ) : null}
+
+            {counts.typeEntries.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Type
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {counts.typeEntries.map((entry) => renderTypePill(entry, true))}
+                </div>
+              </div>
+            ) : null}
+
+            {counts.customEntries.length > 0 ? (
+              <div className="flex flex-col gap-2">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Tags
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {counts.customEntries.map((entry, index) =>
+                    renderCustomTagPill(entry, index, true),
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </DialogPanel>
+          <DialogFooter className="flex-row items-center justify-between gap-2">
+            {activeFilter ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => onChangeFilter(EMPTY_VIBE_TAG_FILTER)}
+              >
+                <XIcon className="size-3.5" />
+                Clear ({filteredCount}/{items.length})
+              </Button>
+            ) : (
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {items.length} {items.length === 1 ? "item" : "items"}
+              </span>
+            )}
+            <Button type="button" size="sm" onClick={() => onMobilePopupOpenChange?.(false)}>
+              Done
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Edit tag name & color dialog */}
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>

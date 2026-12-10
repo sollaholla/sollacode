@@ -27,10 +27,10 @@ const SOLLA_FEATURES = [
     name: "vibe",
     title: "Vibe board",
     description:
-      "The project's autonomous Kanban board where queued items are worked and independently reviewed.",
+      "The project's autonomous Kanban board where queued items are worked, independently reviewed, and released.",
     tool: "vibe_board",
     guidance:
-      "Use action=get_board to inspect this project's board (or list_boards across projects), create_item to queue work items, update_item/move_item/delete_item to manage queued items, retry_item or requeue_item for items needing attention, and update_board to run/pause or adjust concurrency and target grade.",
+      "Solla automates the normal Builder -> Reviewer -> Advisor loop, so manage the board/releases only when asked. Use get_board/list_boards/provider_usage to inspect boards and account headroom, create_item/update_item/move_item/delete_item/retry_item/requeue_item/accept_item for items, update_board to change status, concurrency, targetGrade, releaseApproval ('manual'|'auto'), or builderModel/advisorModel/reviewerModel, and preview_release/ship_release/reject_release to review and ship staged releases.",
   },
 ] as const;
 

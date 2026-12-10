@@ -1,6 +1,7 @@
 import { Tool, Toolkit } from "effect/unstable/ai";
 
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
 import { VibeBoards } from "../../../vibe/VibeBoards.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import {
@@ -17,6 +18,7 @@ const dependencies = [McpInvocationContext.McpInvocationContext, VibeBoards];
 const boardDependencies = [
   McpInvocationContext.McpInvocationContext,
   ProjectionSnapshotQuery,
+  ProviderRegistry,
   VibeBoards,
 ];
 
@@ -70,7 +72,7 @@ export const VibeToolkit = Toolkit.make(
 
 export const VibeBoardTool = Tool.make("vibe_board", {
   description:
-    "Inspect and manage project Vibe Kanban boards (defaults to this chat's project when projectId is omitted). Use it to read board status/items, transfer or queue work items, reorder the queue, retry or requeue items needing attention, and start, pause, or configure the board.",
+    "Inspect and manage project Vibe Kanban boards (defaults to this chat's project when projectId is omitted). Solla already automates the normal Builder -> Reviewer -> Advisor loop, so only manage board settings, models, item lifecycle, or releases when the user explicitly asks you to oversee the Vibe workflow or handle manual releases. Supports reading boards (get_board, list_boards), checking provider headroom & models (provider_usage), managing items (create_item, update_item, move_item, delete_item, retry_item, requeue_item, accept_item, auto_tag, rename_tag), configuring board settings & role models (update_board with status, maxConcurrentAgents, targetGrade, releaseApproval 'manual'|'auto', builderModel, advisorModel, reviewerModel), and managing releases (preview_release, ship_release, reject_release). Vibe worker threads may only inspect or file separate follow-up bugs via create_item.",
   parameters: VibeBoardToolInput,
   success: VibeBoardToolResult,
   failure: VibeToolError,

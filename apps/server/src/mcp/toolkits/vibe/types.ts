@@ -20,9 +20,15 @@ import {
   VibeItemType,
   VibeOverview,
   VibeReleaseApprovalMode,
+  VibeReleasePreviewResult,
+  VibeReleaseShipResult,
+  VibeReviewId,
   VibeTag,
+  VibeTagColor,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+
+import { ProviderUsageSummary } from "../workspace/types.ts";
 
 const NonBlank = (maxLength: number) =>
   Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(maxLength));
@@ -70,34 +76,77 @@ export class VibeToolError extends Schema.TaggedErrorClass<VibeToolError>()("Vib
   }
 }
 
+export const VibeBoardRoleModelInput = Schema.Struct({
+  instanceId: NonBlank(128).annotate({
+    description:
+      "Provider instance id from action=provider_usage (e.g. 'antigravity', 'claudeAgent', 'codex').",
+  }),
+  model: NonBlank(200).annotate({
+    description: "Model slug offered by that provider instance (from action=provider_usage).",
+  }),
+  effort: Schema.optional(Schema.NullOr(NonBlank(64))).annotate({
+    description:
+      "Optional reasoning effort supported by that model (e.g. 'medium', 'high', 'xhigh', 'max'). Omit to use the model's default.",
+  }),
+});
+export type VibeBoardRoleModelInput = typeof VibeBoardRoleModelInput.Type;
+
 export const VibeBoardToolAction = Schema.Literals([
   "get_board",
   "list_boards",
+  "provider_usage",
   "create_item",
   "update_item",
   "move_item",
   "delete_item",
   "retry_item",
   "requeue_item",
+  "accept_item",
   "update_board",
+  "preview_release",
+  "ship_release",
+  "reject_release",
+  "auto_tag",
+  "rename_tag",
 ]);
 export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 
 export const VibeBoardToolInput = Schema.Struct({
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board: get_board (inspect a project's board, items, notes, and reviews), list_boards (summaries across all projects), create_item (queue a new work item), update_item (edit a queued item), move_item (reorder a queued item), delete_item (delete a non-active item), retry_item (retry a needs-you item or blocked merge), requeue_item (send a needs-you item to the end of the queue), or update_board (run/pause or adjust concurrency, target grade, or max review rounds).",
+      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, releaseApproval 'manual'|'auto', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
   }),
+  instanceId: Schema.optional(Schema.NullOr(NonBlank(128))).annotate({
+    description:
+      "For provider_usage: filter to one provider instance id and return its full model list.",
+  }),
   itemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
-      "Target item id for update_item, move_item, delete_item, retry_item, or requeue_item.",
+      "Target item id for update_item, move_item, delete_item, retry_item, requeue_item, accept_item, reject_release, or single-item auto_tag.",
+  }),
+  itemIds: Schema.optional(Schema.NullOr(Schema.Array(VibeItemId))).annotate({
+    description:
+      "For ship_release: optional subset of staged ready-to-release item ids to ship. Omit to ship all staged items.",
   }),
   beforeItemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
       "For move_item: place itemId just before this queued item id, or null/omit to move to the end of the queue.",
+  }),
+  reviewId: Schema.optional(Schema.NullOr(VibeReviewId)).annotate({
+    description:
+      "For accept_item: optional specific graded review round id to accept and roll back to. Omit to accept the latest graded review.",
+  }),
+  shipImmediately: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For accept_item: pass true to merge immediately even when releaseApproval is 'manual'.",
+  }),
+  feedback: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_NOTE_MAX_LENGTH))),
+  ).annotate({
+    description: "For reject_release: concrete feedback explaining what the Builder should revise.",
   }),
   title: Schema.optional(Schema.NullOr(NonBlank(VIBE_ITEM_TITLE_MAX_LENGTH))).annotate({
     description: "Short item title for create_item (required) or update_item.",
@@ -128,6 +177,15 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "Optional persisted image attachment IDs (for example from a Vibe Auto intake prompt) to attach on create_item or add on update_item.",
   }),
+  fromTag: Schema.optional(Schema.NullOr(VibeTag)).annotate({
+    description: "For rename_tag: existing custom tag name to rename.",
+  }),
+  toTag: Schema.optional(Schema.NullOr(VibeTag)).annotate({
+    description: "For rename_tag: new custom tag name.",
+  }),
+  color: Schema.optional(Schema.NullOr(VibeTagColor)).annotate({
+    description: "For rename_tag: optional badge color (or null to reset to default color).",
+  }),
   status: Schema.optional(Schema.NullOr(VibeBoardStatus)).annotate({
     description: "For update_board: 'running' or 'paused'.",
   }),
@@ -155,11 +213,23 @@ export const VibeBoardToolInput = Schema.Struct({
       ),
     ),
   ).annotate({
-    description: "For update_board: maximum review rounds per item before asking the user (1-20).",
+    description: "Legacy optional field; review rounds are now unlimited.",
   }),
   releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
     description:
       "For update_board: 'manual' (stage passed worktree items in Release for approval) or 'auto' (auto-approve and merge into base branch).",
+  }),
+  builderModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
+    description:
+      "For update_board: set Builder model ({ instanceId, model, effort? }), or pass null to reset to the project default. Check action=provider_usage first to pick an account with headroom.",
+  }),
+  advisorModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
+    description:
+      "For update_board: set Advisor model ({ instanceId, model, effort? }), or pass null to turn the Advisor off.",
+  }),
+  reviewerModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
+    description:
+      "For update_board: set Reviewer model ({ instanceId, model, effort? }), or pass null to match the Builder model.",
   }),
 });
 export type VibeBoardToolInput = typeof VibeBoardToolInput.Type;
@@ -170,5 +240,14 @@ export const VibeBoardToolResult = Schema.Struct({
   board: Schema.optional(VibeBoardSnapshot),
   overview: Schema.optional(VibeOverview),
   item: Schema.optional(VibeItem),
+  providers: Schema.optional(Schema.Array(ProviderUsageSummary)),
+  releasePreview: Schema.optional(VibeReleasePreviewResult),
+  releaseShip: Schema.optional(VibeReleaseShipResult),
+  autoTag: Schema.optional(
+    Schema.Struct({
+      threadId: ThreadId,
+      itemCount: Schema.Number,
+    }),
+  ),
 });
 export type VibeBoardToolResult = typeof VibeBoardToolResult.Type;
