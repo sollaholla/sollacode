@@ -11,6 +11,7 @@ import {
   DIALOG_POPUP_CLASS,
 } from "~/components/ui/dialog-styles";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import { useVisualViewportOverlayStyle } from "./useVisualViewportInsetStyle";
 
 const DialogCreateHandle = DialogPrimitive.createHandle;
 
@@ -37,14 +38,18 @@ function DialogBackdrop({ className, ...props }: DialogPrimitive.Backdrop.Props)
   );
 }
 
-function DialogViewport({ className, ...props }: DialogPrimitive.Viewport.Props) {
+function DialogViewport({ className, style, ...props }: DialogPrimitive.Viewport.Props) {
+  const { style: viewportStyle, keyboardOpen } = useVisualViewportOverlayStyle();
   return (
     <DialogPrimitive.Viewport
       className={cn(
         "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4",
         className,
+        keyboardOpen && "max-sm:pt-2",
       )}
+      data-keyboard-open={keyboardOpen ? "true" : undefined}
       data-slot="dialog-viewport"
+      style={viewportStyle ? { ...viewportStyle, ...style } : style}
       {...props}
     />
   );

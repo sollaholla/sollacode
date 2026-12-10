@@ -137,6 +137,7 @@ import { SidebarTrigger } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
@@ -163,6 +164,53 @@ type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "do
 
 const PRESET_AGENT_COUNTS = [1, 2, 3, 4] as const;
 const CUSTOM_AGENTS_VALUE = "__custom__";
+const AUTO_INTAKE_MODEL_STORAGE_PREFIX = "solla:vibe:autoIntakeModel:";
+
+function readRememberedAutoIntakeModel(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+): ModelSelection | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(
+      `${AUTO_INTAKE_MODEL_STORAGE_PREFIX}${environmentId}:${projectId}`,
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ModelSelection> | null;
+    if (
+      parsed &&
+      typeof parsed.instanceId === "string" &&
+      parsed.instanceId.length > 0 &&
+      typeof parsed.model === "string" &&
+      parsed.model.length > 0
+    ) {
+      return createModelSelection(
+        parsed.instanceId as ProviderInstanceId,
+        parsed.model,
+        Array.isArray(parsed.options) ? parsed.options : undefined,
+      );
+    }
+  } catch {
+    // Ignore corrupt localStorage entries.
+  }
+  return null;
+}
+
+function writeRememberedAutoIntakeModel(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  selection: ModelSelection,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      `${AUTO_INTAKE_MODEL_STORAGE_PREFIX}${environmentId}:${projectId}`,
+      JSON.stringify(selection),
+    );
+  } catch {
+    // Ignore storage quota / private-mode errors.
+  }
+}
 const QUEUE_DROPPABLE_ID = "vibe-column-queue";
 const IN_PROGRESS_DROPPABLE_ID = "vibe-column-in-progress";
 const DONE_DROPPABLE_ID = "vibe-column-done";
@@ -986,6 +1034,9 @@ export function VibeBoardPage({
   const [createOpen, setCreateOpen] = useState(false);
   const [createMode, setCreateMode] = useState<"auto" | "manual">("auto");
   const [autoPrompt, setAutoPrompt] = useState("");
+  const [rememberedAutoModel, setRememberedAutoModel] = useState<ModelSelection | null>(() =>
+    readRememberedAutoIntakeModel(environmentId, projectId),
+  );
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newItemType, setNewItemType] = useState<VibeItemType | null>(null);
@@ -1006,6 +1057,7 @@ export function VibeBoardPage({
     setDraftReviewer(undefined);
     setDraftRelease(undefined);
     setShowShippedArchive(false);
+    setRememberedAutoModel(readRememberedAutoIntakeModel(environmentId, projectId));
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
   }, [environmentId, projectId]);
 
@@ -1123,6 +1175,30 @@ export function VibeBoardPage({
   const effectiveReviewerSelection =
     (draftReviewer !== undefined ? draftReviewer : board?.reviewerModelSelection) ??
     effectiveBuilderSelection;
+  const effectiveAutoIntakeSelection =
+    rememberedAutoModel ?? board?.advisorModelSelection ?? effectiveBuilderSelection;
+  const autoIntakeModelOptionsByInstance = useMemo(
+    () =>
+      getCustomModelOptionsByInstance(
+        environmentSettings,
+        envProviders,
+        effectiveAutoIntakeSelection.instanceId,
+        effectiveAutoIntakeSelection.model,
+      ),
+    [
+      effectiveAutoIntakeSelection.instanceId,
+      effectiveAutoIntakeSelection.model,
+      envProviders,
+      environmentSettings,
+    ],
+  );
+  const updateAutoIntakeModel = useCallback(
+    (next: ModelSelection) => {
+      setRememberedAutoModel(next);
+      writeRememberedAutoIntakeModel(environmentId, projectId, next);
+    },
+    [environmentId, projectId],
+  );
   const activeBuilderProvider = useMemo(
     () =>
       envProviders.find(
@@ -1139,6 +1215,13 @@ export function VibeBoardPage({
         ),
       ),
     [envProviders, environmentSettings],
+  );
+  const activeAutoIntakeEntry = useMemo(
+    () =>
+      instanceEntries.find(
+        (entry) => entry.instanceId === effectiveAutoIntakeSelection.instanceId,
+      ) ?? null,
+    [effectiveAutoIntakeSelection.instanceId, instanceEntries],
   );
   const rolePresets = useMemo(() => buildVibeRolePresets(instanceEntries), [instanceEntries]);
 
@@ -1280,6 +1363,7 @@ export function VibeBoardPage({
       input: {
         projectId,
         prompt: trimmed,
+        modelSelection: effectiveAutoIntakeSelection,
         ...(newAttachments.length > 0 ? { attachments: [...newAttachments] } : {}),
       },
     });
@@ -1421,6 +1505,7 @@ export function VibeBoardPage({
 
   const isRunning = board?.status === "running";
   const autoDequeue = board?.autoDequeue !== false;
+  const reuseChats = board?.reuseChats !== false;
 
   const handleStartQueuedItem = async (item: VibeItem) => {
     const result = await startItem({
@@ -2266,6 +2351,107 @@ export function VibeBoardPage({
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
             </div>
+
+            <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-semibold text-foreground">Ticket chat mode</span>
+                  <span
+                    className={cn(
+                      "rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
+                      reuseChats
+                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                        : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+                    )}
+                  >
+                    {reuseChats ? "Cache-friendly" : "Higher usage"}
+                  </span>
+                </div>
+                <p className="text-[11px] leading-snug text-muted-foreground">
+                  {reuseChats
+                    ? "1 Builder chat + 2 reusable side chats (Reviewer & Advisor) per ticket, with a single automatic settle when marked Done."
+                    : "Spawns separate top-level threads per review/advisor round and settles each one as it finishes."}
+                </p>
+              </div>
+              <div
+                role="radiogroup"
+                aria-label="Ticket chat reuse mode"
+                className="inline-flex shrink-0 items-center self-start rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:self-center"
+              >
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={reuseChats}
+                        onClick={() => {
+                          if (!reuseChats) {
+                            void updateBoard({
+                              environmentId,
+                              input: { projectId, reuseChats: true },
+                            });
+                          }
+                        }}
+                        className={cn(
+                          "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+                          reuseChats
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      />
+                    }
+                  >
+                    Reuse chats
+                  </TooltipTrigger>
+                  <TooltipPopup>
+                    Default: reuses 1 Builder chat + Reviewer &amp; Advisor side chats per ticket so
+                    prompt cache stays warm, settling once when Done.
+                  </TooltipPopup>
+                </Tooltip>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={!reuseChats}
+                        onClick={() => {
+                          if (reuseChats) {
+                            void updateBoard({
+                              environmentId,
+                              input: { projectId, reuseChats: false },
+                            });
+                          }
+                        }}
+                        className={cn(
+                          "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors",
+                          !reuseChats
+                            ? "bg-amber-500/15 text-amber-900 shadow-xs dark:text-amber-200"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      />
+                    }
+                  >
+                    Fresh per round
+                  </TooltipTrigger>
+                  <TooltipPopup>
+                    Warning: creating fresh threads each round busts prompt cache and uses more
+                    tokens.
+                  </TooltipPopup>
+                </Tooltip>
+              </div>
+            </div>
+            {!reuseChats ? (
+              <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-950 dark:text-amber-200">
+                <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  <strong>Prompt cache warning:</strong> Fresh chats per round discard prior
+                  context, bust prompt cache, and consume noticeably more usage than reusing ticket
+                  side chats.
+                </span>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
@@ -3085,7 +3271,7 @@ export function VibeBoardPage({
               inputMode="numeric"
               min={1}
               max={VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}
-              autoFocus
+              autoFocus={!isCoarsePointerDevice()}
               value={customAgentsInput}
               onChange={(event) => {
                 setCustomAgentsInput(event.target.value);
@@ -3269,30 +3455,110 @@ export function VibeBoardPage({
             ) : null}
 
             {createMode === "auto" ? (
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <label htmlFor="vibe-auto-prompt" className="text-xs font-medium text-foreground">
-                    Request
-                  </label>
-                  <span className="text-[11px] text-muted-foreground">
-                    Paste screenshots anywhere with ⌘V
-                  </span>
+              <div className="flex flex-col gap-3">
+                {envProviders.length > 0 ? (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">
+                        Auto-route model &amp; account
+                      </span>
+                      <span className="text-[11px] text-muted-foreground">
+                        Remembered for this project
+                      </span>
+                    </div>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <ProviderModelPicker
+                        activeInstanceId={effectiveAutoIntakeSelection.instanceId}
+                        model={effectiveAutoIntakeSelection.model}
+                        lockedProvider={null}
+                        instanceEntries={instanceEntries}
+                        modelOptionsByInstance={autoIntakeModelOptionsByInstance}
+                        triggerVariant="outline"
+                        triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                        triggerAriaLabel="Auto-route model"
+                        onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                        onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
+                          const nextSelection = selectAppModelWithHighEffort(
+                            effectiveAutoIntakeSelection,
+                            createModelSelection(instanceId, model),
+                            envProviders,
+                          );
+                          updateAutoIntakeModel(nextSelection);
+                        }}
+                      />
+                      <TraitsPicker
+                        provider={activeAutoIntakeEntry?.driverKind ?? DEFAULT_DRIVER_KIND}
+                        models={activeAutoIntakeEntry?.models ?? []}
+                        model={effectiveAutoIntakeSelection.model}
+                        prompt=""
+                        onPromptChange={() => {}}
+                        modelOptions={effectiveAutoIntakeSelection.options}
+                        allowPromptInjectedEffort={false}
+                        triggerVariant="outline"
+                        triggerClassName="h-9 shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                        onModelOptionsChange={(nextOptions) => {
+                          updateAutoIntakeModel(
+                            createModelSelection(
+                              effectiveAutoIntakeSelection.instanceId,
+                              effectiveAutoIntakeSelection.model,
+                              nextOptions,
+                            ),
+                          );
+                        }}
+                      />
+                      <ProviderAccountSwitcher
+                        providers={envProviders}
+                        activeInstanceId={effectiveAutoIntakeSelection.instanceId}
+                        activeSwitch={accountSwitch.providerAccountSwitch}
+                        activeModel={effectiveAutoIntakeSelection.model}
+                        environmentId={environmentId}
+                        onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+                        onUseAccount={(instanceId, model) => {
+                          const nextSelection = selectAppModelWithHighEffort(
+                            effectiveAutoIntakeSelection,
+                            createModelSelection(instanceId, model),
+                            envProviders,
+                          );
+                          updateAutoIntakeModel(nextSelection);
+                        }}
+                        onSignInAccount={(instanceId) =>
+                          void accountSwitch.beginProviderAccountSwitch(instanceId)
+                        }
+                        onManageAccounts={() => void navigate({ to: "/settings" })}
+                        onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="vibe-auto-prompt"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Request
+                    </label>
+                    <span className="text-[11px] text-muted-foreground">
+                      Paste screenshots anywhere with ⌘V
+                    </span>
+                  </div>
+                  <Textarea
+                    id="vibe-auto-prompt"
+                    value={autoPrompt}
+                    onChange={(event) => setAutoPrompt(event.target.value)}
+                    onKeyDown={(event) => {
+                      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                        event.preventDefault();
+                        void handleAutoIntake();
+                      }
+                    }}
+                    rows={isCoarsePointerDevice() ? 4 : 6}
+                    placeholder="e.g. Shadows flicker on the bridge at sunset — see screenshot. Check if an active task already owns lighting or queue a high-priority bug."
+                    aria-label="Auto request"
+                    autoFocus={!isCoarsePointerDevice()}
+                  />
                 </div>
-                <Textarea
-                  id="vibe-auto-prompt"
-                  value={autoPrompt}
-                  onChange={(event) => setAutoPrompt(event.target.value)}
-                  onKeyDown={(event) => {
-                    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                      event.preventDefault();
-                      void handleAutoIntake();
-                    }
-                  }}
-                  rows={6}
-                  placeholder="e.g. Shadows flicker on the bridge at sunset — see screenshot. Check if an active task already owns lighting or queue a high-priority bug."
-                  aria-label="Auto request"
-                  autoFocus
-                />
               </div>
             ) : (
               <>
@@ -3312,7 +3578,7 @@ export function VibeBoardPage({
                     }}
                     placeholder="e.g. Add keyboard navigation to the Kanban board"
                     aria-label="New item title"
-                    autoFocus
+                    autoFocus={!isCoarsePointerDevice()}
                   />
                 </div>
 

@@ -5,6 +5,7 @@ import { XIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { useModalInertBackground } from "./modalInert";
+import { useVisualViewportOverlayStyle } from "./useVisualViewportInsetStyle";
 import { ScrollArea } from "~/components/ui/scroll-area";
 
 const Sheet = SheetPrimitive.Root;
@@ -36,23 +37,28 @@ function SheetViewport({
   className,
   side,
   variant = "default",
+  style,
   ...props
 }: SheetPrimitive.Viewport.Props & {
   side?: "right" | "left" | "top" | "bottom";
   variant?: "default" | "inset";
 }) {
+  const { style: viewportStyle, keyboardOpen } = useVisualViewportOverlayStyle();
   return (
     <SheetPrimitive.Viewport
       className={cn(
         "fixed inset-0 z-50 grid data-closed:pointer-events-none data-ending-style:pointer-events-none",
-        side === "bottom" && "grid grid-rows-[1fr_auto] pt-12",
+        side === "bottom" &&
+          (keyboardOpen ? "grid grid-rows-[1fr_auto] pt-2" : "grid grid-rows-[1fr_auto] pt-12"),
         side === "top" && "grid grid-rows-[auto_1fr] pb-12",
         side === "left" && "flex justify-start",
         side === "right" && "flex justify-end",
         variant === "inset" && "sm:p-4",
         className,
       )}
+      data-keyboard-open={keyboardOpen ? "true" : undefined}
       data-slot="sheet-viewport"
+      style={viewportStyle ? { ...viewportStyle, ...style } : style}
       {...props}
     />
   );

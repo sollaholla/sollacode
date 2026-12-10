@@ -111,6 +111,8 @@ export const ThreadCreatedPayload = Schema.Struct({
   title: TrimmedNonEmptyString,
   createdByThreadId: Schema.optionalKey(ThreadId),
   browserProfileThreadId: Schema.optionalKey(ThreadId),
+  isSideChat: Schema.optionalKey(Schema.Boolean),
+  sideChatParentThreadId: Schema.optionalKey(ThreadId),
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE))),
   interactionMode: ProviderInteractionMode.pipe(

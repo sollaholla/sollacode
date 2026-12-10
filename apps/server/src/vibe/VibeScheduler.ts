@@ -63,6 +63,7 @@ import {
   vibeAdvisorStuckPrompt,
   vibeReleaseAgentNudgePrompt,
   vibeReleaseAgentPrompt,
+  vibeReviewerFollowUpPrompt,
   vibeReviewerNudgePrompt,
   vibeReviewerPrompt,
   vibeWorkerMergeConflictPrompt,
@@ -289,6 +290,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const shell = yield* getShell(threadId);
       if (Option.isNone(shell)) return true;
+      if (shell.value.isSideChat === true) return true;
       if (shell.value.archivedAt !== null) return true;
       if (shell.value.settledOverride === "settled" && shell.value.settledAt !== null) return true;
       if (
@@ -337,7 +339,10 @@ export const make = Effect.gen(function* () {
       if (item.advisorThreadId) {
         threadEntries.push({ threadId: item.advisorThreadId, role: "Advisor" });
       }
-      if (item.releaseThreadId) {
+      if (
+        item.releaseThreadId &&
+        item.releaseThreadId !== ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`)
+      ) {
         threadEntries.push({ threadId: item.releaseThreadId, role: "Release" });
       }
       for (const review of reviews) {
@@ -386,6 +391,12 @@ export const make = Effect.gen(function* () {
           role: "Reviewer",
           review,
         });
+        if (board.reuseChats !== false) {
+          // Reused reviewer side chats stay attached to the Builder thread and
+          // settle once when the item reaches Done.
+          settledClosedReviews.add(review.reviewId);
+          continue;
+        }
         const settled = yield* settleSingleThreadIfReady(
           review.reviewerThreadId,
           "vibe-settle-review",
@@ -429,11 +440,16 @@ export const make = Effect.gen(function* () {
         .map((entry) => entry.releaseThreadId)
         .filter((id): id is ThreadId => id !== null),
     );
+    const mergingProjectIds = new Set<string>(
+      activeItems.filter((entry) => entry.status === "merging").map((entry) => entry.projectId),
+    );
     const dbUnsettledReleaseThreads = yield* store
       .listUnsettledReleaseThreads()
       .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
     for (const threadId of dbUnsettledReleaseThreads) {
       if (activeReleaseThreadIds.has(threadId)) continue;
+      const suffix = threadId.slice(VIBE_RELEASE_THREAD_ID_PREFIX.length);
+      if (mergingProjectIds.has(suffix)) continue;
       yield* preserveThreadSummary({ threadId, role: "Release" });
       yield* settleSingleThreadIfReady(threadId, "vibe-settle-release");
     }
@@ -815,15 +831,25 @@ export const make = Effect.gen(function* () {
     readonly title: string;
     readonly modelSelection: ModelSelection;
     readonly context: VibeProjectContext;
+    readonly isSideChat?: boolean;
+    readonly sideChatParentThreadId?: ThreadId | null;
+    readonly forceProjectWorkspace?: boolean;
   }) =>
     Effect.gen(function* () {
-      const worktree = input.item.workspaceKind === "worktree";
+      const worktree =
+        input.forceProjectWorkspace !== true && input.item.workspaceKind === "worktree";
       yield* engine.dispatch({
         type: "thread.create",
         commandId: CommandId.make(`vibe-thread:${input.threadId}`),
         threadId: input.threadId,
         projectId: input.item.projectId,
         title: input.title,
+        ...(input.isSideChat === true && input.sideChatParentThreadId
+          ? {
+              isSideChat: true,
+              sideChatParentThreadId: input.sideChatParentThreadId,
+            }
+          : {}),
         modelSelection: input.modelSelection,
         runtimeMode: "full-access",
         interactionMode: "agent",
@@ -831,6 +857,26 @@ export const make = Effect.gen(function* () {
         worktreePath: worktree ? workingDirectory(input.item, input.context) : null,
         createdAt: yield* nowIso,
       });
+    });
+
+  const chooseAdvisorThreadId = (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    reason: "start" | "stuck",
+    round?: number,
+  ) =>
+    Effect.gen(function* () {
+      if (board.reuseChats !== false) {
+        const canonical = ThreadId.make(`${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}`);
+        const shell = yield* getShell(canonical);
+        if (Option.isNone(shell) || shell.value.archivedAt === null) {
+          return canonical;
+        }
+      }
+      const tag = reason === "stuck" && round !== undefined ? `round-${round}` : reason;
+      return ThreadId.make(
+        `${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}:${tag}:${randomSuffix()}`,
+      );
     });
 
   // -------------------------------------------------------------------------
@@ -983,9 +1029,26 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const round = item.reviewRound + 1;
       const reviewId = VibeReviewId.make(NodeCrypto.randomUUID());
-      const reviewerThreadId = ThreadId.make(
-        `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}:${round}:${randomSuffix()}`,
-      );
+      let reviewerThreadId: ThreadId;
+      let reusingWarmReviewer = false;
+      if (board.reuseChats !== false) {
+        const canonical = ThreadId.make(`${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}`);
+        const existingShell = yield* getShell(canonical);
+        if (Option.isNone(existingShell)) {
+          reviewerThreadId = canonical;
+        } else if (existingShell.value.archivedAt === null) {
+          reviewerThreadId = canonical;
+          reusingWarmReviewer = existingShell.value.latestTurn !== null;
+        } else {
+          reviewerThreadId = ThreadId.make(
+            `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}:${round}:${randomSuffix()}`,
+          );
+        }
+      } else {
+        reviewerThreadId = ThreadId.make(
+          `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}:${round}:${randomSuffix()}`,
+        );
+      }
       const checkout =
         item.workspaceKind === "worktree" && item.worktreePath
           ? item.worktreePath
@@ -1043,7 +1106,14 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.mapError(storeFailure("starting the review")));
       if (saved === null) return;
       yield* boards.changed(item.projectId);
-      yield* note(saved, `Review round ${round} started with a fresh, independent reviewer.`);
+      yield* note(
+        saved,
+        reusingWarmReviewer
+          ? `Review round ${round} continuing in reviewer side chat (preserving prompt cache).`
+          : board.reuseChats !== false
+            ? `Review round ${round} started in reviewer side chat.`
+            : `Review round ${round} started with a fresh, independent reviewer.`,
+      );
     });
 
   const failedReviewsForItem = (item: Pick<VibeItemRecord, "projectId" | "itemId">) =>
@@ -1131,6 +1201,13 @@ export const make = Effect.gen(function* () {
       );
       if (saved === null) return;
       if (item.advisorThreadId !== null) {
+        yield* preserveThreadSummary({
+          threadId: item.advisorThreadId,
+          role: "Advisor",
+          item: saved,
+        });
+      }
+      if (item.advisorThreadId !== null && board.reuseChats === false) {
         pendingSettleThreads.add(item.advisorThreadId);
         yield* settleSingleThreadIfReady(item.advisorThreadId, "vibe-settle-advisor").pipe(
           Effect.tap((settled) =>
@@ -1176,12 +1253,18 @@ export const make = Effect.gen(function* () {
             });
             return;
           }
+          const reuseAsSideChat = board.reuseChats !== false && item.workerThreadId !== null;
           const created = yield* createChat({
             threadId: advisorThreadId,
             item,
-            title: `Advisor (${reason === "stuck" ? "recovery" : "start"}): ${item.title}`,
+            title: reuseAsSideChat
+              ? `Advisor: ${item.title}`
+              : `Advisor (${reason === "stuck" ? "recovery" : "start"}): ${item.title}`,
             modelSelection,
             context,
+            ...(reuseAsSideChat
+              ? { isSideChat: true, sideChatParentThreadId: item.workerThreadId }
+              : {}),
           }).pipe(Effect.result);
           if (created._tag === "Failure") {
             yield* finishAdvisor({
@@ -1199,6 +1282,21 @@ export const make = Effect.gen(function* () {
         );
         const promptText = yield* buildAdvisorPrompt(item, board, context);
         const advisorModel = board.advisorModelSelection ?? (yield* resolveModel(board, context));
+        if (
+          advisorModel !== null &&
+          !sameModelSelection(shell.value.modelSelection, advisorModel)
+        ) {
+          yield* engine
+            .dispatch({
+              type: "thread.meta.update",
+              commandId: CommandId.make(`vibe-advisor-model:${advisorThreadId}:${randomSuffix()}`),
+              threadId: advisorThreadId,
+              modelSelection: advisorModel,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
+        settleSeen.delete(advisorThreadId);
+        summarizedSettledThreads.delete(advisorThreadId);
         const saved = yield* patchItem(item, (latest, now) =>
           latest.status === "working" &&
           latest.advisorThreadId === advisorThreadId &&
@@ -1467,9 +1565,7 @@ export const make = Effect.gen(function* () {
           item.promptText === null &&
           board.advisorModelSelection !== null
         ) {
-          const advisorThreadId = ThreadId.make(
-            `${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}:start:${randomSuffix()}`,
-          );
+          const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "start");
           const saved = yield* patchItem(item, (latest, now) =>
             latest.status === "working" &&
             latest.promptMessageId === null &&
@@ -1756,6 +1852,9 @@ export const make = Effect.gen(function* () {
               : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Auto-approved — starting release into ${effectiveTargetBranch ?? "base branch"}.`
             : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Moved to Done on its worktree — ready for Release.`,
         );
+        if (saved !== null && saved.status === "ready-to-release") {
+          yield* settleDoneItemThreads(saved);
+        }
         return;
       }
       const latestLowest = lowestVibeGrade(review.grades);
@@ -1771,9 +1870,7 @@ export const make = Effect.gen(function* () {
         latestLowest !== null &&
         vibeGradeRank(latestLowest) >= vibeGradeRank(previousLowest);
       if (gradeStalled) {
-        const advisorThreadId = ThreadId.make(
-          `${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}:round-${review.round}:${randomSuffix()}`,
-        );
+        const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "stuck", review.round);
         yield* patchItem(item, (latest, now) =>
           latest.status === "reviewing"
             ? {
@@ -1867,12 +1964,18 @@ export const make = Effect.gen(function* () {
             yield* needsYou(item, "setup-failed", "There is no model to run the reviewer.");
             return;
           }
+          const reuseAsSideChat = board.reuseChats !== false && item.workerThreadId !== null;
           const created = yield* createChat({
             threadId: review.reviewerThreadId,
             item,
-            title: `Review ${review.round}: ${item.title}`,
+            title: reuseAsSideChat
+              ? `Reviewer: ${item.title}`
+              : `Review ${review.round}: ${item.title}`,
             modelSelection,
             context,
+            ...(reuseAsSideChat
+              ? { isSideChat: true, sideChatParentThreadId: item.workerThreadId }
+              : {}),
           }).pipe(Effect.result);
           if (created._tag === "Failure") {
             yield* closeReview(review, "invalid");
@@ -1890,16 +1993,40 @@ export const make = Effect.gen(function* () {
           promptDispatchedAt: now,
         }));
         if (saved === null) return;
+        const isWarmReusedReviewer = shell.value.latestTurn !== null;
+        if (
+          reviewerModel !== null &&
+          !sameModelSelection(shell.value.modelSelection, reviewerModel)
+        ) {
+          yield* engine
+            .dispatch({
+              type: "thread.meta.update",
+              commandId: CommandId.make(
+                `vibe-reviewer-model:${review.reviewerThreadId}:${randomSuffix()}`,
+              ),
+              threadId: review.reviewerThreadId,
+              modelSelection: reviewerModel,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+        }
+        settleSeen.delete(review.reviewerThreadId);
+        summarizedSettledThreads.delete(review.reviewerThreadId);
         yield* dispatchTurn({
           commandId: `vibe-review-turn:${review.reviewId}`,
           threadId: review.reviewerThreadId,
           messageId: saved.promptMessageId,
-          text: vibeReviewerPrompt({
-            item: itemBrief(item, board, context),
-            workerSummary: item.submittedSummary,
-          }),
+          text: isWarmReusedReviewer
+            ? vibeReviewerFollowUpPrompt({
+                item: itemBrief(item, board, context),
+                round: review.round,
+                workerSummary: item.submittedSummary,
+              })
+            : vibeReviewerPrompt({
+                item: itemBrief(item, board, context),
+                workerSummary: item.submittedSummary,
+              }),
           ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
-          ...(item.attachments && item.attachments.length > 0
+          ...(!isWarmReusedReviewer && item.attachments && item.attachments.length > 0
             ? { attachments: item.attachments }
             : {}),
         }).pipe(Effect.ignoreCause({ log: true }));
@@ -1960,6 +2087,7 @@ export const make = Effect.gen(function* () {
             promptDispatchedAt: now,
           }));
           if (saved === null) return;
+          const isWarmReusedReviewer = Option.isSome(shell) && shell.value.latestTurn !== null;
           yield* dispatchTurn({
             commandId: `vibe-review-turn:${review.reviewId}:${saved.nudgedAt ? "nudge" : "prompt"}:retry:${attempt}`,
             threadId: review.reviewerThreadId,
@@ -1967,10 +2095,16 @@ export const make = Effect.gen(function* () {
             text:
               saved.nudgedAt !== null
                 ? vibeReviewerNudgePrompt()
-                : vibeReviewerPrompt({
-                    item: itemBrief(item, board, context),
-                    workerSummary: item.submittedSummary,
-                  }),
+                : isWarmReusedReviewer
+                  ? vibeReviewerFollowUpPrompt({
+                      item: itemBrief(item, board, context),
+                      round: review.round,
+                      workerSummary: item.submittedSummary,
+                    })
+                  : vibeReviewerPrompt({
+                      item: itemBrief(item, board, context),
+                      workerSummary: item.submittedSummary,
+                    }),
             ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
           }).pipe(Effect.ignoreCause({ log: true }));
           return;
@@ -2313,8 +2447,37 @@ export const make = Effect.gen(function* () {
         return;
       }
 
-      // Phase 2: Spawn a fresh, visible Release Agent thread to audit the candidate merge commit.
+      // Phase 2: Reuse the project's Release Agent thread (when reuseChats is on) or spawn a fresh one.
       if (item.releaseThreadId === null) {
+        let reuseReleaseThreadId: ThreadId | null = null;
+        let reuseExistingReleaseShell: OrchestrationThreadShell | null = null;
+        if (board.reuseChats !== false) {
+          const canonicalReleaseId = ThreadId.make(
+            `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`,
+          );
+          const boardItems = yield* store
+            .listItems(item.projectId)
+            .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+          const busyOnOtherItem = boardItems.some(
+            (other) =>
+              other.itemId !== item.itemId &&
+              other.status === "merging" &&
+              other.releaseDecision === null &&
+              other.releaseThreadId === canonicalReleaseId,
+          );
+          if (busyOnOtherItem) {
+            // Serialize audits on the shared Release Agent chat so prompt cache stays intact.
+            return;
+          }
+          const existingShell = yield* getShell(canonicalReleaseId);
+          if (Option.isNone(existingShell)) {
+            reuseReleaseThreadId = canonicalReleaseId;
+          } else if (existingShell.value.archivedAt === null) {
+            reuseReleaseThreadId = canonicalReleaseId;
+            reuseExistingReleaseShell = existingShell.value;
+          }
+        }
+
         const prepared = yield* prepareVibeMergeInWorktree(boards.git, {
           root: context.workspaceRoot,
           worktree: worktreePath,
@@ -2367,24 +2530,45 @@ export const make = Effect.gen(function* () {
             grades: entry.grades,
           }));
 
-        const releaseThreadId = ThreadId.make(
-          `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.itemId}:${randomSuffix()}`,
-        );
-        const created = yield* createChat({
-          threadId: releaseThreadId,
-          item,
-          title: `Release (${targetBranch}): ${item.title}`,
-          modelSelection: releaseModel,
-          context,
-        }).pipe(Effect.result);
-        if (created._tag === "Failure") {
-          yield* needsYou(
+        const releaseThreadId =
+          reuseReleaseThreadId ??
+          ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${item.itemId}:${randomSuffix()}`);
+        if (reuseExistingReleaseShell !== null) {
+          if (!sameModelSelection(reuseExistingReleaseShell.modelSelection, releaseModel)) {
+            yield* engine
+              .dispatch({
+                type: "thread.meta.update",
+                commandId: CommandId.make(
+                  `vibe-release-model:${releaseThreadId}:${randomSuffix()}`,
+                ),
+                threadId: releaseThreadId,
+                modelSelection: releaseModel,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+          }
+        } else {
+          const created = yield* createChat({
+            threadId: releaseThreadId,
             item,
-            "setup-failed",
-            `Could not start Release Agent chat: ${created.failure.message}`,
-          );
-          return;
+            title:
+              reuseReleaseThreadId !== null
+                ? `Release Agent (${context.title})`
+                : `Release (${targetBranch}): ${item.title}`,
+            modelSelection: releaseModel,
+            context,
+            forceProjectWorkspace: reuseReleaseThreadId !== null,
+          }).pipe(Effect.result);
+          if (created._tag === "Failure") {
+            yield* needsYou(
+              item,
+              "setup-failed",
+              `Could not start Release Agent chat: ${created.failure.message}`,
+            );
+            return;
+          }
         }
+        settleSeen.delete(releaseThreadId);
+        summarizedSettledThreads.delete(releaseThreadId);
 
         const promptMessageId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release:${item.itemId}:${randomSuffix()}`,
@@ -2869,16 +3053,26 @@ export const make = Effect.gen(function* () {
         yield* stepItem(item);
       }
     }
-    // Forget in-memory observations for chats of items the loop no longer runs.
+    // Forget in-memory observations for chats of items the loop no longer runs,
+    // and clear settledDoneItems for any item that re-entered active work.
     const activeItemIds = new Set<string>(claimed.map((item) => item.itemId));
+    const activeThreadIds = new Set<string>();
+    for (const item of claimed) {
+      settledDoneItems.delete(item.itemId);
+      if (item.workerThreadId) activeThreadIds.add(item.workerThreadId);
+      if (item.advisorThreadId) activeThreadIds.add(item.advisorThreadId);
+      if (item.releaseThreadId) activeThreadIds.add(item.releaseThreadId);
+    }
+    const isTrackedActive = (threadId: string) =>
+      activeItemIds.has(itemIdOfVibeThread(threadId)) || activeThreadIds.has(threadId);
     for (const threadId of settleSeen.keys()) {
-      if (!activeItemIds.has(itemIdOfVibeThread(threadId))) settleSeen.delete(threadId);
+      if (!isTrackedActive(threadId)) settleSeen.delete(threadId);
     }
     for (const threadId of lastSyncedModel.keys()) {
-      if (!activeItemIds.has(itemIdOfVibeThread(threadId))) lastSyncedModel.delete(threadId);
+      if (!isTrackedActive(threadId)) lastSyncedModel.delete(threadId);
     }
     for (const threadId of resumedIncompleteTurns.keys()) {
-      if (!activeItemIds.has(itemIdOfVibeThread(threadId))) resumedIncompleteTurns.delete(threadId);
+      if (!isTrackedActive(threadId)) resumedIncompleteTurns.delete(threadId);
     }
     yield* settleRemainingDoneThreads;
   }).pipe(

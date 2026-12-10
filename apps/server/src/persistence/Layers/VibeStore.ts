@@ -67,6 +67,7 @@ const BoardDbRow = Schema.Struct({
   targetBranch: NullableString,
   autoReleaseReview: Schema.Number,
   autoDequeue: Schema.Number,
+  reuseChats: Schema.Number,
   tagStyles: Schema.fromJsonString(VibeTagStylesMap),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -78,6 +79,7 @@ const toBoard = (row: BoardDbRow): VibeBoard => ({
   targetBranch: nonEmptyOrNull(row.targetBranch) as VibeBoard["targetBranch"],
   autoReleaseReview: row.autoReleaseReview !== 0,
   autoDequeue: row.autoDequeue !== 0,
+  reuseChats: row.reuseChats !== 0,
 });
 
 const TagsJson = Schema.fromJsonString(Schema.Array(VibeTag));
@@ -359,6 +361,7 @@ const BOARD_COLUMNS = `
   target_branch AS "targetBranch",
   auto_release_review AS "autoReleaseReview",
   auto_dequeue AS "autoDequeue",
+  reuse_chats AS "reuseChats",
   tag_styles_json AS "tagStyles",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
@@ -455,7 +458,7 @@ const makeVibeStore = Effect.gen(function* () {
         project_id, status, max_concurrent_agents, target_grade, max_review_rounds,
         model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
         release_model_selection_json, release_approval, target_branch, auto_release_review,
-        auto_dequeue, tag_styles_json, created_at, updated_at
+        auto_dequeue, reuse_chats, tag_styles_json, created_at, updated_at
       ) VALUES (
         ${board.projectId}, ${board.status}, ${board.maxConcurrentAgents}, ${board.targetGrade},
         ${board.maxReviewRounds}, ${encodeModel(board.modelSelection)},
@@ -463,7 +466,8 @@ const makeVibeStore = Effect.gen(function* () {
         ${encodeModel(board.releaseModelSelection)},
         ${board.releaseApproval ?? "manual"}, ${board.targetBranch ?? null},
         ${board.autoReleaseReview === false ? 0 : 1},
-        ${board.autoDequeue === false ? 0 : 1}, ${JSON.stringify(board.tagStyles ?? {})},
+        ${board.autoDequeue === false ? 0 : 1},
+        ${board.reuseChats === false ? 0 : 1}, ${JSON.stringify(board.tagStyles ?? {})},
         ${board.createdAt}, ${board.updatedAt}
       )
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertBoardIfMissing")));
@@ -483,6 +487,7 @@ const makeVibeStore = Effect.gen(function* () {
         target_branch = ${board.targetBranch ?? null},
         auto_release_review = ${board.autoReleaseReview === false ? 0 : 1},
         auto_dequeue = ${board.autoDequeue === false ? 0 : 1},
+        reuse_chats = ${board.reuseChats === false ? 0 : 1},
         tag_styles_json = ${JSON.stringify(board.tagStyles ?? {})},
         updated_at = ${board.updatedAt}
       WHERE project_id = ${board.projectId}
@@ -540,7 +545,7 @@ const makeVibeStore = Effect.gen(function* () {
     Result: ItemDbRow,
     execute: () => sql`
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
-      WHERE status = 'done'
+      WHERE status IN ('done', 'ready-to-release')
       ORDER BY completed_at DESC, updated_at DESC
     `,
   });
@@ -734,8 +739,15 @@ const makeVibeStore = Effect.gen(function* () {
   const getReviewByThreadRow = SqlSchema.findOneOption({
     Request: Schema.Struct({ threadId: ThreadId }),
     Result: ReviewDbRow,
-    execute: ({ threadId }) =>
-      sql`SELECT ${sql.literal(REVIEW_COLUMNS)} FROM vibe_reviews WHERE reviewer_thread_id = ${threadId}`,
+    execute: ({ threadId }) => sql`
+      SELECT ${sql.literal(REVIEW_COLUMNS)} FROM vibe_reviews
+      WHERE reviewer_thread_id = ${threadId}
+      ORDER BY
+        CASE WHEN status = 'running' THEN 0 ELSE 1 END ASC,
+        round DESC,
+        created_at DESC
+      LIMIT 1
+    `,
   });
 
   const latestReviewRow = SqlSchema.findOneOption({
@@ -874,6 +886,7 @@ const makeVibeStore = Effect.gen(function* () {
       SELECT thread_id AS "threadId"
       FROM projection_threads
       WHERE thread_id LIKE 'vibe-advisor:%'
+        AND is_side_chat = 0
         AND archived_at IS NULL
         AND (settled_override IS NULL OR settled_override != 'settled')
     `,

@@ -442,6 +442,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ? { autoReleaseReview: input.autoReleaseReview }
             : {}),
           ...(input.autoDequeue != null ? { autoDequeue: input.autoDequeue } : {}),
+          ...(input.reuseChats != null ? { reuseChats: input.reuseChats } : {}),
           ...(modelSelection !== undefined ? { modelSelection } : {}),
           ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
           ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
@@ -450,7 +451,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, releaseApproval=${board.board.releaseApproval ?? "manual"}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval ?? "manual"}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}).`,
         board,
       };
     }

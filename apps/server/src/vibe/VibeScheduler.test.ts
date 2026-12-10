@@ -72,6 +72,9 @@ const makeShell = (
     id: command.threadId,
     projectId: command.projectId,
     title: command.title,
+    isSideChat: command.isSideChat === true,
+    sideChatParentThreadId:
+      command.isSideChat === true ? (command.sideChatParentThreadId ?? null) : null,
     modelSelection: command.modelSelection,
     runtimeMode: command.runtimeMode,
     interactionMode: command.interactionMode,
@@ -389,10 +392,11 @@ describe("VibeScheduler in a folder project", () => {
       assert.strictEqual(revision.message.messageId, `vibe:${item.itemId}:2`);
       assert.include(revision.message.text, "The save button has no label (page.tsx:40).");
 
-      // The second round gets a brand-new reviewer chat.
+      // By default (reuseChats=true), round 2 reuses the same reviewer side chat to preserve prompt cache.
       const second = yield* handInAndOpenReview(world, item.itemId);
       assert.strictEqual(second.round, 2);
-      assert.notStrictEqual(second.reviewerThreadId, review.reviewerThreadId);
+      assert.strictEqual(second.reviewerThreadId, review.reviewerThreadId);
+      assert.strictEqual(world.shells.get(second.reviewerThreadId)?.isSideChat, true);
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
@@ -789,14 +793,18 @@ describe("VibeScheduler in a git project", () => {
       assert.strictEqual(NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"), "one\ntwo\n");
       assert.isFalse(NodeFS.existsSync(item.worktreePath), "the worktree is cleaned up");
 
-      // Done item's worker and reviewer threads are automatically settled.
+      // Done item's Builder thread is automatically settled once; its reviewer is a side chat under it.
       const settledIds = new Set(
         world.commands
           .filter((command) => command.type === "thread.settle")
           .map((command) => command.threadId),
       );
       assert.isTrue(settledIds.has(done.workerThreadId!));
-      assert.isTrue(settledIds.has(review.reviewerThreadId));
+      assert.strictEqual(world.shells.get(review.reviewerThreadId)?.isSideChat, true);
+      assert.strictEqual(
+        world.shells.get(review.reviewerThreadId)?.sideChatParentThreadId,
+        done.workerThreadId,
+      );
 
       const afterPreview = yield* boards.releasePreview(projectId);
       assert.strictEqual(afterPreview.stagedItems.length, 0);
@@ -927,7 +935,7 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
-        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false, reuseChats: false });
         const scheduler = yield* VibeScheduler;
         const item = yield* startItem(world, "Polish feature");
         assert.ok(item.worktreePath);
@@ -988,7 +996,7 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
-        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false, reuseChats: false });
         const scheduler = yield* VibeScheduler;
         const item = yield* startItem(world, "Accept grade C snapshot");
         assert.ok(item.worktreePath);
@@ -1228,6 +1236,238 @@ describe("VibeScheduler in a git project", () => {
       assert.ok((yield* getItem(item.itemId)).workerThreadId);
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  it.effect(
+    "reuseChats=true (default) reuses 1 Reviewer & 1 Advisor side chat per ticket and settles once on Done",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const advisorModel: ModelSelection = {
+          instanceId: ProviderInstanceId.make("mock-provider"),
+          model: "advisor-model",
+        };
+        yield* boards.updateBoard({ projectId, advisorModelSelection: advisorModel });
+
+        const created = yield* boards.createItem({
+          projectId,
+          title: "Cache-friendly ticket",
+          description: "Reuse reviewer and advisor side chats.",
+        });
+
+        // Claim -> creates Builder chat -> creates Advisor side chat
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const withAdvisor = yield* getItem(created.itemId);
+        assert.ok(withAdvisor.workerThreadId);
+        assert.ok(withAdvisor.advisorThreadId);
+        const workerId = withAdvisor.workerThreadId;
+        const advisorId = withAdvisor.advisorThreadId;
+        const advisorShell = world.shells.get(advisorId);
+        assert.strictEqual(advisorShell?.isSideChat, true);
+        assert.strictEqual(advisorShell?.sideChatParentThreadId, workerId);
+
+        // Complete Advisor guidance turn -> Advisor side chat must NOT be settled individually
+        yield* settleTurn(world, {
+          threadId: advisorId,
+          messageId: withAdvisor.advisorPromptMessageId!,
+          state: "completed",
+          reply: "Follow the architecture.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        assert.strictEqual(
+          world.commands.some((cmd) => cmd.type === "thread.settle" && cmd.threadId === advisorId),
+          false,
+        );
+
+        // Builder submits Round 1 -> Reviewer side chat created under Builder
+        const working1 = yield* getItem(created.itemId);
+        yield* boards.submitWork({ threadId: workerId, summary: "First pass" });
+        yield* settleTurn(world, {
+          threadId: workerId,
+          messageId: working1.promptMessageId!,
+          state: "completed",
+          reply: "Submitted.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        // Create + dispatch reviewer side chat
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const rev1 = Option.getOrThrow(yield* store.latestReview(created.itemId));
+        const reviewerShell = world.shells.get(rev1.reviewerThreadId);
+        assert.strictEqual(reviewerShell?.isSideChat, true);
+        assert.strictEqual(reviewerShell?.sideChatParentThreadId, workerId);
+
+        // Round 1 fails (grade C) -> Reviewer side chat must NOT be settled mid-item
+        yield* boards.submitReview({
+          threadId: rev1.reviewerThreadId,
+          grades: [{ discipline: "Correctness", grade: "C", findings: "Fix edge case" }],
+          summary: "Needs revision",
+        });
+        yield* settleTurn(world, {
+          threadId: rev1.reviewerThreadId,
+          messageId: rev1.promptMessageId,
+          state: "completed",
+          reply: "Reviewed.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        assert.strictEqual(
+          world.commands.some(
+            (cmd) => cmd.type === "thread.settle" && cmd.threadId === rev1.reviewerThreadId,
+          ),
+          false,
+        );
+
+        // Builder submits Round 2 -> reuses the EXACT SAME Reviewer side chat
+        yield* scheduler.drain;
+        const working2 = yield* getItem(created.itemId);
+        yield* boards.submitWork({ threadId: workerId, summary: "Second pass" });
+        yield* settleTurn(world, {
+          threadId: workerId,
+          messageId: working2.promptMessageId!,
+          state: "completed",
+          reply: "Submitted round 2.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        yield* scheduler.drain;
+
+        const rev2 = Option.getOrThrow(yield* store.latestReview(created.itemId));
+        assert.strictEqual(rev2.round, 2);
+        assert.strictEqual(rev2.reviewerThreadId, rev1.reviewerThreadId);
+
+        // Round 2 stalls at C -> Advisor reuses the EXACT SAME Advisor side chat
+        yield* boards.submitReview({
+          threadId: rev2.reviewerThreadId,
+          grades: [{ discipline: "Correctness", grade: "C", findings: "Still broken" }],
+          summary: "Still needs work",
+        });
+        yield* settleTurn(world, {
+          threadId: rev2.reviewerThreadId,
+          messageId: rev2.promptMessageId,
+          state: "completed",
+          reply: "Reviewed round 2.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        const stuckItem = yield* getItem(created.itemId);
+        assert.strictEqual(stuckItem.advisorThreadId, advisorId);
+
+        // Advisor gives recovery guidance -> Builder submits Round 3 -> Reviewer passes -> SINGLE settle on Builder
+        yield* scheduler.drain;
+        const advisorRetry = yield* getItem(created.itemId);
+        yield* settleTurn(world, {
+          threadId: advisorId,
+          messageId: advisorRetry.advisorPromptMessageId!,
+          state: "completed",
+          reply: "Recovery guidance.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        yield* scheduler.drain;
+
+        const working3 = yield* getItem(created.itemId);
+        yield* boards.submitWork({ threadId: workerId, summary: "Fixed completely" });
+        yield* settleTurn(world, {
+          threadId: workerId,
+          messageId: working3.promptMessageId!,
+          state: "completed",
+          reply: "Submitted round 3.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        yield* scheduler.drain;
+
+        const rev3 = Option.getOrThrow(yield* store.latestReview(created.itemId));
+        assert.strictEqual(rev3.reviewerThreadId, rev1.reviewerThreadId);
+        yield* boards.submitReview({
+          threadId: rev3.reviewerThreadId,
+          grades: [{ discipline: "Correctness", grade: "A", findings: "" }],
+          summary: "All good",
+        });
+        yield* settleTurn(world, {
+          threadId: rev3.reviewerThreadId,
+          messageId: rev3.promptMessageId,
+          state: "completed",
+          reply: "Passed.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+
+        assert.strictEqual((yield* getItem(created.itemId)).status, "done");
+        const settleThreadIds = world.commands
+          .filter((cmd) => cmd.type === "thread.settle")
+          .map((cmd) => cmd.threadId);
+        // Single automatic settle: only the main Builder chat is settled once the item is Done.
+        assert.deepStrictEqual(settleThreadIds, [workerId]);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "reuseChats=false creates separate top-level Reviewer threads per round and settles each after its round",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, reuseChats: false });
+
+        const item = yield* startItem(world);
+        yield* boards.submitWork({ threadId: item.workerThreadId!, summary: "Pass 1" });
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId!,
+          messageId: item.promptMessageId!,
+          state: "completed",
+          reply: "Pass 1.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const rev1 = Option.getOrThrow(yield* store.latestReview(item.itemId));
+        assert.strictEqual(world.shells.get(rev1.reviewerThreadId)?.isSideChat, false);
+
+        yield* boards.submitReview({
+          threadId: rev1.reviewerThreadId,
+          grades: [{ discipline: "Correctness", grade: "C", findings: "Fix" }],
+          summary: "Needs fix",
+        });
+        yield* settleTurn(world, {
+          threadId: rev1.reviewerThreadId,
+          messageId: rev1.promptMessageId,
+          state: "completed",
+          reply: "Reviewed.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        assert.strictEqual(
+          world.commands.some(
+            (cmd) => cmd.type === "thread.settle" && cmd.threadId === rev1.reviewerThreadId,
+          ),
+          true,
+        );
+
+        // Round 2 spawns a fresh distinct top-level reviewer thread
+        yield* scheduler.drain;
+        const working2 = yield* getItem(item.itemId);
+        yield* boards.submitWork({ threadId: item.workerThreadId!, summary: "Pass 2" });
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId!,
+          messageId: working2.promptMessageId!,
+          state: "completed",
+          reply: "Pass 2.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const rev2 = Option.getOrThrow(yield* store.latestReview(item.itemId));
+        assert.notStrictEqual(rev2.reviewerThreadId, rev1.reviewerThreadId);
+        assert.strictEqual(world.shells.get(rev2.reviewerThreadId)?.isSideChat, false);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });
 
 describe("VibeBoards", () => {

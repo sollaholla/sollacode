@@ -261,6 +261,10 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For update_board: true (default) to start queued items automatically as agent slots open, or false to hold queued items until started manually via start_item.",
   }),
+  reuseChats: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For update_board: true (default, cache-friendly) to reuse 1 main Builder chat + up to 2 side chats (Reviewer & Advisor) per ticket and settle once on Done, or false to create fresh separate chats per round (busts prompt cache and increases usage).",
+  }),
   builderModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
       "For update_board: set Builder model ({ instanceId, model, effort? }), or pass null to reset to the project default. Check action=provider_usage first to pick an account with headroom.",

@@ -152,8 +152,9 @@ export function projectLifecycleEvent(
             ...(payload.browserProfileThreadId !== undefined
               ? { browserProfileThreadId: payload.browserProfileThreadId }
               : {}),
-            isSideChat: false,
-            sideChatParentThreadId: null,
+            isSideChat: payload.isSideChat === true,
+            sideChatParentThreadId:
+              payload.isSideChat === true ? (payload.sideChatParentThreadId ?? null) : null,
             modelSelection: payload.modelSelection,
             runtimeMode: payload.runtimeMode,
             interactionMode: payload.interactionMode,

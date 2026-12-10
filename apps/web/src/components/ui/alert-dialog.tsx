@@ -9,6 +9,7 @@ import {
   DIALOG_POPUP_CLASS,
 } from "~/components/ui/dialog-styles";
 import { useModalInertBackground } from "~/components/ui/modalInert";
+import { useVisualViewportOverlayStyle } from "~/components/ui/useVisualViewportInsetStyle";
 
 const AlertDialogCreateHandle = AlertDialogPrimitive.createHandle;
 
@@ -31,14 +32,18 @@ function AlertDialogBackdrop({ className, ...props }: AlertDialogPrimitive.Backd
   );
 }
 
-function AlertDialogViewport({ className, ...props }: AlertDialogPrimitive.Viewport.Props) {
+function AlertDialogViewport({ className, style, ...props }: AlertDialogPrimitive.Viewport.Props) {
+  const { style: viewportStyle, keyboardOpen } = useVisualViewportOverlayStyle();
   return (
     <AlertDialogPrimitive.Viewport
       className={cn(
         "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4",
         className,
+        keyboardOpen && "max-sm:pt-2",
       )}
+      data-keyboard-open={keyboardOpen ? "true" : undefined}
       data-slot="alert-dialog-viewport"
+      style={viewportStyle ? { ...viewportStyle, ...style } : style}
       {...props}
     />
   );

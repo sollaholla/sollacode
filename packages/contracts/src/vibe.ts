@@ -196,6 +196,12 @@ export const VibeBoard = Schema.Struct({
   autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Whether queued items start automatically as agent slots open (defaults to true). */
   autoDequeue: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * Whether Vibe reuses chats per ticket for prompt-cache efficiency (defaults to true):
+   * 1 main Builder chat + up to 2 reusable side chats (Reviewer & Advisor), settling once on Done.
+   * When false, spawns fresh separate top-level chats per round (busts prompt cache).
+   */
+  reuseChats: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Custom display labels and colors keyed by `priority:<p>`, `type:<t>`, or `tag:<lowercase>`. */
   tagStyles: Schema.optionalKey(VibeTagStylesMap),
   createdAt: IsoDateTime,
@@ -410,6 +416,7 @@ export const VibeBoardUpdateInput = Schema.Struct({
   targetBranch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   autoReleaseReview: Schema.optional(Schema.Boolean),
   autoDequeue: Schema.optional(Schema.Boolean),
+  reuseChats: Schema.optional(Schema.Boolean),
   tagStyles: Schema.optional(VibeTagStylesMap),
 });
 export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
@@ -450,6 +457,8 @@ export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
 export const VibeAutoIntakeInput = Schema.Struct({
   projectId: ProjectId,
   prompt: VibeItemDescription,
+  /** Optional model/account override chosen in the Auto intake dialog; remembered per project. */
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   attachments: Schema.optional(
     Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
   ),

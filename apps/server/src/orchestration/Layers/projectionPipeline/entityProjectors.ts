@@ -117,8 +117,11 @@ export function makeEntityProjectors(ctx: ProjectionPipelineContext) {
           title: event.payload.title,
           createdByThreadId: event.payload.createdByThreadId ?? null,
           browserProfileThreadId: event.payload.browserProfileThreadId ?? null,
-          isSideChat: false,
-          sideChatParentThreadId: null,
+          isSideChat: event.payload.isSideChat === true,
+          sideChatParentThreadId:
+            event.payload.isSideChat === true
+              ? (event.payload.sideChatParentThreadId ?? null)
+              : null,
           modelSelection: event.payload.modelSelection,
           runtimeMode: event.payload.runtimeMode,
           interactionMode: event.payload.interactionMode,

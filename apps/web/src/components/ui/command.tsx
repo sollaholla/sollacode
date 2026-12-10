@@ -5,6 +5,7 @@ import { SearchIcon } from "lucide-react";
 import type * as React from "react";
 import { cn } from "~/lib/utils";
 import { useModalInertBackground } from "./modalInert";
+import { useVisualViewportOverlayStyle } from "./useVisualViewportInsetStyle";
 import {
   Autocomplete,
   AutocompleteCollection,
@@ -38,7 +39,12 @@ function CommandDialogBackdrop({ className, ...props }: CommandDialogPrimitive.B
   );
 }
 
-function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.Viewport.Props) {
+function CommandDialogViewport({
+  className,
+  style,
+  ...props
+}: CommandDialogPrimitive.Viewport.Props) {
+  const { style: viewportStyle } = useVisualViewportOverlayStyle();
   return (
     <CommandDialogPrimitive.Viewport
       className={cn(
@@ -46,6 +52,7 @@ function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.V
         className,
       )}
       data-slot="command-dialog-viewport"
+      style={viewportStyle ? { ...viewportStyle, ...style } : style}
       {...props}
     />
   );

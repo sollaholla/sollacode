@@ -75,6 +75,8 @@ const ThreadCreateCommand = Schema.Struct({
   title: TrimmedNonEmptyString,
   createdByThreadId: Schema.optionalKey(ThreadId),
   browserProfileThreadId: Schema.optionalKey(ThreadId),
+  isSideChat: Schema.optionalKey(Schema.Boolean),
+  sideChatParentThreadId: Schema.optionalKey(ThreadId),
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode.pipe(

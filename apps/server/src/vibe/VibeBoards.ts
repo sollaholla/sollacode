@@ -436,6 +436,7 @@ export const make = Effect.gen(function* () {
         targetBranch: null,
         autoReleaseReview: true,
         autoDequeue: true,
+        reuseChats: true,
         tagStyles: {},
         createdAt: now,
         updatedAt: now,
@@ -634,6 +635,7 @@ export const make = Effect.gen(function* () {
             ? { autoReleaseReview: input.autoReleaseReview }
             : {}),
           ...(input.autoDequeue !== undefined ? { autoDequeue: input.autoDequeue } : {}),
+          ...(input.reuseChats !== undefined ? { reuseChats: input.reuseChats } : {}),
           ...(input.tagStyles !== undefined ? { tagStyles: input.tagStyles } : {}),
           updatedAt: now,
         };
@@ -1568,6 +1570,7 @@ export const make = Effect.gen(function* () {
         .latestProjectModelSelection(input.projectId)
         .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
       const modelSelection =
+        input.modelSelection ??
         board.advisorModelSelection ??
         board.modelSelection ??
         context.defaultModelSelection ??

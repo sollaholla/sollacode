@@ -228,6 +228,24 @@ export const decideLifecycleCommand = Effect.fn("decideLifecycleCommand")(functi
         command,
         threadId: command.threadId,
       });
+      let resolvedSideChatParentThreadId: ThreadId | undefined;
+      if (command.isSideChat === true) {
+        if (command.sideChatParentThreadId === undefined) {
+          return yield* new OrchestrationCommandInvariantError({
+            commandType: command.type,
+            detail: "Side chats created with thread.create must specify sideChatParentThreadId.",
+          });
+        }
+        const parent = yield* requireThreadNotDeleted({
+          readModel,
+          command,
+          threadId: command.sideChatParentThreadId,
+        });
+        resolvedSideChatParentThreadId =
+          parent.isSideChat === true && parent.sideChatParentThreadId !== null
+            ? parent.sideChatParentThreadId
+            : parent.id;
+      }
       return {
         ...(yield* withEventBase({
           aggregateKind: "thread",
@@ -245,6 +263,12 @@ export const decideLifecycleCommand = Effect.fn("decideLifecycleCommand")(functi
             : {}),
           ...(command.browserProfileThreadId !== undefined
             ? { browserProfileThreadId: command.browserProfileThreadId }
+            : {}),
+          ...(command.isSideChat === true && resolvedSideChatParentThreadId !== undefined
+            ? {
+                isSideChat: true,
+                sideChatParentThreadId: resolvedSideChatParentThreadId,
+              }
             : {}),
           modelSelection: command.modelSelection,
           runtimeMode: command.runtimeMode,

@@ -224,6 +224,27 @@ export function vibeReviewerPrompt(input: {
   ].join("\n");
 }
 
+/** Follow-up prompt for a reused Reviewer side chat on round 2+, keeping prompt cache warm. */
+export function vibeReviewerFollowUpPrompt(input: {
+  readonly item: VibeItemBrief;
+  readonly round: number;
+  readonly workerSummary: string | null;
+}): string {
+  return [
+    `Round ${input.round} re-review for "${input.item.title}" (target grade: ${input.item.targetGrade}).`,
+    "",
+    `The Builder revised the work in ${input.item.workspace.directory}${input.item.workspace.kind === "worktree" ? ` on branch \`${input.item.workspace.branch}\` (base \`${input.item.workspace.baseBranch}\`)` : ""}.`,
+    ...(input.workerSummary && input.workerSummary.trim().length > 0
+      ? ["", "The Builder says:", input.workerSummary.trim()]
+      : []),
+    "",
+    "Re-inspect the updated diff, re-run verification/tests and visual checks where applicable, and verify both your prior findings and any new regressions.",
+    "Read only. Do not edit, create, delete, or commit any file in the project.",
+    "",
+    "When done, call the t3-code MCP tool `vibe_submit_review` exactly once with updated grades and concrete findings for every discipline you reviewed, plus a short summary. Then end with AGENT_STOP on its own line.",
+  ].join("\n");
+}
+
 /** Reminds a reviewer that stopped without grading to submit. */
 export function vibeReviewerNudgePrompt(): string {
   return [
