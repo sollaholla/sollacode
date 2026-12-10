@@ -114,7 +114,41 @@ describe("VibeOverviewPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("renders Idle for empty enabled and uninitialized boards, Running for active boards, and Paused for paused boards", async () => {
+  it("renders a loading state instead of Idle before the environment overview hydrates", async () => {
+    fixture.projects = [
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-hydrating" as ProjectId,
+        title: "Acme Hydrating",
+        workspaceRoot: "/Users/me/acme",
+      },
+    ];
+    fixture.overviewResult = AsyncResult.initial();
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      expect(container.querySelector('[data-testid="vibe-board-status-badge"]')).toBeNull();
+      const loadingBadge = container.querySelector('[data-testid="vibe-board-status-loading"]');
+      expect(loadingBadge?.textContent?.trim()).toBe("Loading");
+      expect(loadingBadge?.getAttribute("aria-busy")).toBe("true");
+      expect(loadingBadge?.getAttribute("aria-label")).toBe("Loading board status");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("renders Idle, Running (including reviewing/merging), Paused, and Pausing (draining) states with accessible labels and correct ranking", async () => {
     fixture.projects = [
       {
         environmentId: "env-1" as EnvironmentId,
@@ -136,9 +170,21 @@ describe("VibeOverviewPage", () => {
       },
       {
         environmentId: "env-1" as EnvironmentId,
+        id: "proj-reviewing" as ProjectId,
+        title: "Epsilon Reviewing",
+        workspaceRoot: "/Users/me/epsilon",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
         id: "proj-paused" as ProjectId,
         title: "Delta Paused",
         workspaceRoot: "/Users/me/delta",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-draining" as ProjectId,
+        title: "Zeta Draining",
+        workspaceRoot: "/Users/me/zeta",
       },
     ];
 
@@ -146,10 +192,21 @@ describe("VibeOverviewPage", () => {
       makeBoardSummary("proj-empty-enabled", { status: "running" }),
       makeBoardSummary("proj-active", {
         status: "running",
-        counts: { queued: 1, working: 1, reviewing: 0, done: 0, needsYou: 0 },
+        counts: { queued: 1, working: 2, reviewing: 0, done: 0, needsYou: 0 },
         activeTitles: ["Fix status badge"],
       }),
+      makeBoardSummary("proj-reviewing", {
+        status: "running",
+        // Server folds merging into counts.reviewing
+        counts: { queued: 0, working: 0, reviewing: 1, done: 0, needsYou: 0 },
+        activeTitles: ["Merge release"],
+      }),
       makeBoardSummary("proj-paused", { status: "paused" }),
+      makeBoardSummary("proj-draining", {
+        status: "paused",
+        counts: { queued: 1, working: 1, reviewing: 0, done: 0, needsYou: 0 },
+        activeTitles: ["Finishing active work"],
+      }),
     ];
     fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
 
@@ -183,18 +240,63 @@ describe("VibeOverviewPage", () => {
       const cards = [...container.querySelectorAll("button")].filter((btn) =>
         btn.querySelector('[data-testid="vibe-board-status-badge"]'),
       );
-      expect(cards).toHaveLength(4);
+      expect(cards).toHaveLength(6);
 
-      const summary = cards.map((card) => ({
-        title: card.querySelector(".font-semibold.text-foreground")?.textContent?.trim(),
-        badge: card.querySelector('[data-testid="vibe-board-status-badge"]')?.textContent?.trim(),
-      }));
+      const summary = cards.map((card) => {
+        const badge = card.querySelector('[data-testid="vibe-board-status-badge"]');
+        const icon = badge?.querySelector("svg");
+        return {
+          title: card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent,
+          badge: badge?.textContent?.trim(),
+          ariaLabel: badge?.getAttribute("aria-label"),
+          hasNativeTitle: badge?.hasAttribute("title"),
+          iconAriaHidden: icon?.getAttribute("aria-hidden"),
+        };
+      });
 
       expect(summary).toEqual([
-        { title: "Gamma Active", badge: "Running" },
-        { title: "Beta Unopened", badge: "Idle" },
-        { title: "Alpha Empty", badge: "Idle" },
-        { title: "Delta Paused", badge: "Paused" },
+        {
+          title: "Gamma Active",
+          badge: "Running",
+          ariaLabel: "2 active agents running",
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Zeta Draining",
+          badge: "Pausing",
+          ariaLabel: "Board is paused — 1 active agent finishing",
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Epsilon Reviewing",
+          badge: "Running",
+          ariaLabel: "1 active agent running",
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Beta Unopened",
+          badge: "Idle",
+          ariaLabel: "Board is enabled and idle — no active agents",
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Alpha Empty",
+          badge: "Idle",
+          ariaLabel: "Board is enabled and idle — no active agents",
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
+        {
+          title: "Delta Paused",
+          badge: "Paused",
+          ariaLabel: "Board is paused — queued items will not start automatically",
+          hasNativeTitle: false,
+          iconAriaHidden: "true",
+        },
       ]);
     } finally {
       await act(async () => root.unmount());

@@ -3,15 +3,21 @@ import { vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
 
 export type VibeBoardDisplayStatusKind = "running" | "idle" | "paused";
 
+export type VibeBoardDisplayStatusLabel = "Running" | "Idle" | "Paused" | "Pausing";
+
 export interface VibeBoardDisplayStatus {
   readonly kind: VibeBoardDisplayStatusKind;
-  readonly label: "Running" | "Idle" | "Paused";
+  readonly label: VibeBoardDisplayStatusLabel;
   /** Persisted scheduler toggle: true unless explicitly paused (uninitialized boards default to enabled on open). */
   readonly isSchedulerEnabled: boolean;
   /** Active items currently holding an agent slot (working, reviewing, or merging). */
   readonly activeAgents: number;
   /** Board is paused for new queue claims while in-flight agents are still finishing. */
   readonly isDraining: boolean;
+}
+
+function sanitizeNonNegativeInt(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
 }
 
 /**
@@ -21,7 +27,7 @@ export interface VibeBoardDisplayStatus {
 export function countActiveVibeAgentsFromSummary(
   counts: Pick<VibeItemCounts, "working" | "reviewing">,
 ): number {
-  return Math.max(0, counts.working) + Math.max(0, counts.reviewing);
+  return sanitizeNonNegativeInt(counts.working) + sanitizeNonNegativeInt(counts.reviewing);
 }
 
 /** Counts active agents from a full board snapshot's item list. */
@@ -43,26 +49,25 @@ export function countActiveVibeAgentsFromItems(
  *
  * A board only displays as `"Running"` when its scheduler is enabled AND at
  * least one agent is actively working, reviewing, or merging. An enabled (or
- * not-yet-initialized) board with zero active agents displays as `"Idle"`,
- * while an explicitly paused board displays as `"Paused"` (with `isDraining`
- * set when in-flight agents are still finishing).
+ * not-yet-initialized) board with zero active agents displays as `"Idle"`.
+ * An explicitly paused board displays as `"Paused"` when idle or `"Pausing"`
+ * (`isDraining: true`) while in-flight agents are still finishing.
  */
 export function resolveVibeBoardDisplayStatus(input: {
   readonly boardStatus: VibeBoardStatus | null | undefined;
   readonly activeAgents: number;
 }): VibeBoardDisplayStatus {
-  const activeAgents = Number.isFinite(input.activeAgents)
-    ? Math.max(0, Math.trunc(input.activeAgents))
-    : 0;
+  const activeAgents = sanitizeNonNegativeInt(input.activeAgents);
   const isSchedulerEnabled = input.boardStatus !== "paused";
 
   if (!isSchedulerEnabled) {
+    const isDraining = activeAgents > 0;
     return {
       kind: "paused",
-      label: "Paused",
+      label: isDraining ? "Pausing" : "Paused",
       isSchedulerEnabled: false,
       activeAgents,
-      isDraining: activeAgents > 0,
+      isDraining,
     };
   }
 
@@ -85,7 +90,7 @@ export function resolveVibeBoardDisplayStatus(input: {
   };
 }
 
-/** Accessible tooltip describing what the board's display status means. */
+/** Accessible description explaining what the board's display status means. */
 export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus): string {
   switch (status.kind) {
     case "running":
@@ -101,7 +106,10 @@ export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus
 }
 
 export interface VibeOverviewRankInput {
-  readonly displayStatus: Pick<VibeBoardDisplayStatus, "isSchedulerEnabled" | "activeAgents">;
+  readonly displayStatus: Pick<
+    VibeBoardDisplayStatus,
+    "isSchedulerEnabled" | "activeAgents"
+  > | null;
   readonly needsYou: number;
   readonly readyToRelease: number;
   readonly queued: number;
@@ -114,10 +122,13 @@ export interface VibeOverviewRankInput {
  * Empty idle boards do not outrank active non-Vibe projects with recent token usage.
  */
 export function vibeOverviewPriorityRank(entry: VibeOverviewRankInput): number {
-  if (entry.displayStatus.activeAgents > 0 || entry.needsYou > 0 || entry.readyToRelease > 0) {
+  const activeAgents = entry.displayStatus?.activeAgents ?? 0;
+  const isSchedulerEnabled = entry.displayStatus?.isSchedulerEnabled ?? false;
+
+  if (activeAgents > 0 || entry.needsYou > 0 || entry.readyToRelease > 0) {
     return 0;
   }
-  if (entry.displayStatus.isSchedulerEnabled && entry.queued > 0) {
+  if (isSchedulerEnabled && entry.queued > 0) {
     return 1;
   }
   if (entry.queued > 0 || entry.done > 0) {

@@ -558,7 +558,7 @@ export function VibeItemDetailPanel({
       });
       if (result._tag === "Failure") {
         setError(
-          "Could not start this item (make sure the board is running and an agent slot is free).",
+          "Could not start this item (make sure the board is enabled and an agent slot is free).",
         );
       } else {
         toastManager.add({

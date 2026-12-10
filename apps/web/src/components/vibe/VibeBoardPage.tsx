@@ -19,7 +19,6 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
 import {
   countActiveVibeAgentsFromItems,
-  formatVibeBoardDisplayStatusTitle,
   resolveVibeBoardDisplayStatus,
 } from "@t3tools/client-runtime/state/vibe-board-status";
 import {
@@ -94,6 +93,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { useNowMinuteValue } from "../../hooks/useNowMinute";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import {
@@ -144,6 +144,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
+import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
@@ -1606,7 +1607,7 @@ export function VibeBoardPage({
     [environmentId, projectId],
   );
   const projectThreads = useThreadShellsForProjectRefs(projectRefs);
-  const autoTagRunning = useMemo(() => {
+  const autoTagRunning = useNowMinuteValue(() => {
     const nowMs = Date.now();
     return projectThreads.some(
       (thread) =>
@@ -1614,7 +1615,7 @@ export function VibeBoardPage({
         thread.archivedAt === null &&
         isThreadWorking(thread, nowMs),
     );
-  }, [projectThreads]);
+  });
 
   const handleAutoTagBoard = async () => {
     if (untaggedItemCount === 0 || autoTaggingBoard || autoTagRunning) return;
@@ -1697,32 +1698,7 @@ export function VibeBoardPage({
               <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">
                 {project?.title ?? "Vibe board"}
               </h1>
-              {board ? (
-                <span
-                  title={formatVibeBoardDisplayStatusTitle(displayStatus)}
-                  data-testid="vibe-board-status-badge"
-                  className={cn(
-                    "hidden shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium sm:inline-flex",
-                    displayStatus.kind === "running"
-                      ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                      : displayStatus.kind === "paused"
-                        ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
-                        : "bg-muted text-muted-foreground",
-                  )}
-                >
-                  <span
-                    className={cn(
-                      "size-1.5 rounded-full",
-                      displayStatus.kind === "running"
-                        ? "bg-emerald-500"
-                        : displayStatus.kind === "paused"
-                          ? "bg-amber-500"
-                          : "bg-muted-foreground/60",
-                    )}
-                  />
-                  {displayStatus.label}
-                </span>
-              ) : null}
+              {board ? <VibeBoardStatusBadge status={displayStatus} /> : null}
               {snapshot ? (
                 <span className="hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground lg:inline-flex">
                   {snapshot.usesWorktrees ? (
@@ -1745,6 +1721,7 @@ export function VibeBoardPage({
                   type="button"
                   size="xs"
                   variant={isSchedulerEnabled ? "outline" : "default"}
+                  aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
                   className="h-8 px-2.5 text-xs"
                   onClick={() =>
                     void updateBoard({
@@ -1754,11 +1731,11 @@ export function VibeBoardPage({
                   }
                 >
                   {isSchedulerEnabled ? (
-                    <PauseIcon className="size-3.5" />
+                    <PauseIcon className="size-3.5" aria-hidden="true" />
                   ) : (
-                    <PlayIcon className="size-3.5" />
+                    <PlayIcon className="size-3.5" aria-hidden="true" />
                   )}
-                  {isSchedulerEnabled ? "Pause" : "Run"}
+                  {isSchedulerEnabled ? "Pause" : "Resume"}
                 </Button>
                 <Button
                   type="button"
@@ -1980,6 +1957,7 @@ export function VibeBoardPage({
                 type="button"
                 size="sm"
                 variant={isSchedulerEnabled ? "outline" : "default"}
+                aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
                 className="max-md:hidden"
                 onClick={() =>
                   void updateBoard({
@@ -1989,11 +1967,11 @@ export function VibeBoardPage({
                 }
               >
                 {isSchedulerEnabled ? (
-                  <PauseIcon className="size-3.5" />
+                  <PauseIcon className="size-3.5" aria-hidden="true" />
                 ) : (
-                  <PlayIcon className="size-3.5" />
+                  <PlayIcon className="size-3.5" aria-hidden="true" />
                 )}
-                {isSchedulerEnabled ? "Pause" : "Run"}
+                {isSchedulerEnabled ? "Pause" : "Resume"}
               </Button>
 
               <Button
@@ -2954,9 +2932,11 @@ export function VibeBoardPage({
                       icon={<HammerIcon className="size-4" />}
                       title="No active builders"
                       description={
-                        autoDequeue
-                          ? "Queued items start automatically when the board is running."
-                          : "Manual dequeue is on — click Start on a queued item or drag it here."
+                        !isSchedulerEnabled
+                          ? "Board is paused. Resume the board to start queued items automatically."
+                          : autoDequeue
+                            ? "Queued items start automatically while the board is enabled."
+                            : "Manual dequeue is on — click Start on a queued item or drag it here."
                       }
                     />
                   ) : null}

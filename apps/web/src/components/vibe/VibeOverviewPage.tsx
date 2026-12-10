@@ -7,7 +7,6 @@ import {
 } from "@t3tools/client-runtime/state/project-statistics";
 import {
   countActiveVibeAgentsFromSummary,
-  formatVibeBoardDisplayStatusTitle,
   resolveVibeBoardDisplayStatus,
   vibeOverviewPriorityRank,
   type VibeBoardDisplayStatus,
@@ -27,8 +26,6 @@ import {
   BotIcon,
   CheckCircle2Icon,
   KanbanSquareIcon,
-  PauseCircleIcon,
-  PlayCircleIcon,
   RefreshCwIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -42,6 +39,7 @@ import { useVibeNavigationStore } from "../../vibeStore";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
+import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 
 function MiniTokenSparkline({
   series,
@@ -89,14 +87,16 @@ function EnvironmentVibeOverviewWatcher({
     [environmentId],
   );
   const overviewResult = useAtomValue(overviewAtom);
-  const boards = useMemo<ReadonlyMap<ProjectId, VibeBoardSummary>>(() => {
+  const boards = useMemo<ReadonlyMap<ProjectId, VibeBoardSummary> | null>(() => {
     const value = Option.getOrNull(AsyncResult.value(overviewResult));
-    if (!value) return new Map();
+    if (!value) return null;
     return new Map(value.boards.map((board) => [board.projectId, board]));
   }, [overviewResult]);
 
   useEffect(() => {
-    onBoardsChange(environmentId, boards);
+    if (boards !== null) {
+      onBoardsChange(environmentId, boards);
+    }
   }, [boards, environmentId, onBoardsChange]);
 
   return null;
@@ -113,18 +113,20 @@ interface OverviewCardEntry {
   readonly board: VibeBoardSummary | null;
   readonly series: ReadonlyArray<OrchestrationProjectDailyTokens>;
   readonly tokens30d: number;
-  readonly activeAgents: number;
   readonly needsYou: number;
   readonly readyToRelease: number;
   readonly queued: number;
   readonly done: number;
-  readonly displayStatus: VibeBoardDisplayStatus;
+  /** `null` until the environment's Vibe overview snapshot has hydrated. */
+  readonly displayStatus: VibeBoardDisplayStatus | null;
 }
 
 function compareOverviewEntries(left: OverviewCardEntry, right: OverviewCardEntry): number {
   const rankDiff = vibeOverviewPriorityRank(left) - vibeOverviewPriorityRank(right);
   if (rankDiff !== 0) return rankDiff;
-  if (right.activeAgents !== left.activeAgents) return right.activeAgents - left.activeAgents;
+  const leftActiveAgents = left.displayStatus?.activeAgents ?? 0;
+  const rightActiveAgents = right.displayStatus?.activeAgents ?? 0;
+  if (rightActiveAgents !== leftActiveAgents) return rightActiveAgents - leftActiveAgents;
   if (right.needsYou !== left.needsYou) return right.needsYou - left.needsYou;
   if (right.readyToRelease !== left.readyToRelease) {
     return right.readyToRelease - left.readyToRelease;
@@ -143,16 +145,9 @@ function VibeProjectCard({
 }) {
   const navigate = useNavigate();
   const setLastBoard = useVibeNavigationStore((state) => state.setLastBoard);
-  const {
-    environmentId,
-    environmentLabel,
-    project,
-    board,
-    series,
-    tokens30d,
-    activeAgents,
-    displayStatus,
-  } = entry;
+  const { environmentId, environmentLabel, project, board, series, tokens30d, displayStatus } =
+    entry;
+  const activeAgents = displayStatus?.activeAgents ?? 0;
   const maxAgents = board?.maxConcurrentAgents ?? 1;
 
   return (
@@ -179,7 +174,9 @@ function VibeProjectCard({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1 text-sm font-semibold text-foreground transition-colors group-hover:text-primary">
-              <span className="truncate">{project.name}</span>
+              <span data-testid="vibe-overview-project-title" className="truncate">
+                {project.name}
+              </span>
               <ArrowUpRightIcon className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-75" />
             </div>
             {showEnvironmentLabel ? (
@@ -191,27 +188,7 @@ function VibeProjectCard({
             )}
           </div>
         </div>
-        <span
-          title={formatVibeBoardDisplayStatusTitle(displayStatus)}
-          data-testid="vibe-board-status-badge"
-          className={cn(
-            "inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium",
-            displayStatus.kind === "running"
-              ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-              : displayStatus.kind === "paused"
-                ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
-                : "bg-muted text-muted-foreground",
-          )}
-        >
-          {displayStatus.kind === "running" ? (
-            <PlayCircleIcon className="size-3" />
-          ) : displayStatus.kind === "paused" ? (
-            <PauseCircleIcon className="size-3" />
-          ) : (
-            <span className="size-1.5 rounded-full bg-muted-foreground/60" />
-          )}
-          {displayStatus.label}
-        </span>
+        <VibeBoardStatusBadge status={displayStatus} interactiveTooltip={false} />
       </div>
 
       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -422,17 +399,19 @@ export function VibeOverviewPage() {
       const envBoards = boardsByEnv.get(env.environmentId);
       const envStats = statsByEnvAndProject.get(env.environmentId);
       for (const project of projectsByEnv.get(env.environmentId) ?? []) {
+        const isBoardLoaded = envBoards !== undefined;
         const board = envBoards?.get(project.id) ?? null;
         const stats = envStats?.get(project.id);
         const series = stats?.statistics
           ? dailyTokenSeries(stats.statistics.tokens.daily, generatedAt, 30)
           : [];
         const tokens30d = series.reduce((sum, point) => sum + point.tokens, 0);
-        const activeAgents = board ? countActiveVibeAgentsFromSummary(board.counts) : 0;
-        const displayStatus = resolveVibeBoardDisplayStatus({
-          boardStatus: board?.status ?? null,
-          activeAgents,
-        });
+        const displayStatus = isBoardLoaded
+          ? resolveVibeBoardDisplayStatus({
+              boardStatus: board?.status ?? null,
+              activeAgents: board ? countActiveVibeAgentsFromSummary(board.counts) : 0,
+            })
+          : null;
         entries.push({
           environmentId: env.environmentId,
           environmentLabel: env.label,
@@ -440,7 +419,6 @@ export function VibeOverviewPage() {
           board,
           series,
           tokens30d,
-          activeAgents,
           needsYou: board?.counts.needsYou ?? 0,
           readyToRelease: board?.counts.readyToRelease ?? 0,
           queued: board?.counts.queued ?? 0,

@@ -14,6 +14,20 @@ describe("countActiveVibeAgentsFromSummary", () => {
     expect(countActiveVibeAgentsFromSummary({ working: 2, reviewing: 1 })).toBe(3);
     expect(countActiveVibeAgentsFromSummary({ working: -1, reviewing: 2 })).toBe(2);
   });
+
+  it("sanitizes non-finite and fractional counts independently without wiping out the sibling count", () => {
+    expect(countActiveVibeAgentsFromSummary({ working: Number.NaN, reviewing: 2 })).toBe(2);
+    expect(
+      countActiveVibeAgentsFromSummary({ working: 3, reviewing: Number.POSITIVE_INFINITY }),
+    ).toBe(3);
+    expect(
+      countActiveVibeAgentsFromSummary({
+        working: Number.NEGATIVE_INFINITY,
+        reviewing: Number.NaN,
+      }),
+    ).toBe(0);
+    expect(countActiveVibeAgentsFromSummary({ working: 1.9, reviewing: 2.4 })).toBe(3);
+  });
 });
 
 describe("countActiveVibeAgentsFromItems", () => {
@@ -112,7 +126,7 @@ describe("resolveVibeBoardDisplayStatus", () => {
     });
   });
 
-  it("returns Paused with isDraining=true when board is paused while agents are still finishing", () => {
+  it("returns Pausing with isDraining=true when board is paused while agents are still finishing", () => {
     expect(
       resolveVibeBoardDisplayStatus({
         boardStatus: "paused",
@@ -120,7 +134,7 @@ describe("resolveVibeBoardDisplayStatus", () => {
       }),
     ).toEqual({
       kind: "paused",
-      label: "Paused",
+      label: "Pausing",
       isSchedulerEnabled: false,
       activeAgents: 1,
       isDraining: true,
@@ -229,9 +243,17 @@ describe("vibeOverviewPriorityRank", () => {
     ).toBe(0);
   });
 
-  it("does not promote an empty enabled board ahead of a project with 30d token usage", () => {
+  it("does not promote an empty enabled board or a loading board ahead of a project with 30d token usage", () => {
     const emptyEnabledBoard = vibeOverviewPriorityRank({
       displayStatus: resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 0 }),
+      needsYou: 0,
+      readyToRelease: 0,
+      queued: 0,
+      done: 0,
+      tokens30d: 0,
+    });
+    const loadingBoard = vibeOverviewPriorityRank({
+      displayStatus: null,
       needsYou: 0,
       readyToRelease: 0,
       queued: 0,
@@ -248,6 +270,7 @@ describe("vibeOverviewPriorityRank", () => {
     });
 
     expect(emptyEnabledBoard).toBe(4);
+    expect(loadingBoard).toBe(4);
     expect(activeNonVibeProject).toBe(3);
     expect(activeNonVibeProject).toBeLessThan(emptyEnabledBoard);
   });
