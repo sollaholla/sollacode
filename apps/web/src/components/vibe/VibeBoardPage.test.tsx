@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
 
 import {
+  ProviderDriverKind,
+  ProviderInstanceId,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
   type ProjectId,
+  type ServerProvider,
   type ThreadId,
   type VibeBoardSnapshot,
   type VibeItem,
@@ -21,7 +24,10 @@ const fixture = vi.hoisted(() => ({
   boardResult: null as unknown,
   configs: new Map<
     string,
-    { readonly providers: ReadonlyArray<never>; readonly environment: { readonly label: string } }
+    {
+      readonly providers: ReadonlyArray<ServerProvider>;
+      readonly environment: { readonly label: string };
+    }
   >(),
   projects: [] as Array<{
     readonly environmentId: EnvironmentId;
@@ -38,6 +44,22 @@ const fixture = vi.hoisted(() => ({
     value: { threadId: "thread-intake-1" as ThreadId },
   })),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  startProviderAccountSwitch: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success" as const,
+    value: {
+      id: "switch-1",
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      status: "waiting_for_authentication" as const,
+      message: null,
+      authUrl: "https://example.com/auth",
+      previousAccountLabel: null,
+      currentAccountLabel: null,
+      startedAt: "2026-12-10T12:00:00.000Z",
+      updatedAt: "2026-12-10T12:00:00.000Z",
+    },
+  })),
+  getProviderAccountSwitch: vi.fn(async () => ({ _tag: "Success" as const, value: null })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
 }));
@@ -64,7 +86,9 @@ vi.mock("../../hooks/useNowMinute", () => ({
 vi.mock("../../hooks/useSettings", () => ({
   useEnvironmentSettings: () => ({
     providers: {},
+    providerInstances: {},
   }),
+  useUpdateEnvironmentSettings: () => vi.fn(),
 }));
 
 vi.mock("../../state/entities", () => ({
@@ -77,6 +101,12 @@ vi.mock("../../state/server", () => ({
   serverEnvironment: {
     refreshProviders: { _tag: "refreshProviders" },
     consumeProviderUsageReset: { _tag: "consumeProviderUsageReset" },
+    updateSettings: { _tag: "updateSettings" },
+    startProviderAccountSwitch: { _tag: "startProviderAccountSwitch" },
+    getProviderAccountSwitch: { _tag: "getProviderAccountSwitch" },
+    openProviderAccountSwitchAuthLink: { _tag: "openProviderAccountSwitchAuthLink" },
+    submitProviderAccountSwitchCode: { _tag: "submitProviderAccountSwitchCode" },
+    cancelProviderAccountSwitch: { _tag: "cancelProviderAccountSwitch" },
   },
 }));
 
@@ -100,6 +130,8 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
     if (cmd?._tag === "createItem") return fixture.createItem;
+    if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
+    if (cmd?._tag === "getProviderAccountSwitch") return fixture.getProviderAccountSwitch;
     return fixture.noopCommand;
   },
 }));
@@ -247,6 +279,8 @@ describe("VibeBoardPage", () => {
     }));
     fixture.createItem.mockReset();
     fixture.createItem.mockImplementation(async () => ({ _tag: "Success" as const }));
+    fixture.startProviderAccountSwitch.mockClear();
+    fixture.getProviderAccountSwitch.mockClear();
     fixture.configs = new Map([[ENV_ID, { providers: [], environment: { label: "Studio Mac" } }]]);
     fixture.projects = [
       {
@@ -1002,6 +1036,117 @@ describe("VibeBoardPage", () => {
       });
       await vi.waitFor(() => {
         expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("opens ClaudeAccountsPanel from ProviderUsageBar for Claude and falls back to environment-scoped confirmation for Codex", async () => {
+    const claudePrimary: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", email: "work@example.com" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [
+        { slug: "claude-sonnet-4-6", name: "Sonnet 4.6", isCustom: false, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    const claudeSecondary: ServerProvider = {
+      ...claudePrimary,
+      instanceId: ProviderInstanceId.make("claude_2"),
+      displayName: "Claude 2",
+      auth: { status: "authenticated", email: "home@example.com" },
+    };
+    const codexProvider: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", email: "dev@example.com" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+    };
+
+    const REMOTE_ENV_ID = "env-remote" as EnvironmentId;
+    fixture.configs = new Map([
+      [
+        ENV_ID,
+        {
+          providers: [codexProvider, claudePrimary, claudeSecondary],
+          environment: { label: "Studio Mac" },
+        },
+      ],
+      [
+        REMOTE_ENV_ID,
+        {
+          providers: [codexProvider, claudePrimary],
+          environment: { label: "Remote Workstation" },
+        },
+      ],
+    ]);
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    const clickByText = async (text: string) => {
+      const button = [...document.querySelectorAll("button")].find(
+        (el) => el.textContent?.trim() === text,
+      );
+      if (!button) throw new Error(`Missing button: ${text}`);
+      await act(async () => button.click());
+    };
+
+    try {
+      await render();
+
+      // 1. Clicking Claude usage badge -> Switch account opens ClaudeAccountsPanel (not confirmation dialog).
+      const claudeTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="claudeAgent"]',
+      );
+      expect(claudeTrigger).not.toBeNull();
+      await act(async () => claudeTrigger!.click());
+      await clickByText("Switch account");
+
+      expect(document.querySelector("[data-claude-accounts-panel]")).not.toBeNull();
+      expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
+      // Re-auth link is still available for the Claude account even though Builder is on Codex.
+      expect(document.body.textContent).toContain("Sign in to Claude with a different login");
+
+      // Close Claude popover before opening Codex.
+      await act(async () => claudeTrigger!.click());
+
+      // 2. Clicking Codex usage badge -> Switch user opens confirmation scoped to Studio Mac (ENV_ID).
+      const codexTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="codex"]',
+      );
+      expect(codexTrigger).not.toBeNull();
+      await act(async () => codexTrigger!.click());
+      await clickByText("Switch user");
+
+      expect(document.body.textContent).toContain("Sign out and switch provider account?");
+      expect(document.body.textContent).toContain("Studio Mac");
+      expect(document.body.textContent).not.toContain("Remote Workstation");
+
+      await clickByText("Sign out and continue");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { instanceId: codexProvider.instanceId },
       });
     } finally {
       await unmount();

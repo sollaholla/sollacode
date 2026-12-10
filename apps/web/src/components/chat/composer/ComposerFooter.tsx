@@ -559,6 +559,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
           </Button>
         ) : (
           <ProviderModelPicker
+            environmentId={props.environmentId}
             compact={props.composerFooterLayoutMode !== "full"}
             iconOnly={props.composerFooterLayoutMode !== "full"}
             activeInstanceId={props.selectedInstanceId}

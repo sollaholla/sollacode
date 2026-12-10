@@ -118,7 +118,7 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
-import { ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
+import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { PROVIDER_ICON_BY_PROVIDER } from "../chat/providerIconUtils";
 import { deriveProviderUsageReports, ProviderUsageBar } from "../chat/ProviderUsageBar";
@@ -127,6 +127,7 @@ import {
   useChatProviderAccountSwitch,
   type PendingClaudeAccountLogin,
 } from "../chat/useChatProviderAccountSwitch";
+import { useClaudeAccountManagement } from "../chat/useClaudeAccountManagement";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -262,6 +263,8 @@ function RoleModelCard({
   onRevert,
   onSwitchProviderAccount,
   onSignInAccount,
+  onAddAccount,
+  onRemoveAccount,
   onManageAccounts,
   onShowAccountSwitch,
 }: {
@@ -287,6 +290,8 @@ function RoleModelCard({
   readonly onRevert: () => void;
   readonly onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
   readonly onSignInAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onAddAccount: () => void;
+  readonly onRemoveAccount: (instanceId: ProviderInstanceId) => void;
   readonly onManageAccounts: () => void;
   readonly onShowAccountSwitch: () => void;
 }) {
@@ -421,6 +426,7 @@ function RoleModelCard({
 
       <div className="flex min-w-0 items-center gap-1.5">
         <ProviderModelPicker
+          environmentId={environmentId}
           activeInstanceId={effectiveSelection.instanceId}
           model={effectiveSelection.model}
           lockedProvider={null}
@@ -478,6 +484,8 @@ function RoleModelCard({
                 onChangeDraft(nextSelection);
               }}
               onSignInAccount={onSignInAccount}
+              onAddAccount={onAddAccount}
+              onRemoveAccount={onRemoveAccount}
               onManageAccounts={onManageAccounts}
               onShowAccountSwitch={onShowAccountSwitch}
             />
@@ -1090,12 +1098,16 @@ export function VibeBoardPage({
   const createAutoTabRef = useRef<HTMLButtonElement | null>(null);
   const createManualTabRef = useRef<HTMLButtonElement | null>(null);
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
+  const pendingClaudeAccountTargetRef = useRef<
+    "builder" | "advisor" | "reviewer" | "release" | "deploy" | "autoIntake"
+  >("builder");
 
   useEffect(() => {
     setDraftBuilder(undefined);
     setDraftAdvisor(undefined);
     setDraftReviewer(undefined);
     setDraftRelease(undefined);
+    setDraftDeploy(undefined);
     setShowShippedArchive(false);
     setRememberedAutoModel(readRememberedAutoIntakeModel(environmentId, projectId));
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
@@ -1271,6 +1283,134 @@ export function VibeBoardPage({
     activeProviderStatus: activeBuilderProvider,
     newClaudeAccountLoginRef,
   });
+
+  const manageProviderAccounts = useCallback(() => {
+    void navigate({ to: "/settings/providers" });
+  }, [navigate]);
+
+  const handleClaudeAccountAddedAndSignedIn = useCallback(
+    (instanceId: ProviderInstanceId, model: string) => {
+      const target = pendingClaudeAccountTargetRef.current;
+      pendingClaudeAccountTargetRef.current = "builder";
+      const nextSelection = createModelSelection(instanceId, model);
+      switch (target) {
+        case "advisor": {
+          const base =
+            (draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection) ??
+            effectiveBuilderSelection;
+          setDraftAdvisor(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "reviewer": {
+          setDraftReviewer(
+            selectAppModelWithHighEffort(effectiveReviewerSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+        case "release": {
+          const base =
+            (draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+            effectiveReviewerSelection;
+          setDraftRelease(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "deploy": {
+          const base =
+            (draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+            board?.releaseModelSelection ??
+            effectiveReviewerSelection;
+          setDraftDeploy(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "autoIntake": {
+          updateAutoIntakeModel(
+            selectAppModelWithHighEffort(effectiveAutoIntakeSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+        case "builder": {
+          setDraftBuilder(
+            selectAppModelWithHighEffort(effectiveBuilderSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+      }
+    },
+    [
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveAutoIntakeSelection,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+      envProviders,
+      updateAutoIntakeModel,
+    ],
+  );
+
+  const claudeAccounts = useClaudeAccountManagement({
+    environmentId,
+    settings: environmentSettings,
+    providerStatuses: envProviders,
+    providerAccountSwitch: accountSwitch.providerAccountSwitch,
+    newClaudeAccountLoginRef,
+    beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
+    clearProviderAccountSwitchState: accountSwitch.clearProviderAccountSwitchState,
+    onAccountAddedAndSignedIn: handleClaudeAccountAddedAndSignedIn,
+    activeModel: effectiveBuilderSelection.model,
+  });
+
+  const triggerAddClaudeAccount = useCallback(
+    (target: "builder" | "advisor" | "reviewer" | "release" | "deploy" | "autoIntake") => {
+      pendingClaudeAccountTargetRef.current = target;
+      claudeAccounts.addClaudeAccount();
+    },
+    [claudeAccounts],
+  );
+
+  const renderUsageClaudeAccounts = useCallback(
+    (provider: ServerProvider, close: () => void) => (
+      <ClaudeAccountsPanel
+        providers={envProviders}
+        activeInstanceId={effectiveBuilderSelection.instanceId}
+        activeModel={effectiveBuilderSelection.model}
+        reauthInstanceId={provider.instanceId}
+        activeSwitch={accountSwitch.providerAccountSwitch}
+        environmentId={environmentId}
+        onUseAccount={(instanceId, model) => {
+          setDraftBuilder(
+            selectAppModelWithHighEffort(
+              effectiveBuilderSelection,
+              createModelSelection(instanceId, model),
+              envProviders,
+            ),
+          );
+        }}
+        onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+        onSignInAccount={(instanceId) => void accountSwitch.beginProviderAccountSwitch(instanceId)}
+        onAddAccount={() => triggerAddClaudeAccount("builder")}
+        onRemoveAccount={claudeAccounts.removeClaudeAccount}
+        onManageAccounts={manageProviderAccounts}
+        onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+        close={close}
+      />
+    ),
+    [
+      accountSwitch.beginProviderAccountSwitch,
+      accountSwitch.providerAccountSwitch,
+      accountSwitch.requestProviderAccountSwitch,
+      accountSwitch.showProviderAccountSwitch,
+      claudeAccounts.removeClaudeAccount,
+      effectiveBuilderSelection,
+      envProviders,
+      environmentId,
+      manageProviderAccounts,
+      triggerAddClaudeAccount,
+    ],
+  );
 
   const handleRefreshProvider = useCallback(
     async (provider: ServerProvider) => {
@@ -2329,6 +2469,7 @@ export function VibeBoardPage({
                       onRefreshProvider={handleRefreshProvider}
                       onSwitchUser={accountSwitch.requestProviderAccountSwitch}
                       onUseReset={handleUseProviderReset}
+                      renderAccounts={renderUsageClaudeAccounts}
                     />
                   ) : null}
                 </div>
@@ -2412,7 +2553,9 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onAddAccount={() => triggerAddClaudeAccount("builder")}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
@@ -2448,7 +2591,9 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onAddAccount={() => triggerAddClaudeAccount("advisor")}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
@@ -2483,7 +2628,9 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onAddAccount={() => triggerAddClaudeAccount("reviewer")}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
@@ -2518,7 +2665,9 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onAddAccount={() => triggerAddClaudeAccount("release")}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
             </div>
@@ -2555,7 +2704,9 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onAddAccount={() => triggerAddClaudeAccount("deploy")}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
             ) : null}
@@ -3723,6 +3874,7 @@ export function VibeBoardPage({
                     </div>
                     <div className="flex min-w-0 items-center gap-1.5">
                       <ProviderModelPicker
+                        environmentId={environmentId}
                         activeInstanceId={effectiveAutoIntakeSelection.instanceId}
                         model={effectiveAutoIntakeSelection.model}
                         lockedProvider={null}
@@ -3779,7 +3931,9 @@ export function VibeBoardPage({
                         onSignInAccount={(instanceId) =>
                           void accountSwitch.beginProviderAccountSwitch(instanceId)
                         }
-                        onManageAccounts={() => void navigate({ to: "/settings" })}
+                        onAddAccount={() => triggerAddClaudeAccount("autoIntake")}
+                        onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                        onManageAccounts={manageProviderAccounts}
                         onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                       />
                     </div>

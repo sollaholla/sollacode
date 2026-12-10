@@ -1,0 +1,242 @@
+// @vitest-environment happy-dom
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ProviderAccountSwitchState,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { act, useRef } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  useChatProviderAccountSwitch,
+  type ChatProviderAccountSwitchController,
+  type PendingClaudeAccountLogin,
+} from "./useChatProviderAccountSwitch";
+
+const commandMocks = vi.hoisted(() => ({
+  start: vi.fn(),
+  get: vi.fn(),
+  openLink: vi.fn(),
+  submitCode: vi.fn(),
+  cancel: vi.fn(),
+  toastAdd: vi.fn(),
+}));
+
+vi.mock("../../state/server", () => ({
+  serverEnvironment: {
+    startProviderAccountSwitch: "startProviderAccountSwitch",
+    getProviderAccountSwitch: "getProviderAccountSwitch",
+    openProviderAccountSwitchAuthLink: "openProviderAccountSwitchAuthLink",
+    submitProviderAccountSwitchCode: "submitProviderAccountSwitchCode",
+    cancelProviderAccountSwitch: "cancelProviderAccountSwitch",
+  },
+}));
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: (token: string) => {
+    switch (token) {
+      case "startProviderAccountSwitch":
+        return commandMocks.start;
+      case "getProviderAccountSwitch":
+        return commandMocks.get;
+      case "openProviderAccountSwitchAuthLink":
+        return commandMocks.openLink;
+      case "submitProviderAccountSwitchCode":
+        return commandMocks.submitCode;
+      case "cancelProviderAccountSwitch":
+        return commandMocks.cancel;
+      default:
+        throw new Error(`Unexpected atom command: ${token}`);
+    }
+  },
+}));
+
+vi.mock("../../state/session", () => ({
+  usePreparedConnection: () => Option.none(),
+}));
+
+vi.mock("../ui/toast", () => ({
+  toastManager: {
+    add: commandMocks.toastAdd,
+  },
+}));
+
+const ENV_MAC = EnvironmentId.make("env-mac");
+const ENV_WIN = EnvironmentId.make("env-win");
+const CLAUDE_ID = ProviderInstanceId.make("claudeAgent");
+const CODEX_ID = ProviderInstanceId.make("codex");
+
+const macProviders: ReadonlyArray<ServerProvider> = [
+  {
+    instanceId: CLAUDE_ID,
+    driver: ProviderDriverKind.make("claudeAgent"),
+    displayName: "Claude",
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated", email: "mac@example.com" },
+    checkedAt: "2026-11-11T15:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+  },
+  {
+    instanceId: CODEX_ID,
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated", email: "mac@example.com" },
+    checkedAt: "2026-11-11T15:00:00.000Z",
+    models: [],
+    slashCommands: [],
+    skills: [],
+  },
+];
+
+function makeSwitchState(
+  instanceId: ProviderInstanceId,
+  overrides: Partial<ProviderAccountSwitchState> = {},
+): ProviderAccountSwitchState {
+  return {
+    id: "switch-1",
+    instanceId,
+    driver:
+      instanceId === CLAUDE_ID
+        ? ProviderDriverKind.make("claudeAgent")
+        : ProviderDriverKind.make("codex"),
+    status: "waiting_for_authentication",
+    message: null,
+    authUrl: "https://example.com/auth",
+    previousAccountLabel: null,
+    currentAccountLabel: null,
+    startedAt: "2026-11-11T15:00:00.000Z",
+    updatedAt: "2026-11-11T15:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("useChatProviderAccountSwitch", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let latest: ChatProviderAccountSwitchController | null = null;
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.clearAllMocks();
+    commandMocks.get.mockResolvedValue({ _tag: "Success", value: null });
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    latest = null;
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  });
+
+  function Harness(props: { readonly environmentId: EnvironmentId }) {
+    const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
+    latest = useChatProviderAccountSwitch({
+      environmentId: props.environmentId,
+      providerStatuses: macProviders,
+      activeProviderStatus: macProviders[0]!,
+      newClaudeAccountLoginRef,
+    });
+    return null;
+  }
+
+  it("dispatches account switch commands to the active environmentId", async () => {
+    const switchState = makeSwitchState(CODEX_ID, { status: "waiting_for_code" });
+    commandMocks.get.mockImplementation(async (arg: { input: { switchId?: string } }) => ({
+      _tag: "Success",
+      value: arg.input.switchId === switchState.id ? switchState : null,
+    }));
+    commandMocks.start.mockResolvedValue({ _tag: "Success", value: switchState });
+    commandMocks.submitCode.mockResolvedValue({
+      _tag: "Success",
+      value: { ...switchState, status: "refreshing_account" },
+    });
+    commandMocks.openLink.mockResolvedValue({ _tag: "Success", value: undefined });
+
+    await act(async () => {
+      root.render(<Harness environmentId={ENV_MAC} />);
+    });
+
+    await act(async () => {
+      await latest!.beginProviderAccountSwitch(CODEX_ID);
+    });
+    expect(commandMocks.start).toHaveBeenCalledWith({
+      environmentId: ENV_MAC,
+      input: { instanceId: CODEX_ID },
+    });
+    expect(latest!.providerAccountSwitch).toEqual(switchState);
+
+    await act(async () => {
+      latest!.openProviderAuthenticationLink();
+    });
+    expect(commandMocks.openLink).toHaveBeenCalledWith({
+      environmentId: ENV_MAC,
+      input: { instanceId: CODEX_ID, switchId: "switch-1" },
+    });
+
+    let submitted = false;
+    await act(async () => {
+      submitted = await latest!.submitActiveProviderAuthenticationCode("123456");
+    });
+    expect(submitted).toBe(true);
+    expect(commandMocks.submitCode).toHaveBeenCalledWith({
+      environmentId: ENV_MAC,
+      input: { instanceId: CODEX_ID, switchId: "switch-1", code: "123456" },
+    });
+  });
+
+  it("resets per-environment switch state and ignores stale in-flight completions when environmentId changes", async () => {
+    let resolveStart!: (value: unknown) => void;
+    commandMocks.start.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+
+    await act(async () => {
+      root.render(<Harness environmentId={ENV_MAC} />);
+    });
+
+    // Stage a pending confirmation on ENV_MAC and start an in-flight RPC on ENV_MAC.
+    await act(async () => {
+      latest!.requestProviderAccountSwitch(CODEX_ID);
+    });
+    expect(latest!.pendingProviderAccountSwitchInstanceId).toBe(CODEX_ID);
+
+    let inFlightPromise!: Promise<void>;
+    await act(async () => {
+      inFlightPromise = latest!.beginProviderAccountSwitch(CLAUDE_ID);
+    });
+
+    // Switch the view in-place to ENV_WIN before the ENV_MAC RPC resolves.
+    await act(async () => {
+      root.render(<Harness environmentId={ENV_WIN} />);
+    });
+    expect(latest!.pendingProviderAccountSwitchInstanceId).toBeNull();
+    expect(latest!.providerAccountSwitch).toBeNull();
+
+    // Now the stale ENV_MAC RPC resolves — it must NOT leak into ENV_WIN.
+    await act(async () => {
+      resolveStart({ _tag: "Success", value: makeSwitchState(CLAUDE_ID) });
+      await inFlightPromise;
+    });
+    expect(latest!.providerAccountSwitch).toBeNull();
+    expect(commandMocks.toastAdd).not.toHaveBeenCalled();
+  });
+});

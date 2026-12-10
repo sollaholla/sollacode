@@ -89,9 +89,33 @@ export function useChatProviderAccountSwitch(
   const [pendingProviderAccountSwitchInstanceId, setPendingProviderAccountSwitchInstanceId] =
     useState<ProviderInstanceId | null>(null);
   const dismissedProviderAccountSwitchIdRef = useRef<string | null>(null);
+  const environmentGenerationRef = useRef(0);
+  const previousEnvironmentIdRef = useRef(environmentId);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      environmentGenerationRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (previousEnvironmentIdRef.current === environmentId) return;
+    previousEnvironmentIdRef.current = environmentId;
+    environmentGenerationRef.current += 1;
+    dismissedProviderAccountSwitchIdRef.current = null;
+    setPendingProviderAccountSwitchInstanceId(null);
+    setProviderAccountSwitch(null);
+    setProviderAccountSwitchHidden(false);
+    setProviderAccountSwitchCancelling(false);
+    setProviderAccountSwitchSubmittingCode(false);
+  }, [environmentId]);
 
   const beginProviderAccountSwitch = useCallback(
     async (instanceId: ProviderInstanceId) => {
+      const generation = environmentGenerationRef.current;
       dismissedProviderAccountSwitchIdRef.current = null;
       setProviderAccountSwitchHidden(false);
       setProviderAccountSwitchCancelling(false);
@@ -100,6 +124,9 @@ export function useChatProviderAccountSwitch(
         environmentId,
         input: { instanceId },
       });
+      if (!mountedRef.current || environmentGenerationRef.current !== generation) {
+        return;
+      }
       if (result._tag === "Failure") {
         const error = squashAtomCommandFailure(result);
         toastManager.add({
@@ -173,6 +200,7 @@ export function useChatProviderAccountSwitch(
 
   const cancelActiveProviderAccountSwitch = useCallback(async () => {
     if (!providerAccountSwitch || !isProviderAccountSwitchActive(providerAccountSwitch)) return;
+    const generation = environmentGenerationRef.current;
     setProviderAccountSwitchCancelling(true);
     const result = await cancelProviderAccountSwitch({
       environmentId,
@@ -181,6 +209,9 @@ export function useChatProviderAccountSwitch(
         switchId: providerAccountSwitch.id,
       },
     });
+    if (!mountedRef.current || environmentGenerationRef.current !== generation) {
+      return;
+    }
     if (result._tag === "Failure") {
       const refreshed = await getProviderAccountSwitch({
         environmentId,
@@ -189,6 +220,9 @@ export function useChatProviderAccountSwitch(
           switchId: providerAccountSwitch.id,
         },
       });
+      if (!mountedRef.current || environmentGenerationRef.current !== generation) {
+        return;
+      }
       setProviderAccountSwitchCancelling(false);
       if (refreshed._tag !== "Failure") {
         setProviderAccountSwitch((current) =>
@@ -215,6 +249,7 @@ export function useChatProviderAccountSwitch(
       if (!providerAccountSwitch || providerAccountSwitch.status !== "waiting_for_code") {
         return false;
       }
+      const generation = environmentGenerationRef.current;
       setProviderAccountSwitchSubmittingCode(true);
       const result = await submitProviderAccountSwitchCode({
         environmentId,
@@ -224,6 +259,9 @@ export function useChatProviderAccountSwitch(
           code,
         },
       });
+      if (!mountedRef.current || environmentGenerationRef.current !== generation) {
+        return false;
+      }
       setProviderAccountSwitchSubmittingCode(false);
       if (result._tag === "Failure") {
         const error = squashAtomCommandFailure(result);
@@ -244,6 +282,7 @@ export function useChatProviderAccountSwitch(
 
   const openProviderAuthenticationLink = useCallback(() => {
     if (!providerAccountSwitch?.authUrl) return;
+    const generation = environmentGenerationRef.current;
     void openProviderAccountSwitchAuthLink({
       environmentId,
       input: {
@@ -251,6 +290,7 @@ export function useChatProviderAccountSwitch(
         switchId: providerAccountSwitch.id,
       },
     }).then((result) => {
+      if (!mountedRef.current || environmentGenerationRef.current !== generation) return;
       if (result._tag !== "Failure") return;
       const error = squashAtomCommandFailure(result);
       toastManager.add({

@@ -258,6 +258,11 @@ function ClaudeAccountRow(props: {
 export type ClaudeAccountsPanelProps = Omit<ProviderAccountSwitcherProps, "activeInstanceId"> & {
   /** The account in use here, or null when this place is not on a Claude account yet. */
   readonly activeInstanceId: ProviderInstanceId | null;
+  /**
+   * Account to offer re-authentication for when `activeInstanceId` is not a
+   * Claude instance (e.g. opening the Claude usage chip while Codex is active).
+   */
+  readonly reauthInstanceId?: ProviderInstanceId;
   readonly close: () => void;
 };
 
@@ -292,6 +297,11 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
     return earlier ? accountName(earlier) : null;
   };
   const active = accounts.find((provider) => provider.instanceId === props.activeInstanceId);
+  const reauthTarget =
+    active ??
+    (props.reauthInstanceId !== undefined
+      ? accounts.find((provider) => provider.instanceId === props.reauthInstanceId)
+      : undefined);
   const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const activeAccountIndex = accounts.findIndex(
     (provider) => provider.instanceId === props.activeInstanceId,
@@ -400,17 +410,17 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
             Add account
           </Button>
         ) : null}
-        {active && active.auth.status !== "unauthenticated" ? (
+        {reauthTarget && reauthTarget.auth.status !== "unauthenticated" ? (
           <button
             type="button"
             className="relative self-center min-h-6 max-md:min-h-8 rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
             disabled={signingInId !== null}
             onClick={() => {
               props.close();
-              props.onSwitchUser(active.instanceId);
+              props.onSwitchUser(reauthTarget.instanceId);
             }}
           >
-            Sign in to {accountName(active)} with a different login
+            Sign in to {accountName(reauthTarget)} with a different login
           </button>
         ) : null}
       </div>

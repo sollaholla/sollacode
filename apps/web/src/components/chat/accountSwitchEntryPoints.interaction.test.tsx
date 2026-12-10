@@ -1,9 +1,15 @@
 // @vitest-environment happy-dom
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
+import { ClaudeAccountsPanel } from "./ProviderAccountSwitcher";
 import { deriveProviderUsageSummaries, ProviderUsageBadgeDetails } from "./ProviderUsageBar";
 
 const claude: ServerProvider = {
@@ -61,4 +67,85 @@ it("shows the Claude account list in place of usage, with a way back", async () 
   await click("Usage");
   expect(document.querySelector("[data-test-accounts]")).toBeNull();
   expect(document.querySelector("[data-provider-usage-card]")).not.toBeNull();
+});
+
+it("falls back to direct onSwitchUser for providers without multi-account switcher", async () => {
+  const codex: ServerProvider = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+  };
+  const [summary] = deriveProviderUsageSummaries([codex], [], {}, Date.now());
+  const onSwitchUser = vi.fn();
+  await act(async () =>
+    root.render(
+      <ProviderUsageBadgeDetails
+        summary={summary!}
+        onSwitchUser={onSwitchUser}
+        renderAccounts={(provider) => <div data-test-accounts>{provider.instanceId}</div>}
+      />,
+    ),
+  );
+  await click("Switch user");
+  expect(onSwitchUser).toHaveBeenCalledWith(codex.instanceId);
+  expect(document.querySelector("[data-test-accounts]")).toBeNull();
+});
+
+it("resets the open accounts view when provider.instanceId changes", async () => {
+  const claudeOther: ServerProvider = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("claude_3"),
+    displayName: "Claude 3",
+  };
+  const [summary1, summary2] = deriveProviderUsageSummaries(
+    [claude, claudeOther],
+    [],
+    {},
+    Date.now(),
+  );
+  await act(async () =>
+    root.render(
+      <ProviderUsageBadgeDetails
+        summary={summary1!}
+        onSwitchUser={() => undefined}
+        renderAccounts={(provider) => <div data-test-accounts>{provider.instanceId}</div>}
+      />,
+    ),
+  );
+  await click("Switch account");
+  expect(document.querySelector("[data-test-accounts]")?.textContent).toBe("claude_2");
+
+  await act(async () =>
+    root.render(
+      <ProviderUsageBadgeDetails
+        summary={summary2!}
+        onSwitchUser={() => undefined}
+        renderAccounts={(provider) => <div data-test-accounts>{provider.instanceId}</div>}
+      />,
+    ),
+  );
+  expect(document.querySelector("[data-test-accounts]")).toBeNull();
+  expect(document.querySelector("[data-provider-usage-card]")).not.toBeNull();
+});
+
+it("offers re-auth for reauthInstanceId when the active model is on a non-Claude provider", async () => {
+  const onSwitchUser = vi.fn();
+  const close = vi.fn();
+  await act(async () =>
+    root.render(
+      <ClaudeAccountsPanel
+        environmentId={EnvironmentId.make("env-mac")}
+        providers={[claude]}
+        activeInstanceId={ProviderInstanceId.make("codex")}
+        reauthInstanceId={claude.instanceId}
+        activeSwitch={null}
+        onSwitchUser={onSwitchUser}
+        close={close}
+      />,
+    ),
+  );
+  await click("Sign in to Claude 2 with a different login");
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(onSwitchUser).toHaveBeenCalledWith(claude.instanceId);
 });

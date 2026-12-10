@@ -53,6 +53,9 @@ export function ProviderUsageBadgeDetails(props: {
   const { summary, onRefreshProvider, onSwitchUser, onUseReset, onDismissResetCredit } = props;
   const [accountsOpen, setAccountsOpen] = useState(false);
   const { provider } = summary;
+  useEffect(() => {
+    setAccountsOpen(false);
+  }, [provider.instanceId]);
   const name = providerUsageName(provider);
   const windows =
     provider.driver === "claudeAgent" ? claudePopupWindows(summary.windows) : summary.windows;

@@ -1,18 +1,15 @@
 import { ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 
 import { type DraftThreadEnvMode, useComposerDraftStore } from "../../composerDraftStore";
 import { isGitInitRequestReady, useGitInitRequestStore } from "../../gitInitRequest";
-import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
-import { serverEnvironment } from "~/state/server";
-import { useAtomCommand } from "~/state/use-atom-command";
 import { resolveNewDraftStartFromOrigin } from "../../lib/chatThreadActions";
 import {
   resolveAppModelSelectionForInstance,
   selectAppModelWithHighEffort,
 } from "../../modelSelection";
-import { nextClaudeAccountInstance } from "../../providerInstances";
 import { ClaudeAccountsPanel } from "../chat/ProviderAccountSwitcher";
+import { useClaudeAccountManagement } from "../chat/useClaudeAccountManagement";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import type { ChatViewRightPanel } from "./useChatViewRightPanel";
 import type { ChatViewThreadState } from "./useChatViewThreadState";
@@ -85,79 +82,6 @@ export function useChatViewProviderAccountActions(
     setPendingServerThreadBranch(undefined);
   }, [canOverrideServerThreadEnvMode, setPendingServerThreadBranch, setPendingServerThreadEnvMode]);
 
-  const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
-  const persistAddClaudeAccount = useAtomCommand(
-    serverEnvironment.updateSettings,
-    "add Claude account",
-  );
-  const [addedClaudeAccountId, setAddedClaudeAccountId] = useState<ProviderInstanceId | null>(null);
-  useEffect(() => {
-    setAddedClaudeAccountId(null);
-    newClaudeAccountLoginRef.current = null;
-  }, [environmentId, newClaudeAccountLoginRef]);
-
-  const addClaudeAccount = useCallback(() => {
-    if (addedClaudeAccountId !== null) return;
-    const { instanceId, config } = nextClaudeAccountInstance([
-      ...Object.keys(settings.providerInstances ?? {}),
-      ...providerStatuses.map((provider) => provider.instanceId),
-    ]);
-    setAddedClaudeAccountId(instanceId);
-    void persistAddClaudeAccount({
-      environmentId,
-      input: {
-        patch: {
-          providerInstances: { ...settings.providerInstances, [instanceId]: config },
-        },
-      },
-    }).then((result) => {
-      if (result._tag !== "Success") {
-        setAddedClaudeAccountId((current) => (current === instanceId ? null : current));
-      }
-    });
-  }, [
-    addedClaudeAccountId,
-    environmentId,
-    persistAddClaudeAccount,
-    providerStatuses,
-    settings.providerInstances,
-  ]);
-  // Login needs the server to have built the new instance first.
-  useEffect(() => {
-    if (addedClaudeAccountId === null) {
-      return;
-    }
-    if (providerStatuses.some((provider) => provider.instanceId === addedClaudeAccountId)) {
-      setAddedClaudeAccountId(null);
-      newClaudeAccountLoginRef.current = {
-        environmentId,
-        instanceId: addedClaudeAccountId,
-      };
-      void beginProviderAccountSwitch(addedClaudeAccountId);
-      return;
-    }
-    const timeoutId = window.setTimeout(() => {
-      setAddedClaudeAccountId((current) => (current === addedClaudeAccountId ? null : current));
-    }, 15_000);
-    return () => {
-      window.clearTimeout(timeoutId);
-    };
-  }, [
-    addedClaudeAccountId,
-    beginProviderAccountSwitch,
-    environmentId,
-    newClaudeAccountLoginRef,
-    providerStatuses,
-  ]);
-
-  const removeClaudeAccount = useCallback(
-    (instanceId: ProviderInstanceId) => {
-      if (instanceId === "claudeAgent" || !settings.providerInstances?.[instanceId]) return;
-      const { [instanceId]: _removed, ...rest } = settings.providerInstances;
-      updateEnvironmentSettings({ providerInstances: rest });
-    },
-    [settings.providerInstances, updateEnvironmentSettings],
-  );
   const manageProviderAccounts = useCallback(() => {
     void navigate({ to: "/settings/providers" });
   }, [navigate]);
@@ -254,6 +178,24 @@ export function useChatViewProviderAccountActions(
     ],
   );
 
+  const {
+    updateEnvironmentSettings,
+    addedClaudeAccountId,
+    setAddedClaudeAccountId,
+    addClaudeAccount,
+    removeClaudeAccount,
+  } = useClaudeAccountManagement({
+    environmentId,
+    settings,
+    providerStatuses,
+    providerAccountSwitch,
+    newClaudeAccountLoginRef,
+    beginProviderAccountSwitch,
+    clearProviderAccountSwitchState,
+    onAccountAddedAndSignedIn: onProviderModelSelect,
+    activeModel: providerUsageModelSelection?.model ?? null,
+  });
+
   /**
    * Claude's account list for the paused card and the usage card: the same
    * panel the composer's account button opens, with that place's own way of
@@ -263,6 +205,7 @@ export function useChatViewProviderAccountActions(
     (renderOptions: {
       readonly activeInstanceId: ProviderInstanceId | null;
       readonly activeModel: string | null;
+      readonly reauthInstanceId?: ProviderInstanceId;
       readonly onUseAccount: (instanceId: ProviderInstanceId, model: string) => void;
       readonly onSwitchUser: (instanceId: ProviderInstanceId) => void;
       readonly close: () => void;
@@ -273,6 +216,9 @@ export function useChatViewProviderAccountActions(
         activeSwitch={providerAccountSwitch}
         environmentId={environmentId}
         {...(renderOptions.activeModel ? { activeModel: renderOptions.activeModel } : {})}
+        {...(renderOptions.reauthInstanceId
+          ? { reauthInstanceId: renderOptions.reauthInstanceId }
+          : {})}
         onUseAccount={renderOptions.onUseAccount}
         onSwitchUser={renderOptions.onSwitchUser}
         onSignInAccount={(instanceId) => void beginProviderAccountSwitch(instanceId)}
@@ -295,10 +241,11 @@ export function useChatViewProviderAccountActions(
     ],
   );
   const renderUsageClaudeAccounts = useCallback(
-    (_provider: ServerProvider, close: () => void) =>
+    (provider: ServerProvider, close: () => void) =>
       renderClaudeAccounts({
         activeInstanceId: providerUsageModelSelection?.instanceId ?? null,
         activeModel: providerUsageModelSelection?.model ?? null,
+        reauthInstanceId: provider.instanceId,
         onUseAccount: onProviderModelSelect,
         onSwitchUser: requestProviderAccountSwitch,
         close,
@@ -310,46 +257,6 @@ export function useChatViewProviderAccountActions(
       requestProviderAccountSwitch,
     ],
   );
-  // The first sign-in of an account added from the composer decides what
-  // happens to it: signed in, this chat uses it; cancelled, it was never
-  // wanted and leaves the list. A failure keeps it so "Try again" still works.
-  useEffect(() => {
-    const pendingLogin = newClaudeAccountLoginRef.current;
-    if (
-      pendingLogin === null ||
-      pendingLogin.environmentId !== environmentId ||
-      providerAccountSwitch?.instanceId !== pendingLogin.instanceId
-    ) {
-      return;
-    }
-    const { instanceId } = pendingLogin;
-    if (providerAccountSwitch.status === "cancelled") {
-      newClaudeAccountLoginRef.current = null;
-      removeClaudeAccount(instanceId);
-      // Its panel would only describe a login that no longer exists.
-      clearProviderAccountSwitchState(providerAccountSwitch.id);
-      return;
-    }
-    if (providerAccountSwitch.status !== "succeeded") return;
-    const account = providerStatuses.find((provider) => provider.instanceId === instanceId);
-    if (account === undefined || account.models.length === 0) return;
-    newClaudeAccountLoginRef.current = null;
-    const wanted = providerUsageModelSelection?.model;
-    const model =
-      account.models.find((candidate) => candidate.slug === wanted)?.slug ??
-      account.models.find((candidate) => candidate.isDefault === true)?.slug ??
-      account.models[0]?.slug;
-    if (model !== undefined) onProviderModelSelect(instanceId, model);
-  }, [
-    clearProviderAccountSwitchState,
-    environmentId,
-    newClaudeAccountLoginRef,
-    onProviderModelSelect,
-    providerAccountSwitch,
-    providerStatuses,
-    providerUsageModelSelection?.model,
-    removeClaudeAccount,
-  ]);
 
   // Assisted "Initialize Git" is raised from the chat header, which cannot send
   // a turn itself. It queues the prompt plus the provider the user picked; this

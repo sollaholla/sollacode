@@ -1,4 +1,5 @@
 import {
+  type EnvironmentId,
   type ProviderInstanceId,
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
@@ -56,6 +57,8 @@ export function canOpenModelPickerForSelection(input: {
 }
 
 export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
+  /** Where the usage readings shown above each account's models were recorded. */
+  environmentId?: EnvironmentId;
   /** Opens the provider's account screen from the picker's empty-pane notice. */
   onManageModelRestrictions?: () => void;
   onSwitchProviderAccount?: (instanceId: ProviderInstanceId) => void;
@@ -279,6 +282,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       lockedProvider={props.lockedProvider}
       lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
       instanceEntries={props.instanceEntries}
+      {...(props.environmentId ? { environmentId: props.environmentId } : {})}
       {...(props.keybindings ? { keybindings: props.keybindings } : {})}
       modelOptionsByInstance={props.modelOptionsByInstance}
       terminalOpen={props.terminalOpen ?? false}

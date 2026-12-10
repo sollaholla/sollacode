@@ -1687,6 +1687,7 @@ export function VibeReleaseDialog({
                   {effectiveDeploySelection && instanceEntries && envProviders ? (
                     <div className="flex min-w-0 items-center gap-1.5">
                       <ProviderModelPicker
+                        environmentId={environmentId}
                         activeInstanceId={effectiveDeploySelection.instanceId}
                         model={effectiveDeploySelection.model}
                         lockedProvider={null}
@@ -2147,6 +2148,7 @@ export function VibeReleaseDialog({
                     envProviders ? (
                       <div className="flex min-w-0 items-center gap-1.5">
                         <ProviderModelPicker
+                          environmentId={environmentId}
                           activeInstanceId={effectiveReleaseSelection.instanceId}
                           model={effectiveReleaseSelection.model}
                           lockedProvider={null}

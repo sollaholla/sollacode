@@ -1,4 +1,5 @@
 import {
+  type EnvironmentId,
   type ProviderInstanceId,
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
@@ -148,6 +149,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   onRequestClose?: () => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  /** Where the usage readings shown above each account's models were recorded. */
+  environmentId?: EnvironmentId;
   /** Opens the provider's account screen. Absent where there is nowhere to send them. */
   onSwitchProviderAccount?: (instanceId: ProviderInstanceId) => void;
   /** Opens the thread's model restrictions. Renders the footer link when set. */
@@ -652,6 +655,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           [selectedUsageEntry.snapshot],
           [],
           persistedUsageByAccountKey,
+          Date.now(),
+          props.environmentId,
         ).find((summary) => accountMeterWindows(summary).length > 0);
 
   return (
