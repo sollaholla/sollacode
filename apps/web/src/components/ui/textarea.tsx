@@ -9,6 +9,7 @@ import { cn } from "~/lib/utils";
 type TextareaProps = React.ComponentProps<"textarea"> & {
   size?: "sm" | "default" | "lg" | number;
   unstyled?: boolean;
+  /** Classes applied directly to the inner `<textarea>` element (height, resize, overflow, padding). `className` styles the outer control wrapper. */
   textareaClassName?: string;
 };
 
@@ -17,15 +18,8 @@ function Textarea({
   textareaClassName,
   size = "default",
   unstyled = false,
-  style,
   ...props
 }: TextareaProps) {
-  const rowsMinHeight =
-    typeof props.rows === "number" && Number.isFinite(props.rows) && props.rows >= 3
-      ? `calc(${props.rows} * 1.5em + 1rem)`
-      : undefined;
-  const mergedStyle = rowsMinHeight ? { minHeight: rowsMinHeight, ...style } : style;
-
   return (
     <span
       className={
@@ -49,7 +43,7 @@ function Textarea({
               textareaClassName,
             )}
             data-slot="textarea"
-            {...mergeProps(defaultProps, { ...props, style: mergedStyle })}
+            {...mergeProps(defaultProps, props)}
           />
         )}
       />

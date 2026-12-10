@@ -1087,7 +1087,8 @@ export function VibeBoardPage({
   const creatingRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
-  const createDialogPopupRef = useRef<HTMLDivElement | null>(null);
+  const createAutoTabRef = useRef<HTMLButtonElement | null>(null);
+  const createManualTabRef = useRef<HTMLButtonElement | null>(null);
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
 
   useEffect(() => {
@@ -3604,8 +3605,7 @@ export function VibeBoardPage({
       {/* New Vibe item dialog with Auto triage + Manual tabs, tags, and media paste */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent
-          ref={createDialogPopupRef}
-          initialFocus={createDialogPopupRef}
+          focusPopupOnOpen
           className="max-w-lg"
           onPaste={handleCreateDialogPaste}
           onDragOver={(event) => {
@@ -3627,11 +3627,32 @@ export function VibeBoardPage({
                 role="tablist"
                 aria-label="New request mode"
                 className="inline-flex rounded-lg border border-border/80 bg-muted/50 p-0.5 text-xs"
+                onKeyDown={(event) => {
+                  let nextMode: "auto" | "manual" | null = null;
+                  if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+                    nextMode = createMode === "auto" ? "manual" : "auto";
+                  } else if (event.key === "Home") {
+                    nextMode = "auto";
+                  } else if (event.key === "End") {
+                    nextMode = "manual";
+                  }
+                  if (!nextMode) return;
+                  event.preventDefault();
+                  setCreateMode(nextMode);
+                  setCreateError(null);
+                  const nextTab =
+                    nextMode === "auto" ? createAutoTabRef.current : createManualTabRef.current;
+                  nextTab?.focus();
+                }}
               >
                 <button
+                  ref={createAutoTabRef}
+                  id="vibe-create-tab-auto"
                   type="button"
                   role="tab"
                   aria-selected={createMode === "auto"}
+                  aria-controls="vibe-create-tabpanel-auto"
+                  tabIndex={createMode === "auto" ? 0 : -1}
                   onClick={() => {
                     setCreateMode("auto");
                     setCreateError(null);
@@ -3647,9 +3668,13 @@ export function VibeBoardPage({
                   Auto
                 </button>
                 <button
+                  ref={createManualTabRef}
+                  id="vibe-create-tab-manual"
                   type="button"
                   role="tab"
                   aria-selected={createMode === "manual"}
+                  aria-controls="vibe-create-tabpanel-manual"
+                  tabIndex={createMode === "manual" ? 0 : -1}
                   onClick={() => {
                     setCreateMode("manual");
                     setCreateError(null);
@@ -3672,7 +3697,7 @@ export function VibeBoardPage({
                 : "Add a structured task to the queue. The Builder implements it in its own chat, then an independent Reviewer grades the work before landing."}
             </DialogDescription>
           </DialogHeader>
-          <DialogPanel className="flex min-w-0 flex-col gap-4">
+          <DialogPanel className="flex flex-col gap-4">
             {createError ? (
               <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 {createError}
@@ -3680,7 +3705,12 @@ export function VibeBoardPage({
             ) : null}
 
             {createMode === "auto" ? (
-              <div className="flex min-w-0 flex-col gap-3">
+              <div
+                id="vibe-create-tabpanel-auto"
+                role="tabpanel"
+                aria-labelledby="vibe-create-tab-auto"
+                className="flex flex-col gap-3"
+              >
                 {envProviders.length > 0 ? (
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -3756,7 +3786,7 @@ export function VibeBoardPage({
                   </div>
                 ) : null}
 
-                <div className="flex min-w-0 flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="vibe-auto-prompt"
@@ -3770,6 +3800,7 @@ export function VibeBoardPage({
                   </div>
                   <Textarea
                     id="vibe-auto-prompt"
+                    size="lg"
                     value={autoPrompt}
                     onChange={(event) => setAutoPrompt(event.target.value)}
                     onKeyDown={(event) => {
@@ -3778,15 +3809,20 @@ export function VibeBoardPage({
                         void handleAutoIntake();
                       }
                     }}
-                    rows={6}
-                    textareaClassName="max-h-72 resize-y overflow-y-auto py-2"
+                    rows={4}
+                    textareaClassName="min-h-28 max-sm:min-h-28 max-h-72 overflow-y-auto resize-none sm:pointer-fine:resize-y"
                     placeholder="e.g. Shadows flicker on the bridge at sunset — see screenshot. Check if an active task already owns lighting or queue a high-priority bug."
                     aria-label="Auto request"
                   />
                 </div>
               </div>
             ) : (
-              <>
+              <div
+                id="vibe-create-tabpanel-manual"
+                role="tabpanel"
+                aria-labelledby="vibe-create-tab-manual"
+                className="flex flex-col gap-4"
+              >
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="vibe-new-title" className="text-xs font-medium text-foreground">
                     Title
@@ -3863,7 +3899,7 @@ export function VibeBoardPage({
                   </div>
                 </div>
 
-                <div className="flex min-w-0 flex-col gap-1.5">
+                <div className="flex flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="vibe-new-description"
@@ -3875,6 +3911,7 @@ export function VibeBoardPage({
                   </div>
                   <Textarea
                     id="vibe-new-description"
+                    size="lg"
                     value={newDescription}
                     onChange={(event) => setNewDescription(event.target.value)}
                     onKeyDown={(event) => {
@@ -3883,8 +3920,8 @@ export function VibeBoardPage({
                         void handleCreateItem();
                       }
                     }}
-                    rows={5}
-                    textareaClassName="max-h-72 resize-y overflow-y-auto py-2"
+                    rows={4}
+                    textareaClassName="min-h-26 max-sm:min-h-24 max-h-72 overflow-y-auto resize-none sm:pointer-fine:resize-y"
                     placeholder="Describe the goal, edge cases, constraints, and how it should be verified…"
                     aria-label="New item description"
                   />
@@ -3935,7 +3972,7 @@ export function VibeBoardPage({
                     ) : null}
                   </div>
                 </div>
-              </>
+              </div>
             )}
 
             <div className="flex flex-col gap-2">

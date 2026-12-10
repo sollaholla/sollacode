@@ -2,6 +2,7 @@
 
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
+import { useCallback, useRef } from "react";
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
 import { useModalInertBackground } from "./modalInert";
@@ -11,7 +12,10 @@ import {
   DIALOG_POPUP_CLASS,
 } from "~/components/ui/dialog-styles";
 import { ScrollArea } from "~/components/ui/scroll-area";
-import { useVisualViewportOverlayStyle } from "./useVisualViewportInsetStyle";
+import {
+  isCoarsePointerDevice,
+  useVisualViewportOverlayStyle,
+} from "./useVisualViewportInsetStyle";
 
 const DialogCreateHandle = DialogPrimitive.createHandle;
 
@@ -60,12 +64,36 @@ function DialogPopup({
   children,
   showCloseButton = true,
   bottomStickOnMobile = true,
+  focusPopupOnOpen = false,
+  initialFocus,
+  ref,
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
   bottomStickOnMobile?: boolean;
+  /** Focuses the dialog popup container instead of the first tabbable child on open. */
+  focusPopupOnOpen?: boolean;
 }) {
   useModalInertBackground();
+  const internalPopupRef = useRef<HTMLDivElement | null>(null);
+  const mergedRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      internalPopupRef.current = node;
+      if (typeof ref === "function") {
+        ref(node);
+      } else if (ref) {
+        ref.current = node;
+      }
+    },
+    [ref],
+  );
+  const effectiveInitialFocus =
+    initialFocus !== undefined
+      ? initialFocus
+      : focusPopupOnOpen || isCoarsePointerDevice()
+        ? internalPopupRef
+        : undefined;
+
   return (
     <DialogPortal>
       <DialogBackdrop />
@@ -73,6 +101,7 @@ function DialogPopup({
         className={cn(bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12")}
       >
         <DialogPrimitive.Popup
+          ref={mergedRef}
           aria-modal="true"
           className={cn(
             DIALOG_POPUP_CLASS,
@@ -81,6 +110,7 @@ function DialogPopup({
             className,
           )}
           data-slot="dialog-popup"
+          initialFocus={effectiveInitialFocus}
           {...props}
         >
           {children}

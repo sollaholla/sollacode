@@ -45,11 +45,12 @@ describe("Textarea mobile and coarse-pointer sizing", () => {
     expect(textareaMatch![0]).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
   });
 
-  it("applies min-w-0, forwards textareaClassName to the inner textarea, and preserves rows height under field-sizing: content", () => {
+  it("applies min-w-0, forwards textareaClassName to the inner textarea, and does not inject inline min-height", () => {
     const html = renderToStaticMarkup(
       <Textarea
+        size="lg"
         rows={6}
-        textareaClassName="max-h-72 resize-y overflow-y-auto py-2"
+        textareaClassName="min-h-28 max-sm:min-h-29 max-h-72 overflow-y-auto resize-none pointer-fine:resize-y"
         aria-label="Request"
       />,
     );
@@ -61,23 +62,14 @@ describe("Textarea mobile and coarse-pointer sizing", () => {
     expect(controlMatch![0]).toContain("min-w-0");
     expect(controlMatch![0]).not.toContain("max-h-72");
     expect(textareaMatch![0]).toContain("min-w-0");
+    expect(textareaMatch![0]).toContain("min-h-28");
+    expect(textareaMatch![0]).toContain("max-sm:min-h-29");
+    expect(textareaMatch![0]).not.toContain("min-h-18.5");
+    expect(textareaMatch![0]).not.toContain("max-sm:min-h-21.5");
     expect(textareaMatch![0]).toContain("max-h-72");
     expect(textareaMatch![0]).toContain("overflow-y-auto");
-    expect(textareaMatch![0]).toContain("resize-y");
-    expect(textareaMatch![0]).toContain("min-height:calc(6 * 1.5em + 1rem)");
-  });
-
-  it("leaves small rows on default min-h classes and respects explicit style.minHeight overrides", () => {
-    const smallHtml = renderToStaticMarkup(<Textarea rows={2} aria-label="Short" />);
-    const smallTextarea = smallHtml.match(/<textarea[^>]*data-slot="textarea"[^>]*>/);
-    expect(smallTextarea).not.toBeNull();
-    expect(smallTextarea![0]).not.toContain("min-height:");
-
-    const customHtml = renderToStaticMarkup(
-      <Textarea rows={6} style={{ minHeight: "200px" }} aria-label="Custom" />,
-    );
-    const customTextarea = customHtml.match(/<textarea[^>]*data-slot="textarea"[^>]*>/);
-    expect(customTextarea).not.toBeNull();
-    expect(customTextarea![0]).toContain("min-height:200px");
+    expect(textareaMatch![0]).toContain("resize-none");
+    expect(textareaMatch![0]).toContain("pointer-fine:resize-y");
+    expect(textareaMatch![0]).not.toContain("min-height:");
   });
 });

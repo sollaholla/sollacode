@@ -40,9 +40,9 @@ export function computeVisualViewportOverlayStyle(
 /** Returns true on touch-primary devices where autoFocus would unexpectedly open the soft keyboard. */
 export function isCoarsePointerDevice(): boolean {
   if (typeof window === "undefined") return false;
-  if (window.matchMedia?.("(pointer: coarse)").matches === true) return true;
+  if (window.matchMedia?.("(pointer: coarse)")?.matches === true) return true;
   return (
-    window.matchMedia?.("(hover: none)").matches === true &&
+    window.matchMedia?.("(hover: none)")?.matches === true &&
     typeof navigator !== "undefined" &&
     navigator.maxTouchPoints > 0
   );

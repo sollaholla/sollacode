@@ -94,4 +94,12 @@ describe("isCoarsePointerDevice", () => {
     stubDevice({ "(pointer: coarse)": false, "(hover: none)": false }, 10);
     expect(isCoarsePointerDevice()).toBe(false);
   });
+
+  it("returns false safely when matchMedia returns undefined", () => {
+    vi.stubGlobal("window", {
+      matchMedia: () => undefined,
+    });
+    vi.stubGlobal("navigator", { maxTouchPoints: 5 });
+    expect(isCoarsePointerDevice()).toBe(false);
+  });
 });
