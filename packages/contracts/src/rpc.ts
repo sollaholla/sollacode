@@ -265,6 +265,7 @@ import {
   WsVibeReleasePreviewRpc,
   WsVibeReleaseRejectRpc,
   WsVibeReleaseShipRpc,
+  WsVibeTagRenameRpc,
 } from "./rpc/vibe.ts";
 
 export * from "./rpc/methods.ts";
@@ -527,6 +528,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVibeItemImagesRpc,
   WsVibeAutoIntakeRpc,
   WsVibeAutoTagRpc,
+  WsVibeTagRenameRpc,
   WsVibeReleasePreviewRpc,
   WsVibeReleaseShipRpc,
   WsVibeReleaseRejectRpc,

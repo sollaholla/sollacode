@@ -229,6 +229,42 @@ export const make = Effect.gen(function* () {
       if (settledDoneItems.has(item.itemId)) continue;
       yield* settleDoneItemThreads(item);
     }
+
+    // Also auto-settle finished auto-tag helper chats once their turn completes.
+    const trackedAutoTags = yield* boards.listTrackedAutoTagThreads();
+    for (const threadId of trackedAutoTags) {
+      const shell = yield* getShell(threadId);
+      if (Option.isNone(shell)) continue;
+      if (
+        shell.value.archivedAt !== null ||
+        (shell.value.settledOverride === "settled" && shell.value.settledAt !== null)
+      ) {
+        yield* boards.untrackAutoTagThread(threadId);
+        continue;
+      }
+      const turnState = shell.value.latestTurn?.state ?? null;
+      if (
+        turnState === null ||
+        !TERMINAL_TURN_STATES.has(turnState) ||
+        shell.value.session?.status === "starting" ||
+        shell.value.session?.status === "running" ||
+        shell.value.session?.activeTurnId != null ||
+        shell.value.pendingWork != null ||
+        shell.value.hasPendingApprovals
+      ) {
+        continue;
+      }
+      const settled = yield* engine
+        .dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(`vibe-settle-tag:${threadId}:${randomSuffix()}`),
+          threadId,
+        })
+        .pipe(Effect.result);
+      if (settled._tag === "Success") {
+        yield* boards.untrackAutoTagThread(threadId);
+      }
+    }
   });
 
   const recordLandedInReleases = (item: VibeItemRecord, commit: string, now: string) =>

@@ -25,6 +25,7 @@ import {
   VibeReviewId,
   VibeReviewStatus,
   VibeTag,
+  VibeTagStylesMap,
   VibeWorkspaceKind,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -61,6 +62,7 @@ const BoardDbRow = Schema.Struct({
   advisorModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   reviewerModelSelection: Schema.NullOr(Schema.fromJsonString(ModelSelection)),
   releaseApproval: VibeReleaseApprovalMode,
+  tagStyles: Schema.fromJsonString(VibeTagStylesMap),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -300,6 +302,7 @@ const BOARD_COLUMNS = `
   advisor_model_selection_json AS "advisorModelSelection",
   reviewer_model_selection_json AS "reviewerModelSelection",
   release_approval AS "releaseApproval",
+  tag_styles_json AS "tagStyles",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
 `;
@@ -393,12 +396,13 @@ const makeVibeStore = Effect.gen(function* () {
       INSERT OR IGNORE INTO vibe_boards (
         project_id, status, max_concurrent_agents, target_grade, max_review_rounds,
         model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
-        release_approval, created_at, updated_at
+        release_approval, tag_styles_json, created_at, updated_at
       ) VALUES (
         ${board.projectId}, ${board.status}, ${board.maxConcurrentAgents}, ${board.targetGrade},
         ${board.maxReviewRounds}, ${encodeModel(board.modelSelection)},
         ${encodeModel(board.advisorModelSelection)}, ${encodeModel(board.reviewerModelSelection)},
-        ${board.releaseApproval ?? "manual"}, ${board.createdAt}, ${board.updatedAt}
+        ${board.releaseApproval ?? "manual"}, ${JSON.stringify(board.tagStyles ?? {})},
+        ${board.createdAt}, ${board.updatedAt}
       )
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertBoardIfMissing")));
 
@@ -413,6 +417,7 @@ const makeVibeStore = Effect.gen(function* () {
         advisor_model_selection_json = ${encodeModel(board.advisorModelSelection)},
         reviewer_model_selection_json = ${encodeModel(board.reviewerModelSelection)},
         release_approval = ${board.releaseApproval ?? "manual"},
+        tag_styles_json = ${JSON.stringify(board.tagStyles ?? {})},
         updated_at = ${board.updatedAt}
       WHERE project_id = ${board.projectId}
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveBoard")));

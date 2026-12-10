@@ -61,6 +61,8 @@ import {
   type VibeReleaseShipResult,
   type VibeReview,
   type VibeTag,
+  type VibeTagRenameInput,
+  type VibeTagStyle,
 } from "@t3tools/contracts";
 import { lowestVibeGrade, vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
@@ -158,6 +160,10 @@ export interface VibeBoardsShape {
     input: VibeAutoIntakeInput,
   ) => Effect.Effect<VibeAutoIntakeResult, VibeError>;
   readonly autoTag: (input: VibeAutoTagInput) => Effect.Effect<VibeAutoTagResult, VibeError>;
+  readonly renameTag: (input: VibeTagRenameInput) => Effect.Effect<VibeBoardSnapshot, VibeError>;
+  /** Recently launched auto-tag thread IDs awaiting completion/settlement. */
+  readonly listTrackedAutoTagThreads: () => Effect.Effect<ReadonlyArray<ThreadId>>;
+  readonly untrackAutoTagThread: (threadId: ThreadId) => Effect.Effect<void>;
   readonly releasePreview: (
     projectId: ProjectId,
   ) => Effect.Effect<VibeReleasePreviewResult, VibeError>;
@@ -295,6 +301,11 @@ export const make = Effect.gen(function* () {
   >();
   /** Recently persisted intake image attachments so the triage agent can attach them by ID. */
   const intakeAttachmentsById = new Map<string, ChatImageAttachment>();
+  /** Latest auto-tag thread launched per project, used to prevent duplicate concurrent runs and auto-settle on completion. */
+  const activeAutoTagByProject = new Map<
+    string,
+    { readonly threadId: ThreadId; readonly startedAtMs: number }
+  >();
   const recordIntakeAttachments = (attachments: ReadonlyArray<ChatImageAttachment>) => {
     for (const attachment of attachments) {
       intakeAttachmentsById.set(attachment.id, attachment);
@@ -395,6 +406,7 @@ export const make = Effect.gen(function* () {
         advisorModelSelection: null,
         reviewerModelSelection: null,
         releaseApproval: "manual",
+        tagStyles: {},
         createdAt: now,
         updatedAt: now,
       };
@@ -566,6 +578,7 @@ export const make = Effect.gen(function* () {
           ...(input.releaseApproval !== undefined
             ? { releaseApproval: input.releaseApproval }
             : {}),
+          ...(input.tagStyles !== undefined ? { tagStyles: input.tagStyles } : {}),
           updatedAt: now,
         };
         yield* store.saveBoard(next).pipe(Effect.mapError(storeFailure("saving the board")));
@@ -1328,121 +1341,226 @@ export const make = Effect.gen(function* () {
       return { threadId };
     });
 
-  const autoTag: VibeBoardsShape["autoTag"] = (input) =>
-    Effect.gen(function* () {
-      if (Option.isNone(engine)) {
-        return yield* new VibeOperationError({
-          operation: "auto-applying tags",
-          detail: "Orchestration engine is unavailable on this host.",
-        });
-      }
-      const context = yield* requireProject(input.projectId);
-      const board = yield* ensureBoard(input.projectId);
-      const allItems = yield* store
-        .listItems(input.projectId)
-        .pipe(Effect.mapError(storeFailure("listing items")));
-      const needsTags = (item: VibeItemRecord) =>
-        item.itemType == null || item.priority == null || (item.tags?.length ?? 0) === 0;
-      const targets =
-        input.itemId !== undefined
-          ? allItems.filter((item) => item.itemId === input.itemId)
-          : allItems.filter(needsTags).slice(0, 40);
-      if (targets.length === 0) {
-        return yield* new VibeInvalidRequestError({
-          detail:
-            input.itemId !== undefined
-              ? "That item no longer exists."
-              : "Every item on this board already has tags applied.",
-        });
-      }
-      const latestModel = yield* store
-        .latestProjectModelSelection(input.projectId)
-        .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
-      const modelSelection =
-        board.advisorModelSelection ??
-        board.modelSelection ??
-        context.defaultModelSelection ??
-        Option.getOrNull(latestModel);
-      if (modelSelection === null) {
-        return yield* new VibeInvalidRequestError({
-          detail: "Choose a Builder or Advisor model on the Vibe board before auto-applying tags.",
-        });
-      }
+  const listTrackedAutoTagThreads: VibeBoardsShape["listTrackedAutoTagThreads"] = () =>
+    Effect.sync(() => [...activeAutoTagByProject.values()].map((entry) => entry.threadId));
 
-      const tagRunId = NodeCrypto.randomBytes(6).toString("hex");
-      const threadId = ThreadId.make(`${VIBE_TAG_THREAD_ID_PREFIX}${input.projectId}:${tagRunId}`);
-      const title =
-        targets.length === 1
-          ? clip(`Auto-tag: ${targets[0]!.title}`, 80)
-          : `Auto-tag ${targets.length} Vibe items`;
-      const now = yield* nowIso;
-      yield* engine.value
-        .dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`vibe-tag-thread:${threadId}`),
-          threadId,
-          projectId: input.projectId,
-          title: title as VibeItem["title"],
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "agent",
-          branch: null,
-          worktreePath: null,
-          createdAt: now,
-        })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new VibeOperationError({
-                operation: "creating Auto-tag chat",
-                detail: error.message,
-              }),
-          ),
-        );
-
-      const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}tag:${tagRunId}`);
-      yield* engine.value
-        .dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.make(`vibe-tag-turn:${tagRunId}`),
-          threadId,
-          message: {
-            messageId,
-            role: "user",
-            text: vibeAutoTagPrompt({
-              projectTitle: context.title,
-              items: targets.map((item) => ({
-                itemId: item.itemId,
-                title: item.title,
-                description: item.description,
-                itemType: item.itemType ?? null,
-                priority: item.priority ?? null,
-                tags: item.tags ?? [],
-              })),
-            }),
-            inputOrigin: "agent-loop",
-            attachments: [],
-          },
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "agent",
-          createdAt: now,
-        })
-        .pipe(
-          Effect.mapError(
-            (error) =>
-              new VibeOperationError({
-                operation: "starting Auto-tag turn",
-                detail: error.message,
-              }),
-          ),
-        );
-
-      return {
-        threadId,
-        itemCount: NonNegativeInt.make(targets.length),
-      } satisfies VibeAutoTagResult;
+  const untrackAutoTagThread: VibeBoardsShape["untrackAutoTagThread"] = (threadId) =>
+    Effect.sync(() => {
+      for (const [key, entry] of activeAutoTagByProject) {
+        if (entry.threadId === threadId) {
+          activeAutoTagByProject.delete(key);
+        }
+      }
     });
+
+  const autoTag: VibeBoardsShape["autoTag"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        if (Option.isNone(engine)) {
+          return yield* new VibeOperationError({
+            operation: "auto-applying tags",
+            detail: "Orchestration engine is unavailable on this host.",
+          });
+        }
+        const existingRun = activeAutoTagByProject.get(input.projectId);
+        if (existingRun) {
+          const nowMs = yield* Clock.currentTimeMillis;
+          const existingShell = yield* projections
+            .getThreadShellById(existingRun.threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          const stillActive = Option.isSome(existingShell)
+            ? existingShell.value.archivedAt === null &&
+              (existingShell.value.session?.status === "starting" ||
+                existingShell.value.session?.status === "running" ||
+                existingShell.value.session?.activeTurnId != null ||
+                existingShell.value.latestTurn?.state === "running" ||
+                existingShell.value.pendingWork != null ||
+                (existingShell.value.latestTurn === null &&
+                  nowMs - existingRun.startedAtMs < 15_000))
+            : nowMs - existingRun.startedAtMs < 15_000;
+          if (stillActive) {
+            return yield* new VibeInvalidRequestError({
+              detail: "An auto-tag chat is already running for this board.",
+            });
+          }
+          activeAutoTagByProject.delete(input.projectId);
+        }
+
+        const context = yield* requireProject(input.projectId);
+        const board = yield* ensureBoard(input.projectId);
+        const allItems = yield* store
+          .listItems(input.projectId)
+          .pipe(Effect.mapError(storeFailure("listing items")));
+        const needsTags = (item: VibeItemRecord) =>
+          item.itemType == null || item.priority == null || (item.tags?.length ?? 0) === 0;
+        const targets =
+          input.itemId !== undefined
+            ? allItems.filter((item) => item.itemId === input.itemId)
+            : allItems.filter(needsTags).slice(0, 40);
+        if (targets.length === 0) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              input.itemId !== undefined
+                ? "That item no longer exists."
+                : "Every item on this board already has tags applied.",
+          });
+        }
+        const latestModel = yield* store
+          .latestProjectModelSelection(input.projectId)
+          .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
+        const modelSelection =
+          board.advisorModelSelection ??
+          board.modelSelection ??
+          context.defaultModelSelection ??
+          Option.getOrNull(latestModel);
+        if (modelSelection === null) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Choose a Builder or Advisor model on the Vibe board before auto-applying tags.",
+          });
+        }
+
+        const tagRunId = NodeCrypto.randomBytes(6).toString("hex");
+        const threadId = ThreadId.make(
+          `${VIBE_TAG_THREAD_ID_PREFIX}${input.projectId}:${tagRunId}`,
+        );
+        const title =
+          targets.length === 1
+            ? clip(`Auto-tag: ${targets[0]!.title}`, 80)
+            : `Auto-tag ${targets.length} Vibe items`;
+        const now = yield* nowIso;
+        yield* engine.value
+          .dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`vibe-tag-thread:${threadId}`),
+            threadId,
+            projectId: input.projectId,
+            title: title as VibeItem["title"],
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            branch: null,
+            worktreePath: null,
+            createdAt: now,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new VibeOperationError({
+                  operation: "creating Auto-tag chat",
+                  detail: error.message,
+                }),
+            ),
+          );
+
+        const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}tag:${tagRunId}`);
+        yield* engine.value
+          .dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`vibe-tag-turn:${tagRunId}`),
+            threadId,
+            message: {
+              messageId,
+              role: "user",
+              text: vibeAutoTagPrompt({
+                projectTitle: context.title,
+                items: targets.map((item) => ({
+                  itemId: item.itemId,
+                  title: item.title,
+                  description: item.description,
+                  itemType: item.itemType ?? null,
+                  priority: item.priority ?? null,
+                  tags: item.tags ?? [],
+                })),
+              }),
+              inputOrigin: "agent-loop",
+              attachments: [],
+            },
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "agent",
+            createdAt: now,
+          })
+          .pipe(
+            Effect.mapError(
+              (error) =>
+                new VibeOperationError({
+                  operation: "starting Auto-tag turn",
+                  detail: error.message,
+                }),
+            ),
+          );
+
+        activeAutoTagByProject.set(input.projectId, {
+          threadId,
+          startedAtMs: yield* Clock.currentTimeMillis,
+        });
+
+        return {
+          threadId,
+          itemCount: NonNegativeInt.make(targets.length),
+        } satisfies VibeAutoTagResult;
+      }),
+    );
+
+  const renameTag: VibeBoardsShape["renameTag"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        yield* requireProject(input.projectId);
+        const board = yield* ensureBoard(input.projectId);
+        const fromLower = input.fromTag.trim().toLowerCase();
+        const toTrimmed = input.toTag.trim() as VibeTag;
+        const toLower = toTrimmed.toLowerCase();
+        const now = yield* nowIso;
+
+        const items = yield* store
+          .listItems(input.projectId)
+          .pipe(Effect.mapError(storeFailure("listing items")));
+        for (const item of items) {
+          const currentTags = item.tags ?? [];
+          if (!currentTags.some((tag) => tag.trim().toLowerCase() === fromLower)) continue;
+          const replaced = normalizeTags(
+            currentTags.map((tag) => (tag.trim().toLowerCase() === fromLower ? toTrimmed : tag)),
+          );
+          yield* store
+            .saveItem({
+              ...item,
+              tags: replaced,
+              updatedAt: now,
+            })
+            .pipe(Effect.mapError(storeFailure("renaming item tag")));
+        }
+
+        const nextStyles: Record<string, VibeTagStyle> = { ...board.tagStyles };
+        const fromKey = `tag:${fromLower}`;
+        const toKey = `tag:${toLower}`;
+        const existingFromStyle = nextStyles[fromKey];
+        if (fromKey !== toKey) {
+          delete nextStyles[fromKey];
+        }
+        const resolvedColor =
+          input.color === null
+            ? undefined
+            : (input.color ?? nextStyles[toKey]?.color ?? existingFromStyle?.color);
+        if (resolvedColor !== undefined) {
+          nextStyles[toKey] = { color: resolvedColor };
+        } else {
+          delete nextStyles[toKey];
+        }
+
+        yield* store
+          .saveBoard({
+            ...board,
+            tagStyles: nextStyles,
+            updatedAt: now,
+          })
+          .pipe(Effect.mapError(storeFailure("saving tag styles")));
+        return input.projectId;
+      }),
+    ).pipe(
+      Effect.tap((projectId) => changed(projectId)),
+      Effect.andThen(snapshot(input.projectId)),
+    );
 
   const releasePreview: VibeBoardsShape["releasePreview"] = (projectId) =>
     Effect.gen(function* () {
@@ -1812,6 +1930,9 @@ export const make = Effect.gen(function* () {
     itemImages,
     autoIntake,
     autoTag,
+    renameTag,
+    listTrackedAutoTagThreads,
+    untrackAutoTagThread,
     releasePreview,
     shipRelease,
     rejectReleaseItem,

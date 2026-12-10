@@ -24,6 +24,7 @@ import {
   VibeReleaseRejectInput,
   VibeReleaseShipInput,
   VibeReleaseShipResult,
+  VibeTagRenameInput,
 } from "../vibe.ts";
 import { WS_METHODS } from "./methods.ts";
 
@@ -110,6 +111,13 @@ export const WsVibeAutoIntakeRpc = Rpc.make(WS_METHODS.vibeAutoIntake, {
 export const WsVibeAutoTagRpc = Rpc.make(WS_METHODS.vibeAutoTag, {
   payload: VibeAutoTagInput,
   success: VibeAutoTagResult,
+  error: VibeRpcError,
+});
+
+/** Renames a custom tag across all items on a board and optionally updates its color. */
+export const WsVibeTagRenameRpc = Rpc.make(WS_METHODS.vibeTagRename, {
+  payload: VibeTagRenameInput,
+  success: VibeBoardSnapshot,
   error: VibeRpcError,
 });
 

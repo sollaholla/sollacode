@@ -8,6 +8,7 @@ import type {
   VibeReleaseChangedFile,
   VibeReleaseHistoryEntry,
   VibeReleasePreviewItem,
+  VibeTagStylesMap,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -43,7 +44,11 @@ import {
 } from "../ui/dialog";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
-import { VIBE_ITEM_TYPE_META, VIBE_PRIORITY_META, vibeCustomTagClassName } from "./vibeTags";
+import {
+  resolveItemTypePresentation,
+  resolvePriorityPresentation,
+  vibeCustomTagClassName,
+} from "./vibeTags";
 
 function fileStatusBadge(status: VibeReleaseChangedFile["status"]): {
   readonly code: string;
@@ -141,6 +146,7 @@ function UnifiedDiffView({
 
 function ReleaseItemCard({
   item,
+  tagStyles,
   selectable,
   selected,
   onToggleSelected,
@@ -149,6 +155,7 @@ function ReleaseItemCard({
   onReject,
 }: {
   readonly item: VibeReleasePreviewItem;
+  readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selectable: boolean;
   readonly selected: boolean;
   readonly onToggleSelected?: (() => void) | undefined;
@@ -234,20 +241,20 @@ function ReleaseItemCard({
               <span
                 className={cn(
                   "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
-                  VIBE_PRIORITY_META[item.priority].badgeClassName,
+                  resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
                 )}
               >
-                {VIBE_PRIORITY_META[item.priority].label}
+                {resolvePriorityPresentation(item.priority, tagStyles).label}
               </span>
             ) : null}
             {item.itemType ? (
               <span
                 className={cn(
                   "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
-                  VIBE_ITEM_TYPE_META[item.itemType].badgeClassName,
+                  resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
                 )}
               >
-                {VIBE_ITEM_TYPE_META[item.itemType].label}
+                {resolveItemTypePresentation(item.itemType, tagStyles).label}
               </span>
             ) : null}
             {item.tags.map((tag) => (
@@ -255,7 +262,7 @@ function ReleaseItemCard({
                 key={tag}
                 className={cn(
                   "inline-flex rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none",
-                  vibeCustomTagClassName(tag),
+                  vibeCustomTagClassName(tag, tagStyles),
                 )}
               >
                 {tag}
@@ -566,6 +573,7 @@ export function VibeReleaseDialog({
   projectId,
   projectTitle,
   releaseApproval,
+  tagStyles,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -573,6 +581,7 @@ export function VibeReleaseDialog({
   readonly projectId: ProjectId;
   readonly projectTitle: string;
   readonly releaseApproval: VibeReleaseApprovalMode;
+  readonly tagStyles?: VibeTagStylesMap | undefined;
 }) {
   const previewAtom = useMemo(
     () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
@@ -903,6 +912,7 @@ export function VibeReleaseDialog({
                     <ReleaseItemCard
                       key={item.itemId}
                       item={item}
+                      tagStyles={tagStyles}
                       selectable={false}
                       selected={false}
                       busy={busy}
@@ -937,6 +947,7 @@ export function VibeReleaseDialog({
                     <ReleaseItemCard
                       key={item.itemId}
                       item={item}
+                      tagStyles={tagStyles}
                       selectable
                       selected={selectedIds.has(item.itemId)}
                       onToggleSelected={() => {

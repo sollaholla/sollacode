@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   DndContext,
   PointerSensor,
@@ -14,9 +14,10 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  isVibeTagThreadId,
   ProviderDriverKind,
   VIBE_GRADES,
   VIBE_ITEM_PRIORITIES,
@@ -39,6 +40,7 @@ import {
   type VibeNote,
   type VibeReview,
   type VibeTag,
+  type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
@@ -95,7 +97,7 @@ import {
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { useProviderUsageStore } from "../../providerUsageStore";
-import { useProjects } from "../../state/entities";
+import { useProjects, useThreadShellsForProjectRefs } from "../../state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -131,8 +133,17 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
+  EMPTY_VIBE_TAG_FILTER,
+  hasActiveVibeTagFilter,
+  itemMatchesVibeTagFilter,
+  VibeTagFilterBar,
+  type VibeTagFilterState,
+} from "./VibeTagFilterBar";
+import {
   extractClipboardImages,
   readImageFilesToUploads,
+  resolveItemTypePresentation,
+  resolvePriorityPresentation,
   VIBE_ITEM_TYPE_META,
   VIBE_PRIORITY_META,
   vibeCustomTagClassName,
@@ -415,6 +426,7 @@ function VibeItemCard({
   item,
   latestNote,
   latestReview,
+  tagStyles,
   selected,
   onSelect,
   dragHandleProps,
@@ -423,13 +435,14 @@ function VibeItemCard({
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
   readonly latestReview: VibeReview | undefined;
+  readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
   readonly onSelect: () => void;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
 }) {
   const lowest = latestReview ? lowestVibeGrade(latestReview.grades) : null;
-  const isConsultingAdvisor = item.status === "working" && item.advisorThreadId !== null;
+  const isConsultingAdvisor = item.status === "working" && (item.advisorThreadId ?? null) !== null;
   const tags = item.tags ?? [];
   const attachmentsCount = item.attachments?.length ?? 0;
   const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
@@ -495,20 +508,20 @@ function VibeItemCard({
               <span
                 className={cn(
                   "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
-                  VIBE_PRIORITY_META[item.priority].badgeClassName,
+                  resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
                 )}
               >
-                {VIBE_PRIORITY_META[item.priority].label}
+                {resolvePriorityPresentation(item.priority, tagStyles).label}
               </span>
             ) : null}
             {item.itemType ? (
               <span
                 className={cn(
                   "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
-                  VIBE_ITEM_TYPE_META[item.itemType].badgeClassName,
+                  resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
                 )}
               >
-                {VIBE_ITEM_TYPE_META[item.itemType].label}
+                {resolveItemTypePresentation(item.itemType, tagStyles).label}
               </span>
             ) : null}
             {tags.slice(0, 3).map((tag) => (
@@ -516,7 +529,7 @@ function VibeItemCard({
                 key={tag}
                 className={cn(
                   "inline-flex max-w-[7.5rem] truncate rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none",
-                  vibeCustomTagClassName(tag),
+                  vibeCustomTagClassName(tag, tagStyles),
                 )}
               >
                 {tag}
@@ -580,12 +593,14 @@ function SortableQueuedCard({
   item,
   latestNote,
   latestReview,
+  tagStyles,
   selected,
   onSelect,
 }: {
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
   readonly latestReview: VibeReview | undefined;
+  readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
   readonly onSelect: () => void;
 }) {
@@ -603,6 +618,7 @@ function SortableQueuedCard({
         item={item}
         latestNote={latestNote}
         latestReview={latestReview}
+        tagStyles={tagStyles}
         selected={selected}
         onSelect={onSelect}
         dragHandleProps={{ ...attributes, ...listeners }}
@@ -616,12 +632,14 @@ function DraggableActiveCard({
   item,
   latestNote,
   latestReview,
+  tagStyles,
   selected,
   onSelect,
 }: {
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
   readonly latestReview: VibeReview | undefined;
+  readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
   readonly onSelect: () => void;
 }) {
@@ -643,6 +661,7 @@ function DraggableActiveCard({
         item={item}
         latestNote={latestNote}
         latestReview={latestReview}
+        tagStyles={tagStyles}
         selected={selected}
         onSelect={onSelect}
         dragHandleProps={canDragBack ? { ...attributes, ...listeners } : undefined}
@@ -745,7 +764,14 @@ export function VibeBoardPage({
     [environmentId, projectId],
   );
   const boardResult = useAtomValue(boardAtom);
+  const refreshBoard = useAtomRefresh(boardAtom);
   const snapshot = Option.getOrNull(AsyncResult.value(boardResult));
+  const boardLoadError = AsyncResult.isFailure(boardResult)
+    ? (() => {
+        const failure = squashAtomCommandFailure(boardResult);
+        return failure instanceof Error ? failure.message : String(failure);
+      })()
+    : null;
 
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
@@ -767,6 +793,7 @@ export function VibeBoardPage({
   const [customAgentsOpen, setCustomAgentsOpen] = useState(false);
   const [customAgentsInput, setCustomAgentsInput] = useState("");
   const [customAgentsError, setCustomAgentsError] = useState<string | null>(null);
+  const [tagFilter, setTagFilter] = useState<VibeTagFilterState>(EMPTY_VIBE_TAG_FILTER);
   const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
   const [mobileModelsOpen, setMobileModelsOpen] = useState(false);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
@@ -799,6 +826,7 @@ export function VibeBoardPage({
     setDraftBuilder(undefined);
     setDraftAdvisor(undefined);
     setDraftReviewer(undefined);
+    setTagFilter(EMPTY_VIBE_TAG_FILTER);
   }, [environmentId, projectId]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -823,13 +851,19 @@ export function VibeBoardPage({
     return map;
   }, [snapshot?.reviews]);
 
+  const filteredItems = useMemo(() => {
+    const items = snapshot?.items ?? [];
+    if (!hasActiveVibeTagFilter(tagFilter)) return items;
+    return items.filter((item) => itemMatchesVibeTagFilter(item, tagFilter));
+  }, [snapshot?.items, tagFilter]);
+
   const columns = useMemo(() => {
     const queued: VibeItem[] = [];
     const inProgress: VibeItem[] = [];
     const inReview: VibeItem[] = [];
     const done: VibeItem[] = [];
     const needsYou: VibeItem[] = [];
-    for (const item of snapshot?.items ?? []) {
+    for (const item of filteredItems) {
       switch (vibeColumnForStatus(item.status)) {
         case "queue":
           queued.push(item);
@@ -850,7 +884,7 @@ export function VibeBoardPage({
     }
     queued.sort((a, b) => a.position - b.position);
     return { queued, inProgress, inReview, done, needsYou };
-  }, [snapshot?.items]);
+  }, [filteredItems]);
 
   const selectedItem = useMemo(
     () =>
@@ -960,11 +994,11 @@ export function VibeBoardPage({
   const advisorDirty =
     board !== undefined &&
     draftAdvisor !== undefined &&
-    !sameNullableSelection(draftAdvisor, board.advisorModelSelection);
+    !sameNullableSelection(draftAdvisor, board.advisorModelSelection ?? null);
   const reviewerDirty =
     board !== undefined &&
     draftReviewer !== undefined &&
-    !sameNullableSelection(draftReviewer, board.reviewerModelSelection);
+    !sameNullableSelection(draftReviewer, board.reviewerModelSelection ?? null);
   const dirtyRoleCount = Number(builderDirty) + Number(advisorDirty) + Number(reviewerDirty);
 
   async function applyModelChanges(patch: {
@@ -1210,8 +1244,28 @@ export function VibeBoardPage({
     [snapshot?.items],
   );
 
+  const projectRefs = useMemo(
+    () => [scopeProjectRef(environmentId, projectId)],
+    [environmentId, projectId],
+  );
+  const projectThreads = useThreadShellsForProjectRefs(projectRefs);
+  const autoTagRunning = useMemo(
+    () =>
+      projectThreads.some(
+        (thread) =>
+          isVibeTagThreadId(thread.id) &&
+          thread.archivedAt === null &&
+          (thread.session?.status === "starting" ||
+            thread.session?.status === "running" ||
+            thread.session?.activeTurnId != null ||
+            thread.latestTurn?.state === "running" ||
+            thread.pendingWork != null),
+      ),
+    [projectThreads],
+  );
+
   const handleAutoTagBoard = async () => {
-    if (untaggedItemCount === 0 || autoTaggingBoard) return;
+    if (untaggedItemCount === 0 || autoTaggingBoard || autoTagRunning) return;
     setAutoTaggingBoard(true);
     try {
       const result = await autoTag({
@@ -1503,8 +1557,12 @@ export function VibeBoardPage({
                         type="button"
                         size="icon-sm"
                         variant="outline"
-                        disabled={autoTaggingBoard}
-                        aria-label="Auto-apply tags to untagged items"
+                        disabled={autoTaggingBoard || autoTagRunning}
+                        aria-label={
+                          autoTagRunning
+                            ? "Auto-apply tags is already running"
+                            : "Auto-apply tags to untagged items"
+                        }
                         className="max-md:min-h-9 text-primary"
                         onClick={() => void handleAutoTagBoard()}
                       />
@@ -1512,7 +1570,11 @@ export function VibeBoardPage({
                   >
                     <SparklesIcon className="size-3.5" />
                   </TooltipTrigger>
-                  <TooltipPopup>Auto-apply tags ({untaggedItemCount} untagged)</TooltipPopup>
+                  <TooltipPopup>
+                    {autoTagRunning
+                      ? "Auto-apply is already running…"
+                      : `Auto-apply tags (${untaggedItemCount} untagged)`}
+                  </TooltipPopup>
                 </Tooltip>
               ) : null}
 
@@ -1676,7 +1738,7 @@ export function VibeBoardPage({
                 subtitle="Guides Builder on start & when grades stall"
                 icon={<CompassIcon className="size-3.5" />}
                 accentClassName="border-violet-500/25 bg-violet-500/10 text-violet-600 dark:text-violet-400"
-                savedSelection={board.advisorModelSelection}
+                savedSelection={board.advisorModelSelection ?? null}
                 draftSelection={draftAdvisor}
                 fallbackSelection={effectiveBuilderSelection}
                 placeholderLabel="Off — choose advisor model"
@@ -1692,7 +1754,9 @@ export function VibeBoardPage({
                 onApply={() =>
                   void applyModelChanges({
                     advisorModelSelection:
-                      draftAdvisor !== undefined ? draftAdvisor : board.advisorModelSelection,
+                      draftAdvisor !== undefined
+                        ? draftAdvisor
+                        : (board.advisorModelSelection ?? null),
                   })
                 }
                 onRevert={() => setDraftAdvisor(undefined)}
@@ -1710,7 +1774,7 @@ export function VibeBoardPage({
                 subtitle="Independently grades every submitted round"
                 icon={<ShieldCheckIcon className="size-3.5" />}
                 accentClassName="border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                savedSelection={board.reviewerModelSelection}
+                savedSelection={board.reviewerModelSelection ?? null}
                 draftSelection={draftReviewer}
                 fallbackSelection={effectiveBuilderSelection}
                 defaultTag="Same as Builder"
@@ -1725,7 +1789,9 @@ export function VibeBoardPage({
                 onApply={() =>
                   void applyModelChanges({
                     reviewerModelSelection:
-                      draftReviewer !== undefined ? draftReviewer : board.reviewerModelSelection,
+                      draftReviewer !== undefined
+                        ? draftReviewer
+                        : (board.reviewerModelSelection ?? null),
                   })
                 }
                 onRevert={() => setDraftReviewer(undefined)}
@@ -1799,6 +1865,19 @@ export function VibeBoardPage({
           </div>
         ) : null}
 
+        {/* Filterable & editable tag bar right above the Kanban columns */}
+        {snapshot ? (
+          <VibeTagFilterBar
+            environmentId={environmentId}
+            projectId={projectId}
+            items={snapshot.items}
+            filteredCount={filteredItems.length}
+            tagStyles={board?.tagStyles}
+            filter={tagFilter}
+            onChangeFilter={setTagFilter}
+          />
+        ) : null}
+
         {/* Mobile column switcher */}
         {snapshot ? (
           <div
@@ -1848,9 +1927,30 @@ export function VibeBoardPage({
         >
           <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto bg-muted/[0.14] p-3 dark:bg-background md:gap-4 md:p-5">
             {!snapshot ? (
-              <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-                Loading Vibe board…
-              </div>
+              boardLoadError ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
+                  <div className="flex size-10 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                    <AlertTriangleIcon className="size-5" />
+                  </div>
+                  <div className="max-w-md space-y-1">
+                    <p className="text-sm font-semibold text-foreground">
+                      Could not load Vibe board
+                    </p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {boardLoadError}. If this project is hosted on another computer, make sure
+                      Solla Code on that machine is updated and connected.
+                    </p>
+                  </div>
+                  <Button type="button" size="sm" variant="outline" onClick={() => refreshBoard()}>
+                    <RotateCcwIcon className="size-3.5" />
+                    Retry
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                  Loading Vibe board…
+                </div>
+              )
             ) : (
               <>
                 {/* Queue column (sortable + droppable target for active items) */}
@@ -1898,6 +1998,7 @@ export function VibeBoardPage({
                         item={item}
                         latestNote={notesByItem.get(item.itemId)?.at(-1)}
                         latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        tagStyles={board?.tagStyles}
                         selected={selectedItemId === item.itemId}
                         onSelect={() => setSelectedItemId(item.itemId)}
                       />
@@ -1949,6 +2050,7 @@ export function VibeBoardPage({
                           item={item}
                           latestNote={notesByItem.get(item.itemId)?.at(-1)}
                           latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                          tagStyles={board?.tagStyles}
                           selected={selectedItemId === item.itemId}
                           onSelect={() => setSelectedItemId(item.itemId)}
                         />
@@ -1982,6 +2084,7 @@ export function VibeBoardPage({
                         item={item}
                         latestNote={notesByItem.get(item.itemId)?.at(-1)}
                         latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        tagStyles={board?.tagStyles}
                         selected={selectedItemId === item.itemId}
                         onSelect={() => setSelectedItemId(item.itemId)}
                       />
@@ -2021,6 +2124,7 @@ export function VibeBoardPage({
                         item={item}
                         latestNote={notesByItem.get(item.itemId)?.at(-1)}
                         latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        tagStyles={board?.tagStyles}
                         selected={selectedItemId === item.itemId}
                         onSelect={() => setSelectedItemId(item.itemId)}
                       />
@@ -2060,6 +2164,7 @@ export function VibeBoardPage({
                         item={item}
                         latestNote={notesByItem.get(item.itemId)?.at(-1)}
                         latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        tagStyles={board?.tagStyles}
                         selected={selectedItemId === item.itemId}
                         onSelect={() => setSelectedItemId(item.itemId)}
                       />
@@ -2086,6 +2191,8 @@ export function VibeBoardPage({
           item={selectedItem}
           notes={notesByItem.get(selectedItem.itemId) ?? []}
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
+          tagStyles={board?.tagStyles}
+          autoTagRunning={autoTagRunning}
           onOpenRelease={() => setReleaseOpen(true)}
           onClose={() => setSelectedItemId(null)}
         />
@@ -2099,6 +2206,7 @@ export function VibeBoardPage({
           projectId={projectId}
           projectTitle={project?.title ?? "Vibe board"}
           releaseApproval={releaseApproval}
+          tagStyles={board?.tagStyles}
         />
       ) : null}
 

@@ -1423,10 +1423,59 @@ describe("VibeBoards", () => {
         assert.include(turn.message.text, untagged.itemId);
         assert.include(turn.message.text, "Fix crash on startup");
 
+        // While that auto-tag chat is still running, duplicate requests are refused.
+        const duplicate = yield* boards.autoTag({ projectId }).pipe(Effect.flip);
+        assert.strictEqual(duplicate._tag, "VibeInvalidRequestError");
+
+        // Once the first auto-tag turn completes, the scheduler settles it and a fresh batch run is allowed.
+        yield* settleTurn(world, {
+          threadId: single.threadId,
+          messageId: turn.message.messageId,
+          state: "completed",
+        });
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        assert.ok(
+          world.commands.some(
+            (command) => command.type === "thread.settle" && command.threadId === single.threadId,
+          ),
+        );
+
         // Board-wide auto-tag only selects items missing metadata.
         const batch = yield* boards.autoTag({ projectId });
         assert.strictEqual(batch.itemCount, 1);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
+
+  it.effect("renames custom tags across board items and persists tag colors", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const first = yield* boards.createItem({
+        projectId,
+        title: "Road curb polish",
+        description: "",
+        tags: ["road" as VibeTag, "ui" as VibeTag],
+      });
+      const second = yield* boards.createItem({
+        projectId,
+        title: "Road drainage",
+        description: "",
+        tags: ["Road" as VibeTag, "roads" as VibeTag],
+      });
+
+      const updated = yield* boards.renameTag({
+        projectId,
+        fromTag: "road" as VibeTag,
+        toTag: "roads" as VibeTag,
+        color: "emerald",
+      });
+      assert.strictEqual(updated.board.tagStyles?.["tag:roads"]?.color, "emerald");
+      const firstAfter = updated.items.find((entry) => entry.itemId === first.itemId);
+      const secondAfter = updated.items.find((entry) => entry.itemId === second.itemId);
+      assert.deepStrictEqual(firstAfter?.tags, ["roads", "ui"]);
+      assert.deepStrictEqual(secondAfter?.tags, ["roads"]);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
 });

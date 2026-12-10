@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
@@ -48,6 +49,31 @@ export type VibeItemPriority = typeof VibeItemPriority.Type;
 
 export const VibeTag = TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_TAG_MAX_LENGTH));
 export type VibeTag = typeof VibeTag.Type;
+
+export const VIBE_TAG_COLORS = [
+  "rose",
+  "orange",
+  "amber",
+  "emerald",
+  "teal",
+  "sky",
+  "blue",
+  "indigo",
+  "violet",
+  "fuchsia",
+  "slate",
+] as const;
+export const VibeTagColor = Schema.Literals(VIBE_TAG_COLORS);
+export type VibeTagColor = typeof VibeTagColor.Type;
+
+export const VibeTagStyle = Schema.Struct({
+  label: Schema.optionalKey(VibeTag),
+  color: Schema.optionalKey(VibeTagColor),
+});
+export type VibeTagStyle = typeof VibeTagStyle.Type;
+
+export const VibeTagStylesMap = Schema.Record(Schema.String, VibeTagStyle);
+export type VibeTagStylesMap = typeof VibeTagStylesMap.Type;
 export const VIBE_REVIEW_SUMMARY_MAX_LENGTH = 4_000;
 export const VIBE_MAX_REVIEW_DISCIPLINES = 8;
 /** Items one board holds, done ones included; keeps the board snapshot bounded. */
@@ -149,11 +175,17 @@ export const VibeBoard = Schema.Struct({
   /** Builder model for new item chats; `null` uses the project's default model. */
   modelSelection: Schema.NullOr(ModelSelection),
   /** Optional Advisor model for initial guidance and when grades stall; `null` disables Advisor. */
-  advisorModelSelection: Schema.NullOr(ModelSelection),
+  advisorModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   /** Optional Reviewer model for independent grading; `null` uses the Builder's model. */
-  reviewerModelSelection: Schema.NullOr(ModelSelection),
+  reviewerModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   /** Whether passed worktree items wait in Release for approval or auto-merge on pass. */
   releaseApproval: Schema.optionalKey(VibeReleaseApprovalMode),
+  /** Custom display labels and colors keyed by `priority:<p>`, `type:<t>`, or `tag:<lowercase>`. */
+  tagStyles: Schema.optionalKey(VibeTagStylesMap),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -168,7 +200,7 @@ export const VibeItem = Schema.Struct({
   /** Queue order: lower runs first. Only meaningful while queued. */
   position: Schema.Number,
   workerThreadId: Schema.NullOr(ThreadId),
-  advisorThreadId: Schema.NullOr(ThreadId),
+  advisorThreadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   workspaceKind: Schema.NullOr(VibeWorkspaceKind),
   branch: Schema.NullOr(TrimmedNonEmptyString),
   baseBranch: Schema.NullOr(TrimmedNonEmptyString),
@@ -327,6 +359,7 @@ export const VibeBoardUpdateInput = Schema.Struct({
   advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   releaseApproval: Schema.optional(VibeReleaseApprovalMode),
+  tagStyles: Schema.optional(VibeTagStylesMap),
 });
 export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
 
@@ -389,6 +422,14 @@ export const VibeAutoTagResult = Schema.Struct({
   itemCount: NonNegativeInt,
 });
 export type VibeAutoTagResult = typeof VibeAutoTagResult.Type;
+
+export const VibeTagRenameInput = Schema.Struct({
+  projectId: ProjectId,
+  fromTag: VibeTag,
+  toTag: VibeTag,
+  color: Schema.optional(Schema.NullOr(VibeTagColor)),
+});
+export type VibeTagRenameInput = typeof VibeTagRenameInput.Type;
 
 /** Moves a queued item to just before `beforeItemId`, or to the end of the queue when `null`. */
 export const VibeItemMoveInput = Schema.Struct({

@@ -90,6 +90,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeAutoTag,
       scheduler: mutationScheduler,
     }),
+    renameTag: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:tag-rename",
+      tag: WS_METHODS.vibeTagRename,
+      scheduler: mutationScheduler,
+    }),
     shipRelease: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:release-ship",
       tag: WS_METHODS.vibeReleaseShip,

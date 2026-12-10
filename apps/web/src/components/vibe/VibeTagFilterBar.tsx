@@ -1,0 +1,556 @@
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
+  VIBE_TAG_COLORS,
+  VIBE_TAG_MAX_LENGTH,
+  type EnvironmentId,
+  type ProjectId,
+  type VibeItem,
+  type VibeItemPriority,
+  type VibeItemType,
+  type VibeTag,
+  type VibeTagColor,
+  type VibeTagStyle,
+  type VibeTagStylesMap,
+} from "@t3tools/contracts";
+import { CheckIcon, PencilIcon, RotateCcwIcon, TagIcon, XIcon } from "lucide-react";
+import { useMemo, useState } from "react";
+
+import { cn } from "../../lib/utils";
+import { vibeEnvironment } from "../../state/vibe";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogTitle,
+} from "../ui/dialog";
+import { Input } from "../ui/input";
+import { toastManager } from "../ui/toast";
+import {
+  resolveCustomTagPresentation,
+  resolveItemTypePresentation,
+  resolvePriorityPresentation,
+  VIBE_ITEM_TYPE_META,
+  VIBE_PRIORITY_META,
+  VIBE_TAG_COLOR_PALETTE,
+} from "./vibeTags";
+
+export interface VibeTagFilterState {
+  readonly priorities: ReadonlySet<VibeItemPriority>;
+  readonly types: ReadonlySet<VibeItemType>;
+  readonly tags: ReadonlySet<string>;
+}
+
+export const EMPTY_VIBE_TAG_FILTER: VibeTagFilterState = {
+  priorities: new Set(),
+  types: new Set(),
+  tags: new Set(),
+};
+
+export function hasActiveVibeTagFilter(filter: VibeTagFilterState): boolean {
+  return filter.priorities.size > 0 || filter.types.size > 0 || filter.tags.size > 0;
+}
+
+export function itemMatchesVibeTagFilter(item: VibeItem, filter: VibeTagFilterState): boolean {
+  if (filter.priorities.size > 0) {
+    if (!item.priority || !filter.priorities.has(item.priority)) return false;
+  }
+  if (filter.types.size > 0) {
+    if (!item.itemType || !filter.types.has(item.itemType)) return false;
+  }
+  if (filter.tags.size > 0) {
+    const itemTags = (item.tags ?? []).map((tag) => tag.trim().toLowerCase());
+    if (!itemTags.some((tag) => filter.tags.has(tag))) return false;
+  }
+  return true;
+}
+
+type EditableTagTarget =
+  | {
+      readonly kind: "priority";
+      readonly key: VibeItemPriority;
+      readonly currentLabel: string;
+      readonly defaultLabel: string;
+      readonly currentColor: VibeTagColor;
+    }
+  | {
+      readonly kind: "type";
+      readonly key: VibeItemType;
+      readonly currentLabel: string;
+      readonly defaultLabel: string;
+      readonly currentColor: VibeTagColor;
+    }
+  | {
+      readonly kind: "tag";
+      readonly key: string;
+      readonly originalTag: VibeTag;
+      readonly currentLabel: string;
+      readonly currentColor: VibeTagColor;
+    };
+
+export function VibeTagFilterBar({
+  environmentId,
+  projectId,
+  items,
+  filteredCount,
+  tagStyles,
+  filter,
+  onChangeFilter,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly items: ReadonlyArray<VibeItem>;
+  readonly filteredCount: number;
+  readonly tagStyles: VibeTagStylesMap | undefined;
+  readonly filter: VibeTagFilterState;
+  readonly onChangeFilter: (next: VibeTagFilterState) => void;
+}) {
+  const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
+  const renameTag = useAtomCommand(vibeEnvironment.renameTag, { reportFailure: false });
+
+  const [editing, setEditing] = useState<EditableTagTarget | null>(null);
+  const [nameDraft, setNameDraft] = useState("");
+  const [colorDraft, setColorDraft] = useState<VibeTagColor | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const counts = useMemo(() => {
+    const priorities = new Map<VibeItemPriority, number>();
+    const types = new Map<VibeItemType, number>();
+    const customTags = new Map<string, { readonly display: VibeTag; count: number }>();
+
+    for (const item of items) {
+      if (item.priority) {
+        priorities.set(item.priority, (priorities.get(item.priority) ?? 0) + 1);
+      }
+      if (item.itemType) {
+        types.set(item.itemType, (types.get(item.itemType) ?? 0) + 1);
+      }
+      for (const tag of item.tags ?? []) {
+        const lower = tag.trim().toLowerCase();
+        if (!lower) continue;
+        const entry = customTags.get(lower);
+        if (entry) {
+          entry.count += 1;
+        } else {
+          customTags.set(lower, { display: tag, count: 1 });
+        }
+      }
+    }
+
+    const priorityEntries = VIBE_ITEM_PRIORITIES.filter((p) => (priorities.get(p) ?? 0) > 0).map(
+      (p) => ({
+        key: p,
+        count: priorities.get(p) ?? 0,
+        presentation: resolvePriorityPresentation(p, tagStyles),
+      }),
+    );
+    const typeEntries = VIBE_ITEM_TYPES.filter((t) => (types.get(t) ?? 0) > 0).map((t) => ({
+      key: t,
+      count: types.get(t) ?? 0,
+      presentation: resolveItemTypePresentation(t, tagStyles),
+    }));
+    const customEntries = [...customTags.entries()]
+      .toSorted((left, right) => {
+        if (right[1].count !== left[1].count) return right[1].count - left[1].count;
+        return left[0].localeCompare(right[0]);
+      })
+      .map(([lower, entry]) => ({
+        lower,
+        display: entry.display,
+        count: entry.count,
+        presentation: resolveCustomTagPresentation(entry.display, tagStyles),
+      }));
+
+    return { priorityEntries, typeEntries, customEntries };
+  }, [items, tagStyles]);
+
+  const anyTagsPresent =
+    counts.priorityEntries.length > 0 ||
+    counts.typeEntries.length > 0 ||
+    counts.customEntries.length > 0;
+  const activeFilter = hasActiveVibeTagFilter(filter);
+
+  if (!anyTagsPresent && !activeFilter) return null;
+
+  const togglePriority = (priority: VibeItemPriority) => {
+    const next = new Set(filter.priorities);
+    if (next.has(priority)) next.delete(priority);
+    else next.add(priority);
+    onChangeFilter({ ...filter, priorities: next });
+  };
+
+  const toggleType = (itemType: VibeItemType) => {
+    const next = new Set(filter.types);
+    if (next.has(itemType)) next.delete(itemType);
+    else next.add(itemType);
+    onChangeFilter({ ...filter, types: next });
+  };
+
+  const toggleCustomTag = (lower: string) => {
+    const next = new Set(filter.tags);
+    if (next.has(lower)) next.delete(lower);
+    else next.add(lower);
+    onChangeFilter({ ...filter, tags: next });
+  };
+
+  const openEditor = (target: EditableTagTarget) => {
+    setEditing(target);
+    setNameDraft(target.currentLabel);
+    setColorDraft(target.currentColor);
+  };
+
+  const handleSaveEdit = async (resetToDefault = false) => {
+    if (!editing || saving) return;
+    const trimmedName = nameDraft.trim();
+    if (!resetToDefault && trimmedName.length === 0) return;
+    setSaving(true);
+    try {
+      if (editing.kind === "tag") {
+        const nextTag = (resetToDefault ? editing.originalTag : trimmedName) as VibeTag;
+        const result = await renameTag({
+          environmentId,
+          input: {
+            projectId,
+            fromTag: editing.originalTag,
+            toTag: nextTag,
+            color: resetToDefault ? null : colorDraft,
+          },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not update tag",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
+          return;
+        }
+        // Keep active filter in sync if the renamed tag was toggled on.
+        const fromLower = editing.key;
+        const toLower = nextTag.trim().toLowerCase();
+        if (fromLower !== toLower && filter.tags.has(fromLower)) {
+          const nextTags = new Set(filter.tags);
+          nextTags.delete(fromLower);
+          nextTags.add(toLower);
+          onChangeFilter({ ...filter, tags: nextTags });
+        }
+      } else {
+        const styleKey = `${editing.kind}:${editing.key}`;
+        const nextStyles: Record<string, VibeTagStyle> = { ...tagStyles };
+        if (resetToDefault) {
+          delete nextStyles[styleKey];
+        } else {
+          const defaultLabel =
+            editing.kind === "priority"
+              ? VIBE_PRIORITY_META[editing.key].label
+              : VIBE_ITEM_TYPE_META[editing.key].label;
+          const style: VibeTagStyle = {
+            ...(trimmedName !== defaultLabel ? { label: trimmedName as VibeTag } : {}),
+            ...(colorDraft ? { color: colorDraft } : {}),
+          };
+          if (style.label === undefined && style.color === undefined) {
+            delete nextStyles[styleKey];
+          } else {
+            nextStyles[styleKey] = style;
+          }
+        }
+        const result = await updateBoard({
+          environmentId,
+          input: { projectId, tagStyles: nextStyles },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not update tag style",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
+          return;
+        }
+      }
+      setEditing(null);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-border/70 bg-card/30 px-3 py-2 md:px-5">
+        <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
+          <TagIcon className="size-3" />
+          <span className="max-sm:hidden">Filter</span>
+        </span>
+
+        {/* Priorities */}
+        {counts.priorityEntries.map(({ key, count, presentation }) => {
+          const selected = filter.priorities.has(key);
+          return (
+            <div
+              key={`priority:${key}`}
+              className={cn(
+                "group/pill inline-flex items-center rounded-full border text-[11px] font-medium transition-opacity",
+                presentation.badgeClassName,
+                selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
+                activeFilter && !selected && "opacity-55 hover:opacity-95",
+              )}
+            >
+              <button
+                type="button"
+                aria-pressed={selected}
+                onClick={() => togglePriority(key)}
+                className="inline-flex items-center gap-1.5 py-0.5 pl-2.5 pr-1.5"
+              >
+                <span>{presentation.label}</span>
+                <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
+                  {count}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Edit ${presentation.label} tag`}
+                onClick={() =>
+                  openEditor({
+                    kind: "priority",
+                    key,
+                    currentLabel: presentation.label,
+                    defaultLabel: VIBE_PRIORITY_META[key].label,
+                    currentColor: presentation.color,
+                  })
+                }
+                className="inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100"
+              >
+                <PencilIcon className="size-2.5" />
+              </button>
+            </div>
+          );
+        })}
+
+        {/* Types */}
+        {counts.typeEntries.map(({ key, count, presentation }) => {
+          const selected = filter.types.has(key);
+          return (
+            <div
+              key={`type:${key}`}
+              className={cn(
+                "group/pill inline-flex items-center rounded-full border text-[11px] font-medium transition-opacity",
+                presentation.badgeClassName,
+                selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
+                activeFilter && !selected && "opacity-55 hover:opacity-95",
+              )}
+            >
+              <button
+                type="button"
+                aria-pressed={selected}
+                onClick={() => toggleType(key)}
+                className="inline-flex items-center gap-1.5 py-0.5 pl-2.5 pr-1.5"
+              >
+                <span>{presentation.label}</span>
+                <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
+                  {count}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Edit ${presentation.label} tag`}
+                onClick={() =>
+                  openEditor({
+                    kind: "type",
+                    key,
+                    currentLabel: presentation.label,
+                    defaultLabel: VIBE_ITEM_TYPE_META[key].label,
+                    currentColor: presentation.color,
+                  })
+                }
+                className="inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100"
+              >
+                <PencilIcon className="size-2.5" />
+              </button>
+            </div>
+          );
+        })}
+
+        {counts.customEntries.length > 0 &&
+        (counts.priorityEntries.length > 0 || counts.typeEntries.length > 0) ? (
+          <span className="mx-0.5 h-4 w-px bg-border/70" />
+        ) : null}
+
+        {/* Custom tags */}
+        {counts.customEntries.map(({ lower, display, count, presentation }) => {
+          const selected = filter.tags.has(lower);
+          return (
+            <div
+              key={`tag:${lower}`}
+              className={cn(
+                "group/pill inline-flex items-center rounded-full border text-[11px] font-medium transition-opacity",
+                presentation.badgeClassName,
+                selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
+                activeFilter && !selected && "opacity-55 hover:opacity-95",
+              )}
+            >
+              <button
+                type="button"
+                aria-pressed={selected}
+                onClick={() => toggleCustomTag(lower)}
+                className="inline-flex items-center gap-1.5 py-0.5 pl-2.5 pr-1.5"
+              >
+                <span>{display}</span>
+                <span className="rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
+                  {count}
+                </span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Edit ${display} tag`}
+                onClick={() =>
+                  openEditor({
+                    kind: "tag",
+                    key: lower,
+                    originalTag: display,
+                    currentLabel: display,
+                    currentColor: presentation.color,
+                  })
+                }
+                className="inline-flex items-center rounded-r-full py-0.5 pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100"
+              >
+                <PencilIcon className="size-2.5" />
+              </button>
+            </div>
+          );
+        })}
+
+        {activeFilter ? (
+          <div className="ml-auto flex shrink-0 items-center gap-2 pl-2 text-[11px]">
+            <span className="tabular-nums text-muted-foreground">
+              Showing {filteredCount} of {items.length}
+            </span>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              className="h-6 px-2 text-[11px]"
+              onClick={() => onChangeFilter(EMPTY_VIBE_TAG_FILTER)}
+            >
+              <XIcon className="size-3" />
+              Clear
+            </Button>
+          </div>
+        ) : null}
+      </div>
+
+      {/* Edit tag name & color dialog */}
+      <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle className="text-base">Edit tag</DialogTitle>
+            <DialogDescription className="text-xs">
+              {editing?.kind === "tag"
+                ? "Rename this tag across every item on the board and customize its badge color."
+                : "Customize the display label and badge color for this category on this board."}
+            </DialogDescription>
+          </DialogHeader>
+          {editing ? (
+            <DialogPanel className="flex flex-col gap-3.5">
+              <div className="flex items-center justify-between rounded-xl border border-border/75 bg-muted/25 px-3 py-2">
+                <span className="text-[11px] font-medium text-muted-foreground">Preview</span>
+                <span
+                  className={cn(
+                    "inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold",
+                    colorDraft
+                      ? VIBE_TAG_COLOR_PALETTE[colorDraft].badgeClassName
+                      : VIBE_TAG_COLOR_PALETTE.slate.badgeClassName,
+                  )}
+                >
+                  {nameDraft.trim() || editing.currentLabel}
+                </span>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="vibe-edit-tag-name" className="text-xs font-medium text-foreground">
+                  Name
+                </label>
+                <Input
+                  id="vibe-edit-tag-name"
+                  maxLength={VIBE_TAG_MAX_LENGTH}
+                  autoFocus
+                  value={nameDraft}
+                  onChange={(event) => setNameDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      void handleSaveEdit(false);
+                    }
+                  }}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-foreground">Color</span>
+                <div className="flex flex-wrap gap-2">
+                  {VIBE_TAG_COLORS.map((color) => {
+                    const active = colorDraft === color;
+                    return (
+                      <button
+                        key={color}
+                        type="button"
+                        aria-label={VIBE_TAG_COLOR_PALETTE[color].label}
+                        aria-pressed={active}
+                        onClick={() => setColorDraft(color)}
+                        className={cn(
+                          "inline-flex size-7 items-center justify-center rounded-full border transition-transform hover:scale-105",
+                          VIBE_TAG_COLOR_PALETTE[color].swatchClassName,
+                          active
+                            ? "border-foreground ring-2 ring-primary/60 ring-offset-2 ring-offset-background"
+                            : "border-transparent",
+                        )}
+                      >
+                        {active ? <CheckIcon className="size-3.5 text-white" /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </DialogPanel>
+          ) : null}
+          <DialogFooter className="flex-wrap items-center justify-between gap-2 sm:justify-between">
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={saving}
+              onClick={() => void handleSaveEdit(true)}
+            >
+              <RotateCcwIcon className="size-3.5" />
+              Reset
+            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={saving}
+                onClick={() => setEditing(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={saving || nameDraft.trim().length === 0}
+                onClick={() => void handleSaveEdit(false)}
+              >
+                {saving ? "Saving…" : "Save"}
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}

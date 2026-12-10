@@ -5,86 +5,219 @@ import {
   type UploadChatImageAttachment,
   type VibeItemPriority,
   type VibeItemType,
+  type VibeTagColor,
+  type VibeTagStylesMap,
 } from "@t3tools/contracts";
+
+export const VIBE_TAG_COLOR_PALETTE: Record<
+  VibeTagColor,
+  {
+    readonly label: string;
+    readonly badgeClassName: string;
+    readonly swatchClassName: string;
+  }
+> = {
+  rose: {
+    label: "Rose",
+    badgeClassName:
+      "border-rose-500/35 bg-rose-500/14 text-rose-700 dark:border-rose-400/35 dark:bg-rose-500/18 dark:text-rose-300",
+    swatchClassName: "bg-rose-500",
+  },
+  orange: {
+    label: "Orange",
+    badgeClassName:
+      "border-orange-500/35 bg-orange-500/14 text-orange-700 dark:border-orange-400/35 dark:bg-orange-500/18 dark:text-orange-300",
+    swatchClassName: "bg-orange-500",
+  },
+  amber: {
+    label: "Amber",
+    badgeClassName:
+      "border-amber-500/35 bg-amber-500/15 text-amber-800 dark:border-amber-400/35 dark:bg-amber-500/18 dark:text-amber-300",
+    swatchClassName: "bg-amber-500",
+  },
+  emerald: {
+    label: "Emerald",
+    badgeClassName:
+      "border-emerald-500/35 bg-emerald-500/14 text-emerald-700 dark:border-emerald-400/35 dark:bg-emerald-500/18 dark:text-emerald-300",
+    swatchClassName: "bg-emerald-500",
+  },
+  teal: {
+    label: "Teal",
+    badgeClassName:
+      "border-teal-500/35 bg-teal-500/14 text-teal-700 dark:border-teal-400/35 dark:bg-teal-500/18 dark:text-teal-300",
+    swatchClassName: "bg-teal-500",
+  },
+  sky: {
+    label: "Sky",
+    badgeClassName:
+      "border-sky-500/35 bg-sky-500/14 text-sky-700 dark:border-sky-400/35 dark:bg-sky-500/18 dark:text-sky-300",
+    swatchClassName: "bg-sky-500",
+  },
+  blue: {
+    label: "Blue",
+    badgeClassName:
+      "border-blue-500/35 bg-blue-500/14 text-blue-700 dark:border-blue-400/35 dark:bg-blue-500/18 dark:text-blue-300",
+    swatchClassName: "bg-blue-500",
+  },
+  indigo: {
+    label: "Indigo",
+    badgeClassName:
+      "border-indigo-500/35 bg-indigo-500/14 text-indigo-700 dark:border-indigo-400/35 dark:bg-indigo-500/18 dark:text-indigo-300",
+    swatchClassName: "bg-indigo-500",
+  },
+  violet: {
+    label: "Violet",
+    badgeClassName:
+      "border-violet-500/35 bg-violet-500/14 text-violet-700 dark:border-violet-400/35 dark:bg-violet-500/18 dark:text-violet-300",
+    swatchClassName: "bg-violet-500",
+  },
+  fuchsia: {
+    label: "Fuchsia",
+    badgeClassName:
+      "border-fuchsia-500/35 bg-fuchsia-500/14 text-fuchsia-700 dark:border-fuchsia-400/35 dark:bg-fuchsia-500/18 dark:text-fuchsia-300",
+    swatchClassName: "bg-fuchsia-500",
+  },
+  slate: {
+    label: "Slate",
+    badgeClassName:
+      "border-slate-500/35 bg-slate-500/14 text-slate-700 dark:border-slate-400/35 dark:bg-slate-500/18 dark:text-slate-300",
+    swatchClassName: "bg-slate-500",
+  },
+};
 
 export const VIBE_ITEM_TYPE_META: Record<
   VibeItemType,
-  { readonly label: string; readonly badgeClassName: string }
+  { readonly label: string; readonly defaultColor: VibeTagColor; readonly badgeClassName: string }
 > = {
   bug: {
     label: "Bug",
-    badgeClassName:
-      "border-rose-500/30 bg-rose-500/12 text-rose-700 dark:border-rose-400/30 dark:bg-rose-500/15 dark:text-rose-300",
+    defaultColor: "rose",
+    badgeClassName: VIBE_TAG_COLOR_PALETTE.rose.badgeClassName,
   },
   feature: {
     label: "Feature",
-    badgeClassName:
-      "border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:border-emerald-400/30 dark:bg-emerald-500/15 dark:text-emerald-300",
+    defaultColor: "emerald",
+    badgeClassName: VIBE_TAG_COLOR_PALETTE.emerald.badgeClassName,
   },
   perf: {
     label: "Perf",
-    badgeClassName:
-      "border-violet-500/30 bg-violet-500/12 text-violet-700 dark:border-violet-400/30 dark:bg-violet-500/15 dark:text-violet-300",
+    defaultColor: "violet",
+    badgeClassName: VIBE_TAG_COLOR_PALETTE.violet.badgeClassName,
   },
   refactor: {
     label: "Refactor",
-    badgeClassName:
-      "border-sky-500/30 bg-sky-500/12 text-sky-700 dark:border-sky-400/30 dark:bg-sky-500/15 dark:text-sky-300",
+    defaultColor: "sky",
+    badgeClassName: VIBE_TAG_COLOR_PALETTE.sky.badgeClassName,
   },
   chore: {
     label: "Chore",
-    badgeClassName:
-      "border-zinc-500/30 bg-zinc-500/12 text-zinc-700 dark:border-zinc-400/30 dark:bg-zinc-500/15 dark:text-zinc-300",
+    defaultColor: "slate",
+    badgeClassName: VIBE_TAG_COLOR_PALETTE.slate.badgeClassName,
   },
   docs: {
     label: "Docs",
-    badgeClassName:
-      "border-cyan-500/30 bg-cyan-500/12 text-cyan-700 dark:border-cyan-400/30 dark:bg-cyan-500/15 dark:text-cyan-300",
+    defaultColor: "teal",
+    badgeClassName: VIBE_TAG_COLOR_PALETTE.teal.badgeClassName,
   },
 };
 
 export const VIBE_PRIORITY_META: Record<
   VibeItemPriority,
-  { readonly label: string; readonly badgeClassName: string }
+  { readonly label: string; readonly defaultColor: VibeTagColor; readonly badgeClassName: string }
 > = {
   blocker: {
     label: "Blocker",
+    defaultColor: "rose",
     badgeClassName:
       "border-red-500/40 bg-red-500/18 text-red-700 dark:border-red-400/40 dark:bg-red-500/20 dark:text-red-300",
   },
   high: {
     label: "High",
-    badgeClassName:
-      "border-amber-500/35 bg-amber-500/15 text-amber-800 dark:border-amber-400/35 dark:bg-amber-500/18 dark:text-amber-300",
+    defaultColor: "amber",
+    badgeClassName: VIBE_TAG_COLOR_PALETTE.amber.badgeClassName,
   },
   medium: {
     label: "Medium",
-    badgeClassName:
-      "border-blue-500/30 bg-blue-500/12 text-blue-700 dark:border-blue-400/30 dark:bg-blue-500/15 dark:text-blue-300",
+    defaultColor: "blue",
+    badgeClassName: VIBE_TAG_COLOR_PALETTE.blue.badgeClassName,
   },
   low: {
     label: "Low",
-    badgeClassName:
-      "border-slate-500/30 bg-slate-500/12 text-slate-700 dark:border-slate-400/30 dark:bg-slate-500/15 dark:text-slate-300",
+    defaultColor: "slate",
+    badgeClassName: VIBE_TAG_COLOR_PALETTE.slate.badgeClassName,
   },
 };
 
-const CUSTOM_TAG_PALETTE = [
-  "border-indigo-500/30 bg-indigo-500/12 text-indigo-700 dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-300",
-  "border-fuchsia-500/30 bg-fuchsia-500/12 text-fuchsia-700 dark:border-fuchsia-400/30 dark:bg-fuchsia-500/15 dark:text-fuchsia-300",
-  "border-teal-500/30 bg-teal-500/12 text-teal-700 dark:border-teal-400/30 dark:bg-teal-500/15 dark:text-teal-300",
-  "border-orange-500/30 bg-orange-500/12 text-orange-700 dark:border-orange-400/30 dark:bg-orange-500/15 dark:text-orange-300",
-  "border-lime-500/30 bg-lime-500/12 text-lime-800 dark:border-lime-400/30 dark:bg-lime-500/15 dark:text-lime-300",
-  "border-pink-500/30 bg-pink-500/12 text-pink-700 dark:border-pink-400/30 dark:bg-pink-500/15 dark:text-pink-300",
-] as const;
+const CUSTOM_TAG_DEFAULT_COLORS: ReadonlyArray<VibeTagColor> = [
+  "indigo",
+  "fuchsia",
+  "teal",
+  "orange",
+  "emerald",
+  "rose",
+  "sky",
+  "violet",
+];
 
-export function vibeCustomTagClassName(tag: string): string {
+export function defaultColorForCustomTag(tag: string): VibeTagColor {
   let hash = 0;
   const normalized = tag.trim().toLowerCase();
   for (let index = 0; index < normalized.length; index += 1) {
     hash = (hash * 31 + normalized.charCodeAt(index)) >>> 0;
   }
-  return CUSTOM_TAG_PALETTE[hash % CUSTOM_TAG_PALETTE.length]!;
+  return CUSTOM_TAG_DEFAULT_COLORS[hash % CUSTOM_TAG_DEFAULT_COLORS.length]!;
+}
+
+export function resolvePriorityPresentation(
+  priority: VibeItemPriority,
+  tagStyles?: VibeTagStylesMap | undefined,
+): { readonly label: string; readonly color: VibeTagColor; readonly badgeClassName: string } {
+  const custom = tagStyles?.[`priority:${priority}`];
+  const meta = VIBE_PRIORITY_META[priority];
+  const color = custom?.color ?? meta.defaultColor;
+  return {
+    label: custom?.label ?? meta.label,
+    color,
+    badgeClassName: custom?.color
+      ? VIBE_TAG_COLOR_PALETTE[custom.color].badgeClassName
+      : meta.badgeClassName,
+  };
+}
+
+export function resolveItemTypePresentation(
+  itemType: VibeItemType,
+  tagStyles?: VibeTagStylesMap | undefined,
+): { readonly label: string; readonly color: VibeTagColor; readonly badgeClassName: string } {
+  const custom = tagStyles?.[`type:${itemType}`];
+  const meta = VIBE_ITEM_TYPE_META[itemType];
+  const color = custom?.color ?? meta.defaultColor;
+  return {
+    label: custom?.label ?? meta.label,
+    color,
+    badgeClassName: custom?.color
+      ? VIBE_TAG_COLOR_PALETTE[custom.color].badgeClassName
+      : meta.badgeClassName,
+  };
+}
+
+export function resolveCustomTagPresentation(
+  tag: string,
+  tagStyles?: VibeTagStylesMap | undefined,
+): { readonly label: string; readonly color: VibeTagColor; readonly badgeClassName: string } {
+  const custom = tagStyles?.[`tag:${tag.trim().toLowerCase()}`];
+  const color = custom?.color ?? defaultColorForCustomTag(tag);
+  return {
+    label: tag,
+    color,
+    badgeClassName: VIBE_TAG_COLOR_PALETTE[color].badgeClassName,
+  };
+}
+
+export function vibeCustomTagClassName(
+  tag: string,
+  tagStyles?: VibeTagStylesMap | undefined,
+): string {
+  return resolveCustomTagPresentation(tag, tagStyles).badgeClassName;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {

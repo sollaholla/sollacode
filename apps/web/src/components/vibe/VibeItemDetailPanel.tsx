@@ -14,6 +14,7 @@ import {
   type VibeNote,
   type VibeReview,
   type VibeTag,
+  type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import {
   lowestVibeGrade,
@@ -27,6 +28,8 @@ import {
   AlertTriangleIcon,
   ArrowLeftToLineIcon,
   CheckCircle2Icon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CompassIcon,
   ExternalLinkIcon,
   GitBranchIcon,
@@ -67,8 +70,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   extractClipboardImages,
   readImageFilesToUploads,
-  VIBE_ITEM_TYPE_META,
-  VIBE_PRIORITY_META,
+  resolveItemTypePresentation,
+  resolvePriorityPresentation,
   vibeCustomTagClassName,
 } from "./vibeTags";
 
@@ -222,6 +225,109 @@ function VibeScreenshotTile({
   );
 }
 
+function VibeReviewCard({
+  environmentId,
+  markdownCwd,
+  review,
+  defaultExpanded,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly markdownCwd: string | undefined;
+  readonly review: VibeReview;
+  readonly defaultExpanded: boolean;
+}) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const lowest = lowestVibeGrade(review.grades);
+  const reviewThreadRef = scopeThreadRef(environmentId, review.reviewerThreadId);
+
+  return (
+    <div className="flex flex-col rounded-xl border border-border/80 bg-background/70 text-xs">
+      <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+        <button
+          type="button"
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {expanded ? (
+            <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          ) : (
+            <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          {review.status === "passed" ? (
+            <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" />
+          ) : review.status === "failed" || review.status === "invalid" ? (
+            <XCircleIcon className="size-3.5 shrink-0 text-destructive" />
+          ) : null}
+          <span className="truncate">
+            Round {review.round} · {review.status}
+            {lowest ? ` (min ${lowest} / target ${review.targetGrade})` : ""}
+          </span>
+        </button>
+        <Link
+          to="/$environmentId/$threadId"
+          params={buildThreadRouteParams(reviewThreadRef)}
+          className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+        >
+          Review chat
+          <ExternalLinkIcon className="size-3" />
+        </Link>
+      </div>
+
+      {expanded ? (
+        <div className="flex flex-col gap-2.5 border-t border-border/60 p-3">
+          {review.summary ? (
+            <div className="max-h-36 overflow-y-auto rounded-lg border border-border/50 bg-muted/20 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
+              <ChatMarkdown
+                text={review.summary}
+                cwd={markdownCwd}
+                threadRef={reviewThreadRef}
+                lineBreaks
+              />
+            </div>
+          ) : null}
+          {review.grades.length > 0 ? (
+            <div className="flex max-h-72 flex-col gap-2 overflow-y-auto pr-0.5">
+              {review.grades.map((entry) => {
+                const meets = vibeGradeMeetsTarget(entry.grade, review.targetGrade);
+                return (
+                  <div
+                    key={entry.discipline}
+                    className="rounded-lg border border-border/60 bg-muted/35 px-2.5 py-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-medium">
+                      <span>{entry.discipline}</span>
+                      <span
+                        className={cn(
+                          "rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold",
+                          meets
+                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                        )}
+                      >
+                        {entry.grade}
+                      </span>
+                    </div>
+                    {entry.findings ? (
+                      <div className="mt-1.5 max-h-36 overflow-y-auto pr-1 text-[11px] leading-relaxed text-muted-foreground">
+                        <ChatMarkdown
+                          text={entry.findings}
+                          cwd={markdownCwd}
+                          threadRef={reviewThreadRef}
+                          lineBreaks
+                        />
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 const SCREENSHOT_PAGE_SIZE = 8;
 
 export function VibeItemDetailPanel({
@@ -230,6 +336,8 @@ export function VibeItemDetailPanel({
   item,
   notes,
   reviews,
+  tagStyles,
+  autoTagRunning,
   onOpenRelease,
   onClose,
 }: {
@@ -238,6 +346,8 @@ export function VibeItemDetailPanel({
   readonly item: VibeItem;
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
+  readonly tagStyles?: VibeTagStylesMap | undefined;
+  readonly autoTagRunning?: boolean | undefined;
   readonly onOpenRelease?: (() => void) | undefined;
   readonly onClose: () => void;
 }) {
@@ -674,10 +784,13 @@ export function VibeItemDetailPanel({
                         type="button"
                         size="icon-xs"
                         variant="ghost"
-                        disabled={autoTagging}
-                        aria-label="Auto-apply tags"
+                        disabled={autoTagging || Boolean(autoTagRunning)}
+                        aria-label={
+                          autoTagRunning ? "Auto-apply is already running" : "Auto-apply tags"
+                        }
                         className="size-6 text-primary hover:bg-primary/10 hover:text-primary"
                         onClick={async () => {
+                          if (autoTagRunning) return;
                           setAutoTagging(true);
                           setError(null);
                           try {
@@ -704,7 +817,9 @@ export function VibeItemDetailPanel({
                   >
                     <SparklesIcon className="size-3.5" />
                   </TooltipTrigger>
-                  <TooltipPopup>Auto-apply</TooltipPopup>
+                  <TooltipPopup>
+                    {autoTagRunning ? "Auto-apply is already running…" : "Auto-apply"}
+                  </TooltipPopup>
                 </Tooltip>
               ) : null}
             </div>
@@ -718,13 +833,15 @@ export function VibeItemDetailPanel({
                 }
               >
                 <SelectTrigger size="sm" aria-label="Item type" className="h-7 w-28 text-xs">
-                  {item.itemType ? VIBE_ITEM_TYPE_META[item.itemType].label : "Type…"}
+                  {item.itemType
+                    ? resolveItemTypePresentation(item.itemType, tagStyles).label
+                    : "Type…"}
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value="__none__">No type</SelectItem>
                   {VIBE_ITEM_TYPES.map((type) => (
                     <SelectItem key={type} value={type}>
-                      {VIBE_ITEM_TYPE_META[type].label}
+                      {resolveItemTypePresentation(type, tagStyles).label}
                     </SelectItem>
                   ))}
                 </SelectPopup>
@@ -739,13 +856,15 @@ export function VibeItemDetailPanel({
                 }
               >
                 <SelectTrigger size="sm" aria-label="Item priority" className="h-7 w-28 text-xs">
-                  {item.priority ? VIBE_PRIORITY_META[item.priority].label : "Priority…"}
+                  {item.priority
+                    ? resolvePriorityPresentation(item.priority, tagStyles).label
+                    : "Priority…"}
                 </SelectTrigger>
                 <SelectPopup>
                   <SelectItem value="__none__">No priority</SelectItem>
                   {VIBE_ITEM_PRIORITIES.map((priority) => (
                     <SelectItem key={priority} value={priority}>
-                      {VIBE_PRIORITY_META[priority].label}
+                      {resolvePriorityPresentation(priority, tagStyles).label}
                     </SelectItem>
                   ))}
                 </SelectPopup>
@@ -757,20 +876,20 @@ export function VibeItemDetailPanel({
                 <span
                   className={cn(
                     "inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-                    VIBE_PRIORITY_META[item.priority].badgeClassName,
+                    resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
                   )}
                 >
-                  {VIBE_PRIORITY_META[item.priority].label}
+                  {resolvePriorityPresentation(item.priority, tagStyles).label}
                 </span>
               ) : null}
               {item.itemType ? (
                 <span
                   className={cn(
                     "inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-                    VIBE_ITEM_TYPE_META[item.itemType].badgeClassName,
+                    resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
                   )}
                 >
-                  {VIBE_ITEM_TYPE_META[item.itemType].label}
+                  {resolveItemTypePresentation(item.itemType, tagStyles).label}
                 </span>
               ) : null}
               {itemTags.map((tag) => (
@@ -778,7 +897,7 @@ export function VibeItemDetailPanel({
                   key={tag}
                   className={cn(
                     "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                    vibeCustomTagClassName(tag),
+                    vibeCustomTagClassName(tag, tagStyles),
                   )}
                 >
                   {tag}
@@ -878,7 +997,7 @@ export function VibeItemDetailPanel({
                 ) : null}
               </div>
             ) : item.description.trim().length > 0 ? (
-              <div className="rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
+              <div className="max-h-60 overflow-y-auto rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
                 <ChatMarkdown
                   text={item.description}
                   cwd={markdownCwd}
@@ -1016,7 +1135,7 @@ export function VibeItemDetailPanel({
             </section>
           ) : null}
 
-          {/* Review history */}
+          {/* Review history — bounded & scrollable for long critiques */}
           <section className="flex flex-col gap-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Reviews ({orderedReviews.length})
@@ -1027,92 +1146,20 @@ export function VibeItemDetailPanel({
               </p>
             ) : (
               <div className="flex flex-col gap-2.5">
-                {orderedReviews.map((review) => {
-                  const lowest = lowestVibeGrade(review.grades);
-                  return (
-                    <div
-                      key={review.reviewId}
-                      className="flex flex-col gap-2.5 rounded-xl border border-border/80 bg-background/70 p-3.5 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                          {review.status === "passed" ? (
-                            <CheckCircle2Icon className="size-3.5 text-emerald-500" />
-                          ) : review.status === "failed" || review.status === "invalid" ? (
-                            <XCircleIcon className="size-3.5 text-destructive" />
-                          ) : null}
-                          Round {review.round} · {review.status}
-                          {lowest ? ` (min ${lowest} / target ${review.targetGrade})` : ""}
-                        </span>
-                        <Link
-                          to="/$environmentId/$threadId"
-                          params={buildThreadRouteParams(
-                            scopeThreadRef(environmentId, review.reviewerThreadId),
-                          )}
-                          className="inline-flex items-center gap-1 text-[11px] font-medium text-primary hover:underline"
-                        >
-                          Review chat
-                          <ExternalLinkIcon className="size-3" />
-                        </Link>
-                      </div>
-                      {review.summary ? (
-                        <div className="text-xs leading-relaxed text-muted-foreground">
-                          <ChatMarkdown
-                            text={review.summary}
-                            cwd={markdownCwd}
-                            threadRef={scopeThreadRef(environmentId, review.reviewerThreadId)}
-                            lineBreaks
-                          />
-                        </div>
-                      ) : null}
-                      {review.grades.length > 0 ? (
-                        <div className="flex flex-col gap-1.5">
-                          {review.grades.map((entry) => {
-                            const meets = vibeGradeMeetsTarget(entry.grade, review.targetGrade);
-                            return (
-                              <div
-                                key={entry.discipline}
-                                className="rounded-lg border border-border/60 bg-muted/35 px-2.5 py-2"
-                              >
-                                <div className="flex items-center justify-between gap-2 font-medium">
-                                  <span>{entry.discipline}</span>
-                                  <span
-                                    className={cn(
-                                      "rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold",
-                                      meets
-                                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                        : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
-                                    )}
-                                  >
-                                    {entry.grade}
-                                  </span>
-                                </div>
-                                {entry.findings ? (
-                                  <div className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-                                    <ChatMarkdown
-                                      text={entry.findings}
-                                      cwd={markdownCwd}
-                                      threadRef={scopeThreadRef(
-                                        environmentId,
-                                        review.reviewerThreadId,
-                                      )}
-                                      lineBreaks
-                                    />
-                                  </div>
-                                ) : null}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })}
+                {orderedReviews.map((review, index) => (
+                  <VibeReviewCard
+                    key={review.reviewId}
+                    environmentId={environmentId}
+                    markdownCwd={markdownCwd}
+                    review={review}
+                    defaultExpanded={index === 0}
+                  />
+                ))}
               </div>
             )}
           </section>
 
-          {/* Progress notes */}
+          {/* Progress notes — bounded & scrollable */}
           <section className="flex flex-col gap-2">
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Activity ({notes.length})
@@ -1122,7 +1169,7 @@ export function VibeItemDetailPanel({
                 No activity recorded yet.
               </p>
             ) : (
-              <div className="flex flex-col gap-1.5">
+              <div className="flex max-h-52 flex-col gap-1.5 overflow-y-auto pr-0.5">
                 {notes.toReversed().map((note) => (
                   <div
                     key={note.noteId}
