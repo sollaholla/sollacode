@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vite-plus/test";
-import { computeVisualViewportOverlayStyle } from "./useVisualViewportInsetStyle";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import {
+  computeVisualViewportOverlayStyle,
+  isCoarsePointerDevice,
+} from "./useVisualViewportInsetStyle";
 
 describe("computeVisualViewportOverlayStyle", () => {
   it("returns undefined when no software keyboard is open", () => {
@@ -60,5 +63,35 @@ describe("computeVisualViewportOverlayStyle", () => {
         innerHeight: 844,
       }),
     ).toBeUndefined();
+  });
+});
+
+describe("isCoarsePointerDevice", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const stubDevice = (queries: Record<string, boolean>, maxTouchPoints: number) => {
+    vi.stubGlobal("window", {
+      matchMedia: (query: string) => ({
+        matches: queries[query] === true,
+      }),
+    });
+    vi.stubGlobal("navigator", { maxTouchPoints });
+  };
+
+  it("returns true when primary pointer is coarse", () => {
+    stubDevice({ "(pointer: coarse)": true }, 5);
+    expect(isCoarsePointerDevice()).toBe(true);
+  });
+
+  it("returns true on hover-none touch devices even when pointer: coarse is false", () => {
+    stubDevice({ "(pointer: coarse)": false, "(hover: none)": true }, 5);
+    expect(isCoarsePointerDevice()).toBe(true);
+  });
+
+  it("returns false on fine-pointer desktop and touchscreen laptops with hover", () => {
+    stubDevice({ "(pointer: coarse)": false, "(hover: none)": false }, 10);
+    expect(isCoarsePointerDevice()).toBe(false);
   });
 });

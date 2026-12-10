@@ -1087,6 +1087,7 @@ export function VibeBoardPage({
   const creatingRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const createDialogPopupRef = useRef<HTMLDivElement | null>(null);
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
 
   useEffect(() => {
@@ -3603,6 +3604,8 @@ export function VibeBoardPage({
       {/* New Vibe item dialog with Auto triage + Manual tabs, tags, and media paste */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent
+          ref={createDialogPopupRef}
+          initialFocus={createDialogPopupRef}
           className="max-w-lg"
           onPaste={handleCreateDialogPaste}
           onDragOver={(event) => {
@@ -3669,7 +3672,7 @@ export function VibeBoardPage({
                 : "Add a structured task to the queue. The Builder implements it in its own chat, then an independent Reviewer grades the work before landing."}
             </DialogDescription>
           </DialogHeader>
-          <DialogPanel className="flex flex-col gap-4">
+          <DialogPanel className="flex min-w-0 flex-col gap-4">
             {createError ? (
               <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 {createError}
@@ -3677,7 +3680,7 @@ export function VibeBoardPage({
             ) : null}
 
             {createMode === "auto" ? (
-              <div className="flex flex-col gap-3">
+              <div className="flex min-w-0 flex-col gap-3">
                 {envProviders.length > 0 ? (
                   <div className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between gap-2">
@@ -3753,7 +3756,7 @@ export function VibeBoardPage({
                   </div>
                 ) : null}
 
-                <div className="flex flex-col gap-1.5">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="vibe-auto-prompt"
@@ -3775,10 +3778,10 @@ export function VibeBoardPage({
                         void handleAutoIntake();
                       }
                     }}
-                    rows={isCoarsePointerDevice() ? 4 : 6}
+                    rows={6}
+                    textareaClassName="max-h-72 resize-y overflow-y-auto py-2"
                     placeholder="e.g. Shadows flicker on the bridge at sunset — see screenshot. Check if an active task already owns lighting or queue a high-priority bug."
                     aria-label="Auto request"
-                    autoFocus={!isCoarsePointerDevice()}
                   />
                 </div>
               </div>
@@ -3800,7 +3803,6 @@ export function VibeBoardPage({
                     }}
                     placeholder="e.g. Add keyboard navigation to the Kanban board"
                     aria-label="New item title"
-                    autoFocus={!isCoarsePointerDevice()}
                   />
                 </div>
 
@@ -3861,7 +3863,7 @@ export function VibeBoardPage({
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-1.5">
+                <div className="flex min-w-0 flex-col gap-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label
                       htmlFor="vibe-new-description"
@@ -3882,6 +3884,7 @@ export function VibeBoardPage({
                       }
                     }}
                     rows={5}
+                    textareaClassName="max-h-72 resize-y overflow-y-auto py-2"
                     placeholder="Describe the goal, edge cases, constraints, and how it should be verified…"
                     aria-label="New item description"
                   />

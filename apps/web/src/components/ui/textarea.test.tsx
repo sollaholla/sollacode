@@ -44,4 +44,40 @@ describe("Textarea mobile and coarse-pointer sizing", () => {
     expect(textareaMatch).not.toBeNull();
     expect(textareaMatch![0]).toContain("pointer-coarse:text-[length:max(1rem,1em)]");
   });
+
+  it("applies min-w-0, forwards textareaClassName to the inner textarea, and preserves rows height under field-sizing: content", () => {
+    const html = renderToStaticMarkup(
+      <Textarea
+        rows={6}
+        textareaClassName="max-h-72 resize-y overflow-y-auto py-2"
+        aria-label="Request"
+      />,
+    );
+    const controlMatch = html.match(/<span[^>]*data-slot="textarea-control"[^>]*>/);
+    const textareaMatch = html.match(/<textarea[^>]*data-slot="textarea"[^>]*>/);
+    expect(controlMatch).not.toBeNull();
+    expect(textareaMatch).not.toBeNull();
+
+    expect(controlMatch![0]).toContain("min-w-0");
+    expect(controlMatch![0]).not.toContain("max-h-72");
+    expect(textareaMatch![0]).toContain("min-w-0");
+    expect(textareaMatch![0]).toContain("max-h-72");
+    expect(textareaMatch![0]).toContain("overflow-y-auto");
+    expect(textareaMatch![0]).toContain("resize-y");
+    expect(textareaMatch![0]).toContain("min-height:calc(6 * 1.5em + 1rem)");
+  });
+
+  it("leaves small rows on default min-h classes and respects explicit style.minHeight overrides", () => {
+    const smallHtml = renderToStaticMarkup(<Textarea rows={2} aria-label="Short" />);
+    const smallTextarea = smallHtml.match(/<textarea[^>]*data-slot="textarea"[^>]*>/);
+    expect(smallTextarea).not.toBeNull();
+    expect(smallTextarea![0]).not.toContain("min-height:");
+
+    const customHtml = renderToStaticMarkup(
+      <Textarea rows={6} style={{ minHeight: "200px" }} aria-label="Custom" />,
+    );
+    const customTextarea = customHtml.match(/<textarea[^>]*data-slot="textarea"[^>]*>/);
+    expect(customTextarea).not.toBeNull();
+    expect(customTextarea![0]).toContain("min-height:200px");
+  });
 });

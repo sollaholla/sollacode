@@ -876,4 +876,104 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("does not auto-focus text inputs on New Vibe request dialog open or tab switches and sizes textareas for multi-line placeholders", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("New item"),
+      );
+      expect(addButton).toBeDefined();
+
+      await act(async () => {
+        addButton?.click();
+      });
+
+      const dialogPopup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
+      const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(dialogPopup).not.toBeNull();
+      expect(autoTextarea).not.toBeNull();
+
+      // Focus lands on the dialog popup rather than a text input/textarea so software keyboards never auto-open.
+      expect(document.activeElement).not.toBe(autoTextarea);
+      expect(document.activeElement?.tagName).not.toBe("TEXTAREA");
+      expect(document.activeElement?.tagName).not.toBe("INPUT");
+      expect(dialogPopup?.contains(document.activeElement)).toBe(true);
+
+      // Request textarea preserves rows=6 height floor, horizontal flex safety, and scrollable multi-line expansion.
+      expect(autoTextarea?.getAttribute("rows")).toBe("6");
+      expect(autoTextarea?.hasAttribute("autofocus")).toBe(false);
+      expect(autoTextarea?.className).toContain("min-w-0");
+      expect(autoTextarea?.className).toContain("max-h-72");
+      expect(autoTextarea?.className).toContain("overflow-y-auto");
+      expect(autoTextarea?.className).toContain("resize-y");
+      expect(autoTextarea?.style.minHeight).toBe("calc(6 * 1.5em + 1rem)");
+
+      // Switching to Manual tab does not auto-focus Title or Description inputs.
+      const manualTab = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('button[role="tab"]'),
+      ).find((button) => button.textContent?.includes("Manual"));
+      expect(manualTab).toBeDefined();
+      await act(async () => {
+        manualTab?.focus();
+        manualTab?.click();
+      });
+
+      const titleInput = document.querySelector<HTMLInputElement>("#vibe-new-title");
+      const descriptionTextarea =
+        document.querySelector<HTMLTextAreaElement>("#vibe-new-description");
+      expect(titleInput).not.toBeNull();
+      expect(descriptionTextarea).not.toBeNull();
+      expect(document.activeElement).not.toBe(titleInput);
+      expect(document.activeElement).not.toBe(descriptionTextarea);
+      expect(document.activeElement?.tagName).not.toBe("INPUT");
+      expect(document.activeElement?.tagName).not.toBe("TEXTAREA");
+      expect(titleInput?.hasAttribute("autofocus")).toBe(false);
+
+      // Manual description textarea also preserves rows=5 height floor and scrollable expansion.
+      expect(descriptionTextarea?.getAttribute("rows")).toBe("5");
+      expect(descriptionTextarea?.className).toContain("min-w-0");
+      expect(descriptionTextarea?.className).toContain("max-h-72");
+      expect(descriptionTextarea?.className).toContain("overflow-y-auto");
+      expect(descriptionTextarea?.className).toContain("resize-y");
+      expect(descriptionTextarea?.style.minHeight).toBe("calc(5 * 1.5em + 1rem)");
+
+      // Switching back to Auto tab still does not auto-focus the Request textarea.
+      const autoTab = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('button[role="tab"]'),
+      ).find((button) => button.textContent?.includes("Auto"));
+      expect(autoTab).toBeDefined();
+      await act(async () => {
+        autoTab?.focus();
+        autoTab?.click();
+      });
+      const reopenedAutoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(reopenedAutoTextarea).not.toBeNull();
+      expect(document.activeElement).not.toBe(reopenedAutoTextarea);
+      expect(document.activeElement?.tagName).not.toBe("TEXTAREA");
+
+      // Explicit user focus on the textarea still works, and Escape closes the dialog.
+      await act(async () => {
+        reopenedAutoTextarea?.focus();
+      });
+      expect(document.activeElement).toBe(reopenedAutoTextarea);
+
+      await act(async () => {
+        reopenedAutoTextarea?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });
