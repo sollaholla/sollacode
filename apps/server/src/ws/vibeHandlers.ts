@@ -73,6 +73,22 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeAutoIntake, boards.autoIntake(input), {
           "rpc.aggregate": "vibe-board",
         }),
+      [WS_METHODS.vibeAutoTag]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeAutoTag, boards.autoTag(input), {
+          "rpc.aggregate": "vibe-item",
+        }),
+      [WS_METHODS.vibeReleasePreview]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeReleasePreview, boards.releasePreview(input.projectId), {
+          "rpc.aggregate": "vibe-release",
+        }),
+      [WS_METHODS.vibeReleaseShip]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeReleaseShip, thenWake(boards.shipRelease(input)), {
+          "rpc.aggregate": "vibe-release",
+        }),
+      [WS_METHODS.vibeReleaseReject]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeReleaseReject, thenWake(boards.rejectReleaseItem(input)), {
+          "rpc.aggregate": "vibe-release",
+        }),
     };
     return handlers;
   });

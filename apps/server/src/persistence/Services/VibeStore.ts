@@ -10,6 +10,7 @@ import {
   VibeBoard,
   VibeItem,
   VibeNote,
+  VibeReleaseHistoryEntry,
   VibeReview,
   type VibeItemId,
   type VibeReviewId,
@@ -133,6 +134,11 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeItemRecord>,
     ProjectionRepositoryError
   >;
+  /** Items that reached done on any board, used to ensure their chats are settled. */
+  readonly listDoneItems: () => Effect.Effect<
+    ReadonlyArray<VibeItemRecord>,
+    ProjectionRepositoryError
+  >;
   readonly countItems: (projectId: ProjectId) => Effect.Effect<number, ProjectionRepositoryError>;
   /** Lowest and highest queue positions of the board's queued items. */
   readonly queuePositionBounds: (
@@ -210,6 +216,17 @@ export interface VibeStoreShape {
     readonly threadIds: ReadonlyArray<ThreadId>;
     readonly limit: number;
   }) => Effect.Effect<ReadonlyArray<VibeImageRow>, ProjectionRepositoryError>;
+
+  readonly listReleases: (
+    projectId: ProjectId,
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseHistoryEntry>, ProjectionRepositoryError>;
+  readonly insertRelease: (
+    release: VibeReleaseHistoryEntry,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveRelease: (
+    release: VibeReleaseHistoryEntry,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
 }
 
 export class VibeStore extends Context.Service<VibeStore, VibeStoreShape>()(

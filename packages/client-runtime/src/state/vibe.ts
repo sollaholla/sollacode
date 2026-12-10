@@ -39,6 +39,12 @@ export function createVibeEnvironmentAtoms<R, E>(
       staleTimeMs: VIBE_IMAGES_STALE_TIME_MS,
       idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
     }),
+    releasePreview: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:vibe:release-preview",
+      tag: WS_METHODS.vibeReleasePreview,
+      staleTimeMs: VIBE_IMAGES_STALE_TIME_MS,
+      idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
+    }),
     updateBoard: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:board-update",
       tag: WS_METHODS.vibeBoardUpdate,
@@ -77,6 +83,21 @@ export function createVibeEnvironmentAtoms<R, E>(
     autoIntake: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:auto-intake",
       tag: WS_METHODS.vibeAutoIntake,
+      scheduler: mutationScheduler,
+    }),
+    autoTag: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:auto-tag",
+      tag: WS_METHODS.vibeAutoTag,
+      scheduler: mutationScheduler,
+    }),
+    shipRelease: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:release-ship",
+      tag: WS_METHODS.vibeReleaseShip,
+      scheduler: mutationScheduler,
+    }),
+    rejectReleaseItem: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:release-reject",
+      tag: WS_METHODS.vibeReleaseReject,
       scheduler: mutationScheduler,
     }),
   };

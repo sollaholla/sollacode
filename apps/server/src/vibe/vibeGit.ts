@@ -2,6 +2,13 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
+import {
+  NonNegativeInt,
+  type VibeReleaseChangedFile,
+  type VibeReleaseCommit,
+  type VibeReleaseFileStatus,
+  type VibeReleaseMergeStatus,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -61,6 +68,8 @@ export type VibeLandResult =
   | { readonly kind: "blocked"; readonly detail: string };
 
 const FINGERPRINT_MAX_DIFF_BYTES = 32 * 1024 * 1024;
+const PREVIEW_DIFF_MAX_CHARS = 120_000;
+const PREVIEW_MAX_COMMITS = 50;
 const DETAIL_MAX_CHARS = 600;
 
 const firstLine = (text: string) => text.trim().split(/\r?\n/u)[0]?.trim() ?? "";
@@ -147,21 +156,200 @@ export const workspaceFingerprint = (git: VibeGitRunner, cwd: string) =>
       .digest("hex");
   });
 
-/** Commits whatever the agent left uncommitted, so nothing stays behind when the item lands. */
-const commitLeftovers = (git: VibeGitRunner, worktree: string, title: string) =>
+/** Commits whatever the agent left uncommitted, so nothing stays behind when the item stages or lands. */
+export const commitVibeWorktreeLeftovers = (
+  git: VibeGitRunner,
+  input: { readonly worktree: string; readonly title: string },
+) =>
   Effect.gen(function* () {
-    const status = yield* git.run(worktree, ["status", "--porcelain=v1"]);
+    const status = yield* git.run(input.worktree, ["status", "--porcelain=v1"]);
     if (status.exitCode !== 0) return { ok: false as const, detail: brief(status) };
     if (status.stdout.trim().length === 0) return { ok: true as const, committed: false };
-    const add = yield* git.run(worktree, ["add", "--all"]);
+    const add = yield* git.run(input.worktree, ["add", "--all"]);
     if (add.exitCode !== 0) return { ok: false as const, detail: brief(add) };
-    const commit = yield* git.run(worktree, [
+    const commit = yield* git.run(input.worktree, [
       "commit",
       "--message",
-      `vibe: ${title.replace(/\s+/gu, " ").slice(0, 120)}`,
+      `vibe: ${input.title.replace(/\s+/gu, " ").slice(0, 120)}`,
     ]);
     if (commit.exitCode !== 0) return { ok: false as const, detail: brief(commit) };
     return { ok: true as const, committed: true };
+  });
+
+const commitLeftovers = (git: VibeGitRunner, worktree: string, title: string) =>
+  commitVibeWorktreeLeftovers(git, { worktree, title });
+
+export interface VibeWorktreeChanges {
+  readonly commits: ReadonlyArray<VibeReleaseCommit>;
+  readonly files: ReadonlyArray<VibeReleaseChangedFile>;
+  readonly totalAdditions: number;
+  readonly totalDeletions: number;
+  readonly diff: string;
+  readonly diffTruncated: boolean;
+  readonly mergeStatus: VibeReleaseMergeStatus;
+  readonly conflictFiles: ReadonlyArray<string>;
+}
+
+const mapNameStatus = (code: string): VibeReleaseFileStatus => {
+  const lead = code.charAt(0).toUpperCase();
+  if (lead === "A") return "added";
+  if (lead === "M") return "modified";
+  if (lead === "D") return "deleted";
+  if (lead === "R") return "renamed";
+  if (lead === "C") return "copied";
+  return "other";
+};
+
+const parseMergeTreeConflicts = (output: string): ReadonlyArray<string> => {
+  const conflicts = new Set<string>();
+  for (const rawLine of output.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    // Standard `git merge-tree --write-tree --name-only` prints conflicted paths between blank lines
+    // or `CONFLICT (...): Merge conflict in <path>`.
+    const match = /Merge conflict in (.+)$/u.exec(line);
+    if (match?.[1]) {
+      conflicts.add(match[1].trim());
+      continue;
+    }
+    const modifyDelete = /CONFLICT \([^)]+\): (.+?) (?:deleted in|modified in)/u.exec(line);
+    if (modifyDelete?.[1]) {
+      conflicts.add(modifyDelete[1].trim());
+    }
+  }
+  return [...conflicts];
+};
+
+/**
+ * Read-only inspection of a staged or shipping worktree item against its base
+ * branch: commits, changed files with line stats, bounded unified diff, and a
+ * side-effect-free mergeability check via `git merge-tree --write-tree`.
+ */
+export const inspectVibeItemChanges = (
+  git: VibeGitRunner,
+  input: {
+    readonly worktree: string;
+    readonly baseBranch: string;
+  },
+) =>
+  Effect.gen(function* (): Effect.fn.Return<VibeWorktreeChanges, VibeGitError> {
+    const rangeDotDot = `${input.baseBranch}..HEAD`;
+    const rangeTriple = `${input.baseBranch}...HEAD`;
+
+    const logResult = yield* git.run(input.worktree, [
+      "log",
+      `--max-count=${PREVIEW_MAX_COMMITS}`,
+      "--format=%H%x1f%h%x1f%aI%x1f%s",
+      rangeDotDot,
+    ]);
+    const commits: Array<VibeReleaseCommit> = [];
+    if (logResult.exitCode === 0) {
+      for (const line of logResult.stdout.split(/\r?\n/u)) {
+        if (!line.trim()) continue;
+        const [hash = "", shortHash = "", authoredAt = "", ...subjectParts] = line.split("\x1f");
+        if (!hash) continue;
+        commits.push({
+          hash,
+          shortHash: shortHash || hash.slice(0, 7),
+          authoredAt,
+          subject: subjectParts.join("\x1f").trim(),
+        });
+      }
+    }
+
+    const nameStatusResult = yield* git.run(input.worktree, [
+      "diff",
+      "--name-status",
+      "--no-ext-diff",
+      rangeTriple,
+    ]);
+    const statusByPath = new Map<string, VibeReleaseFileStatus>();
+    if (nameStatusResult.exitCode === 0) {
+      for (const line of nameStatusResult.stdout.split(/\r?\n/u)) {
+        if (!line.trim()) continue;
+        const parts = line.split("\t");
+        const code = parts[0]?.trim() ?? "";
+        const filePath = (parts[2] ?? parts[1] ?? "").trim();
+        if (filePath) statusByPath.set(filePath, mapNameStatus(code));
+      }
+    }
+
+    const numstatResult = yield* git.run(input.worktree, [
+      "diff",
+      "--numstat",
+      "--no-ext-diff",
+      rangeTriple,
+    ]);
+    const files: Array<VibeReleaseChangedFile> = [];
+    let totalAdditions = 0;
+    let totalDeletions = 0;
+    const seenPaths = new Set<string>();
+    if (numstatResult.exitCode === 0) {
+      for (const line of numstatResult.stdout.split(/\r?\n/u)) {
+        if (!line.trim()) continue;
+        const parts = line.split("\t");
+        if (parts.length < 3) continue;
+        const rawAdd = parts[0]?.trim() ?? "0";
+        const rawDel = parts[1]?.trim() ?? "0";
+        const filePath = parts.slice(2).join("\t").trim();
+        if (!filePath) continue;
+        const additions = rawAdd === "-" ? 0 : Math.max(0, Number.parseInt(rawAdd, 10) || 0);
+        const deletions = rawDel === "-" ? 0 : Math.max(0, Number.parseInt(rawDel, 10) || 0);
+        totalAdditions += additions;
+        totalDeletions += deletions;
+        seenPaths.add(filePath);
+        files.push({
+          path: filePath,
+          status: statusByPath.get(filePath) ?? "modified",
+          additions: NonNegativeInt.make(additions),
+          deletions: NonNegativeInt.make(deletions),
+        });
+      }
+    }
+    for (const [filePath, status] of statusByPath) {
+      if (seenPaths.has(filePath)) continue;
+      files.push({
+        path: filePath,
+        status,
+        additions: NonNegativeInt.make(0),
+        deletions: NonNegativeInt.make(0),
+      });
+    }
+
+    const diffResult = yield* git.run(
+      input.worktree,
+      ["diff", "--no-ext-diff", "--no-color", rangeTriple],
+      { maxOutputBytes: PREVIEW_DIFF_MAX_CHARS * 2 },
+    );
+    const rawDiff = diffResult.exitCode === 0 ? diffResult.stdout : "";
+    const diffTruncated = rawDiff.length > PREVIEW_DIFF_MAX_CHARS;
+    const diff = diffTruncated ? rawDiff.slice(0, PREVIEW_DIFF_MAX_CHARS) : rawDiff;
+
+    const mergeTree = yield* git.run(input.worktree, [
+      "merge-tree",
+      "--write-tree",
+      input.baseBranch,
+      "HEAD",
+    ]);
+    let mergeStatus: VibeReleaseMergeStatus = "unknown";
+    let conflictFiles: ReadonlyArray<string> = [];
+    if (mergeTree.exitCode === 0) {
+      mergeStatus = "clean";
+    } else if (mergeTree.exitCode === 1) {
+      mergeStatus = "conflict";
+      conflictFiles = parseMergeTreeConflicts(`${mergeTree.stdout}\n${mergeTree.stderr}`);
+    }
+
+    return {
+      commits,
+      files,
+      totalAdditions,
+      totalDeletions,
+      diff,
+      diffTruncated,
+      mergeStatus,
+      conflictFiles,
+    };
   });
 
 interface WorktreeEntry {

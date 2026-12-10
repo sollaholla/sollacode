@@ -47,6 +47,7 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
     case "working":
       return "in-progress";
     case "reviewing":
+    case "ready-to-release":
     case "merging":
       return "in-review";
     case "done":

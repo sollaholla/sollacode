@@ -762,10 +762,26 @@ describe("VibeScheduler in a git project", () => {
       assert.strictEqual(created.worktreePath, item.worktreePath);
       assert.strictEqual(created.branch, item.branch);
 
-      // The agent's work, left uncommitted: landing commits it for them.
+      // The agent's work, left uncommitted: staging in Release commits it cleanly.
       NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "one\ntwo\n");
       const review = yield* handInAndOpenReview(world, item.itemId);
       yield* gradeAndSettle(world, review, passingGrades);
+
+      // Default release mode is manual: item stages in ready-to-release with a full diff preview.
+      const staged = yield* getItem(item.itemId);
+      assert.strictEqual(staged.status, "ready-to-release");
+
+      const boards = yield* VibeBoards;
+      const preview = yield* boards.releasePreview(projectId);
+      assert.strictEqual(preview.stagedItems.length, 1);
+      assert.strictEqual(preview.stagedItems[0]?.itemId, item.itemId);
+      assert.strictEqual(preview.stagedItems[0]?.mergeStatus, "clean");
+      assert.strictEqual(preview.stagedItems[0]?.files[0]?.path, "app.txt");
+      assert.include(preview.stagedItems[0]?.diff ?? "", "+two");
+
+      // Approve & ship the release -> lands on main, cleans up worktree, settles Done threads, and records release history.
+      const shipped = yield* boards.shipRelease({ projectId });
+      assert.strictEqual(shipped.shippedCount, 1);
       assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
 
       const scheduler = yield* VibeScheduler;
@@ -776,11 +792,181 @@ describe("VibeScheduler in a git project", () => {
       assert.strictEqual(git(repo, "rev-parse", "main"), done.mergedCommit);
       assert.strictEqual(NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"), "one\ntwo\n");
       assert.isFalse(NodeFS.existsSync(item.worktreePath), "the worktree is cleaned up");
+
+      // Done item's worker and reviewer threads are automatically settled.
+      const settledIds = new Set(
+        world.commands
+          .filter((command) => command.type === "thread.settle")
+          .map((command) => command.threadId),
+      );
+      assert.isTrue(settledIds.has(done.workerThreadId!));
+      assert.isTrue(settledIds.has(review.reviewerThreadId));
+
+      const afterPreview = yield* boards.releasePreview(projectId);
+      assert.strictEqual(afterPreview.stagedItems.length, 0);
+      assert.strictEqual(afterPreview.recentReleases[0]?.status, "shipped");
+      assert.deepStrictEqual(afterPreview.recentReleases[0]?.landedCommits, [done.mergedCommit]);
     }).pipe(
       Effect.provide(makeLayer(world, { realGit: true })),
       Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
     );
   });
+
+  it.effect(
+    "auto-resolves merge conflicts during release shipping and finishes landing without re-approval",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-conflict-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "shared.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+
+        const a = yield* boards.createItem({ projectId, title: "Change A", description: "" });
+        const b = yield* boards.createItem({ projectId, title: "Change B", description: "" });
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const itemA = yield* getItem(a.itemId);
+        const itemB = yield* getItem(b.itemId);
+        assert.ok(itemA.worktreePath && itemB.worktreePath);
+
+        // Both worktrees modify the same line of shared.txt.
+        NodeFS.writeFileSync(NodePath.join(itemA.worktreePath, "shared.txt"), "from-A\n");
+        NodeFS.writeFileSync(NodePath.join(itemB.worktreePath, "shared.txt"), "from-B\n");
+
+        const reviewA = yield* handInAndOpenReview(world, a.itemId);
+        yield* gradeAndSettle(world, reviewA, passingGrades);
+        const reviewB = yield* handInAndOpenReview(world, b.itemId);
+        yield* gradeAndSettle(world, reviewB, passingGrades);
+
+        // Preview flags overlapping files across the two staged items.
+        const preview = yield* boards.releasePreview(projectId);
+        assert.strictEqual(preview.stagedItems.length, 2);
+        assert.deepStrictEqual(preview.overlappingFiles, ["shared.txt"]);
+
+        // Approve & ship both together: A lands on main, B hits conflict and auto-routes to Builder.
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const doneA = yield* getItem(a.itemId);
+        const conflictedB = yield* getItem(b.itemId);
+        assert.strictEqual(doneA.status, "done");
+        assert.strictEqual(conflictedB.status, "working");
+        assert.ok(conflictedB.releaseApprovedAt, "release approval persists across conflict fix");
+
+        // Drain dispatches the merge-conflict prompt to Builder B.
+        yield* scheduler.drain;
+        const conflictPrompt = lastTurnStart(world);
+        assert.strictEqual(conflictPrompt.threadId, conflictedB.workerThreadId);
+        assert.include(conflictPrompt.message.text, "shared.txt");
+
+        // Builder B merges main, resolves the conflict cleanly, commits, and re-submits.
+        const mergeAttempt = runGit(itemB.worktreePath, ["merge", "main"]);
+        assert.notStrictEqual(mergeAttempt.exitCode, 0);
+        NodeFS.writeFileSync(NodePath.join(itemB.worktreePath, "shared.txt"), "from-A\nfrom-B\n");
+        git(itemB.worktreePath, "add", "shared.txt");
+        git(itemB.worktreePath, "commit", "--no-edit");
+
+        const reReviewB = yield* handInAndOpenReview(world, b.itemId);
+        yield* gradeAndSettle(world, reReviewB, passingGrades);
+
+        // Because B was already release-approved, passing re-review resumes merging automatically!
+        assert.strictEqual((yield* getItem(b.itemId)).status, "merging");
+        yield* scheduler.drain;
+        const doneB = yield* getItem(b.itemId);
+        assert.strictEqual(doneB.status, "done");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "shared.txt"), "utf8"),
+          "from-A\nfrom-B\n",
+        );
+
+        const finalPreview = yield* boards.releasePreview(projectId);
+        assert.strictEqual(finalPreview.recentReleases[0]?.status, "shipped");
+        assert.strictEqual(finalPreview.recentReleases[0]?.landedCommits.length, 2);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "supports auto-approve release mode and sending staged items back with feedback",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-auto-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "file.txt"), "v1\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Polish feature");
+        assert.ok(item.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "file.txt"), "v2\n");
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review1, passingGrades);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+
+        // Send back from Release with feedback -> returns to working.
+        const rejected = yield* boards.rejectReleaseItem({
+          itemId: item.itemId,
+          feedback: "Include v3 in file.txt.",
+        });
+        assert.strictEqual(rejected.status, "working");
+        yield* scheduler.drain;
+        assert.include(lastTurnStart(world).message.text, "Include v3 in file.txt.");
+
+        // Re-submit and pass -> staged again; flipping releaseApproval to auto ships it immediately!
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "file.txt"), "v3\n");
+        const review2 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review2, passingGrades);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+
+        yield* boards.updateBoard({ projectId, releaseApproval: "auto" });
+        assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+        assert.strictEqual(NodeFS.readFileSync(NodePath.join(repo, "file.txt"), "utf8"), "v3\n");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
 });
 
 describe("VibeBoards", () => {
@@ -1205,6 +1391,41 @@ describe("VibeBoards", () => {
         assert.deepStrictEqual(created.tags, ["mobile"]);
         assert.strictEqual(created.attachments?.length, 1);
         assert.strictEqual(created.attachments?.[0]?.id, persistedId);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "auto-tag launches an AI tagging chat for untagged items on a board or a single item",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const untagged = yield* boards.createItem({
+          projectId,
+          title: "Fix crash on startup when config is empty",
+          description: "App exits immediately with a null pointer when settings.json is empty.",
+        });
+        yield* boards.createItem({
+          projectId,
+          title: "Already tagged item",
+          description: "Has full metadata.",
+          itemType: "feature",
+          priority: "low",
+          tags: ["ui" as VibeTag],
+        });
+
+        const single = yield* boards.autoTag({ projectId, itemId: untagged.itemId });
+        assert.isTrue(single.threadId.startsWith("vibe-tag:"));
+        assert.strictEqual(single.itemCount, 1);
+        const turn = lastTurnStart(world);
+        assert.strictEqual(turn.threadId, single.threadId);
+        assert.include(turn.message.text, untagged.itemId);
+        assert.include(turn.message.text, "Fix crash on startup");
+
+        // Board-wide auto-tag only selects items missing metadata.
+        const batch = yield* boards.autoTag({ projectId });
+        assert.strictEqual(batch.itemCount, 1);
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );

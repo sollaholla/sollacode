@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import {
   cleanUpVibeItem,
   detectVibeWorkspace,
+  inspectVibeItemChanges,
   itemWorkingDirectory,
   landVibeItem,
   parseWorktreeList,
@@ -297,6 +298,37 @@ describe("cleanUpVibeItem", () => {
 
       expect(notes).toHaveLength(1);
       expect(read(worktree, "stray.txt")).toBe("not committed\n");
+    }),
+  );
+});
+
+describe("inspectVibeItemChanges", () => {
+  it.effect("reports commits, changed files, diff, and detects clean vs conflicting merge", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "app.txt", "line 1\nfrom-branch\n");
+      git(worktree, "add", "--all");
+      git(worktree, "commit", "--message", "branch change");
+
+      const clean = yield* inspectVibeItemChanges(runner, { worktree, baseBranch: "main" });
+      expect(clean.commits).toHaveLength(1);
+      expect(clean.commits[0]?.subject).toBe("branch change");
+      expect(clean.files).toHaveLength(1);
+      expect(clean.files[0]?.path).toBe("app.txt");
+      expect(clean.totalAdditions).toBeGreaterThanOrEqual(1);
+      expect(clean.mergeStatus).toBe("clean");
+      expect(clean.diff).toContain("+from-branch");
+
+      // Advance main on the same line -> read-only merge-tree detects conflict without touching worktree.
+      write(repo, "app.txt", "line 1\nfrom-main\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "main conflict");
+
+      const conflicted = yield* inspectVibeItemChanges(runner, { worktree, baseBranch: "main" });
+      expect(conflicted.mergeStatus).toBe("conflict");
+      expect(conflicted.conflictFiles).toContain("app.txt");
+      expect(git(worktree, "status", "--porcelain=v1")).toBe("");
     }),
   );
 });

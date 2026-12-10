@@ -25,9 +25,9 @@ export type VibeGrade = typeof VibeGrade.Type;
 
 export const VIBE_DEFAULT_TARGET_GRADE: VibeGrade = "A";
 /** Agents one board may run at once. */
-export const VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD = 4;
+export const VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD = 32;
 /** Agents every board on one server may run at once, leaving the person's own chats room. */
-export const VIBE_MAX_CONCURRENT_AGENTS_GLOBAL = 4;
+export const VIBE_MAX_CONCURRENT_AGENTS_GLOBAL = 64;
 export const VIBE_DEFAULT_MAX_REVIEW_ROUNDS = 6;
 export const VIBE_MAX_REVIEW_ROUNDS_LIMIT = 20;
 export const VIBE_ITEM_TITLE_MAX_LENGTH = 200;
@@ -72,20 +72,31 @@ export const VibeNoteId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).p
 );
 export type VibeNoteId = typeof VibeNoteId.Type;
 
+export const VibeReleaseId = TrimmedNonEmptyString.check(Schema.isMaxLength(128)).pipe(
+  Schema.brand("VibeReleaseId"),
+);
+export type VibeReleaseId = typeof VibeReleaseId.Type;
+
 export const VibeBoardStatus = Schema.Literals(["running", "paused"]);
 export type VibeBoardStatus = typeof VibeBoardStatus.Type;
+
+/** Whether passed worktree items wait for release approval or merge automatically. */
+export const VibeReleaseApprovalMode = Schema.Literals(["manual", "auto"]);
+export type VibeReleaseApprovalMode = typeof VibeReleaseApprovalMode.Type;
 
 /**
  * Where an item stands.
  *
- * `merging` is the short step after a passed review while the item's branch
- * lands on its base branch; clients show it with In review. `needs-you` holds
- * anything the loop cannot settle on its own, with the reason in `attention`.
+ * `ready-to-release` holds a passed worktree item staged for user release approval
+ * (without occupying an agent slot). `merging` is the step while the item's branch
+ * lands on its base branch; `needs-you` holds anything the loop cannot settle on its
+ * own, with the reason in `attention`.
  */
 export const VibeItemStatus = Schema.Literals([
   "queued",
   "working",
   "reviewing",
+  "ready-to-release",
   "merging",
   "done",
   "needs-you",
@@ -141,6 +152,8 @@ export const VibeBoard = Schema.Struct({
   advisorModelSelection: Schema.NullOr(ModelSelection),
   /** Optional Reviewer model for independent grading; `null` uses the Builder's model. */
   reviewerModelSelection: Schema.NullOr(ModelSelection),
+  /** Whether passed worktree items wait in Release for approval or auto-merge on pass. */
+  releaseApproval: Schema.optionalKey(VibeReleaseApprovalMode),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -166,6 +179,8 @@ export const VibeItem = Schema.Struct({
   submittedSummary: Schema.NullOr(Schema.String),
   attention: Schema.NullOr(VibeAttention),
   mergedCommit: Schema.NullOr(TrimmedNonEmptyString),
+  /** Set once the user approves the item for release (or auto-release approves it). */
+  releaseApprovedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   itemType: Schema.optionalKey(Schema.NullOr(VibeItemType)),
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   tags: Schema.optionalKey(Schema.Array(VibeTag)),
@@ -228,6 +243,7 @@ export const VibeItemCounts = Schema.Struct({
   queued: NonNegativeInt,
   working: NonNegativeInt,
   reviewing: NonNegativeInt,
+  readyToRelease: Schema.optionalKey(NonNegativeInt),
   done: NonNegativeInt,
   needsYou: NonNegativeInt,
 });
@@ -310,6 +326,7 @@ export const VibeBoardUpdateInput = Schema.Struct({
   modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  releaseApproval: Schema.optional(VibeReleaseApprovalMode),
 });
 export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
 
@@ -360,6 +377,19 @@ export const VibeAutoIntakeResult = Schema.Struct({
 });
 export type VibeAutoIntakeResult = typeof VibeAutoIntakeResult.Type;
 
+export const VibeAutoTagInput = Schema.Struct({
+  projectId: ProjectId,
+  /** When omitted, auto-tags all items on the board missing type, priority, or tags. */
+  itemId: Schema.optional(VibeItemId),
+});
+export type VibeAutoTagInput = typeof VibeAutoTagInput.Type;
+
+export const VibeAutoTagResult = Schema.Struct({
+  threadId: ThreadId,
+  itemCount: NonNegativeInt,
+});
+export type VibeAutoTagResult = typeof VibeAutoTagResult.Type;
+
 /** Moves a queued item to just before `beforeItemId`, or to the end of the queue when `null`. */
 export const VibeItemMoveInput = Schema.Struct({
   itemId: VibeItemId,
@@ -385,6 +415,115 @@ export const VibeItemImagesResult = Schema.Struct({
   images: Schema.Array(VibeItemImage),
 });
 export type VibeItemImagesResult = typeof VibeItemImagesResult.Type;
+
+// ---------------------------------------------------------------------------
+// Release inspection & shipping
+// ---------------------------------------------------------------------------
+
+export const VibeReleaseFileStatus = Schema.Literals([
+  "added",
+  "modified",
+  "deleted",
+  "renamed",
+  "copied",
+  "other",
+]);
+export type VibeReleaseFileStatus = typeof VibeReleaseFileStatus.Type;
+
+export const VibeReleaseChangedFile = Schema.Struct({
+  path: Schema.String,
+  status: VibeReleaseFileStatus,
+  additions: NonNegativeInt,
+  deletions: NonNegativeInt,
+});
+export type VibeReleaseChangedFile = typeof VibeReleaseChangedFile.Type;
+
+export const VibeReleaseCommit = Schema.Struct({
+  hash: Schema.String,
+  shortHash: Schema.String,
+  subject: Schema.String,
+  authoredAt: Schema.String,
+});
+export type VibeReleaseCommit = typeof VibeReleaseCommit.Type;
+
+export const VibeReleaseMergeStatus = Schema.Literals(["clean", "conflict", "unknown"]);
+export type VibeReleaseMergeStatus = typeof VibeReleaseMergeStatus.Type;
+
+export const VibeReleasePreviewItem = Schema.Struct({
+  itemId: VibeItemId,
+  title: TrimmedNonEmptyString,
+  status: VibeItemStatus,
+  itemType: Schema.NullOr(VibeItemType),
+  priority: Schema.NullOr(VibeItemPriority),
+  tags: Schema.Array(VibeTag),
+  branch: Schema.NullOr(Schema.String),
+  baseBranch: Schema.NullOr(Schema.String),
+  lowestGrade: Schema.NullOr(VibeGrade),
+  reviewSummary: Schema.NullOr(Schema.String),
+  releaseApprovedAt: Schema.NullOr(IsoDateTime),
+  commits: Schema.Array(VibeReleaseCommit),
+  files: Schema.Array(VibeReleaseChangedFile),
+  totalAdditions: NonNegativeInt,
+  totalDeletions: NonNegativeInt,
+  diff: Schema.String,
+  diffTruncated: Schema.Boolean,
+  mergeStatus: VibeReleaseMergeStatus,
+  conflictFiles: Schema.Array(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+export type VibeReleasePreviewItem = typeof VibeReleasePreviewItem.Type;
+
+export const VibeReleaseStatus = Schema.Literals(["shipping", "shipped"]);
+export type VibeReleaseStatus = typeof VibeReleaseStatus.Type;
+
+export const VibeReleaseHistoryEntry = Schema.Struct({
+  releaseId: VibeReleaseId,
+  projectId: ProjectId,
+  baseBranch: Schema.NullOr(Schema.String),
+  status: VibeReleaseStatus,
+  autoApproved: Schema.Boolean,
+  itemIds: Schema.Array(VibeItemId),
+  itemTitles: Schema.Array(Schema.String),
+  landedCommits: Schema.Array(Schema.String),
+  createdAt: IsoDateTime,
+  shippedAt: Schema.NullOr(IsoDateTime),
+});
+export type VibeReleaseHistoryEntry = typeof VibeReleaseHistoryEntry.Type;
+
+export const VibeReleasePreviewResult = Schema.Struct({
+  projectId: ProjectId,
+  usesWorktrees: Schema.Boolean,
+  baseBranch: Schema.NullOr(Schema.String),
+  releaseApproval: VibeReleaseApprovalMode,
+  stagedItems: Schema.Array(VibeReleasePreviewItem),
+  shippingItems: Schema.Array(VibeReleasePreviewItem),
+  /** Files modified by more than one staged/shipping item (auto-conflict resolution handles overlaps). */
+  overlappingFiles: Schema.Array(Schema.String),
+  totalFiles: NonNegativeInt,
+  totalAdditions: NonNegativeInt,
+  totalDeletions: NonNegativeInt,
+  recentReleases: Schema.Array(VibeReleaseHistoryEntry),
+});
+export type VibeReleasePreviewResult = typeof VibeReleasePreviewResult.Type;
+
+export const VibeReleaseShipInput = Schema.Struct({
+  projectId: ProjectId,
+  /** When omitted, approves and ships every item currently staged in `ready-to-release`. */
+  itemIds: Schema.optional(Schema.Array(VibeItemId)),
+});
+export type VibeReleaseShipInput = typeof VibeReleaseShipInput.Type;
+
+export const VibeReleaseShipResult = Schema.Struct({
+  releaseId: VibeReleaseId,
+  shippedCount: NonNegativeInt,
+});
+export type VibeReleaseShipResult = typeof VibeReleaseShipResult.Type;
+
+export const VibeReleaseRejectInput = Schema.Struct({
+  itemId: VibeItemId,
+  feedback: Schema.optional(Schema.String.check(Schema.isMaxLength(VIBE_FINDINGS_MAX_LENGTH))),
+});
+export type VibeReleaseRejectInput = typeof VibeReleaseRejectInput.Type;
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -432,6 +571,7 @@ export const VIBE_WORKER_THREAD_ID_PREFIX = "vibe-item:";
 export const VIBE_ADVISOR_THREAD_ID_PREFIX = "vibe-advisor:";
 export const VIBE_REVIEW_THREAD_ID_PREFIX = "vibe-review:";
 export const VIBE_INTAKE_THREAD_ID_PREFIX = "vibe-intake:";
+export const VIBE_TAG_THREAD_ID_PREFIX = "vibe-tag:";
 /** Message-id prefix of every prompt the Vibe loop sends. */
 export const VIBE_PROMPT_MESSAGE_ID_PREFIX = "vibe:";
 
@@ -443,5 +583,7 @@ export const isVibeReviewThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX);
 export const isVibeIntakeThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX);
+export const isVibeTagThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_TAG_THREAD_ID_PREFIX);
 export const isVibePromptMessageId = (messageId: string): boolean =>
   messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX);

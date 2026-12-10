@@ -267,3 +267,40 @@ export function vibeAutoIntakePrompt(input: {
     "Once routed, reply with a concise 1–2 sentence summary of what you updated or created, then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
+
+/** Prompt for an AI pass that assigns missing type, priority, and concise tags on Vibe items. */
+export function vibeAutoTagPrompt(input: {
+  readonly projectTitle: string;
+  readonly items: ReadonlyArray<{
+    readonly itemId: string;
+    readonly title: string;
+    readonly description: string;
+    readonly itemType: string | null;
+    readonly priority: string | null;
+    readonly tags: ReadonlyArray<string>;
+  }>;
+}): string {
+  const itemLines = input.items.flatMap((entry, index) => {
+    const snippet = entry.description.trim().slice(0, 600);
+    return [
+      `${index + 1}. itemId: \`${entry.itemId}\``,
+      `   Title: ${entry.title}`,
+      ...(snippet.length > 0 ? [`   Brief: ${snippet.replace(/\s+/gu, " ")}`] : []),
+      `   Current: itemType=${entry.itemType ?? "(unset)"}, priority=${entry.priority ?? "(unset)"}, tags=${entry.tags.length > 0 ? entry.tags.join(", ") : "(none)"}`,
+    ];
+  });
+  return [
+    `Automatically classify and tag ${input.items.length === 1 ? "this Vibe item" : `these ${input.items.length} Vibe items`} on project "${input.projectTitle}".`,
+    "",
+    ...itemLines,
+    "",
+    "Instructions:",
+    '- For each item above, call the `vibe_board` MCP tool with `action: "update_item"` and `itemId` set to that item\'s exact `itemId`.',
+    "- Only fill in missing fields (keep any `itemType`, `priority`, or existing `tags` that are already set).",
+    "- `itemType`: choose the best fit from `bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`.",
+    "- `priority`: choose from `blocker`, `high`, `medium`, or `low` based on user impact and urgency.",
+    "- `tags`: provide 1–3 concise lowercase domain tags (e.g. `ui`, `mobile`, `auth`, `shader`, `git`, `perf`).",
+    "- Do NOT edit code, create files, or run commands — only call `vibe_board` `update_item`.",
+    "- Once all items are updated, reply with a one-line summary and end with AGENT_STOP on its own line.",
+  ].join("\n");
+}

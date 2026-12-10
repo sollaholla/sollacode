@@ -251,6 +251,7 @@ import {
 
 import {
   WsVibeAutoIntakeRpc,
+  WsVibeAutoTagRpc,
   WsVibeBoardSubscribeRpc,
   WsVibeBoardUpdateRpc,
   WsVibeItemCreateRpc,
@@ -261,6 +262,9 @@ import {
   WsVibeItemRetryRpc,
   WsVibeItemUpdateRpc,
   WsVibeOverviewSubscribeRpc,
+  WsVibeReleasePreviewRpc,
+  WsVibeReleaseRejectRpc,
+  WsVibeReleaseShipRpc,
 } from "./rpc/vibe.ts";
 
 export * from "./rpc/methods.ts";
@@ -522,4 +526,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsVibeItemRequeueRpc,
   WsVibeItemImagesRpc,
   WsVibeAutoIntakeRpc,
+  WsVibeAutoTagRpc,
+  WsVibeReleasePreviewRpc,
+  WsVibeReleaseShipRpc,
+  WsVibeReleaseRejectRpc,
 );

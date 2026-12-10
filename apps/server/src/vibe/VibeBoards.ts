@@ -22,11 +22,13 @@ import {
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VIBE_SNAPSHOT_NOTES_PER_ITEM,
+  VIBE_TAG_THREAD_ID_PREFIX,
   VibeInvalidRequestError,
   VibeItemId,
   VibeNoteId,
   VibeNotFoundError,
   VibeOperationError,
+  VibeReleaseId,
   VibeReviewId,
   type ChatImageAttachment,
   type ModelSelection,
@@ -34,6 +36,8 @@ import {
   type UploadChatImageAttachment,
   type VibeAutoIntakeInput,
   type VibeAutoIntakeResult,
+  type VibeAutoTagInput,
+  type VibeAutoTagResult,
   type VibeBoard,
   type VibeBoardSnapshot,
   type VibeBoardStreamItem,
@@ -49,10 +53,16 @@ import {
   type VibeNoteKind,
   type VibeOverview,
   type VibeOverviewStreamItem,
+  type VibeReleaseHistoryEntry,
+  type VibeReleasePreviewItem,
+  type VibeReleasePreviewResult,
+  type VibeReleaseRejectInput,
+  type VibeReleaseShipInput,
+  type VibeReleaseShipResult,
   type VibeReview,
   type VibeTag,
 } from "@t3tools/contracts";
-import { vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
+import { lowestVibeGrade, vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -79,15 +89,20 @@ import {
   type VibeStoreShape,
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
-import { detectVibeWorkspace, type VibeGitRunner, type VibeWorkspaceDetection } from "./vibeGit.ts";
+import {
+  detectVibeWorkspace,
+  inspectVibeItemChanges,
+  type VibeGitRunner,
+  type VibeWorkspaceDetection,
+} from "./vibeGit.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
-import { vibeAutoIntakePrompt } from "./vibePrompts.ts";
+import { vibeAutoIntakePrompt, vibeAutoTagPrompt } from "./vibePrompts.ts";
 
 /** How long a project's git detection is reused before it is checked again. */
 const WORKSPACE_DETECTION_TTL_MS = 30_000;
 /** Changes are batched for this long before a stream reads a fresh snapshot. */
 const STREAM_COALESCE = Duration.millis(150);
-const ITEM_IMAGES_LIMIT = 24;
+const ITEM_IMAGES_LIMIT = 200;
 /** Queue positions closer than this are renumbered before inserting between them. */
 const MIN_POSITION_GAP = 1e-6;
 
@@ -142,6 +157,14 @@ export interface VibeBoardsShape {
   readonly autoIntake: (
     input: VibeAutoIntakeInput,
   ) => Effect.Effect<VibeAutoIntakeResult, VibeError>;
+  readonly autoTag: (input: VibeAutoTagInput) => Effect.Effect<VibeAutoTagResult, VibeError>;
+  readonly releasePreview: (
+    projectId: ProjectId,
+  ) => Effect.Effect<VibeReleasePreviewResult, VibeError>;
+  readonly shipRelease: (
+    input: VibeReleaseShipInput,
+  ) => Effect.Effect<VibeReleaseShipResult, VibeError>;
+  readonly rejectReleaseItem: (input: VibeReleaseRejectInput) => Effect.Effect<VibeItem, VibeError>;
 
   /** MCP: a worker or reviewer chat notes its progress on its own item. */
   readonly reportProgress: (input: {
@@ -192,6 +215,7 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
     submittedSummary: record.submittedSummary,
     attention: record.attention,
     mergedCommit: record.mergedCommit,
+    releaseApprovedAt: record.releaseApprovedAt ?? null,
     itemType: record.itemType ?? null,
     priority: record.priority ?? null,
     tags: record.tags ?? [],
@@ -370,6 +394,7 @@ export const make = Effect.gen(function* () {
         modelSelection: null,
         advisorModelSelection: null,
         reviewerModelSelection: null,
+        releaseApproval: "manual",
         createdAt: now,
         updatedAt: now,
       };
@@ -448,6 +473,7 @@ export const make = Effect.gen(function* () {
           queued: count("queued"),
           working: count("working"),
           reviewing: count("reviewing", "merging"),
+          ...(count("ready-to-release") > 0 ? { readyToRelease: count("ready-to-release") } : {}),
           done: count("done"),
           needsYou: count("needs-you"),
         },
@@ -537,9 +563,53 @@ export const make = Effect.gen(function* () {
           ...(input.reviewerModelSelection !== undefined
             ? { reviewerModelSelection: input.reviewerModelSelection }
             : {}),
+          ...(input.releaseApproval !== undefined
+            ? { releaseApproval: input.releaseApproval }
+            : {}),
           updatedAt: now,
         };
         yield* store.saveBoard(next).pipe(Effect.mapError(storeFailure("saving the board")));
+
+        // Switching to auto-release ships any already-staged items right away.
+        if (input.releaseApproval === "auto" && (board.releaseApproval ?? "manual") !== "auto") {
+          const allItems = yield* store
+            .listItems(input.projectId)
+            .pipe(Effect.mapError(storeFailure("listing items")));
+          const staged = allItems.filter((item) => item.status === "ready-to-release");
+          if (staged.length > 0) {
+            const releaseEntry: VibeReleaseHistoryEntry = {
+              releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+              projectId: input.projectId,
+              baseBranch: staged[0]?.baseBranch ?? null,
+              status: "shipping",
+              autoApproved: true,
+              itemIds: staged.map((item) => item.itemId),
+              itemTitles: staged.map((item) => item.title),
+              landedCommits: [],
+              createdAt: now,
+              shippedAt: null,
+            };
+            yield* store
+              .insertRelease(releaseEntry)
+              .pipe(Effect.mapError(storeFailure("recording the release")));
+            for (const item of staged) {
+              const promoted: VibeItemRecord = {
+                ...item,
+                status: "merging",
+                releaseApprovedAt: item.releaseApprovedAt ?? now,
+                updatedAt: now,
+              };
+              yield* store
+                .saveItem(promoted)
+                .pipe(Effect.mapError(storeFailure("promoting staged item")));
+              yield* addNote({
+                item: promoted,
+                kind: "system",
+                text: `Auto-release enabled; merging into ${item.baseBranch ?? "base branch"}.`,
+              });
+            }
+          }
+        }
 
         const modelChanged =
           (input.modelSelection !== undefined &&
@@ -732,6 +802,7 @@ export const make = Effect.gen(function* () {
           submittedSummary: null,
           attention: null,
           mergedCommit: null,
+          releaseApprovedAt: null,
           itemType: input.itemType ?? null,
           priority: input.priority ?? null,
           tags: normalizeTags(input.tags),
@@ -1257,6 +1328,355 @@ export const make = Effect.gen(function* () {
       return { threadId };
     });
 
+  const autoTag: VibeBoardsShape["autoTag"] = (input) =>
+    Effect.gen(function* () {
+      if (Option.isNone(engine)) {
+        return yield* new VibeOperationError({
+          operation: "auto-applying tags",
+          detail: "Orchestration engine is unavailable on this host.",
+        });
+      }
+      const context = yield* requireProject(input.projectId);
+      const board = yield* ensureBoard(input.projectId);
+      const allItems = yield* store
+        .listItems(input.projectId)
+        .pipe(Effect.mapError(storeFailure("listing items")));
+      const needsTags = (item: VibeItemRecord) =>
+        item.itemType == null || item.priority == null || (item.tags?.length ?? 0) === 0;
+      const targets =
+        input.itemId !== undefined
+          ? allItems.filter((item) => item.itemId === input.itemId)
+          : allItems.filter(needsTags).slice(0, 40);
+      if (targets.length === 0) {
+        return yield* new VibeInvalidRequestError({
+          detail:
+            input.itemId !== undefined
+              ? "That item no longer exists."
+              : "Every item on this board already has tags applied.",
+        });
+      }
+      const latestModel = yield* store
+        .latestProjectModelSelection(input.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
+      const modelSelection =
+        board.advisorModelSelection ??
+        board.modelSelection ??
+        context.defaultModelSelection ??
+        Option.getOrNull(latestModel);
+      if (modelSelection === null) {
+        return yield* new VibeInvalidRequestError({
+          detail: "Choose a Builder or Advisor model on the Vibe board before auto-applying tags.",
+        });
+      }
+
+      const tagRunId = NodeCrypto.randomBytes(6).toString("hex");
+      const threadId = ThreadId.make(`${VIBE_TAG_THREAD_ID_PREFIX}${input.projectId}:${tagRunId}`);
+      const title =
+        targets.length === 1
+          ? clip(`Auto-tag: ${targets[0]!.title}`, 80)
+          : `Auto-tag ${targets.length} Vibe items`;
+      const now = yield* nowIso;
+      yield* engine.value
+        .dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`vibe-tag-thread:${threadId}`),
+          threadId,
+          projectId: input.projectId,
+          title: title as VibeItem["title"],
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          branch: null,
+          worktreePath: null,
+          createdAt: now,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: "creating Auto-tag chat",
+                detail: error.message,
+              }),
+          ),
+        );
+
+      const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}tag:${tagRunId}`);
+      yield* engine.value
+        .dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`vibe-tag-turn:${tagRunId}`),
+          threadId,
+          message: {
+            messageId,
+            role: "user",
+            text: vibeAutoTagPrompt({
+              projectTitle: context.title,
+              items: targets.map((item) => ({
+                itemId: item.itemId,
+                title: item.title,
+                description: item.description,
+                itemType: item.itemType ?? null,
+                priority: item.priority ?? null,
+                tags: item.tags ?? [],
+              })),
+            }),
+            inputOrigin: "agent-loop",
+            attachments: [],
+          },
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          createdAt: now,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: "starting Auto-tag turn",
+                detail: error.message,
+              }),
+          ),
+        );
+
+      return {
+        threadId,
+        itemCount: NonNegativeInt.make(targets.length),
+      } satisfies VibeAutoTagResult;
+    });
+
+  const releasePreview: VibeBoardsShape["releasePreview"] = (projectId) =>
+    Effect.gen(function* () {
+      const context = yield* requireProject(projectId);
+      const board = yield* ensureBoard(projectId);
+      const [items, reviews, recentReleases] = yield* Effect.all([
+        store.listItems(projectId),
+        store.listReviews(projectId),
+        store.listReleases(projectId, 20),
+      ]).pipe(Effect.mapError(storeFailure("reading release preview")));
+
+      const usesWorktrees = context.detection.kind === "worktree";
+      const baseBranch =
+        context.detection.kind === "worktree" ? context.detection.baseBranch : null;
+
+      const latestPassedReviewByItem = new Map<string, VibeReviewRecord>();
+      for (const review of reviews) {
+        if (review.status !== "passed") continue;
+        const current = latestPassedReviewByItem.get(review.itemId);
+        if (!current || review.round >= current.round) {
+          latestPassedReviewByItem.set(review.itemId, review);
+        }
+      }
+
+      const inspectRecord = (item: VibeItemRecord) =>
+        Effect.gen(function* (): Effect.fn.Return<VibeReleasePreviewItem, never> {
+          const passedReview = latestPassedReviewByItem.get(item.itemId) ?? null;
+          const lowestGrade = passedReview ? lowestVibeGrade(passedReview.grades) : null;
+          const reviewSummary = passedReview?.summary ?? null;
+          const base = {
+            itemId: item.itemId,
+            title: item.title,
+            status: item.status,
+            itemType: item.itemType ?? null,
+            priority: item.priority ?? null,
+            tags: item.tags ?? [],
+            branch: item.branch,
+            baseBranch: item.baseBranch,
+            lowestGrade,
+            reviewSummary,
+            releaseApprovedAt: item.releaseApprovedAt ?? null,
+          };
+          if (item.workspaceKind !== "worktree" || !item.worktreePath || !item.baseBranch) {
+            return {
+              ...base,
+              commits: [],
+              files: [],
+              totalAdditions: NonNegativeInt.make(0),
+              totalDeletions: NonNegativeInt.make(0),
+              diff: "",
+              diffTruncated: false,
+              mergeStatus: "unknown",
+              conflictFiles: [],
+              error: null,
+            };
+          }
+          const inspected = yield* inspectVibeItemChanges(git, {
+            worktree: item.worktreePath,
+            baseBranch: item.baseBranch,
+          }).pipe(Effect.result);
+          if (inspected._tag === "Failure") {
+            return {
+              ...base,
+              commits: [],
+              files: [],
+              totalAdditions: NonNegativeInt.make(0),
+              totalDeletions: NonNegativeInt.make(0),
+              diff: "",
+              diffTruncated: false,
+              mergeStatus: "unknown",
+              conflictFiles: [],
+              error: inspected.failure.detail,
+            };
+          }
+          return {
+            ...base,
+            commits: inspected.success.commits,
+            files: inspected.success.files,
+            totalAdditions: NonNegativeInt.make(inspected.success.totalAdditions),
+            totalDeletions: NonNegativeInt.make(inspected.success.totalDeletions),
+            diff: inspected.success.diff,
+            diffTruncated: inspected.success.diffTruncated,
+            mergeStatus: inspected.success.mergeStatus,
+            conflictFiles: inspected.success.conflictFiles,
+            error: null,
+          };
+        });
+
+      const stagedRecords = items.filter((item) => item.status === "ready-to-release");
+      const shippingRecords = items.filter(
+        (item) =>
+          item.status === "merging" ||
+          ((item.status === "working" || item.status === "reviewing") &&
+            item.releaseApprovedAt != null),
+      );
+
+      const stagedItems = yield* Effect.forEach(stagedRecords, inspectRecord);
+      const shippingItems = yield* Effect.forEach(shippingRecords, inspectRecord);
+
+      const fileCounts = new Map<string, number>();
+      const uniqueFiles = new Set<string>();
+      let totalAdditions = 0;
+      let totalDeletions = 0;
+      for (const entry of [...stagedItems, ...shippingItems]) {
+        totalAdditions += entry.totalAdditions;
+        totalDeletions += entry.totalDeletions;
+        for (const file of entry.files) {
+          uniqueFiles.add(file.path);
+          fileCounts.set(file.path, (fileCounts.get(file.path) ?? 0) + 1);
+        }
+      }
+      const overlappingFiles = [...fileCounts.entries()]
+        .filter(([, count]) => count > 1)
+        .map(([filePath]) => filePath)
+        .toSorted();
+
+      return {
+        projectId,
+        usesWorktrees,
+        baseBranch,
+        releaseApproval: board.releaseApproval ?? "manual",
+        stagedItems,
+        shippingItems,
+        overlappingFiles,
+        totalFiles: NonNegativeInt.make(uniqueFiles.size),
+        totalAdditions: NonNegativeInt.make(totalAdditions),
+        totalDeletions: NonNegativeInt.make(totalDeletions),
+        recentReleases,
+      } satisfies VibeReleasePreviewResult;
+    });
+
+  const shipRelease: VibeBoardsShape["shipRelease"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const context = yield* requireProject(input.projectId);
+        const items = yield* store
+          .listItems(input.projectId)
+          .pipe(Effect.mapError(storeFailure("listing items")));
+        const filterIds = input.itemIds ? new Set(input.itemIds) : null;
+        const targets = items.filter(
+          (item) =>
+            item.status === "ready-to-release" &&
+            (filterIds === null || filterIds.has(item.itemId)),
+        );
+        if (targets.length === 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: "There are no staged items ready to ship in this release.",
+          });
+        }
+        const now = yield* nowIso;
+        const releaseId = VibeReleaseId.make(NodeCrypto.randomUUID());
+        const baseBranch =
+          targets[0]?.baseBranch ??
+          (context.detection.kind === "worktree" ? context.detection.baseBranch : null);
+        const releaseEntry: VibeReleaseHistoryEntry = {
+          releaseId,
+          projectId: input.projectId,
+          baseBranch,
+          status: "shipping",
+          autoApproved: false,
+          itemIds: targets.map((item) => item.itemId),
+          itemTitles: targets.map((item) => item.title),
+          landedCommits: [],
+          createdAt: now,
+          shippedAt: null,
+        };
+        yield* store
+          .insertRelease(releaseEntry)
+          .pipe(Effect.mapError(storeFailure("recording the release")));
+        for (const item of targets) {
+          const next: VibeItemRecord = {
+            ...item,
+            status: "merging",
+            releaseApprovedAt: now,
+            updatedAt: now,
+          };
+          yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("approving release item")));
+          yield* addNote({
+            item: next,
+            kind: "system",
+            text: `Approved for release; merging into ${item.baseBranch ?? "base branch"}.`,
+          });
+        }
+        return {
+          releaseId,
+          shippedCount: NonNegativeInt.make(targets.length),
+        } satisfies VibeReleaseShipResult;
+      }),
+    ).pipe(Effect.tap(() => finishChange(input.projectId)));
+
+  const rejectReleaseItem: VibeBoardsShape["rejectReleaseItem"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(input.itemId);
+        if (item.status !== "ready-to-release") {
+          return yield* new VibeInvalidRequestError({
+            detail: "Only items staged in Release can be sent back for revisions.",
+          });
+        }
+        const now = yield* nowIso;
+        const trimmedFeedback = input.feedback?.trim() ?? "";
+        const promptText =
+          trimmedFeedback.length > 0
+            ? `Release review requested changes before shipping "${item.title}":\n\n${trimmedFeedback}\n\nApply these changes, verify your work, and call \`vibe_submit_work\` when ready, then end with AGENT_STOP on its own line.`
+            : `Release review sent "${item.title}" back for another pass before shipping. Inspect your changes against ${item.baseBranch ?? "the base branch"}, polish anything incomplete, verify tests, and call \`vibe_submit_work\` when ready, then end with AGENT_STOP on its own line.`;
+        const next: VibeItemRecord = {
+          ...item,
+          status: "working",
+          releaseApprovedAt: null,
+          activeReviewId: null,
+          promptText,
+          promptMessageId: null,
+          promptDispatchedAt: null,
+          promptAttempts: 0,
+          submittedAt: null,
+          reviewRoundLimit: Math.max(item.reviewRoundLimit, item.reviewRound + 2),
+          updatedAt: now,
+        };
+        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("sending item back")));
+        yield* addNote({
+          item: next,
+          kind: "system",
+          text:
+            trimmedFeedback.length > 0
+              ? `Sent back from Release: ${clip(trimmedFeedback, 300)}`
+              : "Sent back from Release for further revisions.",
+        });
+        return next;
+      }),
+    ).pipe(
+      Effect.tap((item) => finishChange(item.projectId)),
+      Effect.map(toVibeItem),
+    );
+
   const itemForChat = (threadId: ThreadId) =>
     Effect.gen(function* () {
       const asWorker = yield* store.getItemByWorkerThread(threadId);
@@ -1391,6 +1811,10 @@ export const make = Effect.gen(function* () {
     retryItem,
     itemImages,
     autoIntake,
+    autoTag,
+    releasePreview,
+    shipRelease,
+    rejectReleaseItem,
     reportProgress,
     submitWork,
     submitReview,

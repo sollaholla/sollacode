@@ -230,6 +230,9 @@ function EnvironmentVibeOverviewSubscriber({
                   )}
                 >
                   {board?.counts.reviewing ?? 0}
+                  {(board?.counts.readyToRelease ?? 0) > 0
+                    ? ` · ${board?.counts.readyToRelease} ready`
+                    : ""}
                 </div>
                 <div className="text-[10px] text-muted-foreground">Review</div>
               </div>

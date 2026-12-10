@@ -246,6 +246,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             : {}),
           ...(input.targetGrade != null ? { targetGrade: input.targetGrade } : {}),
           ...(input.maxReviewRounds != null ? { maxReviewRounds: input.maxReviewRounds } : {}),
+          ...(input.releaseApproval != null ? { releaseApproval: input.releaseApproval } : {}),
         })
         .pipe(Effect.mapError(mapErr));
       return {

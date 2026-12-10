@@ -62,6 +62,7 @@ import {
   PauseIcon,
   PlayIcon,
   PlusIcon,
+  RocketIcon,
   RotateCcwIcon,
   ShieldCheckIcon,
   SlidersHorizontalIcon,
@@ -128,6 +129,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
+import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
   extractClipboardImages,
   readImageFilesToUploads,
@@ -139,6 +141,8 @@ import {
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
 
+const PRESET_AGENT_COUNTS = [1, 2, 3, 4] as const;
+const CUSTOM_AGENTS_VALUE = "__custom__";
 const REVIEW_ROUND_OPTIONS = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20] as const;
 const QUEUE_DROPPABLE_ID = "vibe-column-queue";
 
@@ -463,9 +467,19 @@ function VibeItemCard({
               <CompassIcon className="size-2.5" />
               Advisor
             </span>
+          ) : item.status === "ready-to-release" ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+              <RocketIcon className="size-2.5" />
+              Ready to release
+            </span>
           ) : item.status === "merging" ? (
             <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
-              Merging…
+              Shipping…
+            </span>
+          ) : (item.status === "working" || item.status === "reviewing") &&
+            item.releaseApprovedAt != null ? (
+            <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+              Resolving merge…
             </span>
           ) : item.status === "done" && lowest ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
@@ -736,6 +750,8 @@ export function VibeBoardPage({
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
   const autoIntake = useAtomCommand(vibeEnvironment.autoIntake, { reportFailure: false });
+  const autoTag = useAtomCommand(vibeEnvironment.autoTag, { reportFailure: false });
+  const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -745,6 +761,12 @@ export function VibeBoardPage({
   });
 
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
+  const [releaseOpen, setReleaseOpen] = useState(false);
+  const [quickShipping, setQuickShipping] = useState(false);
+  const [autoTaggingBoard, setAutoTaggingBoard] = useState(false);
+  const [customAgentsOpen, setCustomAgentsOpen] = useState(false);
+  const [customAgentsInput, setCustomAgentsInput] = useState("");
+  const [customAgentsError, setCustomAgentsError] = useState<string | null>(null);
   const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
   const [mobileModelsOpen, setMobileModelsOpen] = useState(false);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
@@ -1165,6 +1187,82 @@ export function VibeBoardPage({
   ];
 
   const leadAttention = columns.needsYou[0] ?? null;
+  const readyToReleaseItems = useMemo(
+    () => (snapshot?.items ?? []).filter((item) => item.status === "ready-to-release"),
+    [snapshot?.items],
+  );
+  const shippingItemsCount = useMemo(
+    () =>
+      (snapshot?.items ?? []).filter(
+        (item) =>
+          item.status === "merging" ||
+          ((item.status === "working" || item.status === "reviewing") &&
+            item.releaseApprovedAt != null),
+      ).length,
+    [snapshot?.items],
+  );
+  const releaseApproval = board?.releaseApproval ?? "manual";
+  const untaggedItemCount = useMemo(
+    () =>
+      (snapshot?.items ?? []).filter(
+        (item) => item.itemType == null || item.priority == null || (item.tags?.length ?? 0) === 0,
+      ).length,
+    [snapshot?.items],
+  );
+
+  const handleAutoTagBoard = async () => {
+    if (untaggedItemCount === 0 || autoTaggingBoard) return;
+    setAutoTaggingBoard(true);
+    try {
+      const result = await autoTag({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not auto-apply tags",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: `Auto-applying tags to ${untaggedItemCount} ${untaggedItemCount === 1 ? "item" : "items"}`,
+          description: "AI is assigning type, priority, and tags across untagged board items.",
+        });
+      }
+    } finally {
+      setAutoTaggingBoard(false);
+    }
+  };
+
+  const handleQuickShipAll = async () => {
+    if (readyToReleaseItems.length === 0 || quickShipping) return;
+    setQuickShipping(true);
+    try {
+      const result = await shipRelease({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not ship release",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: `Shipping ${readyToReleaseItems.length} ${readyToReleaseItems.length === 1 ? "item" : "items"}`,
+          description: "Merging sequentially with automatic conflict resolution.",
+        });
+      }
+    } finally {
+      setQuickShipping(false);
+    }
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
@@ -1229,6 +1327,18 @@ export function VibeBoardPage({
             </div>
             {board ? (
               <div className="flex shrink-0 items-center gap-1.5 md:hidden">
+                {snapshot?.usesWorktrees ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={readyToReleaseItems.length > 0 ? "default" : "outline"}
+                    className="min-h-9"
+                    onClick={() => setReleaseOpen(true)}
+                  >
+                    <RocketIcon className="size-3.5" />
+                    {readyToReleaseItems.length > 0 ? readyToReleaseItems.length : "Release"}
+                  </Button>
+                ) : null}
                 <Button
                   type="button"
                   size="sm"
@@ -1266,8 +1376,18 @@ export function VibeBoardPage({
               <Select
                 value={String(board.maxConcurrentAgents)}
                 onValueChange={(value) => {
+                  if (value === CUSTOM_AGENTS_VALUE) {
+                    setCustomAgentsInput(String(board.maxConcurrentAgents));
+                    setCustomAgentsError(null);
+                    setCustomAgentsOpen(true);
+                    return;
+                  }
                   const next = Number(value);
-                  if (Number.isInteger(next) && next >= 1) {
+                  if (
+                    Number.isInteger(next) &&
+                    next >= 1 &&
+                    next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                  ) {
                     void updateBoard({
                       environmentId,
                       input: { projectId, maxConcurrentAgents: next },
@@ -1283,14 +1403,17 @@ export function VibeBoardPage({
                   {board.maxConcurrentAgents} {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
                 </SelectTrigger>
                 <SelectPopup>
-                  {Array.from(
-                    { length: VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD },
-                    (_, index) => index + 1,
-                  ).map((count) => (
+                  {PRESET_AGENT_COUNTS.map((count) => (
                     <SelectItem key={count} value={String(count)}>
                       {count} {count === 1 ? "agent" : "agents"}
                     </SelectItem>
                   ))}
+                  {board.maxConcurrentAgents > 4 ? (
+                    <SelectItem value={String(board.maxConcurrentAgents)}>
+                      {board.maxConcurrentAgents} agents
+                    </SelectItem>
+                  ) : null}
+                  <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
                 </SelectPopup>
               </Select>
 
@@ -1371,6 +1494,57 @@ export function VibeBoardPage({
               </Button>
 
               <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
+
+              {untaggedItemCount > 0 ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="outline"
+                        disabled={autoTaggingBoard}
+                        aria-label="Auto-apply tags to untagged items"
+                        className="max-md:min-h-9 text-primary"
+                        onClick={() => void handleAutoTagBoard()}
+                      />
+                    }
+                  >
+                    <SparklesIcon className="size-3.5" />
+                  </TooltipTrigger>
+                  <TooltipPopup>Auto-apply tags ({untaggedItemCount} untagged)</TooltipPopup>
+                </Tooltip>
+              ) : null}
+
+              {snapshot?.usesWorktrees ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={readyToReleaseItems.length > 0 ? "secondary" : "outline"}
+                  className={cn(
+                    "max-md:hidden",
+                    readyToReleaseItems.length > 0 &&
+                      "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
+                  )}
+                  onClick={() => setReleaseOpen(true)}
+                >
+                  <RocketIcon className="size-3.5" />
+                  Release
+                  {readyToReleaseItems.length > 0 ? (
+                    <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                      {readyToReleaseItems.length}
+                    </span>
+                  ) : shippingItemsCount > 0 ? (
+                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                      {shippingItemsCount}
+                    </span>
+                  ) : releaseApproval === "auto" ? (
+                    <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
+                      Auto
+                    </span>
+                  ) : null}
+                </Button>
+              ) : null}
 
               <Button
                 type="button"
@@ -1562,6 +1736,40 @@ export function VibeBoardPage({
                 onManageAccounts={() => void navigate({ to: "/settings" })}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
+            </div>
+          </div>
+        ) : null}
+
+        {/* Actionable release bar when passed worktree items await approval */}
+        {snapshot?.usesWorktrees && readyToReleaseItems.length > 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-100 md:px-5">
+            <div className="flex min-w-0 items-center gap-2">
+              <RocketIcon className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span className="truncate font-medium">
+                {readyToReleaseItems.length === 1
+                  ? `"${readyToReleaseItems[0]?.title}" passed review and is ready to ship.`
+                  : `${readyToReleaseItems.length} items passed review and are ready to ship.`}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="border-emerald-500/40 bg-background/80 text-xs"
+                onClick={() => setReleaseOpen(true)}
+              >
+                Review changes
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                disabled={quickShipping}
+                onClick={() => void handleQuickShipAll()}
+              >
+                <RocketIcon className="size-3" />
+                {quickShipping ? "Shipping…" : "Approve & Ship"}
+              </Button>
             </div>
           </div>
         ) : null}
@@ -1878,9 +2086,99 @@ export function VibeBoardPage({
           item={selectedItem}
           notes={notesByItem.get(selectedItem.itemId) ?? []}
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
+          onOpenRelease={() => setReleaseOpen(true)}
           onClose={() => setSelectedItemId(null)}
         />
       ) : null}
+
+      {snapshot?.usesWorktrees ? (
+        <VibeReleaseDialog
+          open={releaseOpen}
+          onOpenChange={setReleaseOpen}
+          environmentId={environmentId}
+          projectId={projectId}
+          projectTitle={project?.title ?? "Vibe board"}
+          releaseApproval={releaseApproval}
+        />
+      ) : null}
+
+      <Dialog open={customAgentsOpen} onOpenChange={setCustomAgentsOpen}>
+        <DialogContent className="sm:max-w-xs">
+          <DialogHeader>
+            <DialogTitle className="text-base">Custom concurrent agents</DialogTitle>
+            <DialogDescription className="text-xs">
+              Choose how many agents can run simultaneously on this board (1–
+              {VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}).
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel className="flex flex-col gap-2">
+            <Input
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}
+              autoFocus
+              value={customAgentsInput}
+              onChange={(event) => {
+                setCustomAgentsInput(event.target.value);
+                setCustomAgentsError(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  const parsed = Number.parseInt(customAgentsInput.trim(), 10);
+                  if (
+                    !Number.isInteger(parsed) ||
+                    parsed < 1 ||
+                    parsed > VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                  ) {
+                    setCustomAgentsError(
+                      `Enter a whole number between 1 and ${VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}.`,
+                    );
+                    return;
+                  }
+                  void updateBoard({
+                    environmentId,
+                    input: { projectId, maxConcurrentAgents: parsed },
+                  });
+                  setCustomAgentsOpen(false);
+                }
+              }}
+            />
+            {customAgentsError ? (
+              <p className="text-xs text-destructive">{customAgentsError}</p>
+            ) : null}
+          </DialogPanel>
+          <DialogFooter>
+            <Button type="button" variant="ghost" onClick={() => setCustomAgentsOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                const parsed = Number.parseInt(customAgentsInput.trim(), 10);
+                if (
+                  !Number.isInteger(parsed) ||
+                  parsed < 1 ||
+                  parsed > VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                ) {
+                  setCustomAgentsError(
+                    `Enter a whole number between 1 and ${VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}.`,
+                  );
+                  return;
+                }
+                void updateBoard({
+                  environmentId,
+                  input: { projectId, maxConcurrentAgents: parsed },
+                });
+                setCustomAgentsOpen(false);
+              }}
+            >
+              Apply
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Provider account switch dialogs */}
       <ProviderAccountSwitchConfirmation

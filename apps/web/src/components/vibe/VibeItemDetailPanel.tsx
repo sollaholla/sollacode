@@ -34,7 +34,9 @@ import {
   ImageIcon,
   PaperclipIcon,
   PlusIcon,
+  RocketIcon,
   RotateCcwIcon,
+  SparklesIcon,
   TagIcon,
   Trash2Icon,
   XCircleIcon,
@@ -60,6 +62,8 @@ import { Dialog, DialogContent, DialogHeader, DialogPanel, DialogTitle } from ".
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   extractClipboardImages,
   readImageFilesToUploads,
@@ -88,9 +92,14 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
         label: "In review",
         className: "bg-violet-500/15 text-violet-700 dark:text-violet-300",
       };
+    case "ready-to-release":
+      return {
+        label: "Ready to release",
+        className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+      };
     case "merging":
       return {
-        label: "Merging",
+        label: "Shipping",
         className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
       };
     case "done":
@@ -213,12 +222,15 @@ function VibeScreenshotTile({
   );
 }
 
+const SCREENSHOT_PAGE_SIZE = 8;
+
 export function VibeItemDetailPanel({
   environmentId,
   workspaceRoot,
   item,
   notes,
   reviews,
+  onOpenRelease,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
@@ -226,6 +238,7 @@ export function VibeItemDetailPanel({
   readonly item: VibeItem;
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
+  readonly onOpenRelease?: (() => void) | undefined;
   readonly onClose: () => void;
 }) {
   const [title, setTitle] = useState(item.title);
@@ -234,12 +247,14 @@ export function VibeItemDetailPanel({
   const [tagDraft, setTagDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const [autoTagging, setAutoTagging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedImage, setExpandedImage] = useState<{
     readonly url: string;
     readonly title: string;
   } | null>(null);
+  const [visibleScreenshotCount, setVisibleScreenshotCount] = useState(SCREENSHOT_PAGE_SIZE);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -249,6 +264,7 @@ export function VibeItemDetailPanel({
     setTagDraft("");
     setConfirmDelete(false);
     setError(null);
+    setVisibleScreenshotCount(SCREENSHOT_PAGE_SIZE);
   }, [item.itemId, item.title, item.description]);
 
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
@@ -256,6 +272,11 @@ export function VibeItemDetailPanel({
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
+  const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
+  const rejectReleaseItem = useAtomCommand(vibeEnvironment.rejectReleaseItem, {
+    reportFailure: false,
+  });
+  const autoTag = useAtomCommand(vibeEnvironment.autoTag, { reportFailure: false });
 
   const imagesAtom = useMemo(
     () => vibeEnvironment.itemImages({ environmentId, input: { itemId: item.itemId } }),
@@ -478,6 +499,74 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
+          {item.status === "ready-to-release" ? (
+            <div className="flex flex-col gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs">
+              <div className="flex items-start gap-2 font-medium leading-relaxed text-emerald-900 dark:text-emerald-200">
+                <RocketIcon className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>
+                  Passed independent review on{" "}
+                  <code className="font-mono">{item.branch ?? "worktree"}</code> and staged for
+                  release into <code className="font-mono">{item.baseBranch ?? "base branch"}</code>
+                  .
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {onOpenRelease ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="border-emerald-500/40 bg-background/80"
+                    onClick={onOpenRelease}
+                  >
+                    Inspect diff in Release
+                  </Button>
+                ) : null}
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={saving}
+                  onClick={async () => {
+                    setSaving(true);
+                    setError(null);
+                    try {
+                      await shipRelease({
+                        environmentId,
+                        input: { projectId: item.projectId, itemIds: [item.itemId] },
+                      });
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  <RocketIcon className="size-3" />
+                  Approve &amp; Ship
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={saving}
+                  onClick={async () => {
+                    setSaving(true);
+                    setError(null);
+                    try {
+                      await rejectReleaseItem({
+                        environmentId,
+                        input: { itemId: item.itemId },
+                      });
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                >
+                  <RotateCcwIcon className="size-3" />
+                  Send back
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
           {item.attention ? (
             <div className="flex flex-col gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs">
               <div className="flex items-start gap-2 font-medium leading-relaxed text-amber-800 dark:text-amber-300">
@@ -570,11 +659,54 @@ export function VibeItemDetailPanel({
 
           {/* Tags & priority */}
           <section className="flex flex-col gap-2.5">
-            <div className="flex items-center gap-1.5">
-              <TagIcon className="size-3 text-muted-foreground" />
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Tags
-              </h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <TagIcon className="size-3 text-muted-foreground" />
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Tags
+                </h3>
+              </div>
+              {!item.itemType || !item.priority || itemTags.length === 0 ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        size="icon-xs"
+                        variant="ghost"
+                        disabled={autoTagging}
+                        aria-label="Auto-apply tags"
+                        className="size-6 text-primary hover:bg-primary/10 hover:text-primary"
+                        onClick={async () => {
+                          setAutoTagging(true);
+                          setError(null);
+                          try {
+                            const result = await autoTag({
+                              environmentId,
+                              input: { projectId: item.projectId, itemId: item.itemId },
+                            });
+                            if (result._tag === "Failure") {
+                              setError("Could not start AI auto-tagging for this item.");
+                            } else {
+                              toastManager.add({
+                                type: "success",
+                                title: "Auto-applying tags",
+                                description:
+                                  "AI is classifying type, priority, and tags for this item.",
+                              });
+                            }
+                          } finally {
+                            setAutoTagging(false);
+                          }
+                        }}
+                      />
+                    }
+                  >
+                    <SparklesIcon className="size-3.5" />
+                  </TooltipTrigger>
+                  <TooltipPopup>Auto-apply</TooltipPopup>
+                </Tooltip>
+              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Select
@@ -826,21 +958,60 @@ export function VibeItemDetailPanel({
             )}
           </section>
 
-          {/* Agent Screenshots */}
+          {/* Agent Screenshots — bounded height (~4 visible at a time) with scroll-to-load */}
           {images.length > 0 ? (
             <section className="flex flex-col gap-2">
-              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Verification screenshots ({images.length})
-              </h3>
-              <div className="grid grid-cols-2 gap-2.5">
-                {images.map((image) => (
-                  <VibeScreenshotTile
-                    key={`${image.threadId}:${image.attachmentId}`}
-                    environmentId={environmentId}
-                    image={image}
-                    onOpen={(url, label) => setExpandedImage({ url, title: label })}
-                  />
-                ))}
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Verification screenshots ({images.length})
+                </h3>
+                {images.length > SCREENSHOT_PAGE_SIZE ? (
+                  <span className="text-[10px] tabular-nums text-muted-foreground">
+                    Showing {Math.min(visibleScreenshotCount, images.length)} of {images.length}
+                  </span>
+                ) : null}
+              </div>
+              <div
+                onScroll={(event) => {
+                  const target = event.currentTarget;
+                  if (
+                    visibleScreenshotCount < images.length &&
+                    target.scrollHeight - target.scrollTop - target.clientHeight < 120
+                  ) {
+                    setVisibleScreenshotCount((prev) =>
+                      Math.min(images.length, prev + SCREENSHOT_PAGE_SIZE),
+                    );
+                  }
+                }}
+                className="max-h-[16.5rem] overflow-y-auto rounded-xl border border-border/60 bg-muted/15 p-2"
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  {images.slice(0, visibleScreenshotCount).map((image) => (
+                    <VibeScreenshotTile
+                      key={`${image.threadId}:${image.attachmentId}`}
+                      environmentId={environmentId}
+                      image={image}
+                      onOpen={(url, label) => setExpandedImage({ url, title: label })}
+                    />
+                  ))}
+                </div>
+                {visibleScreenshotCount < images.length ? (
+                  <div className="mt-2 flex justify-center">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      className="h-6 text-[11px] text-muted-foreground hover:text-foreground"
+                      onClick={() =>
+                        setVisibleScreenshotCount((prev) =>
+                          Math.min(images.length, prev + SCREENSHOT_PAGE_SIZE),
+                        )
+                      }
+                    >
+                      Load more ({images.length - visibleScreenshotCount} remaining)
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             </section>
           ) : null}

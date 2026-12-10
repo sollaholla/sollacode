@@ -19,6 +19,7 @@ import {
   VibeItemPriority,
   VibeItemType,
   VibeOverview,
+  VibeReleaseApprovalMode,
   VibeTag,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -139,7 +140,7 @@ export const VibeBoardToolInput = Schema.Struct({
       ),
     ),
   ).annotate({
-    description: "For update_board: maximum concurrent agents for this project (1-4).",
+    description: `For update_board: maximum concurrent agents for this project (1-${VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}).`,
   }),
   targetGrade: Schema.optional(Schema.NullOr(VibeGrade)).annotate({
     description:
@@ -155,6 +156,10 @@ export const VibeBoardToolInput = Schema.Struct({
     ),
   ).annotate({
     description: "For update_board: maximum review rounds per item before asking the user (1-20).",
+  }),
+  releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
+    description:
+      "For update_board: 'manual' (stage passed worktree items in Release for approval) or 'auto' (auto-approve and merge into base branch).",
   }),
 });
 export type VibeBoardToolInput = typeof VibeBoardToolInput.Type;
