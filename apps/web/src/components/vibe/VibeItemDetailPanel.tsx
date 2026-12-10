@@ -489,6 +489,7 @@ export function VibeItemDetailPanel({
   const [tagDraft, setTagDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
+  const uploadingAttachmentsRef = useRef(false);
   const [autoTagging, setAutoTagging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -679,12 +680,13 @@ export function VibeItemDetailPanel({
   }
 
   async function handleAddAttachmentFiles(files: ReadonlyArray<File>) {
-    if (!canEditAttachments || files.length === 0 || uploadingAttachments) return;
+    if (!canEditAttachments || files.length === 0 || uploadingAttachmentsRef.current) return;
     const remaining = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - itemAttachments.length);
     if (remaining === 0) {
       setError(`At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`);
       return;
     }
+    uploadingAttachmentsRef.current = true;
     setUploadingAttachments(true);
     setError(null);
     try {
@@ -699,39 +701,47 @@ export function VibeItemDetailPanel({
         setError("Could not add attachment.");
       }
     } finally {
+      uploadingAttachmentsRef.current = false;
       setUploadingAttachments(false);
     }
   }
 
   async function handleRemoveAttachment(attachmentId: string) {
-    if (!canEditAttachments || uploadingAttachments) return;
+    if (!canEditAttachments || uploadingAttachmentsRef.current) return;
+    uploadingAttachmentsRef.current = true;
     setUploadingAttachments(true);
     setError(null);
-    const result = await updateItem({
-      environmentId,
-      input: { itemId: item.itemId, removeAttachmentIds: [attachmentId] },
-    });
-    setUploadingAttachments(false);
-    if (result._tag === "Failure") {
-      setError("Could not remove attachment.");
+    try {
+      const result = await updateItem({
+        environmentId,
+        input: { itemId: item.itemId, removeAttachmentIds: [attachmentId] },
+      });
+      if (result._tag === "Failure") {
+        setError("Could not remove attachment.");
+      }
+    } finally {
+      uploadingAttachmentsRef.current = false;
+      setUploadingAttachments(false);
     }
   }
 
   function handlePaste(event: ReactClipboardEvent<HTMLElement>) {
-    if (!canEditAttachments) return;
+    if (event.defaultPrevented || !canEditAttachments) return;
     const files = extractClipboardImages(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
+    event.stopPropagation();
     void handleAddAttachmentFiles(files);
   }
 
   function handleDrop(event: ReactDragEvent<HTMLElement>) {
-    if (!canEditAttachments) return;
+    if (event.defaultPrevented || !canEditAttachments) return;
     const files = Array.from(event.dataTransfer.files).filter((file) =>
-      file.type.startsWith("image/"),
+      file.type.toLowerCase().startsWith("image/"),
     );
     if (files.length === 0) return;
     event.preventDefault();
+    event.stopPropagation();
     void handleAddAttachmentFiles(files);
   }
 

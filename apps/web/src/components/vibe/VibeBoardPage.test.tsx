@@ -214,6 +214,12 @@ function renderBoard(container: HTMLDivElement) {
 describe("VibeBoardPage", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    if (typeof Element.prototype.getAnimations !== "function") {
+      Object.defineProperty(Element.prototype, "getAnimations", {
+        configurable: true,
+        value: () => [],
+      });
+    }
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
     fixture.updateBoard.mockClear();
     fixture.autoTag.mockClear();
@@ -428,6 +434,111 @@ describe("VibeBoardPage", () => {
           'button[aria-label="Auto-apply tags to untagged items"]',
         )?.disabled,
       ).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("attaches a pasted screenshot once in both Auto and Manual tabs when clipboardData exposes files and items", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const openNewRequestDialog = async () => {
+        const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+          (button) => button.textContent?.includes("New item"),
+        );
+        expect(addButton).toBeDefined();
+        await act(async () => {
+          addButton?.click();
+        });
+      };
+
+      const dispatchClipboardPaste = async (
+        target: Element,
+        clipboardData: {
+          readonly files: ReadonlyArray<File>;
+          readonly items: ReadonlyArray<{
+            readonly kind: string;
+            readonly type: string;
+            readonly getAsFile: () => File | null;
+          }>;
+        },
+      ) => {
+        const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(pasteEvent, "clipboardData", {
+          value: clipboardData,
+        });
+        await act(async () => {
+          target.dispatchEvent(pasteEvent);
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        });
+        return pasteEvent;
+      };
+
+      await openNewRequestDialog();
+
+      const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(autoTextarea).not.toBeNull();
+
+      // Plain text paste does not preventDefault or attach anything.
+      const textPaste = await dispatchClipboardPaste(autoTextarea!, {
+        files: [],
+        items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+      });
+      expect(textPaste.defaultPrevented).toBe(false);
+      expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(0);
+
+      // Single screenshot exposed via both files and items with different lastModified attaches once.
+      const shotFromFiles = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+        type: "image/png",
+        lastModified: 1_700_000_000_000,
+      });
+      const shotFromItems = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+        type: "image/png",
+        lastModified: 1_700_000_000_015,
+      });
+      const singleImagePaste = await dispatchClipboardPaste(autoTextarea!, {
+        files: [shotFromFiles],
+        items: [{ kind: "file", type: "image/png", getAsFile: () => shotFromItems }],
+      });
+      expect(singleImagePaste.defaultPrevented).toBe(true);
+      expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(1);
+
+      // Switch to Manual tab and paste two distinct images in one clipboard action.
+      const manualTab = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      ).find((tab) => tab.textContent?.trim() === "Manual");
+      expect(manualTab).toBeDefined();
+      await act(async () => {
+        manualTab?.click();
+      });
+
+      const manualTitleInput = document.querySelector<HTMLInputElement>("#vibe-new-title");
+      expect(manualTitleInput).not.toBeNull();
+
+      const secondShot = new File([new Uint8Array([5, 6, 7])], "second.png", {
+        type: "image/png",
+        lastModified: 1_700_000_001_000,
+      });
+      const thirdShot = new File([new Uint8Array([8, 9, 10])], "third.png", {
+        type: "image/png",
+        lastModified: 1_700_000_001_000,
+      });
+      const multiPaste = await dispatchClipboardPaste(manualTitleInput!, {
+        files: [secondShot, thirdShot],
+        items: [
+          { kind: "file", type: "image/png", getAsFile: () => secondShot },
+          { kind: "file", type: "image/png", getAsFile: () => thirdShot },
+        ],
+      });
+      expect(multiPaste.defaultPrevented).toBe(true);
+      expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(3);
     } finally {
       await unmount();
       container.remove();

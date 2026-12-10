@@ -9,6 +9,8 @@ import {
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 
+import { readClipboardFiles } from "../../composerTransferClipboard";
+
 export const VIBE_TAG_COLOR_PALETTE: Record<
   VibeTagColor,
   {
@@ -240,26 +242,11 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-export function extractClipboardImages(data: DataTransfer | null): ReadonlyArray<File> {
+export function extractClipboardImages(
+  data: Pick<DataTransfer, "files" | "items"> | null,
+): ReadonlyArray<File> {
   if (!data) return [];
-  const files: Array<File> = [];
-  const seen = new Set<string>();
-  const pushIfImage = (file: File | null) => {
-    if (!file || !file.type.startsWith("image/")) return;
-    const key = `${file.name}:${file.size}:${file.type}:${file.lastModified}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    files.push(file);
-  };
-  for (const file of Array.from(data.files ?? [])) {
-    pushIfImage(file);
-  }
-  for (const item of Array.from(data.items ?? [])) {
-    if (item.kind === "file" && item.type.startsWith("image/")) {
-      pushIfImage(item.getAsFile());
-    }
-  }
-  return files;
+  return readClipboardFiles(data).filter((file) => file.type.toLowerCase().startsWith("image/"));
 }
 
 export async function readImageFilesToUploads(
@@ -276,7 +263,7 @@ export async function readImageFilesToUploads(
       rejectedReason = `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`;
       break;
     }
-    if (!file.type.startsWith("image/")) {
+    if (!file.type.toLowerCase().startsWith("image/")) {
       rejectedReason = "Only image attachments are supported right now.";
       continue;
     }
@@ -289,7 +276,7 @@ export async function readImageFilesToUploads(
     uploads.push({
       type: "image",
       name: name as UploadChatImageAttachment["name"],
-      mimeType: file.type as UploadChatImageAttachment["mimeType"],
+      mimeType: file.type.toLowerCase() as UploadChatImageAttachment["mimeType"],
       sizeBytes: NonNegativeInt.make(file.size),
       dataUrl: dataUrl as UploadChatImageAttachment["dataUrl"],
     });

@@ -1077,9 +1077,10 @@ export function VibeBoardPage({
   const [newPriority, setNewPriority] = useState<VibeItemPriority | null>(null);
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
   const [newTagDraft, setNewTagDraft] = useState("");
-  const [newAttachments, setNewAttachments] = useState<ReadonlyArray<UploadChatImageAttachment>>(
-    [],
-  );
+  const [newAttachments, setNewAttachments] = useState<
+    ReadonlyArray<{ readonly id: string; readonly upload: UploadChatImageAttachment }>
+  >([]);
+  const nextDraftAttachmentIdRef = useRef(0);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
@@ -1369,31 +1370,50 @@ export function VibeBoardPage({
   }
 
   async function addNewItemFiles(files: ReadonlyArray<File>) {
+    if (files.length === 0) return;
     const remaining = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - newAttachments.length);
     if (remaining === 0) {
       setCreateError(`At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`);
       return;
     }
     const { uploads, rejectedReason } = await readImageFilesToUploads(files, remaining);
-    if (rejectedReason) setCreateError(rejectedReason);
     if (uploads.length > 0) {
-      setNewAttachments((prev) => [...prev, ...uploads]);
+      const staged = uploads.map((upload) => ({
+        id: `draft-attachment-${(nextDraftAttachmentIdRef.current += 1)}`,
+        upload,
+      }));
+      setNewAttachments((prev) => {
+        const available = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - prev.length);
+        if (available === 0) return prev;
+        return [...prev, ...staged.slice(0, available)];
+      });
+    }
+    if (rejectedReason) {
+      setCreateError(rejectedReason);
+    } else if (uploads.length > 0) {
+      setCreateError(null);
     }
   }
 
   function handleCreateDialogPaste(event: ReactClipboardEvent<HTMLElement>) {
+    if (event.defaultPrevented) return;
     const files = extractClipboardImages(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
+    event.stopPropagation();
+    if (creating) return;
     void addNewItemFiles(files);
   }
 
   function handleCreateDialogDrop(event: ReactDragEvent<HTMLElement>) {
+    if (event.defaultPrevented) return;
     const files = Array.from(event.dataTransfer.files).filter((file) =>
-      file.type.startsWith("image/"),
+      file.type.toLowerCase().startsWith("image/"),
     );
     if (files.length === 0) return;
     event.preventDefault();
+    event.stopPropagation();
+    if (creating) return;
     void addNewItemFiles(files);
   }
 
@@ -1408,7 +1428,9 @@ export function VibeBoardPage({
         projectId,
         prompt: trimmed,
         modelSelection: effectiveAutoIntakeSelection,
-        ...(newAttachments.length > 0 ? { attachments: [...newAttachments] } : {}),
+        ...(newAttachments.length > 0
+          ? { attachments: newAttachments.map((entry) => entry.upload) }
+          : {}),
       },
     });
     setCreating(false);
@@ -1453,7 +1475,9 @@ export function VibeBoardPage({
         ...(newItemType !== null ? { itemType: newItemType } : {}),
         ...(newPriority !== null ? { priority: newPriority } : {}),
         ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
-        ...(newAttachments.length > 0 ? { attachments: [...newAttachments] } : {}),
+        ...(newAttachments.length > 0
+          ? { attachments: newAttachments.map((entry) => entry.upload) }
+          : {}),
       },
     });
     setCreating(false);
@@ -3895,24 +3919,24 @@ export function VibeBoardPage({
               </div>
               {newAttachments.length > 0 ? (
                 <div className="grid grid-cols-3 gap-2">
-                  {newAttachments.map((attachment) => (
+                  {newAttachments.map(({ id, upload }) => (
                     <div
-                      key={`${attachment.name}:${attachment.sizeBytes}:${attachment.dataUrl.slice(0, 48)}`}
+                      key={id}
                       className="group relative overflow-hidden rounded-lg border border-border/80 bg-muted/30"
                     >
                       <img
-                        src={attachment.dataUrl}
-                        alt={attachment.name}
+                        src={upload.dataUrl}
+                        alt={upload.name}
                         className="aspect-video w-full object-cover"
                       />
                       <div className="truncate border-t border-border/70 bg-card/90 px-1.5 py-1 text-[10px] text-muted-foreground">
-                        {attachment.name}
+                        {upload.name}
                       </div>
                       <button
                         type="button"
-                        aria-label={`Remove ${attachment.name}`}
+                        aria-label={`Remove ${upload.name}`}
                         onClick={() =>
-                          setNewAttachments((prev) => prev.filter((entry) => entry !== attachment))
+                          setNewAttachments((prev) => prev.filter((entry) => entry.id !== id))
                         }
                         className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
                       >

@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 const fixture = vi.hoisted(() => ({
   itemImagesAtom: { _tag: "vibe-item-images" },
-  noopCommand: vi.fn(async () => ({ _tag: "Success" })),
+  noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
 }));
 
 vi.mock("@effect/atom-react", async (importOriginal) => {
@@ -396,6 +396,80 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
       }
       expect(container.textContent).toContain("Release Audit");
     } finally {
+      await unmount();
+    }
+  });
+
+  it("uploads a single attachment when pasting a screenshot exposed via both files and items and ignores duplicate concurrent pastes", async () => {
+    fixture.noopCommand.mockClear();
+    let resolveUpdate: ((value: { readonly _tag: "Success" }) => void) | null = null;
+    fixture.noopCommand.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveUpdate = resolve;
+        }),
+    );
+
+    const { container, unmount } = await renderPanel({
+      item: makeItem({ status: "queued" }),
+    });
+    try {
+      const panel = container.querySelector<HTMLElement>('aside[aria-label="Item details"]');
+      expect(panel).not.toBeNull();
+
+      const fileFromFiles = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+        type: "image/png",
+        lastModified: 1_700_000_000_000,
+      });
+      const fileFromItems = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+        type: "image/png",
+        lastModified: 1_700_000_000_020,
+      });
+
+      const makePasteEvent = () => {
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", {
+          value: {
+            files: [fileFromFiles],
+            items: [{ kind: "file", type: "image/png", getAsFile: () => fileFromItems }],
+          },
+        });
+        return event;
+      };
+
+      const firstPaste = makePasteEvent();
+      const duplicatePaste = makePasteEvent();
+
+      await act(async () => {
+        panel!.dispatchEvent(firstPaste);
+        // Second paste fires before React commits uploadingAttachments state.
+        panel!.dispatchEvent(duplicatePaste);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+
+      expect(firstPaste.defaultPrevented).toBe(true);
+      expect(fixture.noopCommand).toHaveBeenCalledTimes(1);
+      const callArgs = fixture.noopCommand.mock.calls[0]?.[0] as {
+        readonly input: { readonly addAttachments?: ReadonlyArray<{ readonly name: string }> };
+      };
+      expect(callArgs.input.addAttachments).toHaveLength(1);
+      expect(callArgs.input.addAttachments?.[0]?.name).toBe("screenshot.png");
+
+      await act(async () => {
+        resolveUpdate?.({ _tag: "Success" });
+      });
+
+      // Already defaultPrevented paste events are ignored.
+      const preventedEvent = makePasteEvent();
+      preventedEvent.preventDefault();
+      await act(async () => {
+        panel!.dispatchEvent(preventedEvent);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledTimes(1);
+    } finally {
+      fixture.noopCommand.mockReset();
+      fixture.noopCommand.mockImplementation(async () => ({ _tag: "Success" }));
       await unmount();
     }
   });
