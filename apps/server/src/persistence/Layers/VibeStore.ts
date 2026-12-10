@@ -1,4 +1,5 @@
 import {
+  ChatImageAttachment,
   IsoDateTime,
   MessageId,
   ModelSelection,
@@ -11,12 +12,15 @@ import {
   VibeDisciplineGrade,
   VibeGrade,
   VibeItemId,
+  VibeItemPriority,
   VibeItemStatus,
+  VibeItemType,
   VibeNote,
   VibeNoteId,
   VibeNoteKind,
   VibeReviewId,
   VibeReviewStatus,
+  VibeTag,
   VibeWorkspaceKind,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -56,6 +60,9 @@ const BoardDbRow = Schema.Struct({
   updatedAt: IsoDateTime,
 });
 
+const TagsJson = Schema.fromJsonString(Schema.Array(VibeTag));
+const AttachmentsJson = Schema.fromJsonString(Schema.Array(ChatImageAttachment));
+
 const ItemDbRow = Schema.Struct({
   itemId: VibeItemId,
   projectId: ProjectId,
@@ -88,6 +95,10 @@ const ItemDbRow = Schema.Struct({
   attentionMessage: NullableString,
   attentionAt: Schema.NullOr(IsoDateTime),
   mergedCommit: NullableString,
+  itemType: Schema.NullOr(VibeItemType),
+  priority: Schema.NullOr(VibeItemPriority),
+  tags: TagsJson,
+  attachments: AttachmentsJson,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
@@ -152,6 +163,10 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
           }
         : null,
     mergedCommit: nonEmptyOrNull(row.mergedCommit) as VibeItemRecord["mergedCommit"],
+    itemType: row.itemType,
+    priority: row.priority,
+    tags: row.tags,
+    attachments: row.attachments,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     startedAt: row.startedAt,
@@ -210,6 +225,10 @@ const ITEM_COLUMNS = `
   attention_message AS "attentionMessage",
   attention_at AS "attentionAt",
   merged_commit AS "mergedCommit",
+  item_type AS "itemType",
+  priority,
+  tags_json AS "tags",
+  attachments_json AS "attachments",
   created_at AS "createdAt",
   updated_at AS "updatedAt",
   started_at AS "startedAt",
@@ -411,6 +430,10 @@ const makeVibeStore = Effect.gen(function* () {
       attentionMessage: item.attention?.message ?? null,
       attentionAt: item.attention?.at ?? null,
       mergedCommit: item.mergedCommit,
+      itemType: item.itemType ?? null,
+      priority: item.priority ?? null,
+      tagsJson: JSON.stringify(item.tags ?? []),
+      attachmentsJson: JSON.stringify(item.attachments ?? []),
       updatedAt: item.updatedAt,
       startedAt: item.startedAt,
       completedAt: item.completedAt,
@@ -424,6 +447,7 @@ const makeVibeStore = Effect.gen(function* () {
             prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at,
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
             advisor_reason, attention_kind, attention_message, attention_at, merged_commit,
+            item_type, priority, tags_json, attachments_json,
             created_at, updated_at, started_at, completed_at
           ) VALUES (
             ${item.itemId}, ${item.projectId}, ${values.title}, ${values.description},
@@ -436,8 +460,9 @@ const makeVibeStore = Effect.gen(function* () {
             ${values.submittedAt}, ${values.advisorPromptMessageId},
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
-            ${values.attentionAt}, ${values.mergedCommit}, ${item.createdAt}, ${values.updatedAt},
-            ${values.startedAt}, ${values.completedAt}
+            ${values.attentionAt}, ${values.mergedCommit},
+            ${values.itemType}, ${values.priority}, ${values.tagsJson}, ${values.attachmentsJson},
+            ${item.createdAt}, ${values.updatedAt}, ${values.startedAt}, ${values.completedAt}
           )
         `
       : sql`
@@ -471,6 +496,10 @@ const makeVibeStore = Effect.gen(function* () {
             attention_message = ${values.attentionMessage},
             attention_at = ${values.attentionAt},
             merged_commit = ${values.mergedCommit},
+            item_type = ${values.itemType},
+            priority = ${values.priority},
+            tags_json = ${values.tagsJson},
+            attachments_json = ${values.attachmentsJson},
             updated_at = ${values.updatedAt},
             started_at = ${values.startedAt},
             completed_at = ${values.completedAt}
@@ -601,6 +630,33 @@ const makeVibeStore = Effect.gen(function* () {
       FROM vibe_items
       WHERE status IN ('working', 'reviewing', 'merging')
       ORDER BY started_at ASC
+    `,
+  });
+
+  const attentionItemRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: Schema.Struct({
+      projectId: ProjectId,
+      itemId: VibeItemId,
+      title: Schema.String,
+      attentionKind: Schema.NullOr(VibeAttentionKind),
+      attentionMessage: NullableString,
+      attentionAt: Schema.NullOr(IsoDateTime),
+    }),
+    execute: () => sql`
+      SELECT
+        project_id AS "projectId",
+        item_id AS "itemId",
+        title,
+        attention_kind AS "attentionKind",
+        attention_message AS "attentionMessage",
+        attention_at AS "attentionAt"
+      FROM vibe_items
+      WHERE status = 'needs-you'
+        AND attention_kind IS NOT NULL
+        AND attention_message IS NOT NULL
+        AND attention_at IS NOT NULL
+      ORDER BY updated_at DESC
     `,
   });
 
@@ -794,6 +850,29 @@ const makeVibeStore = Effect.gen(function* () {
       reviewCountRows(undefined).pipe(Effect.mapError(mapStoreError("VibeStore.reviewCounts"))),
     activeTitles: () =>
       activeTitleRows(undefined).pipe(Effect.mapError(mapStoreError("VibeStore.activeTitles"))),
+    attentionItems: () =>
+      attentionItemRows(undefined).pipe(
+        Effect.map((rows) =>
+          rows.flatMap((row) => {
+            const message = nonEmptyOrNull(row.attentionMessage);
+            return row.attentionKind !== null && message !== null && row.attentionAt !== null
+              ? [
+                  {
+                    projectId: row.projectId,
+                    itemId: row.itemId,
+                    title: row.title,
+                    attention: {
+                      kind: row.attentionKind,
+                      message: message as NonNullable<VibeItemRecord["attention"]>["message"],
+                      at: row.attentionAt,
+                    },
+                  },
+                ]
+              : [];
+          }),
+        ),
+        Effect.mapError(mapStoreError("VibeStore.attentionItems")),
+      ),
     getPromptTurn: (input) =>
       promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
     latestAssistantMessage: (input) =>

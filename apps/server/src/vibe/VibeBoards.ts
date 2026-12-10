@@ -1,12 +1,23 @@
+// @effect-diagnostics nodeBuiltinImport:off - Attachment persistence writes uploaded Vibe item images to the host attachments directory.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import {
+  CommandId,
+  MessageId,
+  NonNegativeInt,
+  PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   VIBE_DEFAULT_TARGET_GRADE,
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_MAX_NOTES_PER_ITEM,
   VIBE_MAX_REVIEW_DISCIPLINES,
+  VIBE_MAX_TAGS_PER_ITEM,
   VIBE_NOTE_MAX_LENGTH,
+  VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VIBE_SNAPSHOT_NOTES_PER_ITEM,
   VibeInvalidRequestError,
@@ -14,9 +25,12 @@ import {
   VibeNoteId,
   VibeNotFoundError,
   VibeOperationError,
+  VibeReviewId,
+  type ChatImageAttachment,
   type ModelSelection,
   type ProjectId,
   type ThreadId,
+  type UploadChatImageAttachment,
   type VibeBoard,
   type VibeBoardSnapshot,
   type VibeBoardStreamItem,
@@ -33,6 +47,7 @@ import {
   type VibeOverview,
   type VibeOverviewStreamItem,
   type VibeReview,
+  type VibeTag,
 } from "@t3tools/contracts";
 import { vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
@@ -47,6 +62,11 @@ import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { createAttachmentId, resolveAttachmentPath } from "../attachmentStore.ts";
+import { ServerConfig } from "../config.ts";
+import { parseBase64DataUrl } from "../imageMime.ts";
+import { prepareModelCompatibleImage } from "../modelImageCompatibility.ts";
+import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ProjectionRepositoryError } from "../persistence/Errors.ts";
 import {
@@ -165,6 +185,10 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
     submittedSummary: record.submittedSummary,
     attention: record.attention,
     mergedCommit: record.mergedCommit,
+    itemType: record.itemType ?? null,
+    priority: record.priority ?? null,
+    tags: record.tags ?? [],
+    attachments: record.attachments ?? [],
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
     startedAt: record.startedAt,
@@ -186,6 +210,23 @@ export function toVibeReview(record: VibeReviewRecord): VibeReview {
     completedAt: record.completedAt,
   };
 }
+
+const sameNullableModelSelection = (
+  left: ModelSelection | null,
+  right: ModelSelection | null,
+): boolean => {
+  if (left === right) return true;
+  if (left === null || right === null) return false;
+  if (left.instanceId !== right.instanceId || left.model !== right.model) return false;
+  const leftOptions = left.options ?? [];
+  const rightOptions = right.options ?? [];
+  if (leftOptions.length !== rightOptions.length) return false;
+  const sortKey = (entry: { readonly id: string; readonly value: unknown }) =>
+    `${entry.id}=${String(entry.value)}`;
+  const leftSorted = leftOptions.map(sortKey).toSorted();
+  const rightSorted = rightOptions.map(sortKey).toSorted();
+  return leftSorted.every((value, index) => value === rightSorted[index]);
+};
 
 const clip = (text: string, max: number) => {
   const trimmed = text.trim();
@@ -211,6 +252,8 @@ export function positionBefore(
 export const make = Effect.gen(function* () {
   const store = yield* VibeStore;
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+  const engine = yield* Effect.serviceOption(OrchestrationEngine.OrchestrationEngineService);
+  const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const git = makeVibeGitRunner(yield* GitVcsDriver);
   const lock = yield* Semaphore.make(1);
   const changes = yield* PubSub.unbounded<ProjectId>();
@@ -345,11 +388,12 @@ export const make = Effect.gen(function* () {
     });
 
   const overview: VibeBoardsShape["overview"] = Effect.gen(function* () {
-    const [boards, statusCounts, reviewCounts, activeTitles] = yield* Effect.all([
+    const [boards, statusCounts, reviewCounts, activeTitles, attentionItems] = yield* Effect.all([
       store.listBoards(),
       store.statusCounts(),
       store.reviewCounts(),
       store.activeTitles(),
+      store.attentionItems(),
     ]).pipe(Effect.mapError(storeFailure("reading the boards")));
     const summaries = boards.map((board): VibeBoardSummary => {
       const count = (...statuses: ReadonlyArray<string>) =>
@@ -377,6 +421,15 @@ export const make = Effect.gen(function* () {
         activeTitles: activeTitles
           .filter((row) => row.projectId === board.projectId)
           .map((row) => row.title),
+        attentionItems: attentionItems
+          .filter((row) => row.projectId === board.projectId)
+          .map((row) => ({
+            itemId: row.itemId,
+            title: row.title,
+            kind: row.attention.kind,
+            message: row.attention.message,
+            at: row.attention.at,
+          })),
         updatedAt: board.updatedAt,
       };
     });
@@ -431,6 +484,7 @@ export const make = Effect.gen(function* () {
       Effect.gen(function* () {
         yield* requireProject(input.projectId);
         const board = yield* ensureBoard(input.projectId);
+        const now = yield* nowIso;
         const next: VibeBoard = {
           ...board,
           ...(input.status !== undefined ? { status: input.status } : {}),
@@ -448,15 +502,158 @@ export const make = Effect.gen(function* () {
           ...(input.reviewerModelSelection !== undefined
             ? { reviewerModelSelection: input.reviewerModelSelection }
             : {}),
-          updatedAt: yield* nowIso,
+          updatedAt: now,
         };
         yield* store.saveBoard(next).pipe(Effect.mapError(storeFailure("saving the board")));
+
+        const modelChanged =
+          (input.modelSelection !== undefined &&
+            !sameNullableModelSelection(board.modelSelection, next.modelSelection)) ||
+          (input.advisorModelSelection !== undefined &&
+            !sameNullableModelSelection(board.advisorModelSelection, next.advisorModelSelection)) ||
+          (input.reviewerModelSelection !== undefined &&
+            !sameNullableModelSelection(board.reviewerModelSelection, next.reviewerModelSelection));
+        if (modelChanged && next.status === "running") {
+          const items = yield* store
+            .listItems(input.projectId)
+            .pipe(Effect.mapError(storeFailure("listing items")));
+          const bounds = yield* store
+            .queuePositionBounds(input.projectId)
+            .pipe(Effect.mapError(storeFailure("reading the queue")));
+          let nextPosition = (bounds.min ?? 1) - 1;
+          for (const item of items) {
+            if (
+              item.status !== "needs-you" ||
+              item.attention === null ||
+              (item.attention.kind !== "usage-limit" && item.attention.kind !== "turn-failed")
+            ) {
+              continue;
+            }
+            const isReviewerPause =
+              item.attention.message.startsWith("Reviewer ") && item.submittedAt !== null;
+            const revived: VibeItemRecord = isReviewerPause
+              ? {
+                  ...item,
+                  status: "working",
+                  attention: null,
+                  activeReviewId: null,
+                  submittedAt: now,
+                  updatedAt: now,
+                }
+              : {
+                  ...item,
+                  status: "queued",
+                  position: nextPosition--,
+                  attention: null,
+                  promptText: null,
+                  promptMessageId: null,
+                  promptDispatchedAt: null,
+                  promptAttempts: 0,
+                  advisorThreadId: null,
+                  advisorPromptMessageId: null,
+                  advisorPromptDispatchedAt: null,
+                  advisorPromptAttempts: 0,
+                  advisorReason: null,
+                  resumeNote:
+                    "Model or account was updated after pausing. Pick up right where you left off.",
+                  updatedAt: now,
+                };
+            yield* store.saveItem(revived).pipe(Effect.mapError(storeFailure("resuming the item")));
+            yield* addNote({
+              item: revived,
+              kind: "system",
+              text: isReviewerPause
+                ? "Model updated; restarting review on the updated reviewer model."
+                : "Model updated; resuming automatically.",
+            });
+          }
+        }
         return next;
       }),
     ).pipe(
       Effect.tap(() => finishChange(input.projectId)),
       Effect.andThen(snapshot(input.projectId)),
     );
+
+  const normalizeTags = (tags: ReadonlyArray<VibeTag> | undefined): ReadonlyArray<VibeTag> => {
+    if (!tags || tags.length === 0) return [];
+    const seen = new Set<string>();
+    const result: Array<VibeTag> = [];
+    for (const raw of tags) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(trimmed as VibeTag);
+      if (result.length >= VIBE_MAX_TAGS_PER_ITEM) break;
+    }
+    return result;
+  };
+
+  const attachmentsDirectory = () =>
+    Option.isSome(serverConfig)
+      ? serverConfig.value.attachmentsDir
+      : NodePath.join(NodeOS.tmpdir(), "solla-vibe-attachments");
+
+  const persistUploadedAttachments = (
+    itemId: VibeItemId,
+    uploads: ReadonlyArray<UploadChatImageAttachment> | undefined,
+  ) =>
+    Effect.tryPromise({
+      try: async (): Promise<ReadonlyArray<ChatImageAttachment>> => {
+        if (!uploads || uploads.length === 0) return [];
+        const attachmentsDir = attachmentsDirectory();
+        await NodeFSP.mkdir(attachmentsDir, { recursive: true });
+        const persisted: Array<ChatImageAttachment> = [];
+        for (const upload of uploads) {
+          const parsed = parseBase64DataUrl(upload.dataUrl);
+          if (!parsed || !parsed.mimeType.startsWith("image/")) continue;
+          const bytes = Buffer.from(parsed.base64, "base64");
+          if (bytes.byteLength === 0) continue;
+          const prepared = await prepareModelCompatibleImage({
+            bytes,
+            mimeType: parsed.mimeType,
+            name: upload.name,
+            maxOutputBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+          });
+          const id = createAttachmentId(`vibe-${itemId}`);
+          if (!id) continue;
+          const attachment: ChatImageAttachment = {
+            type: "image",
+            id: id as ChatImageAttachment["id"],
+            name: prepared.name as ChatImageAttachment["name"],
+            mimeType: prepared.mimeType as ChatImageAttachment["mimeType"],
+            sizeBytes: NonNegativeInt.make(prepared.bytes.byteLength),
+          };
+          const filePath = resolveAttachmentPath({ attachmentsDir, attachment });
+          if (!filePath) continue;
+          await NodeFSP.writeFile(filePath, prepared.bytes);
+          persisted.push(attachment);
+        }
+        return persisted;
+      },
+      catch: (cause) =>
+        new VibeOperationError({
+          operation: "saving item attachments",
+          detail: cause instanceof Error ? cause.message : "Could not save item attachments.",
+        }),
+    });
+
+  const removeAttachmentFiles = (attachments: ReadonlyArray<ChatImageAttachment>) =>
+    Effect.tryPromise({
+      try: async () => {
+        if (attachments.length === 0) return;
+        const attachmentsDir = attachmentsDirectory();
+        for (const attachment of attachments) {
+          const filePath = resolveAttachmentPath({ attachmentsDir, attachment });
+          if (filePath) {
+            await NodeFSP.unlink(filePath).catch(() => {});
+          }
+        }
+      },
+      catch: () => undefined,
+    }).pipe(Effect.ignoreCause({ log: false }));
 
   const createItem: VibeBoardsShape["createItem"] = (input) =>
     withLock(
@@ -475,8 +672,10 @@ export const make = Effect.gen(function* () {
           .queuePositionBounds(input.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
         const now = yield* nowIso;
+        const itemId = VibeItemId.make(NodeCrypto.randomUUID());
+        const attachments = yield* persistUploadedAttachments(itemId, input.attachments);
         const item: VibeItemRecord = {
-          itemId: VibeItemId.make(NodeCrypto.randomUUID()),
+          itemId,
           projectId: input.projectId,
           title: input.title,
           description: input.description.trim(),
@@ -493,6 +692,10 @@ export const make = Effect.gen(function* () {
           submittedSummary: null,
           attention: null,
           mergedCommit: null,
+          itemType: input.itemType ?? null,
+          priority: input.priority ?? null,
+          tags: normalizeTags(input.tags),
+          attachments,
           createdAt: now,
           updatedAt: now,
           startedAt: null,
@@ -522,18 +725,91 @@ export const make = Effect.gen(function* () {
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
-        if (vibeItemHoldsAgentSlot(item.status)) {
+        const editingBrief = input.title !== undefined || input.description !== undefined;
+        if (editingBrief && vibeItemHoldsAgentSlot(item.status)) {
           return yield* new VibeInvalidRequestError({
-            detail: "An agent is working on this item. Edit it once it is done or needs you.",
+            detail:
+              "An agent is working on this item. Edit the brief once it is done or needs you.",
           });
         }
+
+        const existingAttachments = item.attachments ?? [];
+        const removeIds = new Set(input.removeAttachmentIds ?? []);
+        const removedAttachments = existingAttachments.filter((entry) => removeIds.has(entry.id));
+        const keptAttachments = existingAttachments.filter((entry) => !removeIds.has(entry.id));
+        const addedAttachments = yield* persistUploadedAttachments(
+          item.itemId,
+          input.addAttachments,
+        );
+        const nextAttachments = [...keptAttachments, ...addedAttachments].slice(
+          0,
+          VIBE_MAX_ITEM_ATTACHMENTS,
+        );
+
+        const now = yield* nowIso;
         const next: VibeItemRecord = {
           ...item,
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.description !== undefined ? { description: input.description.trim() } : {}),
-          updatedAt: yield* nowIso,
+          ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+          ...(input.priority !== undefined ? { priority: input.priority } : {}),
+          ...(input.tags !== undefined ? { tags: normalizeTags(input.tags) } : {}),
+          attachments: nextAttachments,
+          updatedAt: now,
         };
         yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("saving the item")));
+        if (removedAttachments.length > 0) {
+          yield* removeAttachmentFiles(removedAttachments);
+        }
+
+        const attachmentsChanged = addedAttachments.length > 0 || removedAttachments.length > 0;
+        if (attachmentsChanged && vibeItemHoldsAgentSlot(item.status)) {
+          let targetThreadId: ThreadId | null = null;
+          if (item.status === "working") {
+            targetThreadId = item.advisorThreadId ?? item.workerThreadId;
+          } else if (item.status === "reviewing" && item.activeReviewId !== null) {
+            const activeReview = yield* store
+              .getReview(VibeReviewId.make(item.activeReviewId))
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isSome(activeReview) && activeReview.value.status === "running") {
+              targetThreadId = activeReview.value.reviewerThreadId;
+            }
+          }
+          const parts: Array<string> = [];
+          if (addedAttachments.length > 0) {
+            parts.push(`added ${addedAttachments.map((entry) => entry.name).join(", ")}`);
+          }
+          if (removedAttachments.length > 0) {
+            parts.push(`removed ${removedAttachments.map((entry) => entry.name).join(", ")}`);
+          }
+          if (targetThreadId !== null && Option.isSome(engine)) {
+            const messageId = MessageId.make(
+              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}attachments:${item.itemId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+            );
+            yield* engine.value
+              .dispatch({
+                type: "thread.turn.start",
+                commandId: CommandId.make(`vibe-attachments:${messageId}`),
+                threadId: targetThreadId,
+                message: {
+                  messageId,
+                  role: "user",
+                  text: `The user updated the attachments on "${next.title}": ${parts.join("; ")}. Take these updated attachments into account as you continue.`,
+                  inputOrigin: "agent-loop",
+                  attachments: [...addedAttachments],
+                },
+                runtimeMode: "full-access",
+                interactionMode: "agent",
+                createdAt: now,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+          }
+          yield* addNote({
+            item: next,
+            kind: "system",
+            text: `Attachments updated (${parts.join("; ")})${targetThreadId !== null ? "; notified active agent." : "."}`,
+          });
+        }
         return next;
       }),
     ).pipe(
@@ -541,16 +817,36 @@ export const make = Effect.gen(function* () {
       Effect.map(toVibeItem),
     );
 
+  const interruptThreadIfRunning = (threadId: ThreadId) =>
+    Option.isNone(engine)
+      ? Effect.void
+      : nowIso.pipe(
+          Effect.flatMap((createdAt) =>
+            engine.value.dispatch({
+              type: "thread.turn.interrupt",
+              commandId: CommandId.make(
+                `vibe-interrupt:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+              ),
+              threadId,
+              createdAt,
+            }),
+          ),
+          Effect.ignoreCause({ log: true }),
+        );
+
   const moveItem: VibeBoardsShape["moveItem"] = (input) =>
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
-        if (item.status !== "queued") {
+        const returningToQueue = item.status === "working" || item.status === "reviewing";
+        if (item.status !== "queued" && !returningToQueue) {
           return yield* new VibeInvalidRequestError({
-            detail: "Only queued items can be reordered.",
+            detail: "Only queued, in-progress, or in-review items can be moved into the queue.",
           });
         }
-        if (input.beforeItemId === input.itemId) return item;
+        if (item.status === "queued" && input.beforeItemId === input.itemId) {
+          return { next: item, returningToQueue: false };
+        }
         const listed = yield* store
           .listItems(item.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
@@ -558,38 +854,126 @@ export const make = Effect.gen(function* () {
           (entry) => entry.status === "queued" && entry.itemId !== item.itemId,
         );
         const now = yield* nowIso;
-        const placeAt = (position: number) => ({ ...item, position, updatedAt: now });
+
+        const threadsToInterrupt: Array<ThreadId> = [];
+        let bumpedReviewRoundLimit = item.reviewRoundLimit;
+        if (returningToQueue) {
+          if (item.advisorThreadId !== null) threadsToInterrupt.push(item.advisorThreadId);
+          if (item.workerThreadId !== null) threadsToInterrupt.push(item.workerThreadId);
+          if (item.status === "reviewing" && item.activeReviewId !== null) {
+            const activeReview = yield* store
+              .getReview(VibeReviewId.make(item.activeReviewId))
+              .pipe(Effect.orElseSucceed(() => Option.none()));
+            if (Option.isSome(activeReview) && activeReview.value.status === "running") {
+              threadsToInterrupt.push(activeReview.value.reviewerThreadId);
+              yield* store
+                .saveReview({
+                  ...activeReview.value,
+                  status: "invalid",
+                  completedAt: now,
+                })
+                .pipe(Effect.mapError(storeFailure("cancelling the active review")));
+              bumpedReviewRoundLimit = item.reviewRoundLimit + 1;
+            }
+          }
+        }
+
+        const placeAt = (position: number): VibeItemRecord =>
+          returningToQueue
+            ? {
+                ...item,
+                status: "queued",
+                position,
+                activeReviewId: null,
+                attention: null,
+                promptText: null,
+                promptMessageId: null,
+                promptDispatchedAt: null,
+                promptAttempts: 0,
+                submittedAt: null,
+                advisorThreadId: null,
+                advisorPromptMessageId: null,
+                advisorPromptDispatchedAt: null,
+                advisorPromptAttempts: 0,
+                advisorReason: null,
+                reviewRoundLimit: bumpedReviewRoundLimit,
+                resumeNote:
+                  item.status === "reviewing"
+                    ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
+                    : "Returned to the queue while in progress. Pick up right where you left off.",
+                updatedAt: now,
+              }
+            : { ...item, position, updatedAt: now };
+
+        let position: number;
         if (input.beforeItemId === null) {
           const last = queue.at(-1);
-          const next = placeAt((last?.position ?? 0) + 1);
-          yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("moving the item")));
-          return next;
-        }
-        let beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
-        if (beforeIndex < 0) {
-          return yield* new VibeInvalidRequestError({
-            detail: "The item to move before is not queued on this board.",
-          });
-        }
-        let position = positionBefore(queue, beforeIndex);
-        if (position === null) {
-          // Positions ran out of room after many moves into one gap; renumber.
-          queue = queue.map((entry, index) => ({ ...entry, position: index + 1, updatedAt: now }));
-          for (const entry of queue) {
-            yield* store
-              .saveItem(entry)
-              .pipe(Effect.mapError(storeFailure("renumbering the queue")));
+          position = (last?.position ?? 0) + 1;
+        } else {
+          let beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
+          if (beforeIndex < 0) {
+            return yield* new VibeInvalidRequestError({
+              detail: "The item to move before is not queued on this board.",
+            });
           }
-          beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
-          position = positionBefore(queue, beforeIndex) ?? beforeIndex + 0.5;
+          const candidate = positionBefore(queue, beforeIndex);
+          if (candidate === null) {
+            // Positions ran out of room after many moves into one gap; renumber.
+            queue = queue.map((entry, index) => ({
+              ...entry,
+              position: index + 1,
+              updatedAt: now,
+            }));
+            for (const entry of queue) {
+              yield* store
+                .saveItem(entry)
+                .pipe(Effect.mapError(storeFailure("renumbering the queue")));
+            }
+            beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
+            position = positionBefore(queue, beforeIndex) ?? beforeIndex + 0.5;
+          } else {
+            position = candidate;
+          }
         }
+
         const next = placeAt(position);
         yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("moving the item")));
-        return next;
+
+        if (returningToQueue) {
+          for (const threadId of threadsToInterrupt) {
+            yield* interruptThreadIfRunning(threadId);
+          }
+          const board = yield* ensureBoard(item.projectId);
+          if (queue.length === 0 && board.status === "running") {
+            yield* store
+              .saveBoard({ ...board, status: "paused", updatedAt: now })
+              .pipe(Effect.mapError(storeFailure("pausing the board")));
+            yield* addNote({
+              item: next,
+              kind: "system",
+              text:
+                item.status === "reviewing"
+                  ? "Returned from review to the queue (board paused since no other items were queued)."
+                  : "Returned to the queue (board paused since no other items were queued).",
+            });
+          } else {
+            yield* addNote({
+              item: next,
+              kind: "system",
+              text:
+                item.status === "reviewing"
+                  ? "Returned from review to the queue."
+                  : "Returned to the queue.",
+            });
+          }
+        }
+        return { next, returningToQueue };
       }),
     ).pipe(
-      Effect.tap((item) => changed(item.projectId)),
-      Effect.map(toVibeItem),
+      Effect.tap(({ next, returningToQueue }) =>
+        returningToQueue ? finishChange(next.projectId) : changed(next.projectId),
+      ),
+      Effect.map(({ next }) => toVibeItem(next)),
     );
 
   const deleteItem: VibeBoardsShape["deleteItem"] = (itemId) =>

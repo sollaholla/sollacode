@@ -3,37 +3,51 @@ import {
   DndContext,
   PointerSensor,
   closestCenter,
+  useDraggable,
+  useDroppable,
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   ProviderDriverKind,
   VIBE_GRADES,
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
+  VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_MAX_TAGS_PER_ITEM,
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
+  type ProviderAccountSwitchState,
   type ProviderInstanceId,
   type ServerProvider,
+  type UploadChatImageAttachment,
   type VibeGrade,
   type VibeItem,
   type VibeItemId,
+  type VibeItemPriority,
+  type VibeItemType,
   type VibeNote,
   type VibeReview,
+  type VibeTag,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import { lowestVibeGrade, vibeColumnForStatus } from "@t3tools/shared/vibe";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
   ArrowLeftIcon,
   CheckCircle2Icon,
+  CheckIcon,
   CompassIcon,
   FolderIcon,
   GitBranchIcon,
@@ -41,6 +55,7 @@ import {
   HammerIcon,
   InboxIcon,
   LayersIcon,
+  PaperclipIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -48,9 +63,19 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  Undo2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
+  type ReactNode,
+} from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -65,14 +90,23 @@ import {
   sortProviderInstanceEntries,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
+import { useProviderUsageStore } from "../../providerUsageStore";
 import { useProjects } from "../../state/entities";
-import { environmentServerConfigsAtom } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVibeNavigationStore } from "../../vibeStore";
 import { ProjectFavicon } from "../ProjectFavicon";
+import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
+import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
+import { ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { deriveProviderUsageReports, ProviderUsageBar } from "../chat/ProviderUsageBar";
 import { TraitsPicker } from "../chat/TraitsPicker";
+import {
+  useChatProviderAccountSwitch,
+  type PendingClaudeAccountLogin,
+} from "../chat/useChatProviderAccountSwitch";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -89,49 +123,92 @@ import { SidebarTrigger } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
+import {
+  readImageFilesToUploads,
+  VIBE_ITEM_TYPE_META,
+  VIBE_PRIORITY_META,
+  vibeCustomTagClassName,
+} from "./vibeTags";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
 
 const REVIEW_ROUND_OPTIONS = [1, 2, 3, 4, 6, 8, 10, 12, 16, 20] as const;
+const QUEUE_DROPPABLE_ID = "vibe-column-queue";
+
+function selectionSignature(selection: ModelSelection | null): string {
+  if (selection === null) return "null";
+  const opts =
+    selection.options && selection.options.length > 0
+      ? [...selection.options]
+          .toSorted((left, right) => left.id.localeCompare(right.id))
+          .map((entry) => `${entry.id}=${JSON.stringify(entry.value)}`)
+          .join("&")
+      : "";
+  return `${selection.instanceId}::${selection.model}::${opts}`;
+}
+
+function sameNullableSelection(left: ModelSelection | null, right: ModelSelection | null): boolean {
+  return selectionSignature(left) === selectionSignature(right);
+}
 
 function RoleModelCard({
+  environmentId,
   role,
   subtitle,
   icon,
   accentClassName,
-  selection,
+  savedSelection,
+  draftSelection,
   fallbackSelection,
   placeholderLabel,
   defaultTag,
   resetLabel,
   resetIcon,
+  applying,
   instanceEntries,
   envProviders,
   environmentSettings,
-  onSelectModel,
-  onSelectOptions,
-  onReset,
+  activeAccountSwitch,
+  onChangeDraft,
+  onApply,
+  onRevert,
+  onSwitchProviderAccount,
+  onSignInAccount,
+  onManageAccounts,
+  onShowAccountSwitch,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly role: string;
   readonly subtitle: string;
   readonly icon: ReactNode;
   readonly accentClassName: string;
-  readonly selection: ModelSelection | null;
+  readonly savedSelection: ModelSelection | null;
+  readonly draftSelection: ModelSelection | null | undefined;
   readonly fallbackSelection: ModelSelection;
   readonly placeholderLabel?: string;
   readonly defaultTag: string;
   readonly resetLabel: string;
   readonly resetIcon: "reset" | "off";
+  readonly applying: boolean;
   readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   readonly envProviders: ReadonlyArray<ServerProvider>;
   readonly environmentSettings: UnifiedSettings;
-  readonly onSelectModel: (selection: ModelSelection) => void;
-  readonly onSelectOptions: (nextSelection: ModelSelection) => void;
-  readonly onReset: () => void;
+  readonly activeAccountSwitch: ProviderAccountSwitchState | null;
+  readonly onChangeDraft: (next: ModelSelection | null) => void;
+  readonly onApply: () => void;
+  readonly onRevert: () => void;
+  readonly onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onSignInAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onManageAccounts: () => void;
+  readonly onShowAccountSwitch: () => void;
 }) {
-  const effectiveSelection = selection ?? fallbackSelection;
-  const isCustom = selection !== null;
+  const currentSelection = draftSelection !== undefined ? draftSelection : savedSelection;
+  const isDirty =
+    draftSelection !== undefined && !sameNullableSelection(draftSelection, savedSelection);
+  const effectiveSelection = currentSelection ?? fallbackSelection;
+  const isCustom = currentSelection !== null;
+
   const modelOptionsByInstance = useMemo(
     () =>
       getCustomModelOptionsByInstance(
@@ -147,11 +224,34 @@ function RoleModelCard({
       instanceEntries.find((entry) => entry.instanceId === effectiveSelection.instanceId) ?? null,
     [effectiveSelection.instanceId, instanceEntries],
   );
+  const activeProvider = useMemo(
+    () =>
+      envProviders.find((provider) => provider.instanceId === effectiveSelection.instanceId) ??
+      null,
+    [effectiveSelection.instanceId, envProviders],
+  );
   const activeDriverKind = activeEntry?.driverKind ?? DEFAULT_DRIVER_KIND;
   const showPlaceholder = !isCustom && Boolean(placeholderLabel);
+  const providerProblem =
+    !showPlaceholder && activeProvider
+      ? activeProvider.auth.status === "unauthenticated"
+        ? "Sign in required"
+        : activeProvider.status === "error"
+          ? "Provider error"
+          : null
+      : null;
 
   return (
-    <div className="flex min-w-0 flex-col gap-2 rounded-xl border border-border/75 bg-card/90 px-3 py-2.5 shadow-2xs transition-colors hover:border-border">
+    <div
+      className={cn(
+        "flex min-w-0 flex-col gap-2 rounded-xl border px-3 py-2.5 shadow-2xs transition-colors",
+        isDirty
+          ? "border-primary/55 bg-primary/[0.04] ring-1 ring-primary/20"
+          : providerProblem
+            ? "border-amber-500/40 bg-amber-500/[0.04]"
+            : "border-border/75 bg-card/90 hover:border-border",
+      )}
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span
@@ -170,33 +270,66 @@ function RoleModelCard({
                   {defaultTag}
                 </span>
               ) : null}
+              {providerProblem ? (
+                <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                  <AlertTriangleIcon className="size-2.5" />
+                  {providerProblem}
+                </span>
+              ) : null}
             </div>
             <p className="truncate text-[11px] leading-tight text-muted-foreground">{subtitle}</p>
           </div>
         </div>
-        {isCustom ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={resetLabel}
-                  className="shrink-0 text-muted-foreground hover:text-foreground"
-                  onClick={onReset}
-                />
-              }
-            >
-              {resetIcon === "off" ? (
-                <XIcon className="size-3.5" />
-              ) : (
-                <RotateCcwIcon className="size-3" />
-              )}
-            </TooltipTrigger>
-            <TooltipPopup>{resetLabel}</TooltipPopup>
-          </Tooltip>
-        ) : null}
+
+        <div className="flex shrink-0 items-center gap-1">
+          {isDirty ? (
+            <>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={applying}
+                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                onClick={onRevert}
+              >
+                <Undo2Icon className="size-3" />
+                Revert
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                disabled={applying}
+                className="h-6 px-2 text-[11px]"
+                onClick={onApply}
+              >
+                <CheckIcon className="size-3" />
+                Apply
+              </Button>
+            </>
+          ) : isCustom ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={resetLabel}
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    onClick={() => onChangeDraft(null)}
+                  />
+                }
+              >
+                {resetIcon === "off" ? (
+                  <XIcon className="size-3.5" />
+                ) : (
+                  <RotateCcwIcon className="size-3" />
+                )}
+              </TooltipTrigger>
+              <TooltipPopup>{resetLabel}</TooltipPopup>
+            </Tooltip>
+          ) : null}
+        </div>
       </div>
 
       <div className="flex min-w-0 items-center gap-1.5">
@@ -210,36 +343,58 @@ function RoleModelCard({
           triggerVariant="outline"
           triggerClassName="h-8 max-md:min-h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
           triggerAriaLabel={`${role} model`}
+          onSwitchProviderAccount={onSwitchProviderAccount}
           onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
             const nextSelection = selectAppModelWithHighEffort(
               effectiveSelection,
               createModelSelection(instanceId, model),
               envProviders,
             );
-            onSelectModel(nextSelection);
+            onChangeDraft(nextSelection);
           }}
         />
         {!showPlaceholder ? (
-          <TraitsPicker
-            provider={activeDriverKind}
-            models={activeEntry?.models ?? []}
-            model={effectiveSelection.model}
-            prompt=""
-            onPromptChange={() => {}}
-            modelOptions={effectiveSelection.options}
-            allowPromptInjectedEffort={false}
-            triggerVariant="outline"
-            triggerClassName="h-8 max-md:min-h-9 shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
-            onModelOptionsChange={(nextOptions) => {
-              onSelectOptions(
-                createModelSelection(
-                  effectiveSelection.instanceId,
-                  effectiveSelection.model,
-                  nextOptions,
-                ),
-              );
-            }}
-          />
+          <>
+            <TraitsPicker
+              provider={activeDriverKind}
+              models={activeEntry?.models ?? []}
+              model={effectiveSelection.model}
+              prompt=""
+              onPromptChange={() => {}}
+              modelOptions={effectiveSelection.options}
+              allowPromptInjectedEffort={false}
+              triggerVariant="outline"
+              triggerClassName="h-8 max-md:min-h-9 shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+              onModelOptionsChange={(nextOptions) => {
+                onChangeDraft(
+                  createModelSelection(
+                    effectiveSelection.instanceId,
+                    effectiveSelection.model,
+                    nextOptions,
+                  ),
+                );
+              }}
+            />
+            <ProviderAccountSwitcher
+              providers={envProviders}
+              activeInstanceId={effectiveSelection.instanceId}
+              activeSwitch={activeAccountSwitch}
+              activeModel={effectiveSelection.model}
+              environmentId={environmentId}
+              onSwitchUser={onSwitchProviderAccount}
+              onUseAccount={(instanceId, model) => {
+                const nextSelection = selectAppModelWithHighEffort(
+                  effectiveSelection,
+                  createModelSelection(instanceId, model),
+                  envProviders,
+                );
+                onChangeDraft(nextSelection);
+              }}
+              onSignInAccount={onSignInAccount}
+              onManageAccounts={onManageAccounts}
+              onShowAccountSwitch={onShowAccountSwitch}
+            />
+          </>
         ) : null}
       </div>
     </div>
@@ -253,6 +408,7 @@ function VibeItemCard({
   selected,
   onSelect,
   dragHandleProps,
+  dragHandleLabel,
 }: {
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
@@ -260,9 +416,14 @@ function VibeItemCard({
   readonly selected: boolean;
   readonly onSelect: () => void;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
+  readonly dragHandleLabel?: string;
 }) {
   const lowest = latestReview ? lowestVibeGrade(latestReview.grades) : null;
   const isConsultingAdvisor = item.status === "working" && item.advisorThreadId !== null;
+  const tags = item.tags ?? [];
+  const attachmentsCount = item.attachments?.length ?? 0;
+  const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
+
   return (
     <div
       className={cn(
@@ -275,7 +436,7 @@ function VibeItemCard({
       {dragHandleProps ? (
         <button
           type="button"
-          aria-label={`Reorder ${item.title}`}
+          aria-label={dragHandleLabel ?? `Drag ${item.title}`}
           className="mt-0.5 flex shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing max-md:size-9"
           {...dragHandleProps}
         >
@@ -308,6 +469,47 @@ function VibeItemCard({
           ) : null}
         </div>
 
+        {hasTagRow ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {item.priority ? (
+              <span
+                className={cn(
+                  "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                  VIBE_PRIORITY_META[item.priority].badgeClassName,
+                )}
+              >
+                {VIBE_PRIORITY_META[item.priority].label}
+              </span>
+            ) : null}
+            {item.itemType ? (
+              <span
+                className={cn(
+                  "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                  VIBE_ITEM_TYPE_META[item.itemType].badgeClassName,
+                )}
+              >
+                {VIBE_ITEM_TYPE_META[item.itemType].label}
+              </span>
+            ) : null}
+            {tags.slice(0, 3).map((tag) => (
+              <span
+                key={tag}
+                className={cn(
+                  "inline-flex max-w-[7.5rem] truncate rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                  vibeCustomTagClassName(tag),
+                )}
+              >
+                {tag}
+              </span>
+            ))}
+            {tags.length > 3 ? (
+              <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+                +{tags.length - 3}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+
         {item.attention ? (
           <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
             <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
@@ -323,7 +525,7 @@ function VibeItemCard({
           </p>
         ) : null}
 
-        {item.reviewRound > 0 || item.branch ? (
+        {item.reviewRound > 0 || item.branch || attachmentsCount > 0 ? (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
             {item.reviewRound > 0 ? (
               <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
@@ -333,6 +535,12 @@ function VibeItemCard({
             {lowest && item.status !== "done" ? (
               <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
                 Last {lowest}
+              </span>
+            ) : null}
+            {attachmentsCount > 0 ? (
+              <span className="inline-flex items-center gap-0.5 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+                <PaperclipIcon className="size-2.5" />
+                {attachmentsCount}
               </span>
             ) : null}
             {item.branch ? (
@@ -378,7 +586,86 @@ function SortableQueuedCard({
         selected={selected}
         onSelect={onSelect}
         dragHandleProps={{ ...attributes, ...listeners }}
+        dragHandleLabel={`Reorder ${item.title}`}
       />
+    </div>
+  );
+}
+
+function DraggableActiveCard({
+  item,
+  latestNote,
+  latestReview,
+  selected,
+  onSelect,
+}: {
+  readonly item: VibeItem;
+  readonly latestNote: VibeNote | undefined;
+  readonly latestReview: VibeReview | undefined;
+  readonly selected: boolean;
+  readonly onSelect: () => void;
+}) {
+  const canDragBack = item.status === "working" || item.status === "reviewing";
+  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+    id: item.itemId,
+    disabled: !canDragBack,
+  });
+  const style = transform
+    ? {
+        transform: CSS.Translate.toString(transform),
+        opacity: isDragging ? 0.65 : 1,
+        zIndex: isDragging ? 30 : undefined,
+      }
+    : undefined;
+  return (
+    <div ref={setNodeRef} style={style}>
+      <VibeItemCard
+        item={item}
+        latestNote={latestNote}
+        latestReview={latestReview}
+        selected={selected}
+        onSelect={onSelect}
+        dragHandleProps={canDragBack ? { ...attributes, ...listeners } : undefined}
+        dragHandleLabel={`Drag ${item.title} back to queue`}
+      />
+    </div>
+  );
+}
+
+function QueueDropColumn({
+  hidden,
+  draggingActiveItem,
+  header,
+  children,
+}: {
+  readonly hidden: boolean;
+  readonly draggingActiveItem: boolean;
+  readonly header: ReactNode;
+  readonly children: ReactNode;
+}) {
+  const { isOver, setNodeRef } = useDroppable({ id: QUEUE_DROPPABLE_ID });
+  return (
+    <div
+      ref={setNodeRef}
+      className={cn(
+        "flex min-w-0 flex-1 flex-col rounded-2xl border bg-card/60 shadow-2xs transition-[border-color,box-shadow,background-color] dark:bg-card/45 md:min-w-[15rem]",
+        draggingActiveItem && isOver
+          ? "border-primary/70 bg-primary/[0.05] ring-2 ring-primary/30"
+          : draggingActiveItem
+            ? "border-primary/40 border-dashed"
+            : "border-border/75",
+        hidden && "max-md:hidden",
+      )}
+    >
+      {header}
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+        {draggingActiveItem ? (
+          <div className="rounded-xl border border-dashed border-primary/50 bg-primary/10 px-3 py-2 text-center text-[11px] font-medium text-primary">
+            Drop here to move back to Queue
+          </div>
+        ) : null}
+        {children}
+      </div>
     </div>
   );
 }
@@ -415,11 +702,13 @@ export function VibeBoardPage({
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
 }) {
+  const navigate = useNavigate();
   const setLastBoard = useVibeNavigationStore((state) => state.setLastBoard);
   const projects = useProjects();
   const configs = useAtomValue(environmentServerConfigsAtom);
   const config = configs.get(environmentId);
   const environmentSettings = useEnvironmentSettings(environmentId);
+  const recordProviderUsage = useProviderUsageStore((state) => state.record);
   const project = useMemo(
     () =>
       projects.find((entry) => entry.environmentId === environmentId && entry.id === projectId) ??
@@ -441,15 +730,45 @@ export function VibeBoardPage({
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
+  const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const consumeProviderUsageReset = useAtomCommand(serverEnvironment.consumeProviderUsageReset, {
+    reportFailure: false,
+  });
 
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
   const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
   const [mobileModelsOpen, setMobileModelsOpen] = useState(false);
+  const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
+
+  // Local drafts for Builder, Advisor, and Reviewer (Apply / Revert workflow)
+  const [draftBuilder, setDraftBuilder] = useState<ModelSelection | null | undefined>(undefined);
+  const [draftAdvisor, setDraftAdvisor] = useState<ModelSelection | null | undefined>(undefined);
+  const [draftReviewer, setDraftReviewer] = useState<ModelSelection | null | undefined>(undefined);
+  const [applyingModels, setApplyingModels] = useState(false);
+
+  // New item dialog state
   const [createOpen, setCreateOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
+  const [newItemType, setNewItemType] = useState<VibeItemType | null>(null);
+  const [newPriority, setNewPriority] = useState<VibeItemPriority | null>(null);
+  const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
+  const [newTagDraft, setNewTagDraft] = useState("");
+  const [newAttachments, setNewAttachments] = useState<ReadonlyArray<UploadChatImageAttachment>>(
+    [],
+  );
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
+  const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
+  const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
+
+  useEffect(() => {
+    setDraftBuilder(undefined);
+    setDraftAdvisor(undefined);
+    setDraftReviewer(undefined);
+  }, [environmentId, projectId]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -510,13 +829,32 @@ export function VibeBoardPage({
     [selectedItemId, snapshot?.items],
   );
 
+  const draggingItem = useMemo(
+    () =>
+      draggingItemId
+        ? (snapshot?.items.find((item) => item.itemId === draggingItemId) ?? null)
+        : null,
+    [draggingItemId, snapshot?.items],
+  );
+  const draggingActiveItem =
+    draggingItem?.status === "working" || draggingItem?.status === "reviewing";
+
   const envProviders = useMemo(() => config?.providers ?? [], [config?.providers]);
   const fallbackModelSelection = useMemo(
     () => resolveAppModelSelectionState(environmentSettings, envProviders),
     [envProviders, environmentSettings],
   );
   const projectDefaultSelection = project?.defaultModelSelection ?? fallbackModelSelection;
-  const effectiveBuilderSelection = snapshot?.board.modelSelection ?? projectDefaultSelection;
+  const board = snapshot?.board;
+  const effectiveBuilderSelection =
+    (draftBuilder !== undefined ? draftBuilder : board?.modelSelection) ?? projectDefaultSelection;
+  const activeBuilderProvider = useMemo(
+    () =>
+      envProviders.find(
+        (provider) => provider.instanceId === effectiveBuilderSelection.instanceId,
+      ) ?? null,
+    [effectiveBuilderSelection.instanceId, envProviders],
+  );
   const instanceEntries = useMemo(
     () =>
       sortProviderInstanceEntries(
@@ -528,6 +866,129 @@ export function VibeBoardPage({
     [envProviders, environmentSettings],
   );
 
+  const accountSwitch = useChatProviderAccountSwitch({
+    environmentId,
+    providerStatuses: envProviders,
+    activeProviderStatus: activeBuilderProvider,
+    newClaudeAccountLoginRef,
+  });
+
+  const handleRefreshProvider = useCallback(
+    async (provider: ServerProvider) => {
+      const result = await refreshServerProviders({
+        environmentId,
+        input: { instanceId: provider.instanceId },
+      });
+      if (result._tag === "Failure") {
+        throw squashAtomCommandFailure(result);
+      }
+      for (const report of Object.values(
+        deriveProviderUsageReports(result.value.providers, [], environmentId),
+      )) {
+        recordProviderUsage(report);
+      }
+    },
+    [environmentId, recordProviderUsage, refreshServerProviders],
+  );
+
+  const handleUseProviderReset = useCallback(
+    async (provider: ServerProvider, creditId: string | undefined, idempotencyKey: string) => {
+      const result = await consumeProviderUsageReset({
+        environmentId,
+        input: {
+          instanceId: provider.instanceId,
+          idempotencyKey,
+          ...(creditId ? { creditId } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        throw squashAtomCommandFailure(result);
+      }
+      for (const report of Object.values(
+        deriveProviderUsageReports(result.value.providers, [], environmentId),
+      )) {
+        recordProviderUsage(report);
+      }
+      return result.value.outcome;
+    },
+    [consumeProviderUsageReset, environmentId, recordProviderUsage],
+  );
+
+  const builderDirty =
+    board !== undefined &&
+    draftBuilder !== undefined &&
+    !sameNullableSelection(draftBuilder, board.modelSelection);
+  const advisorDirty =
+    board !== undefined &&
+    draftAdvisor !== undefined &&
+    !sameNullableSelection(draftAdvisor, board.advisorModelSelection);
+  const reviewerDirty =
+    board !== undefined &&
+    draftReviewer !== undefined &&
+    !sameNullableSelection(draftReviewer, board.reviewerModelSelection);
+  const dirtyRoleCount = Number(builderDirty) + Number(advisorDirty) + Number(reviewerDirty);
+
+  async function applyModelChanges(patch: {
+    readonly modelSelection?: ModelSelection | null;
+    readonly advisorModelSelection?: ModelSelection | null;
+    readonly reviewerModelSelection?: ModelSelection | null;
+  }) {
+    if (applyingModels) return;
+    setApplyingModels(true);
+    const result = await updateBoard({
+      environmentId,
+      input: { projectId, ...patch },
+    });
+    setApplyingModels(false);
+    if (result._tag === "Success") {
+      if ("modelSelection" in patch) setDraftBuilder(undefined);
+      if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
+      if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
+    }
+  }
+
+  function addDraftTag(raw: string) {
+    const cleaned = raw.trim();
+    if (!cleaned || newTags.length >= VIBE_MAX_TAGS_PER_ITEM) return;
+    if (newTags.some((existing) => existing.toLowerCase() === cleaned.toLowerCase())) {
+      setNewTagDraft("");
+      return;
+    }
+    setNewTags((prev) => [...prev, cleaned as VibeTag]);
+    setNewTagDraft("");
+  }
+
+  async function addNewItemFiles(files: ReadonlyArray<File>) {
+    const remaining = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - newAttachments.length);
+    if (remaining === 0) {
+      setCreateError(`At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`);
+      return;
+    }
+    const { uploads, rejectedReason } = await readImageFilesToUploads(files, remaining);
+    if (rejectedReason) setCreateError(rejectedReason);
+    if (uploads.length > 0) {
+      setNewAttachments((prev) => [...prev, ...uploads]);
+    }
+  }
+
+  function handleCreateDialogPaste(event: ReactClipboardEvent<HTMLElement>) {
+    const files = Array.from(event.clipboardData.files).filter((file) =>
+      file.type.startsWith("image/"),
+    );
+    if (files.length === 0) return;
+    event.preventDefault();
+    void addNewItemFiles(files);
+  }
+
+  function handleCreateDialogDrop(event: ReactDragEvent<HTMLElement>) {
+    const files = Array.from(event.dataTransfer.files).filter((file) =>
+      file.type.startsWith("image/"),
+    );
+    if (files.length === 0) return;
+    event.preventDefault();
+    void addNewItemFiles(files);
+  }
+
   async function handleCreateItem() {
     const trimmed = newTitle.trim();
     if (!trimmed || creating) return;
@@ -535,7 +996,15 @@ export function VibeBoardPage({
     setCreateError(null);
     const result = await createItem({
       environmentId,
-      input: { projectId, title: trimmed, description: newDescription },
+      input: {
+        projectId,
+        title: trimmed,
+        description: newDescription,
+        ...(newItemType !== null ? { itemType: newItemType } : {}),
+        ...(newPriority !== null ? { priority: newPriority } : {}),
+        ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
+        ...(newAttachments.length > 0 ? { attachments: [...newAttachments] } : {}),
+      },
     });
     setCreating(false);
     if (result._tag === "Failure") {
@@ -544,28 +1013,70 @@ export function VibeBoardPage({
     }
     setNewTitle("");
     setNewDescription("");
+    setNewItemType(null);
+    setNewPriority(null);
+    setNewTags([]);
+    setNewTagDraft("");
+    setNewAttachments([]);
     setCreateOpen(false);
   }
 
-  function handleQueueDragEnd(event: DragEndEvent) {
+  function handleDragStart(event: DragStartEvent) {
+    setDraggingItemId(event.active.id as VibeItemId);
+  }
+
+  function handleBoardDragEnd(event: DragEndEvent) {
+    setDraggingItemId(null);
     const { active, over } = event;
-    if (!over || active.id === over.id) return;
-    const oldIndex = columns.queued.findIndex((item) => item.itemId === active.id);
-    const newIndex = columns.queued.findIndex((item) => item.itemId === over.id);
+    if (!over) return;
+    const activeId = active.id as VibeItemId;
+    const overId = String(over.id);
+
+    const activeItem = snapshot?.items.find((item) => item.itemId === activeId);
+    if (!activeItem) return;
+
+    // Moving an active item (in-progress or in-review) back to the Queue
+    if (activeItem.status === "working" || activeItem.status === "reviewing") {
+      if (overId === QUEUE_DROPPABLE_ID) {
+        void moveItem({
+          environmentId,
+          input: { itemId: activeId, beforeItemId: null },
+        });
+        return;
+      }
+      const targetQueued = columns.queued.find((item) => item.itemId === overId);
+      if (targetQueued) {
+        void moveItem({
+          environmentId,
+          input: { itemId: activeId, beforeItemId: targetQueued.itemId },
+        });
+      }
+      return;
+    }
+
+    // Reordering inside the Queue
+    if (activeItem.status !== "queued" || activeId === overId) return;
+    if (overId === QUEUE_DROPPABLE_ID) {
+      void moveItem({
+        environmentId,
+        input: { itemId: activeId, beforeItemId: null },
+      });
+      return;
+    }
+    const oldIndex = columns.queued.findIndex((item) => item.itemId === activeId);
+    const newIndex = columns.queued.findIndex((item) => item.itemId === overId);
     if (oldIndex === -1 || newIndex === -1) return;
-    const moved = columns.queued[oldIndex]!;
-    const remaining = columns.queued.filter((item) => item.itemId !== moved.itemId);
+    const remaining = columns.queued.filter((item) => item.itemId !== activeId);
     const beforeItem = remaining[newIndex] ?? null;
     void moveItem({
       environmentId,
       input: {
-        itemId: moved.itemId,
+        itemId: activeId,
         beforeItemId: beforeItem ? beforeItem.itemId : null,
       },
     });
   }
 
-  const board = snapshot?.board;
   const isRunning = board?.status === "running";
   const customRoleCount =
     (board?.modelSelection ? 1 : 0) +
@@ -594,6 +1105,8 @@ export function VibeBoardPage({
     { key: "in-review", label: "In review", count: columns.inReview.length },
     { key: "done", label: "Done", count: columns.done.length },
   ];
+
+  const leadAttention = columns.needsYou[0] ?? null;
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
@@ -781,14 +1294,18 @@ export function VibeBoardPage({
               <Button
                 type="button"
                 size="sm"
-                variant={mobileModelsOpen ? "secondary" : "outline"}
+                variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
                 className="min-h-9 text-xs md:hidden"
                 aria-expanded={mobileModelsOpen}
                 onClick={() => setMobileModelsOpen((prev) => !prev)}
               >
                 <SlidersHorizontalIcon className="size-3.5" />
                 Models
-                {customRoleCount > 0 ? (
+                {dirtyRoleCount > 0 ? (
+                  <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">
+                    {dirtyRoleCount}
+                  </span>
+                ) : customRoleCount > 0 ? (
                   <span className="rounded-full bg-primary/15 px-1.5 text-[10px] font-semibold text-primary">
                     {customRoleCount}
                   </span>
@@ -826,114 +1343,192 @@ export function VibeBoardPage({
           ) : null}
         </header>
 
-        {/* Three-role model configuration bar: Builder, Advisor, Reviewer */}
+        {/* Three-role model configuration bar + live provider usage strip */}
         {board ? (
           <div
             className={cn(
-              "border-b border-border/70 bg-muted/20 px-3 py-2.5 md:px-5",
-              !mobileModelsOpen && "max-md:hidden",
+              "flex flex-col gap-2.5 border-b border-border/70 bg-muted/20 px-3 py-2.5 md:px-5",
+              !mobileModelsOpen && dirtyRoleCount === 0 && "max-md:hidden",
             )}
           >
+            {envProviders.length > 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <ProviderUsageBar
+                  environmentId={environmentId}
+                  providers={envProviders}
+                  activities={[]}
+                  selectedModelSelection={effectiveBuilderSelection}
+                  detailsSide="bottom"
+                  onRefreshProvider={handleRefreshProvider}
+                  onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+                  onUseReset={handleUseProviderReset}
+                />
+                {dirtyRoleCount > 1 ? (
+                  <div className="flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
+                    <span className="font-medium text-foreground">
+                      {dirtyRoleCount} roles modified
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={applyingModels}
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() => {
+                        setDraftBuilder(undefined);
+                        setDraftAdvisor(undefined);
+                        setDraftReviewer(undefined);
+                      }}
+                    >
+                      Revert all
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={applyingModels}
+                      className="h-6 px-2 text-[11px]"
+                      onClick={() =>
+                        void applyModelChanges({
+                          ...(builderDirty ? { modelSelection: draftBuilder ?? null } : {}),
+                          ...(advisorDirty ? { advisorModelSelection: draftAdvisor ?? null } : {}),
+                          ...(reviewerDirty
+                            ? { reviewerModelSelection: draftReviewer ?? null }
+                            : {}),
+                        })
+                      }
+                    >
+                      Apply all
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3 md:gap-3">
               <RoleModelCard
+                environmentId={environmentId}
                 role="Builder"
                 subtitle="Writes code and implements each item"
                 icon={<HammerIcon className="size-3.5" />}
                 accentClassName="border-sky-500/25 bg-sky-500/10 text-sky-600 dark:text-sky-400"
-                selection={board.modelSelection}
+                savedSelection={board.modelSelection}
+                draftSelection={draftBuilder}
                 fallbackSelection={projectDefaultSelection}
                 defaultTag="Project default"
                 resetLabel="Reset Builder to project default model"
                 resetIcon="reset"
+                applying={applyingModels}
                 instanceEntries={instanceEntries}
                 envProviders={envProviders}
                 environmentSettings={environmentSettings}
-                onSelectModel={(nextSelection) =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, modelSelection: nextSelection },
+                activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                onChangeDraft={setDraftBuilder}
+                onApply={() =>
+                  void applyModelChanges({
+                    modelSelection:
+                      draftBuilder !== undefined ? draftBuilder : board.modelSelection,
                   })
                 }
-                onSelectOptions={(nextSelection) =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, modelSelection: nextSelection },
-                  })
+                onRevert={() => setDraftBuilder(undefined)}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSignInAccount={(instanceId) =>
+                  void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onReset={() =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, modelSelection: null },
-                  })
-                }
+                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
               <RoleModelCard
+                environmentId={environmentId}
                 role="Advisor"
                 subtitle="Guides Builder on start & when grades stall"
                 icon={<CompassIcon className="size-3.5" />}
                 accentClassName="border-violet-500/25 bg-violet-500/10 text-violet-600 dark:text-violet-400"
-                selection={board.advisorModelSelection}
+                savedSelection={board.advisorModelSelection}
+                draftSelection={draftAdvisor}
                 fallbackSelection={effectiveBuilderSelection}
                 placeholderLabel="Off — choose advisor model"
                 defaultTag="Off"
                 resetLabel="Turn Advisor off"
                 resetIcon="off"
+                applying={applyingModels}
                 instanceEntries={instanceEntries}
                 envProviders={envProviders}
                 environmentSettings={environmentSettings}
-                onSelectModel={(nextSelection) =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, advisorModelSelection: nextSelection },
+                activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                onChangeDraft={setDraftAdvisor}
+                onApply={() =>
+                  void applyModelChanges({
+                    advisorModelSelection:
+                      draftAdvisor !== undefined ? draftAdvisor : board.advisorModelSelection,
                   })
                 }
-                onSelectOptions={(nextSelection) =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, advisorModelSelection: nextSelection },
-                  })
+                onRevert={() => setDraftAdvisor(undefined)}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSignInAccount={(instanceId) =>
+                  void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onReset={() =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, advisorModelSelection: null },
-                  })
-                }
+                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
               <RoleModelCard
+                environmentId={environmentId}
                 role="Reviewer"
                 subtitle="Independently grades every submitted round"
                 icon={<ShieldCheckIcon className="size-3.5" />}
                 accentClassName="border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                selection={board.reviewerModelSelection}
+                savedSelection={board.reviewerModelSelection}
+                draftSelection={draftReviewer}
                 fallbackSelection={effectiveBuilderSelection}
                 defaultTag="Same as Builder"
                 resetLabel="Reset Reviewer to match Builder model"
                 resetIcon="reset"
+                applying={applyingModels}
                 instanceEntries={instanceEntries}
                 envProviders={envProviders}
                 environmentSettings={environmentSettings}
-                onSelectModel={(nextSelection) =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, reviewerModelSelection: nextSelection },
+                activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                onChangeDraft={setDraftReviewer}
+                onApply={() =>
+                  void applyModelChanges({
+                    reviewerModelSelection:
+                      draftReviewer !== undefined ? draftReviewer : board.reviewerModelSelection,
                   })
                 }
-                onSelectOptions={(nextSelection) =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, reviewerModelSelection: nextSelection },
-                  })
+                onRevert={() => setDraftReviewer(undefined)}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSignInAccount={(instanceId) =>
+                  void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onReset={() =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, reviewerModelSelection: null },
-                  })
-                }
+                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
+            </div>
+          </div>
+        ) : null}
+
+        {/* Actionable board alert banner when items are paused on usage limits or errors */}
+        {leadAttention?.attention ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 md:px-5">
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertTriangleIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="truncate font-medium">
+                {columns.needsYou.length === 1
+                  ? `${leadAttention.title}: ${leadAttention.attention.message}`
+                  : `${columns.needsYou.length} items need attention — ${leadAttention.title}: ${leadAttention.attention.message}`}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="border-amber-500/40 bg-background/80 text-xs"
+                onClick={() => setSelectedItemId(leadAttention.itemId)}
+              >
+                Inspect item
+              </Button>
             </div>
           </div>
         ) : null}
@@ -977,76 +1572,76 @@ export function VibeBoardPage({
           </div>
         ) : null}
 
-        {/* Board columns: full-width single column on mobile, full-width equal columns on desktop */}
-        <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto bg-muted/[0.14] p-3 dark:bg-background md:gap-4 md:p-5">
-          {!snapshot ? (
-            <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-              Loading Vibe board…
-            </div>
-          ) : (
-            <>
-              {/* Queue column (sortable) */}
-              <div
-                className={cn(
-                  "flex min-w-0 flex-1 flex-col rounded-2xl border border-border/75 bg-card/60 shadow-2xs dark:bg-card/45 md:min-w-[15rem]",
-                  effectiveMobileColumn !== "queue" && "max-md:hidden",
-                )}
-              >
-                <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="size-2 rounded-full bg-muted-foreground/60" />
-                    <span className="text-xs font-semibold tracking-tight text-foreground">
-                      Queue
-                    </span>
-                    <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                      {columns.queued.length}
-                    </span>
-                  </div>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="ghost"
-                          aria-label="Add item to queue"
-                          className="text-muted-foreground hover:text-foreground"
-                          onClick={() => setCreateOpen(true)}
-                        />
-                      }
-                    >
-                      <PlusIcon className="size-3.5" />
-                    </TooltipTrigger>
-                    <TooltipPopup>Add item to queue</TooltipPopup>
-                  </Tooltip>
-                </div>
-                <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
-                  <DndContext
-                    sensors={sensors}
-                    collisionDetection={closestCenter}
-                    onDragEnd={handleQueueDragEnd}
+        {/* Board columns wrapped in shared DndContext so in-progress & in-review items can be dragged back to Queue */}
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={handleDragStart}
+          onDragCancel={() => setDraggingItemId(null)}
+          onDragEnd={handleBoardDragEnd}
+        >
+          <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto bg-muted/[0.14] p-3 dark:bg-background md:gap-4 md:p-5">
+            {!snapshot ? (
+              <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                Loading Vibe board…
+              </div>
+            ) : (
+              <>
+                {/* Queue column (sortable + droppable target for active items) */}
+                <QueueDropColumn
+                  hidden={effectiveMobileColumn !== "queue"}
+                  draggingActiveItem={draggingActiveItem}
+                  header={
+                    <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="size-2 rounded-full bg-muted-foreground/60" />
+                        <span className="text-xs font-semibold tracking-tight text-foreground">
+                          Queue
+                        </span>
+                        <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                          {columns.queued.length}
+                        </span>
+                      </div>
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label="Add item to queue"
+                              className="text-muted-foreground hover:text-foreground"
+                              onClick={() => setCreateOpen(true)}
+                            />
+                          }
+                        >
+                          <PlusIcon className="size-3.5" />
+                        </TooltipTrigger>
+                        <TooltipPopup>Add item to queue</TooltipPopup>
+                      </Tooltip>
+                    </div>
+                  }
+                >
+                  <SortableContext
+                    items={columns.queued.map((item) => item.itemId)}
+                    strategy={verticalListSortingStrategy}
                   >
-                    <SortableContext
-                      items={columns.queued.map((item) => item.itemId)}
-                      strategy={verticalListSortingStrategy}
-                    >
-                      {columns.queued.map((item) => (
-                        <SortableQueuedCard
-                          key={item.itemId}
-                          item={item}
-                          latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                          latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                          selected={selectedItemId === item.itemId}
-                          onSelect={() => setSelectedItemId(item.itemId)}
-                        />
-                      ))}
-                    </SortableContext>
-                  </DndContext>
+                    {columns.queued.map((item) => (
+                      <SortableQueuedCard
+                        key={item.itemId}
+                        item={item}
+                        latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                        latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        selected={selectedItemId === item.itemId}
+                        onSelect={() => setSelectedItemId(item.itemId)}
+                      />
+                    ))}
+                  </SortableContext>
                   {columns.queued.length === 0 ? (
                     <ColumnEmptyState
                       icon={<InboxIcon className="size-4" />}
                       title="Queue is empty"
-                      description="Add tasks here and drag to prioritize what runs next."
+                      description="Add tasks here or drag an active item back to reprioritize."
                       action={
                         <Button
                           type="button"
@@ -1060,30 +1655,140 @@ export function VibeBoardPage({
                       }
                     />
                   ) : null}
-                </div>
-              </div>
+                </QueueDropColumn>
 
-              {/* Needs you column (only when non-empty) */}
-              {columns.needsYou.length > 0 ? (
+                {/* Needs you column (only when non-empty) */}
+                {columns.needsYou.length > 0 ? (
+                  <div
+                    className={cn(
+                      "flex min-w-0 flex-1 flex-col rounded-2xl border border-amber-500/35 bg-amber-500/[0.04] shadow-2xs md:min-w-[15rem]",
+                      effectiveMobileColumn !== "needs-you" && "max-md:hidden",
+                    )}
+                  >
+                    <div className="flex items-center justify-between border-b border-amber-500/25 px-3.5 py-2.5">
+                      <div className="flex items-center gap-2">
+                        <span className="size-2 rounded-full bg-amber-500" />
+                        <span className="text-xs font-semibold tracking-tight text-amber-800 dark:text-amber-300">
+                          Needs you
+                        </span>
+                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-800 dark:text-amber-300">
+                          {columns.needsYou.length}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+                      {columns.needsYou.map((item) => (
+                        <VibeItemCard
+                          key={item.itemId}
+                          item={item}
+                          latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                          latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                          selected={selectedItemId === item.itemId}
+                          onSelect={() => setSelectedItemId(item.itemId)}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* In progress (draggable back to Queue) */}
                 <div
                   className={cn(
-                    "flex min-w-0 flex-1 flex-col rounded-2xl border border-amber-500/35 bg-amber-500/[0.04] shadow-2xs md:min-w-[15rem]",
-                    effectiveMobileColumn !== "needs-you" && "max-md:hidden",
+                    "flex min-w-0 flex-1 flex-col rounded-2xl border border-border/75 bg-card/60 shadow-2xs dark:bg-card/45 md:min-w-[15rem]",
+                    effectiveMobileColumn !== "in-progress" && "max-md:hidden",
                   )}
                 >
-                  <div className="flex items-center justify-between border-b border-amber-500/25 px-3.5 py-2.5">
+                  <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2.5">
                     <div className="flex items-center gap-2">
-                      <span className="size-2 rounded-full bg-amber-500" />
-                      <span className="text-xs font-semibold tracking-tight text-amber-800 dark:text-amber-300">
-                        Needs you
+                      <span className="size-2 rounded-full bg-sky-500" />
+                      <span className="text-xs font-semibold tracking-tight text-foreground">
+                        In progress
                       </span>
-                      <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-800 dark:text-amber-300">
-                        {columns.needsYou.length}
+                      <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                        {columns.inProgress.length}
                       </span>
                     </div>
                   </div>
                   <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
-                    {columns.needsYou.map((item) => (
+                    {columns.inProgress.map((item) => (
+                      <DraggableActiveCard
+                        key={item.itemId}
+                        item={item}
+                        latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                        latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        selected={selectedItemId === item.itemId}
+                        onSelect={() => setSelectedItemId(item.itemId)}
+                      />
+                    ))}
+                    {columns.inProgress.length === 0 ? (
+                      <ColumnEmptyState
+                        icon={<HammerIcon className="size-4" />}
+                        title="No active builders"
+                        description="Queued items start automatically when the board is running."
+                      />
+                    ) : null}
+                  </div>
+                </div>
+
+                {/* In review (draggable back to Queue) */}
+                <div
+                  className={cn(
+                    "flex min-w-0 flex-1 flex-col rounded-2xl border border-border/75 bg-card/60 shadow-2xs dark:bg-card/45 md:min-w-[15rem]",
+                    effectiveMobileColumn !== "in-review" && "max-md:hidden",
+                  )}
+                >
+                  <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="size-2 rounded-full bg-violet-500" />
+                      <span className="text-xs font-semibold tracking-tight text-foreground">
+                        In review
+                      </span>
+                      <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                        {columns.inReview.length}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+                    {columns.inReview.map((item) => (
+                      <DraggableActiveCard
+                        key={item.itemId}
+                        item={item}
+                        latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                        latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        selected={selectedItemId === item.itemId}
+                        onSelect={() => setSelectedItemId(item.itemId)}
+                      />
+                    ))}
+                    {columns.inReview.length === 0 ? (
+                      <ColumnEmptyState
+                        icon={<ShieldCheckIcon className="size-4" />}
+                        title="Nothing in review"
+                        description="Each submitted item gets a fresh independent reviewer."
+                      />
+                    ) : null}
+                  </div>
+                </div>
+
+                {/* Done */}
+                <div
+                  className={cn(
+                    "flex min-w-0 flex-1 flex-col rounded-2xl border border-border/75 bg-card/60 shadow-2xs dark:bg-card/45 md:min-w-[15rem]",
+                    effectiveMobileColumn !== "done" && "max-md:hidden",
+                  )}
+                >
+                  <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <span className="size-2 rounded-full bg-emerald-500" />
+                      <span className="text-xs font-semibold tracking-tight text-foreground">
+                        Done
+                      </span>
+                      <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                        {columns.done.length}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
+                    {columns.done.map((item) => (
                       <VibeItemCard
                         key={item.itemId}
                         item={item}
@@ -1093,134 +1798,25 @@ export function VibeBoardPage({
                         onSelect={() => setSelectedItemId(item.itemId)}
                       />
                     ))}
+                    {columns.done.length === 0 ? (
+                      <ColumnEmptyState
+                        icon={<LayersIcon className="size-4" />}
+                        title="Nothing shipped yet"
+                        description="Items land here after meeting your target grade."
+                      />
+                    ) : null}
                   </div>
                 </div>
-              ) : null}
-
-              {/* In progress */}
-              <div
-                className={cn(
-                  "flex min-w-0 flex-1 flex-col rounded-2xl border border-border/75 bg-card/60 shadow-2xs dark:bg-card/45 md:min-w-[15rem]",
-                  effectiveMobileColumn !== "in-progress" && "max-md:hidden",
-                )}
-              >
-                <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="size-2 rounded-full bg-sky-500" />
-                    <span className="text-xs font-semibold tracking-tight text-foreground">
-                      In progress
-                    </span>
-                    <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                      {columns.inProgress.length}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
-                  {columns.inProgress.map((item) => (
-                    <VibeItemCard
-                      key={item.itemId}
-                      item={item}
-                      latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                      latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                      selected={selectedItemId === item.itemId}
-                      onSelect={() => setSelectedItemId(item.itemId)}
-                    />
-                  ))}
-                  {columns.inProgress.length === 0 ? (
-                    <ColumnEmptyState
-                      icon={<HammerIcon className="size-4" />}
-                      title="No active builders"
-                      description="Queued items start automatically when the board is running."
-                    />
-                  ) : null}
-                </div>
-              </div>
-
-              {/* In review */}
-              <div
-                className={cn(
-                  "flex min-w-0 flex-1 flex-col rounded-2xl border border-border/75 bg-card/60 shadow-2xs dark:bg-card/45 md:min-w-[15rem]",
-                  effectiveMobileColumn !== "in-review" && "max-md:hidden",
-                )}
-              >
-                <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="size-2 rounded-full bg-violet-500" />
-                    <span className="text-xs font-semibold tracking-tight text-foreground">
-                      In review
-                    </span>
-                    <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                      {columns.inReview.length}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
-                  {columns.inReview.map((item) => (
-                    <VibeItemCard
-                      key={item.itemId}
-                      item={item}
-                      latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                      latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                      selected={selectedItemId === item.itemId}
-                      onSelect={() => setSelectedItemId(item.itemId)}
-                    />
-                  ))}
-                  {columns.inReview.length === 0 ? (
-                    <ColumnEmptyState
-                      icon={<ShieldCheckIcon className="size-4" />}
-                      title="Nothing in review"
-                      description="Each submitted item gets a fresh independent reviewer."
-                    />
-                  ) : null}
-                </div>
-              </div>
-
-              {/* Done */}
-              <div
-                className={cn(
-                  "flex min-w-0 flex-1 flex-col rounded-2xl border border-border/75 bg-card/60 shadow-2xs dark:bg-card/45 md:min-w-[15rem]",
-                  effectiveMobileColumn !== "done" && "max-md:hidden",
-                )}
-              >
-                <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2.5">
-                  <div className="flex items-center gap-2">
-                    <span className="size-2 rounded-full bg-emerald-500" />
-                    <span className="text-xs font-semibold tracking-tight text-foreground">
-                      Done
-                    </span>
-                    <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                      {columns.done.length}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto p-3">
-                  {columns.done.map((item) => (
-                    <VibeItemCard
-                      key={item.itemId}
-                      item={item}
-                      latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                      latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                      selected={selectedItemId === item.itemId}
-                      onSelect={() => setSelectedItemId(item.itemId)}
-                    />
-                  ))}
-                  {columns.done.length === 0 ? (
-                    <ColumnEmptyState
-                      icon={<LayersIcon className="size-4" />}
-                      title="Nothing shipped yet"
-                      description="Items land here after meeting your target grade."
-                    />
-                  ) : null}
-                </div>
-              </div>
-            </>
-          )}
-        </div>
+              </>
+            )}
+          </div>
+        </DndContext>
       </div>
 
       {selectedItem ? (
         <VibeItemDetailPanel
           environmentId={environmentId}
+          workspaceRoot={project?.workspaceRoot}
           item={selectedItem}
           notes={notesByItem.get(selectedItem.itemId) ?? []}
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
@@ -1228,8 +1824,62 @@ export function VibeBoardPage({
         />
       ) : null}
 
+      {/* Provider account switch dialogs */}
+      <ProviderAccountSwitchConfirmation
+        open={accountSwitch.pendingProviderAccountSwitchInstanceId !== null}
+        environmentLabel={config?.environment.label ?? null}
+        authenticationPaused={false}
+        onClose={accountSwitch.clearPendingProviderAccountSwitch}
+        onConfirm={() => {
+          const targetId = accountSwitch.pendingProviderAccountSwitchInstanceId;
+          accountSwitch.clearPendingProviderAccountSwitch();
+          if (targetId) {
+            void accountSwitch.beginProviderAccountSwitch(targetId);
+          }
+        }}
+      />
+      {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
+        <ProviderAccountSwitchOverlay
+          environmentLabel={config?.environment.label}
+          state={accountSwitch.providerAccountSwitch}
+          provider={
+            envProviders.find(
+              (provider) => provider.instanceId === accountSwitch.providerAccountSwitch?.instanceId,
+            ) ?? null
+          }
+          cancelling={accountSwitch.providerAccountSwitchCancelling}
+          submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
+          onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
+          onDismiss={accountSwitch.dismissProviderAccountSwitch}
+          onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
+          onOpenAuthLinkHere={
+            accountSwitch.providerAuthOpensHere
+              ? accountSwitch.openProviderAuthenticationLinkHere
+              : undefined
+          }
+          onRetry={() => {
+            if (accountSwitch.providerAccountSwitch) {
+              accountSwitch.retryProviderAccountSwitch(
+                accountSwitch.providerAccountSwitch.instanceId,
+              );
+            }
+          }}
+          onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
+        />
+      ) : null}
+
+      {/* New Vibe item dialog with tags + attachments */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
-        <DialogContent className="max-w-lg">
+        <DialogContent
+          className="max-w-lg"
+          onPaste={handleCreateDialogPaste}
+          onDragOver={(event) => {
+            if (Array.from(event.dataTransfer.types).includes("Files")) {
+              event.preventDefault();
+            }
+          }}
+          onDrop={handleCreateDialogDrop}
+        >
           <DialogHeader>
             <div className="flex items-center gap-2">
               <span className="inline-flex size-7 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
@@ -1267,6 +1917,58 @@ export function VibeBoardPage({
                 autoFocus
               />
             </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-foreground">Type</span>
+                <Select
+                  value={newItemType ?? "__none__"}
+                  onValueChange={(value) =>
+                    setNewItemType(value && value !== "__none__" ? (value as VibeItemType) : null)
+                  }
+                >
+                  <SelectTrigger size="sm" aria-label="New item type" className="w-full text-xs">
+                    {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="__none__">None</SelectItem>
+                    {VIBE_ITEM_TYPES.map((type) => (
+                      <SelectItem key={type} value={type}>
+                        {VIBE_ITEM_TYPE_META[type].label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-xs font-medium text-foreground">Priority</span>
+                <Select
+                  value={newPriority ?? "__none__"}
+                  onValueChange={(value) =>
+                    setNewPriority(
+                      value && value !== "__none__" ? (value as VibeItemPriority) : null,
+                    )
+                  }
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="New item priority"
+                    className="w-full text-xs"
+                  >
+                    {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="__none__">None</SelectItem>
+                    {VIBE_ITEM_PRIORITIES.map((priority) => (
+                      <SelectItem key={priority} value={priority}>
+                        {VIBE_PRIORITY_META[priority].label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+            </div>
+
             <div className="flex flex-col gap-1.5">
               <div className="flex items-center justify-between gap-2">
                 <label
@@ -1275,7 +1977,7 @@ export function VibeBoardPage({
                 >
                   Brief &amp; acceptance criteria
                 </label>
-                <span className="text-[11px] text-muted-foreground">Optional</span>
+                <span className="text-[11px] text-muted-foreground">Markdown supported</span>
               </div>
               <Textarea
                 id="vibe-new-description"
@@ -1291,6 +1993,111 @@ export function VibeBoardPage({
                 placeholder="Describe the goal, edge cases, constraints, and how it should be verified…"
                 aria-label="New item description"
               />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-foreground">Tags</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {newTags.map((tag) => (
+                  <span
+                    key={tag}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                      vibeCustomTagClassName(tag),
+                    )}
+                  >
+                    {tag}
+                    <button
+                      type="button"
+                      aria-label={`Remove tag ${tag}`}
+                      onClick={() => setNewTags((prev) => prev.filter((entry) => entry !== tag))}
+                      className="rounded-full p-0.5 opacity-70 hover:opacity-100"
+                    >
+                      <XIcon className="size-2.5" />
+                    </button>
+                  </span>
+                ))}
+                {newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
+                  <input
+                    type="text"
+                    value={newTagDraft}
+                    onChange={(event) => setNewTagDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === ",") {
+                        event.preventDefault();
+                        addDraftTag(newTagDraft);
+                      }
+                    }}
+                    onBlur={() => {
+                      if (newTagDraft.trim()) addDraftTag(newTagDraft);
+                    }}
+                    placeholder="+ Add tag (Enter)"
+                    aria-label="Add tag"
+                    className="h-7 min-w-28 flex-1 rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                  />
+                ) : null}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">Attachments</span>
+                <input
+                  ref={createAttachmentInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(event) => {
+                    const files = Array.from(event.target.files ?? []);
+                    event.target.value = "";
+                    void addNewItemFiles(files);
+                  }}
+                />
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
+                  onClick={() => createAttachmentInputRef.current?.click()}
+                >
+                  <PaperclipIcon className="size-3" />
+                  Add images
+                </Button>
+              </div>
+              {newAttachments.length > 0 ? (
+                <div className="grid grid-cols-3 gap-2">
+                  {newAttachments.map((attachment) => (
+                    <div
+                      key={`${attachment.name}:${attachment.sizeBytes}:${attachment.dataUrl.slice(0, 48)}`}
+                      className="group relative overflow-hidden rounded-lg border border-border/80 bg-muted/30"
+                    >
+                      <img
+                        src={attachment.dataUrl}
+                        alt={attachment.name}
+                        className="aspect-video w-full object-cover"
+                      />
+                      <div className="truncate border-t border-border/70 bg-card/90 px-1.5 py-1 text-[10px] text-muted-foreground">
+                        {attachment.name}
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={`Remove ${attachment.name}`}
+                        onClick={() =>
+                          setNewAttachments((prev) => prev.filter((entry) => entry !== attachment))
+                        }
+                        className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-lg border border-dashed border-border/70 px-3 py-2 text-center text-[11px] text-muted-foreground">
+                  Paste screenshots, drop images, or click Add images.
+                </p>
+              )}
             </div>
           </DialogPanel>
           <DialogFooter className="sm:items-center sm:justify-between">

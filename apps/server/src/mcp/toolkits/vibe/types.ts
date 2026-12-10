@@ -6,6 +6,7 @@ import {
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_REVIEW_DISCIPLINES,
   VIBE_MAX_REVIEW_ROUNDS_LIMIT,
+  VIBE_MAX_TAGS_PER_ITEM,
   VIBE_NOTE_MAX_LENGTH,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VibeBoardSnapshot,
@@ -14,7 +15,10 @@ import {
   VibeGrade,
   VibeItem,
   VibeItemId,
+  VibeItemPriority,
+  VibeItemType,
   VibeOverview,
+  VibeTag,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -101,6 +105,20 @@ export const VibeBoardToolInput = Schema.Struct({
   ).annotate({
     description:
       "Self-contained task brief, context, acceptance criteria, and constraints for create_item or update_item.",
+  }),
+  itemType: Schema.optional(Schema.NullOr(VibeItemType)).annotate({
+    description:
+      "Optional item category tag for create_item or update_item: 'bug', 'feature', 'chore', 'refactor', 'docs', or 'perf'.",
+  }),
+  priority: Schema.optional(Schema.NullOr(VibeItemPriority)).annotate({
+    description:
+      "Optional priority tag for create_item or update_item: 'blocker', 'high', 'medium', or 'low'.",
+  }),
+  tags: Schema.optional(
+    Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_TAGS_PER_ITEM))),
+  ).annotate({
+    description:
+      "Optional list of short labels/tags for create_item or update_item (e.g. ['ui', 'mobile', 'auth']).",
   }),
   status: Schema.optional(Schema.NullOr(VibeBoardStatus)).annotate({
     description: "For update_board: 'running' or 'paused'.",

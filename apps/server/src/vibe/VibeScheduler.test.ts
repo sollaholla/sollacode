@@ -5,9 +5,11 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  NonNegativeInt,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
@@ -15,8 +17,10 @@ import {
   type OrchestrationCommand,
   type OrchestrationProjectShell,
   type OrchestrationThreadShell,
+  type UploadChatImageAttachment,
   type VibeDisciplineGrade,
   type VibeItemId,
+  type VibeTag,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -38,6 +42,7 @@ import { VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import {
   VIBE_NO_SUBMIT_GRACE_MS,
   VIBE_PROMPT_START_STALL_MS,
+  VIBE_RESTART_RESUME_GRACE_MS,
   VIBE_SETTLE_STABLE_MS,
   VibeScheduler,
   VibeSchedulerLive,
@@ -145,6 +150,14 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
         world.commands.push(command);
         if (command.type === "thread.create" && !world.shells.has(command.threadId)) {
           world.shells.set(command.threadId, makeShell(command));
+        } else if (command.type === "thread.meta.update" && command.modelSelection) {
+          const existing = world.shells.get(command.threadId);
+          if (existing) {
+            world.shells.set(command.threadId, {
+              ...existing,
+              modelSelection: command.modelSelection,
+            });
+          }
         }
         return { sequence: world.commands.length };
       }),
@@ -169,8 +182,9 @@ const settleTurn = (
   input: {
     readonly threadId: ThreadId;
     readonly messageId: string;
-    readonly state: "completed" | "interrupted" | "error";
+    readonly state: "completed" | "incomplete" | "interrupted" | "error";
     readonly reply?: string;
+    readonly lastError?: string | null;
   },
 ) =>
   Effect.gen(function* () {
@@ -195,6 +209,19 @@ const settleTurn = (
     world.shells.set(input.threadId, {
       ...shell,
       latestTurn: { turnId, state: input.state, requestedAt: now } as never,
+      ...(input.lastError !== undefined
+        ? {
+            session: {
+              threadId: input.threadId,
+              status: input.state === "error" ? "error" : "ready",
+              providerName: "mock",
+              runtimeMode: "full-access",
+              activeTurnId: null,
+              lastError: input.lastError,
+              updatedAt: now,
+            } as never,
+          }
+        : {}),
     });
   });
 
@@ -874,4 +901,256 @@ describe("VibeBoards", () => {
       assert.deepStrictEqual(summary.activeTitles, ["Running item"]);
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  it.effect(
+    "immediately switches active Builder and Reviewer chats when board models change",
+    () => {
+      const world = newWorld();
+      const updatedBuilder: ModelSelection = {
+        instanceId: ProviderInstanceId.make("builder-2"),
+        model: "claude-sonnet-5-5",
+      };
+      const updatedReviewer: ModelSelection = {
+        instanceId: ProviderInstanceId.make("reviewer-2"),
+        model: "claude-opus-5-5",
+      };
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Live switch test");
+        assert.ok(item.workerThreadId);
+
+        // Simulate an active running turn on the Builder chat.
+        const workerShell = world.shells.get(item.workerThreadId)!;
+        const activeTurnId = TurnId.make("turn-active-1");
+        world.shells.set(item.workerThreadId, {
+          ...workerShell,
+          session: {
+            threadId: item.workerThreadId,
+            status: "running",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId,
+            lastError: null,
+            updatedAt: "2026-06-01T12:00:05.000Z",
+          } as never,
+        });
+
+        yield* boards.updateBoard({ projectId, modelSelection: updatedBuilder });
+        yield* scheduler.drain;
+
+        const metaUpdate = world.commands.find(
+          (command) =>
+            command.type === "thread.meta.update" && command.threadId === item.workerThreadId,
+        );
+        assert.ok(metaUpdate && metaUpdate.type === "thread.meta.update");
+        assert.deepStrictEqual(metaUpdate.modelSelection, updatedBuilder);
+
+        const switchTurn = lastTurnStart(world);
+        assert.strictEqual(switchTurn.threadId, item.workerThreadId);
+        assert.strictEqual(switchTurn.expectedActiveTurnId, activeTurnId);
+        assert.deepStrictEqual(switchTurn.modelSelection, updatedBuilder);
+        assert.include(switchTurn.message.text, "Settings updated: claude-sonnet-5-5");
+
+        // Hand in work and verify Reviewer also switches immediately mid-turn.
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        const revShell = world.shells.get(review.reviewerThreadId)!;
+        const revActiveTurn = TurnId.make("turn-rev-active-1");
+        world.shells.set(review.reviewerThreadId, {
+          ...revShell,
+          session: {
+            threadId: review.reviewerThreadId,
+            status: "running",
+            providerName: "mock",
+            runtimeMode: "full-access",
+            activeTurnId: revActiveTurn,
+            lastError: null,
+            updatedAt: "2026-06-01T12:01:00.000Z",
+          } as never,
+        });
+
+        yield* boards.updateBoard({ projectId, reviewerModelSelection: updatedReviewer });
+        yield* scheduler.drain;
+
+        const revSwitch = lastTurnStart(world);
+        assert.strictEqual(revSwitch.threadId, review.reviewerThreadId);
+        assert.strictEqual(revSwitch.expectedActiveTurnId, revActiveTurn);
+        assert.deepStrictEqual(revSwitch.modelSelection, updatedReviewer);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "flags usage-limit pauses immediately and resumes automatically when model changes",
+    () => {
+      const world = newWorld();
+      const fallbackModel: ModelSelection = {
+        instanceId: ProviderInstanceId.make("provider-b"),
+        model: "gemini-4-neon",
+      };
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const item = yield* startItem(world, "Usage pause recovery");
+        assert.ok(item.workerThreadId && item.promptMessageId);
+
+        yield* settleTurn(world, {
+          threadId: item.workerThreadId,
+          messageId: item.promptMessageId,
+          state: "error",
+          lastError: "You've hit your usage limit. Resets at 5pm.",
+        });
+        yield* drainSettled;
+
+        const paused = yield* getItem(item.itemId);
+        assert.strictEqual(paused.status, "needs-you");
+        assert.strictEqual(paused.attention?.kind, "usage-limit");
+
+        const overview = yield* boards.overview;
+        const summary = overview.boards[0];
+        assert.ok(summary?.attentionItems && summary.attentionItems.length === 1);
+        assert.strictEqual(summary.attentionItems[0]?.kind, "usage-limit");
+
+        // Switching the Builder model automatically revives the usage-paused item.
+        yield* boards.updateBoard({ projectId, modelSelection: fallbackModel });
+        const revived = yield* getItem(item.itemId);
+        assert.strictEqual(revived.status, "queued");
+        assert.strictEqual(revived.attention, null);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect("automatically continues an incomplete Builder turn after a Solla restart", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      const item = yield* startItem(world, "Restart continuity");
+      assert.ok(item.workerThreadId && item.promptMessageId);
+
+      // Simulate bootRecovery marking an in-flight turn incomplete with no pendingWork.
+      yield* settleTurn(world, {
+        threadId: item.workerThreadId,
+        messageId: item.promptMessageId,
+        state: "incomplete",
+      });
+      yield* drainSettled;
+      // Still within the restart grace window (so native startup auto-resume gets first dibs).
+      assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+
+      yield* TestClock.adjust(Duration.millis(VIBE_RESTART_RESUME_GRACE_MS));
+      yield* scheduler.drain;
+
+      const resumed = lastTurnStart(world);
+      assert.strictEqual(resumed.threadId, item.workerThreadId);
+      assert.include(resumed.message.text, "Solla restarted");
+      assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect("returns in-progress and in-review items back to the queue via moveItem", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const first = yield* startItem(world, "Active item");
+      const second = yield* boards.createItem({
+        projectId,
+        title: "Waiting item",
+        description: "",
+      });
+
+      // Dragging In-progress item back to queue interrupts its worker and places it in queue.
+      const movedBack = yield* boards.moveItem({
+        itemId: first.itemId,
+        beforeItemId: null,
+      });
+      assert.strictEqual(movedBack.status, "queued");
+      assert.ok(
+        world.commands.some(
+          (command) =>
+            command.type === "thread.turn.interrupt" && command.threadId === first.workerThreadId,
+        ),
+      );
+      // Since another item was waiting, the board stays running.
+      assert.strictEqual((yield* boards.ensureBoard(projectId)).status, "running");
+
+      // Dragging an In-review item back to queue cancels the review without burning rounds.
+      const scheduler = yield* VibeScheduler;
+      yield* scheduler.drain; // claims Waiting item
+      yield* scheduler.drain; // dispatches prompt for Waiting item
+      const review = yield* handInAndOpenReview(world, second.itemId);
+      const beforeLimit = (yield* getItem(second.itemId)).reviewRoundLimit;
+      const reviewMoved = yield* boards.moveItem({
+        itemId: second.itemId,
+        beforeItemId: first.itemId,
+      });
+      assert.strictEqual(reviewMoved.status, "queued");
+      assert.strictEqual(reviewMoved.reviewRoundLimit, beforeLimit + 1);
+      assert.ok(
+        world.commands.some(
+          (command) =>
+            command.type === "thread.turn.interrupt" &&
+            command.threadId === review.reviewerThreadId,
+        ),
+      );
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
+
+  it.effect(
+    "persists item tags and attachments and notifies the active agent on attachment updates",
+    () => {
+      const world = newWorld();
+      // Minimal 1x1 transparent PNG
+      const tinyPngDataUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+      const upload: UploadChatImageAttachment = {
+        type: "image",
+        name: "mockup.png" as UploadChatImageAttachment["name"],
+        mimeType: "image/png" as UploadChatImageAttachment["mimeType"],
+        sizeBytes: NonNegativeInt.make(68),
+        dataUrl: tinyPngDataUrl as UploadChatImageAttachment["dataUrl"],
+      };
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const created = yield* boards.createItem({
+          projectId,
+          title: "Tagged & attached item",
+          description: "Build from the mockup.",
+          itemType: "feature",
+          priority: "high",
+          tags: ["ui" as VibeTag, "mobile" as VibeTag],
+          attachments: [upload],
+        });
+        assert.strictEqual(created.itemType, "feature");
+        assert.strictEqual(created.priority, "high");
+        assert.deepStrictEqual(created.tags, ["ui", "mobile"]);
+        assert.strictEqual(created.attachments?.length, 1);
+
+        // Start working -> initial Builder prompt receives the attachment.
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const firstPrompt = lastTurnStart(world);
+        assert.strictEqual(firstPrompt.message.attachments.length, 1);
+
+        // While actively working, update tags + add a second attachment -> notifies active Builder!
+        const secondUpload: UploadChatImageAttachment = {
+          ...upload,
+          name: "follow-up.png" as UploadChatImageAttachment["name"],
+        };
+        const updated = yield* boards.updateItem({
+          itemId: created.itemId,
+          priority: "blocker",
+          addAttachments: [secondUpload],
+        });
+        assert.strictEqual(updated.priority, "blocker");
+        assert.strictEqual(updated.attachments?.length, 2);
+
+        const noticeTurn = lastTurnStart(world);
+        assert.strictEqual(noticeTurn.threadId, firstPrompt.threadId);
+        assert.include(noticeTurn.message.text, "updated the attachments");
+        assert.include(noticeTurn.message.text, "follow-up.png");
+        assert.strictEqual(noticeTurn.message.attachments.length, 1);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

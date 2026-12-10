@@ -9,6 +9,7 @@ import { parseResponseApprovalPrompt } from "@t3tools/shared/responseApprovalPro
 import { isUsageLockedError } from "@t3tools/shared/threadPause";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
+import { VibeBoards } from "../vibe/VibeBoards.ts";
 import { MISSED_CALL_NOTIFICATION_PREFIX } from "../vm/AgentCalls.ts";
 import { VmAgentWorkspace } from "../vm/VmAgentWorkspace.ts";
 import { WebPush, type PushAttention } from "./WebPush.ts";
@@ -214,6 +215,47 @@ export const WebPushReactorLive = Layer.effectDiscard(
       ),
       Effect.forkScoped,
     );
+
+    const vibeBoards = yield* Effect.serviceOption(VibeBoards);
+    if (Option.isSome(vibeBoards)) {
+      const activeVibeAlertTags = new Set<string>();
+      yield* vibeBoards.value.overviewStream.pipe(
+        Stream.runForEach(
+          Effect.fn("WebPush.onVibeOverview")(
+            function* (event) {
+              const currentTags = new Set<string>();
+              for (const board of event.overview.boards) {
+                for (const item of board.attentionItems ?? []) {
+                  const tag = `vibe-item:${item.itemId}`;
+                  currentTags.add(tag);
+                  yield* push.publish({
+                    key: `vibe:${item.itemId}:${item.at}`,
+                    tag,
+                    kind: "request",
+                    title:
+                      item.kind === "usage-limit"
+                        ? "Vibe board paused on usage limit"
+                        : "Vibe board needs attention",
+                    body: `${item.title}: ${item.message}`,
+                    path: `/vibe/${encodeURIComponent(environmentId)}/${encodeURIComponent(board.projectId)}`,
+                    createdAt: item.at,
+                  });
+                }
+              }
+              for (const tag of activeVibeAlertTags) {
+                if (!currentTags.has(tag)) {
+                  yield* push.cancel(tag);
+                }
+              }
+              activeVibeAlertTags.clear();
+              for (const tag of currentTags) activeVibeAlertTags.add(tag);
+            },
+            Effect.ignoreCause({ log: true }),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+    }
 
     // Catch requests that were persisted just before a restart. Older alerts are
     // excluded by each device's subscription time and the delivery dedupe key.

@@ -11,12 +11,17 @@ import {
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   VibeReviewId,
+  type ChatAttachment,
   type ModelSelection,
   type OrchestrationThreadShell,
+  type TurnId,
   type VibeAttentionKind,
   type VibeBoard,
+  type VibeError,
 } from "@t3tools/contracts";
 import { emittedAgentStop, stripAgentStopToken } from "@t3tools/shared/agentMode";
+import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
+import { isPausedFailedSession, isUsageLockedError } from "@t3tools/shared/threadPause";
 import {
   lowestVibeGrade,
   vibeGradeRank,
@@ -68,8 +73,39 @@ export const VIBE_MAX_PROMPT_RETRIES = 2;
 export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
 /** An errored turn is given this long for the provider's own retries before the item needs the person. */
 export const VIBE_TURN_ERROR_GRACE_MS = 120_000;
+/**
+ * An incomplete turn (cut short by a Solla restart or crash) waits this long
+ * so Solla's startup auto-resume gets first dibs before Vibe resumes it directly.
+ */
+export const VIBE_RESTART_RESUME_GRACE_MS = 10_000;
 
 const TERMINAL_TURN_STATES = new Set(["completed", "incomplete", "error", "interrupted"]);
+
+const normalizeModelOptions = (options: ModelSelection["options"]): string =>
+  options && options.length > 0
+    ? [...options]
+        .toSorted((left, right) => left.id.localeCompare(right.id))
+        .map((entry) => `${entry.id}=${JSON.stringify(entry.value)}`)
+        .join("&")
+    : "";
+
+const modelSelectionKey = (selection: ModelSelection): string =>
+  `${selection.instanceId}::${selection.model}::${normalizeModelOptions(selection.options)}`;
+
+const sameModelSelection = (left: ModelSelection, right: ModelSelection): boolean =>
+  modelSelectionKey(left) === modelSelectionKey(right);
+
+const describeModelSelection = (selection: ModelSelection): string => {
+  const effort = selection.options?.find(
+    (option) =>
+      (option.id === "reasoningEffort" ||
+        option.id === "effort" ||
+        option.id === "thinkingLevel") &&
+      typeof option.value === "string" &&
+      option.value.trim().length > 0,
+  );
+  return effort ? `${selection.model} with ${String(effort.value)} effort` : selection.model;
+};
 
 export interface VibeSchedulerShape {
   readonly start: () => Effect.Effect<void, never, Scope.Scope>;
@@ -115,6 +151,10 @@ export const make = Effect.gen(function* () {
   const started = yield* Ref.make(false);
   /** Per chat: the finished turn last seen and since when, for the settle check. */
   const settleSeen = new Map<string, { readonly key: string; readonly since: number }>();
+  /** Per chat: model key last synced to the thread so back-to-back polls do not double-switch. */
+  const lastSyncedModel = new Map<string, string>();
+  /** Per chat: incomplete turn id already auto-resumed after a restart. */
+  const resumedIncompleteTurns = new Map<string, string>();
 
   const getShell = (threadId: ThreadId) =>
     projections.getThreadShellById(threadId).pipe(Effect.orElseSucceed(() => Option.none()));
@@ -286,6 +326,9 @@ export const make = Effect.gen(function* () {
     readonly threadId: ThreadId;
     readonly messageId: MessageId;
     readonly text: string;
+    readonly modelSelection?: ModelSelection;
+    readonly expectedActiveTurnId?: TurnId;
+    readonly attachments?: ReadonlyArray<ChatAttachment>;
   }) =>
     nowIso.pipe(
       Effect.flatMap((createdAt) =>
@@ -293,13 +336,17 @@ export const make = Effect.gen(function* () {
           type: "thread.turn.start",
           commandId: CommandId.make(input.commandId),
           threadId: input.threadId,
+          ...(input.expectedActiveTurnId !== undefined
+            ? { expectedActiveTurnId: input.expectedActiveTurnId }
+            : {}),
           message: {
             messageId: input.messageId,
             role: "user",
             text: input.text,
             inputOrigin: "agent-loop",
-            attachments: [],
+            attachments: [...(input.attachments ?? [])],
           },
+          ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
           runtimeMode: "full-access",
           interactionMode: "agent",
           createdAt,
@@ -307,6 +354,91 @@ export const make = Effect.gen(function* () {
       ),
       Effect.asVoid,
     );
+
+  /**
+   * Keeps an active Vibe chat aligned with the board's current model/account
+   * for its role. Updates thread metadata immediately and, when a turn is
+   * currently running or paused on a provider error, hands the work over to
+   * the new model/account right away.
+   */
+  const syncActiveChatModel = (input: {
+    readonly item: VibeItemRecord;
+    readonly roleLabel: "builder" | "advisor" | "reviewer";
+    readonly threadId: ThreadId;
+    readonly shell: OrchestrationThreadShell;
+    readonly desiredModel: ModelSelection | null;
+    readonly hasActivePrompt: boolean;
+    readonly onSwitchDispatched: (
+      messageId: MessageId,
+      text: string,
+    ) => Effect.Effect<void, VibeError>;
+  }) =>
+    Effect.gen(function* () {
+      if (input.desiredModel === null) return false;
+      if (sameModelSelection(input.shell.modelSelection, input.desiredModel)) {
+        lastSyncedModel.delete(input.threadId);
+        return false;
+      }
+      const key = modelSelectionKey(input.desiredModel);
+      if (lastSyncedModel.get(input.threadId) === key) {
+        return false;
+      }
+      lastSyncedModel.set(input.threadId, key);
+
+      const metaUpdated = yield* engine
+        .dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make(`vibe-model-sync:${input.threadId}:${randomSuffix()}`),
+          threadId: input.threadId,
+          modelSelection: input.desiredModel,
+        })
+        .pipe(Effect.result);
+      if (metaUpdated._tag === "Failure") {
+        lastSyncedModel.delete(input.threadId);
+        return false;
+      }
+
+      const description = describeModelSelection(input.desiredModel);
+      const session = input.shell.session;
+      const runningTurnId =
+        session?.status === "running" && session.activeTurnId !== null
+          ? session.activeTurnId
+          : null;
+      const pausedFailed =
+        input.hasActivePrompt &&
+        (isPausedFailedSession(input.shell) || session?.status === "error");
+
+      if (runningTurnId !== null || pausedFailed) {
+        const switchMessageId = MessageId.make(
+          `${VIBE_PROMPT_MESSAGE_ID_PREFIX}switch:${input.threadId}:${randomSuffix()}`,
+        );
+        const switchText = buildSettingsUpdatePrompt(description);
+        const switched = yield* dispatchTurn({
+          commandId: `vibe-model-switch:${input.threadId}:${randomSuffix()}`,
+          threadId: input.threadId,
+          messageId: switchMessageId,
+          text: switchText,
+          modelSelection: input.desiredModel,
+          ...(runningTurnId !== null ? { expectedActiveTurnId: runningTurnId } : {}),
+        }).pipe(Effect.result);
+        if (switched._tag === "Success") {
+          settleSeen.delete(input.threadId);
+          yield* input
+            .onSwitchDispatched(switchMessageId, switchText)
+            .pipe(Effect.ignoreCause({ log: true }));
+          yield* note(
+            input.item,
+            pausedFailed
+              ? `Switched ${input.roleLabel} model to ${description} and resumed.`
+              : `Switched ${input.roleLabel} model to ${description}.`,
+          );
+          return true;
+        }
+      }
+
+      yield* note(input.item, `Updated ${input.roleLabel} model to ${description}.`);
+      return false;
+    });
 
   const createChat = (input: {
     readonly threadId: ThreadId;
@@ -437,11 +569,16 @@ export const make = Effect.gen(function* () {
           : null,
       );
       if (saved === null || saved.workerThreadId === null) return;
+      const modelSelection = yield* resolveModel(board, context);
       yield* dispatchTurn({
         commandId: `vibe-turn:${saved.itemId}:${seq}`,
         threadId: saved.workerThreadId,
         messageId,
         text,
+        ...(modelSelection !== null ? { modelSelection } : {}),
+        ...(seq === 1 && saved.attachments && saved.attachments.length > 0
+          ? { attachments: saved.attachments }
+          : {}),
       }).pipe(
         // The stall check re-sends under a fresh command id if this never lands.
         Effect.catchCause((cause) =>
@@ -650,6 +787,7 @@ export const make = Effect.gen(function* () {
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}advisor:${item.itemId}:${item.promptSeq}:${reason}`,
         );
         const promptText = yield* buildAdvisorPrompt(item, board, context);
+        const advisorModel = board.advisorModelSelection ?? (yield* resolveModel(board, context));
         const saved = yield* patchItem(item, (latest, now) =>
           latest.status === "working" &&
           latest.advisorThreadId === advisorThreadId &&
@@ -669,8 +807,36 @@ export const make = Effect.gen(function* () {
           threadId: advisorThreadId,
           messageId,
           text: promptText,
+          ...(advisorModel !== null ? { modelSelection: advisorModel } : {}),
+          ...(saved.attachments && saved.attachments.length > 0
+            ? { attachments: saved.attachments }
+            : {}),
         }).pipe(Effect.ignoreCause({ log: true }));
         return;
+      }
+
+      if (Option.isSome(shell) && board.advisorModelSelection !== null) {
+        const switched = yield* syncActiveChatModel({
+          item,
+          roleLabel: "advisor",
+          threadId: advisorThreadId,
+          shell: shell.value,
+          desiredModel: board.advisorModelSelection,
+          hasActivePrompt: item.advisorPromptMessageId !== null,
+          onSwitchDispatched: (switchMessageId) =>
+            patchItem(item, (latest, now) =>
+              latest.advisorThreadId === advisorThreadId
+                ? {
+                    ...latest,
+                    advisorPromptMessageId: switchMessageId,
+                    advisorPromptDispatchedAt: now,
+                    advisorPromptAttempts: 0,
+                    updatedAt: now,
+                  }
+                : null,
+            ).pipe(Effect.asVoid),
+        });
+        if (switched) return;
       }
 
       if (item.advisorPromptMessageId === null) {
@@ -727,11 +893,13 @@ export const make = Effect.gen(function* () {
               : null,
           );
           if (saved === null || saved.advisorPromptMessageId === null) return;
+          const advisorModel = board.advisorModelSelection ?? (yield* resolveModel(board, context));
           yield* dispatchTurn({
             commandId: `vibe-advisor-turn:${saved.itemId}:${saved.promptSeq}:${reason}:retry:${attempt}`,
             threadId: advisorThreadId,
             messageId: saved.advisorPromptMessageId,
             text: promptText,
+            ...(advisorModel !== null ? { modelSelection: advisorModel } : {}),
           }).pipe(Effect.ignoreCause({ log: true }));
           return;
         }
@@ -748,6 +916,15 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (observed.state === "error") {
+            const lastError = observed.shell.session?.lastError ?? null;
+            if (isUsageLockedError(lastError)) {
+              yield* needsYou(
+                item,
+                "usage-limit",
+                `Advisor paused on a usage limit${lastError ? `: ${lastError}` : "."} Switch the Advisor model or account (or turn Advisor off) to continue.`,
+              );
+              return;
+            }
             if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
             yield* finishAdvisor({
               item,
@@ -757,6 +934,45 @@ export const make = Effect.gen(function* () {
               fallbackNote: "Advisor turn failed; continuing with builder.",
             });
             return;
+          }
+          if (observed.state === "incomplete") {
+            const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
+            if (
+              latestTurnId !== null &&
+              resumedIncompleteTurns.get(advisorThreadId) !== latestTurnId &&
+              item.advisorPromptAttempts < VIBE_MAX_PROMPT_RETRIES
+            ) {
+              if (observed.settledForMs < VIBE_RESTART_RESUME_GRACE_MS) return;
+              resumedIncompleteTurns.set(advisorThreadId, latestTurnId);
+              const resumeMessageId = MessageId.make(
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}advisor-resume:${item.itemId}:${randomSuffix()}`,
+              );
+              const advisorModel =
+                board.advisorModelSelection ?? (yield* resolveModel(board, context));
+              const saved = yield* patchItem(item, (latest, now) =>
+                latest.advisorThreadId === advisorThreadId
+                  ? {
+                      ...latest,
+                      advisorPromptMessageId: resumeMessageId,
+                      advisorPromptDispatchedAt: now,
+                      advisorPromptAttempts: latest.advisorPromptAttempts + 1,
+                      updatedAt: now,
+                    }
+                  : null,
+              );
+              if (saved !== null) {
+                settleSeen.delete(advisorThreadId);
+                yield* dispatchTurn({
+                  commandId: `vibe-advisor-resume:${saved.itemId}:${randomSuffix()}`,
+                  threadId: advisorThreadId,
+                  messageId: resumeMessageId,
+                  text: "Solla restarted while you were preparing advisor guidance. Pick up right where you left off, write your concise guidance in your final message, and end with AGENT_STOP on its own line.",
+                  ...(advisorModel !== null ? { modelSelection: advisorModel } : {}),
+                }).pipe(Effect.ignoreCause({ log: true }));
+                yield* note(saved, "Resuming advisor automatically after restart.");
+              }
+              return;
+            }
           }
           const last = yield* store
             .latestAssistantMessage({
@@ -810,6 +1026,29 @@ export const make = Effect.gen(function* () {
         yield* stepAdvisor(item, board, context);
         return;
       }
+      const builderModel = yield* resolveModel(board, context);
+      const switchedBuilder = yield* syncActiveChatModel({
+        item,
+        roleLabel: "builder",
+        threadId: item.workerThreadId,
+        shell: shell.value,
+        desiredModel: builderModel,
+        hasActivePrompt: item.promptMessageId !== null,
+        onSwitchDispatched: (switchMessageId, switchText) =>
+          patchItem(item, (latest, now) =>
+            latest.status === "working" && latest.workerThreadId === item.workerThreadId
+              ? {
+                  ...latest,
+                  promptMessageId: switchMessageId,
+                  promptText: switchText,
+                  promptDispatchedAt: now,
+                  promptAttempts: 0,
+                  updatedAt: now,
+                }
+              : null,
+          ).pipe(Effect.asVoid),
+      });
+      if (switchedBuilder) return;
       if (item.promptMessageId === null) {
         if (
           item.promptSeq === 0 &&
@@ -875,6 +1114,7 @@ export const make = Effect.gen(function* () {
             threadId: item.workerThreadId,
             messageId: saved.promptMessageId,
             text: saved.promptText,
+            ...(builderModel !== null ? { modelSelection: builderModel } : {}),
           }).pipe(Effect.ignoreCause({ log: true }));
           return;
         }
@@ -892,13 +1132,58 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (observed.state === "error") {
+            const lastError = observed.shell.session?.lastError ?? null;
+            if (isUsageLockedError(lastError)) {
+              yield* needsYou(
+                item,
+                "usage-limit",
+                `Builder paused on a usage limit${lastError ? `: ${lastError}` : "."} Switch the Builder model or account to resume.`,
+              );
+              return;
+            }
             if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
-            yield* needsYou(
-              item,
-              "turn-failed",
-              observed.shell.session?.lastError ?? "The agent's turn failed.",
-            );
+            yield* needsYou(item, "turn-failed", lastError ?? "The agent's turn failed.");
             return;
+          }
+          if (observed.state === "incomplete") {
+            const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
+            if (
+              latestTurnId !== null &&
+              resumedIncompleteTurns.get(item.workerThreadId) !== latestTurnId &&
+              item.promptAttempts < VIBE_MAX_PROMPT_RETRIES
+            ) {
+              if (observed.settledForMs < VIBE_RESTART_RESUME_GRACE_MS) return;
+              resumedIncompleteTurns.set(item.workerThreadId, latestTurnId);
+              const resumeMessageId = MessageId.make(
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}resume:${item.itemId}:${randomSuffix()}`,
+              );
+              const resumeText =
+                "Solla restarted while this Vibe item was in progress. Pick up right where you left off, verify your changes, and call `vibe_submit_work` once complete, then end with AGENT_STOP on its own line.";
+              const saved = yield* patchItem(item, (latest, now) =>
+                latest.status === "working" && latest.workerThreadId === item.workerThreadId
+                  ? {
+                      ...latest,
+                      promptMessageId: resumeMessageId,
+                      promptText: resumeText,
+                      promptDispatchedAt: now,
+                      promptAttempts: latest.promptAttempts + 1,
+                      updatedAt: now,
+                    }
+                  : null,
+              );
+              if (saved !== null) {
+                settleSeen.delete(item.workerThreadId);
+                yield* dispatchTurn({
+                  commandId: `vibe-restart-resume:${saved.itemId}:${randomSuffix()}`,
+                  threadId: item.workerThreadId,
+                  messageId: resumeMessageId,
+                  text: resumeText,
+                  ...(builderModel !== null ? { modelSelection: builderModel } : {}),
+                }).pipe(Effect.ignoreCause({ log: true }));
+                yield* note(saved, "Resuming builder automatically after restart.");
+              }
+              return;
+            }
           }
           const last = yield* store
             .latestAssistantMessage({
@@ -1099,6 +1384,7 @@ export const make = Effect.gen(function* () {
       }
       const review = reviewOption.value;
       const shell = yield* getShell(review.reviewerThreadId);
+      const reviewerModel = board.reviewerModelSelection ?? (yield* resolveModel(board, context));
 
       if (review.promptDispatchedAt === null) {
         if (Option.isNone(shell)) {
@@ -1106,10 +1392,7 @@ export const make = Effect.gen(function* () {
             ? yield* getShell(item.workerThreadId)
             : Option.none();
           const modelSelection =
-            board.reviewerModelSelection ??
-            (Option.isSome(workerShell)
-              ? workerShell.value.modelSelection
-              : yield* resolveModel(board, context));
+            reviewerModel ?? (Option.isSome(workerShell) ? workerShell.value.modelSelection : null);
           if (modelSelection === null) {
             yield* closeReview(review, "invalid");
             yield* needsYou(item, "setup-failed", "There is no model to run the reviewer.");
@@ -1146,8 +1429,31 @@ export const make = Effect.gen(function* () {
             item: itemBrief(item, board, context),
             workerSummary: item.submittedSummary,
           }),
+          ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
+          ...(item.attachments && item.attachments.length > 0
+            ? { attachments: item.attachments }
+            : {}),
         }).pipe(Effect.ignoreCause({ log: true }));
         return;
+      }
+
+      if (Option.isSome(shell)) {
+        const switchedReviewer = yield* syncActiveChatModel({
+          item,
+          roleLabel: "reviewer",
+          threadId: review.reviewerThreadId,
+          shell: shell.value,
+          desiredModel: reviewerModel,
+          hasActivePrompt: true,
+          onSwitchDispatched: (switchMessageId) =>
+            patchReview(review, (current, now) => ({
+              ...current,
+              promptMessageId: switchMessageId,
+              promptDispatchedAt: now,
+              promptAttempts: 0,
+            })).pipe(Effect.asVoid),
+        });
+        if (switchedReviewer) return;
       }
 
       const observed = yield* observeChat({
@@ -1196,6 +1502,7 @@ export const make = Effect.gen(function* () {
                     item: itemBrief(item, board, context),
                     workerSummary: item.submittedSummary,
                   }),
+            ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
           }).pipe(Effect.ignoreCause({ log: true }));
           return;
         }
@@ -1209,6 +1516,78 @@ export const make = Effect.gen(function* () {
             yield* closeReview(review, "invalid");
             yield* needsYou(item, "stopped", "Someone stopped the reviewer in its chat.");
             return;
+          }
+          if (observed.state === "error") {
+            const lastError = observed.shell.session?.lastError ?? null;
+            if (isUsageLockedError(lastError)) {
+              yield* closeReview(review, "invalid");
+              yield* patchItem(item, (latest, now) =>
+                latest.status === "reviewing"
+                  ? {
+                      ...latest,
+                      activeReviewId: null,
+                      reviewRoundLimit: latest.reviewRoundLimit + 1,
+                      updatedAt: now,
+                    }
+                  : null,
+              );
+              yield* needsYou(
+                item,
+                "usage-limit",
+                `Reviewer paused on a usage limit${lastError ? `: ${lastError}` : "."} Switch the Reviewer model or account to resume.`,
+              );
+              return;
+            }
+            if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+            yield* closeReview(review, "invalid");
+            yield* patchItem(item, (latest, now) =>
+              latest.status === "reviewing"
+                ? {
+                    ...latest,
+                    activeReviewId: null,
+                    reviewRoundLimit: latest.reviewRoundLimit + 1,
+                    updatedAt: now,
+                  }
+                : null,
+            );
+            yield* needsYou(
+              item,
+              "turn-failed",
+              `Reviewer turn failed${lastError ? `: ${lastError}` : "."}`,
+            );
+            return;
+          }
+          if (observed.state === "incomplete") {
+            const latestTurnId = observed.shell.latestTurn?.turnId ?? null;
+            if (
+              latestTurnId !== null &&
+              resumedIncompleteTurns.get(review.reviewerThreadId) !== latestTurnId &&
+              review.promptAttempts < VIBE_MAX_PROMPT_RETRIES
+            ) {
+              if (observed.settledForMs < VIBE_RESTART_RESUME_GRACE_MS) return;
+              resumedIncompleteTurns.set(review.reviewerThreadId, latestTurnId);
+              const resumeMessageId = MessageId.make(
+                `${VIBE_PROMPT_MESSAGE_ID_PREFIX}review-resume:${review.reviewId}:${randomSuffix()}`,
+              );
+              const saved = yield* patchReview(review, (current, now) => ({
+                ...current,
+                promptMessageId: resumeMessageId,
+                promptDispatchedAt: now,
+                promptAttempts: current.promptAttempts + 1,
+              }));
+              if (saved !== null) {
+                settleSeen.delete(review.reviewerThreadId);
+                yield* dispatchTurn({
+                  commandId: `vibe-review-resume:${review.reviewId}:${randomSuffix()}`,
+                  threadId: review.reviewerThreadId,
+                  messageId: resumeMessageId,
+                  text: "Solla restarted while your review was in progress. Pick up right where you left off, call `vibe_submit_review` once with your grades and findings, and end with AGENT_STOP on its own line.",
+                  ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
+                }).pipe(Effect.ignoreCause({ log: true }));
+                yield* note(item, "Resuming reviewer automatically after restart.");
+              }
+              return;
+            }
           }
           if (review.nudgedAt === null) {
             const nudgeId = MessageId.make(
@@ -1231,6 +1610,7 @@ export const make = Effect.gen(function* () {
               threadId: review.reviewerThreadId,
               messageId: nudgeId,
               text: vibeReviewerNudgePrompt(),
+              ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
             }).pipe(Effect.ignoreCause({ log: true }));
             return;
           }
@@ -1425,10 +1805,16 @@ export const make = Effect.gen(function* () {
     for (const item of claimed) {
       if (item.status === "working" && item.workerThreadId === null) yield* stepItem(item);
     }
-    // Forget settle observations for chats of items the loop no longer runs.
+    // Forget in-memory observations for chats of items the loop no longer runs.
     const activeItemIds = new Set<string>(claimed.map((item) => item.itemId));
     for (const threadId of settleSeen.keys()) {
       if (!activeItemIds.has(itemIdOfVibeThread(threadId))) settleSeen.delete(threadId);
+    }
+    for (const threadId of lastSyncedModel.keys()) {
+      if (!activeItemIds.has(itemIdOfVibeThread(threadId))) lastSyncedModel.delete(threadId);
+    }
+    for (const threadId of resumedIncompleteTurns.keys()) {
+      if (!activeItemIds.has(itemIdOfVibeThread(threadId))) resumedIncompleteTurns.delete(threadId);
     }
   }).pipe(
     Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.drain-failed", { cause })),

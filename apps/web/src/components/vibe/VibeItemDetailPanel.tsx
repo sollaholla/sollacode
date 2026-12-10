@@ -1,11 +1,19 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type {
-  EnvironmentId,
-  VibeItem,
-  VibeItemImage,
-  VibeNote,
-  VibeReview,
+import {
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
+  VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_MAX_TAGS_PER_ITEM,
+  type ChatImageAttachment,
+  type EnvironmentId,
+  type VibeItem,
+  type VibeItemImage,
+  type VibeItemPriority,
+  type VibeItemType,
+  type VibeNote,
+  type VibeReview,
+  type VibeTag,
 } from "@t3tools/contracts";
 import {
   lowestVibeGrade,
@@ -17,28 +25,47 @@ import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
+  ArrowLeftToLineIcon,
   CheckCircle2Icon,
   CompassIcon,
   ExternalLinkIcon,
   GitBranchIcon,
   HammerIcon,
   ImageIcon,
+  PaperclipIcon,
+  PlusIcon,
   RotateCcwIcon,
+  TagIcon,
   Trash2Icon,
   XCircleIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
+} from "react";
 
 import { useAssetUrl } from "../../assets/assetUrls";
 import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogPanel, DialogTitle } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
+import {
+  readImageFilesToUploads,
+  VIBE_ITEM_TYPE_META,
+  VIBE_PRIORITY_META,
+  vibeCustomTagClassName,
+} from "./vibeTags";
 
 function statusMeta(item: VibeItem): { readonly label: string; readonly className: string } {
   if (item.status === "working" && item.advisorThreadId !== null) {
@@ -71,11 +98,75 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
         className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
       };
     case "needs-you":
-      return {
-        label: "Needs you",
-        className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
-      };
+      return item.attention?.kind === "usage-limit"
+        ? {
+            label: "Usage paused",
+            className: "bg-amber-500/20 text-amber-800 dark:text-amber-300",
+          }
+        : {
+            label: "Needs you",
+            className: "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+          };
   }
+}
+
+function VibeAttachmentTile({
+  environmentId,
+  attachment,
+  canRemove,
+  removing,
+  onOpen,
+  onRemove,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly attachment: ChatImageAttachment;
+  readonly canRemove: boolean;
+  readonly removing: boolean;
+  readonly onOpen: (url: string, title: string) => void;
+  readonly onRemove: () => void;
+}) {
+  const resource = useMemo(
+    () => ({ _tag: "attachment" as const, attachmentId: attachment.id }),
+    [attachment.id],
+  );
+  const url = useAssetUrl(environmentId, resource);
+  return (
+    <div className="group relative overflow-hidden rounded-xl border border-border/80 bg-muted/30">
+      <button
+        type="button"
+        disabled={!url}
+        onClick={() => url && onOpen(url, attachment.name)}
+        className="block w-full text-left focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        {url ? (
+          <img
+            src={url}
+            alt={attachment.name}
+            loading="lazy"
+            className="aspect-video w-full object-cover transition-transform group-hover:scale-[1.02]"
+          />
+        ) : (
+          <div className="flex aspect-video items-center justify-center text-xs text-muted-foreground">
+            <ImageIcon className="size-4 opacity-50" />
+          </div>
+        )}
+        <div className="truncate border-t border-border/70 bg-card/95 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+          {attachment.name}
+        </div>
+      </button>
+      {canRemove ? (
+        <button
+          type="button"
+          disabled={removing}
+          aria-label={`Remove ${attachment.name}`}
+          onClick={onRemove}
+          className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border/70 transition-colors hover:bg-destructive hover:text-destructive-foreground"
+        >
+          <XIcon className="size-3.5" />
+        </button>
+      ) : null}
+    </div>
+  );
 }
 
 function VibeScreenshotTile({
@@ -123,12 +214,14 @@ function VibeScreenshotTile({
 
 export function VibeItemDetailPanel({
   environmentId,
+  workspaceRoot,
   item,
   notes,
   reviews,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly workspaceRoot?: string | undefined;
   readonly item: VibeItem;
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
@@ -136,22 +229,29 @@ export function VibeItemDetailPanel({
 }) {
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description);
+  const [editingBrief, setEditingBrief] = useState(false);
+  const [tagDraft, setTagDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expandedImage, setExpandedImage] = useState<{
     readonly url: string;
     readonly title: string;
   } | null>(null);
+  const attachmentInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setTitle(item.title);
     setDescription(item.description);
+    setEditingBrief(false);
+    setTagDraft("");
     setConfirmDelete(false);
     setError(null);
   }, [item.itemId, item.title, item.description]);
 
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
+  const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
@@ -166,12 +266,20 @@ export function VibeItemDetailPanel({
     [imagesResult],
   );
 
-  const canEdit = item.status === "queued";
+  const canEditBrief = item.status === "queued";
+  const canReturnToQueue = item.status === "working" || item.status === "reviewing";
+  const canEditAttachments = item.status !== "done";
   const canDelete = !vibeItemHoldsAgentSlot(item.status);
   const isDirty = title.trim() !== item.title || description !== item.description;
   const badge = statusMeta(item);
+  const itemAttachments = item.attachments ?? [];
+  const itemTags = item.tags ?? [];
+  const markdownCwd = item.worktreePath ?? workspaceRoot;
+  const activeThreadRef = item.workerThreadId
+    ? scopeThreadRef(environmentId, item.workerThreadId)
+    : undefined;
 
-  async function handleSave() {
+  async function handleSaveBrief() {
     const trimmed = title.trim();
     if (!trimmed || saving) return;
     setSaving(true);
@@ -183,6 +291,106 @@ export function VibeItemDetailPanel({
     setSaving(false);
     if (result._tag === "Failure") {
       setError("Could not save changes.");
+      return;
+    }
+    setEditingBrief(false);
+  }
+
+  async function handleUpdateMetadata(patch: {
+    readonly itemType?: VibeItemType | null;
+    readonly priority?: VibeItemPriority | null;
+    readonly tags?: ReadonlyArray<VibeTag>;
+  }) {
+    setError(null);
+    const result = await updateItem({
+      environmentId,
+      input: { itemId: item.itemId, ...patch },
+    });
+    if (result._tag === "Failure") {
+      setError("Could not update tags.");
+    }
+  }
+
+  async function handleAddTag(raw: string) {
+    const cleaned = raw.trim();
+    if (!cleaned || itemTags.length >= VIBE_MAX_TAGS_PER_ITEM) return;
+    if (itemTags.some((existing) => existing.toLowerCase() === cleaned.toLowerCase())) {
+      setTagDraft("");
+      return;
+    }
+    setTagDraft("");
+    await handleUpdateMetadata({ tags: [...itemTags, cleaned as VibeTag] });
+  }
+
+  async function handleAddAttachmentFiles(files: ReadonlyArray<File>) {
+    if (!canEditAttachments || files.length === 0 || uploadingAttachments) return;
+    const remaining = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - itemAttachments.length);
+    if (remaining === 0) {
+      setError(`At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`);
+      return;
+    }
+    setUploadingAttachments(true);
+    setError(null);
+    try {
+      const { uploads, rejectedReason } = await readImageFilesToUploads(files, remaining);
+      if (rejectedReason) setError(rejectedReason);
+      if (uploads.length === 0) return;
+      const result = await updateItem({
+        environmentId,
+        input: { itemId: item.itemId, addAttachments: [...uploads] },
+      });
+      if (result._tag === "Failure") {
+        setError("Could not add attachment.");
+      }
+    } finally {
+      setUploadingAttachments(false);
+    }
+  }
+
+  async function handleRemoveAttachment(attachmentId: string) {
+    if (!canEditAttachments || uploadingAttachments) return;
+    setUploadingAttachments(true);
+    setError(null);
+    const result = await updateItem({
+      environmentId,
+      input: { itemId: item.itemId, removeAttachmentIds: [attachmentId] },
+    });
+    setUploadingAttachments(false);
+    if (result._tag === "Failure") {
+      setError("Could not remove attachment.");
+    }
+  }
+
+  function handlePaste(event: ReactClipboardEvent<HTMLElement>) {
+    if (!canEditAttachments) return;
+    const files = Array.from(event.clipboardData.files).filter((file) =>
+      file.type.startsWith("image/"),
+    );
+    if (files.length === 0) return;
+    event.preventDefault();
+    void handleAddAttachmentFiles(files);
+  }
+
+  function handleDrop(event: ReactDragEvent<HTMLElement>) {
+    if (!canEditAttachments) return;
+    const files = Array.from(event.dataTransfer.files).filter((file) =>
+      file.type.startsWith("image/"),
+    );
+    if (files.length === 0) return;
+    event.preventDefault();
+    void handleAddAttachmentFiles(files);
+  }
+
+  async function handleReturnToQueue() {
+    setSaving(true);
+    setError(null);
+    const result = await moveItem({
+      environmentId,
+      input: { itemId: item.itemId, beforeItemId: null },
+    });
+    setSaving(false);
+    if (result._tag === "Failure") {
+      setError("Could not return this item to the queue.");
     }
   }
 
@@ -224,7 +432,14 @@ export function VibeItemDetailPanel({
     <>
       <aside
         aria-label="Item details"
-        className="flex h-full w-full flex-col bg-card max-md:fixed max-md:inset-0 max-md:z-40 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] md:w-[27rem] md:max-w-md md:shrink-0 md:border-l md:border-border/80"
+        onPaste={handlePaste}
+        onDragOver={(event) => {
+          if (canEditAttachments && Array.from(event.dataTransfer.types).includes("Files")) {
+            event.preventDefault();
+          }
+        }}
+        onDrop={handleDrop}
+        className="flex h-full w-full flex-col bg-card max-md:fixed max-md:inset-0 max-md:z-40 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] md:w-[29rem] md:max-w-lg md:shrink-0 md:border-l md:border-border/80"
       >
         <div className="flex items-start justify-between gap-3 border-b border-border/80 px-4 py-3.5">
           <div className="min-w-0 flex-1 space-y-1.5">
@@ -295,9 +510,25 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
-          {/* Workspace / chat links */}
-          {item.workerThreadId || item.advisorThreadId || item.branch || item.mergedCommit ? (
+          {/* Workspace / chat links & Return to queue */}
+          {item.workerThreadId ||
+          item.advisorThreadId ||
+          item.branch ||
+          item.mergedCommit ||
+          canReturnToQueue ? (
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              {canReturnToQueue ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={saving}
+                  onClick={() => void handleReturnToQueue()}
+                >
+                  <ArrowLeftToLineIcon className="size-3" />
+                  Return to queue
+                </Button>
+              ) : null}
               {item.workerThreadId ? (
                 <Link
                   to="/$environmentId/$threadId"
@@ -338,12 +569,142 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
-          {/* Description */}
+          {/* Tags & priority */}
+          <section className="flex flex-col gap-2.5">
+            <div className="flex items-center gap-1.5">
+              <TagIcon className="size-3 text-muted-foreground" />
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Tags
+              </h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                value={item.itemType ?? "__none__"}
+                onValueChange={(value) =>
+                  void handleUpdateMetadata({
+                    itemType: value && value !== "__none__" ? (value as VibeItemType) : null,
+                  })
+                }
+              >
+                <SelectTrigger size="sm" aria-label="Item type" className="h-7 w-28 text-xs">
+                  {item.itemType ? VIBE_ITEM_TYPE_META[item.itemType].label : "Type…"}
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="__none__">No type</SelectItem>
+                  {VIBE_ITEM_TYPES.map((type) => (
+                    <SelectItem key={type} value={type}>
+                      {VIBE_ITEM_TYPE_META[type].label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+
+              <Select
+                value={item.priority ?? "__none__"}
+                onValueChange={(value) =>
+                  void handleUpdateMetadata({
+                    priority: value && value !== "__none__" ? (value as VibeItemPriority) : null,
+                  })
+                }
+              >
+                <SelectTrigger size="sm" aria-label="Item priority" className="h-7 w-28 text-xs">
+                  {item.priority ? VIBE_PRIORITY_META[item.priority].label : "Priority…"}
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="__none__">No priority</SelectItem>
+                  {VIBE_ITEM_PRIORITIES.map((priority) => (
+                    <SelectItem key={priority} value={priority}>
+                      {VIBE_PRIORITY_META[priority].label}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {item.priority ? (
+                <span
+                  className={cn(
+                    "inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                    VIBE_PRIORITY_META[item.priority].badgeClassName,
+                  )}
+                >
+                  {VIBE_PRIORITY_META[item.priority].label}
+                </span>
+              ) : null}
+              {item.itemType ? (
+                <span
+                  className={cn(
+                    "inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold",
+                    VIBE_ITEM_TYPE_META[item.itemType].badgeClassName,
+                  )}
+                >
+                  {VIBE_ITEM_TYPE_META[item.itemType].label}
+                </span>
+              ) : null}
+              {itemTags.map((tag) => (
+                <span
+                  key={tag}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                    vibeCustomTagClassName(tag),
+                  )}
+                >
+                  {tag}
+                  <button
+                    type="button"
+                    aria-label={`Remove tag ${tag}`}
+                    onClick={() =>
+                      void handleUpdateMetadata({
+                        tags: itemTags.filter((entry) => entry !== tag),
+                      })
+                    }
+                    className="rounded-full p-0.5 opacity-70 hover:opacity-100"
+                  >
+                    <XIcon className="size-2.5" />
+                  </button>
+                </span>
+              ))}
+              {itemTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
+                <input
+                  type="text"
+                  value={tagDraft}
+                  onChange={(event) => setTagDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === ",") {
+                      event.preventDefault();
+                      void handleAddTag(tagDraft);
+                    }
+                  }}
+                  onBlur={() => {
+                    if (tagDraft.trim()) void handleAddTag(tagDraft);
+                  }}
+                  placeholder="+ Add tag"
+                  aria-label="Add custom tag"
+                  className="h-6 w-24 rounded-full border border-dashed border-border/80 bg-transparent px-2 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                />
+              ) : null}
+            </div>
+          </section>
+
+          {/* Brief (Markdown rendered) */}
           <section className="flex flex-col gap-2">
-            <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Brief
-            </h3>
-            {canEdit ? (
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Brief
+              </h3>
+              {canEditBrief ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setEditingBrief((prev) => !prev)}
+                >
+                  {editingBrief ? "Preview" : "Edit"}
+                </Button>
+              ) : null}
+            </div>
+            {canEditBrief && editingBrief ? (
               <div className="flex flex-col gap-2.5">
                 <Input
                   size="sm"
@@ -355,9 +716,9 @@ export function VibeItemDetailPanel({
                   size="sm"
                   value={description}
                   aria-label="Item description"
-                  rows={5}
+                  rows={6}
                   onChange={(event) => setDescription(event.target.value)}
-                  placeholder="Describe what the builder should implement and verify…"
+                  placeholder="Supports Markdown — describe what the builder should implement and verify…"
                 />
                 {isDirty ? (
                   <div className="flex justify-end gap-2">
@@ -369,6 +730,7 @@ export function VibeItemDetailPanel({
                       onClick={() => {
                         setTitle(item.title);
                         setDescription(item.description);
+                        setEditingBrief(false);
                       }}
                     >
                       Cancel
@@ -377,25 +739,99 @@ export function VibeItemDetailPanel({
                       type="button"
                       size="xs"
                       disabled={saving || title.trim().length === 0}
-                      onClick={() => void handleSave()}
+                      onClick={() => void handleSaveBrief()}
                     >
                       Save changes
                     </Button>
                   </div>
                 ) : null}
               </div>
+            ) : item.description.trim().length > 0 ? (
+              <div className="rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
+                <ChatMarkdown
+                  text={item.description}
+                  cwd={markdownCwd}
+                  threadRef={activeThreadRef}
+                  lineBreaks
+                />
+              </div>
             ) : (
-              <p className="whitespace-pre-wrap rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
-                {item.description || "No description provided."}
+              <p className="rounded-xl border border-dashed border-border/70 px-3.5 py-4 text-center text-xs text-muted-foreground">
+                No brief provided.
               </p>
             )}
           </section>
 
-          {/* Screenshots */}
+          {/* Item Attachments */}
+          <section className="flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <PaperclipIcon className="size-3 text-muted-foreground" />
+                <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Attachments ({itemAttachments.length})
+                </h3>
+              </div>
+              {canEditAttachments ? (
+                <>
+                  <input
+                    ref={attachmentInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    className="hidden"
+                    onChange={(event) => {
+                      const files = Array.from(event.target.files ?? []);
+                      event.target.value = "";
+                      void handleAddAttachmentFiles(files);
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={
+                      uploadingAttachments || itemAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS
+                    }
+                    onClick={() => attachmentInputRef.current?.click()}
+                  >
+                    <PlusIcon className="size-3" />
+                    {uploadingAttachments ? "Adding…" : "Add image"}
+                  </Button>
+                </>
+              ) : null}
+            </div>
+            {vibeItemHoldsAgentSlot(item.status) ? (
+              <p className="text-[11px] text-muted-foreground">
+                Adding or removing attachments notifies the active agent automatically. You can also
+                paste or drop images here.
+              </p>
+            ) : null}
+            {itemAttachments.length > 0 ? (
+              <div className="grid grid-cols-2 gap-2.5">
+                {itemAttachments.map((attachment) => (
+                  <VibeAttachmentTile
+                    key={attachment.id}
+                    environmentId={environmentId}
+                    attachment={attachment}
+                    canRemove={canEditAttachments}
+                    removing={uploadingAttachments}
+                    onOpen={(url, label) => setExpandedImage({ url, title: label })}
+                    onRemove={() => void handleRemoveAttachment(attachment.id)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="rounded-xl border border-dashed border-border/70 px-3.5 py-3 text-center text-xs text-muted-foreground">
+                No attachments yet. Paste, drop, or add images for the agents.
+              </p>
+            )}
+          </section>
+
+          {/* Agent Screenshots */}
           {images.length > 0 ? (
             <section className="flex flex-col gap-2">
               <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                Screenshots ({images.length})
+                Verification screenshots ({images.length})
               </h3>
               <div className="grid grid-cols-2 gap-2.5">
                 {images.map((image) => (
@@ -450,9 +886,14 @@ export function VibeItemDetailPanel({
                         </Link>
                       </div>
                       {review.summary ? (
-                        <p className="whitespace-pre-wrap leading-relaxed text-muted-foreground">
-                          {review.summary}
-                        </p>
+                        <div className="text-xs leading-relaxed text-muted-foreground">
+                          <ChatMarkdown
+                            text={review.summary}
+                            cwd={markdownCwd}
+                            threadRef={scopeThreadRef(environmentId, review.reviewerThreadId)}
+                            lineBreaks
+                          />
+                        </div>
                       ) : null}
                       {review.grades.length > 0 ? (
                         <div className="flex flex-col gap-1.5">
@@ -477,9 +918,17 @@ export function VibeItemDetailPanel({
                                   </span>
                                 </div>
                                 {entry.findings ? (
-                                  <p className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">
-                                    {entry.findings}
-                                  </p>
+                                  <div className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+                                    <ChatMarkdown
+                                      text={entry.findings}
+                                      cwd={markdownCwd}
+                                      threadRef={scopeThreadRef(
+                                        environmentId,
+                                        review.reviewerThreadId,
+                                      )}
+                                      lineBreaks
+                                    />
+                                  </div>
                                 ) : null}
                               </div>
                             );

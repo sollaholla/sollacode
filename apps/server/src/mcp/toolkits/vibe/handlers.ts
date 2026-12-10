@@ -163,6 +163,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           projectId,
           title,
           description: input.description ?? "",
+          ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+          ...(input.priority !== undefined ? { priority: input.priority } : {}),
+          ...(input.tags != null ? { tags: input.tags } : {}),
         })
         .pipe(Effect.mapError(mapErr));
       return {
@@ -179,6 +182,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           itemId,
           ...(title ? { title } : {}),
           ...(input.description != null ? { description: input.description } : {}),
+          ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+          ...(input.priority !== undefined ? { priority: input.priority } : {}),
+          ...(input.tags != null ? { tags: input.tags } : {}),
         })
         .pipe(Effect.mapError(mapErr));
       return {

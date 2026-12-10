@@ -8,6 +8,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./orchestration/model.ts";
+import { ChatImageAttachment, UploadChatImageAttachment } from "./orchestration/shared.ts";
 
 // ---------------------------------------------------------------------------
 // Vibe: a project's agentic kanban board.
@@ -33,6 +34,20 @@ export const VIBE_ITEM_TITLE_MAX_LENGTH = 200;
 export const VIBE_ITEM_DESCRIPTION_MAX_LENGTH = 20_000;
 export const VIBE_NOTE_MAX_LENGTH = 2_000;
 export const VIBE_FINDINGS_MAX_LENGTH = 6_000;
+export const VIBE_MAX_TAGS_PER_ITEM = 12;
+export const VIBE_TAG_MAX_LENGTH = 32;
+export const VIBE_MAX_ITEM_ATTACHMENTS = 10;
+
+export const VIBE_ITEM_TYPES = ["bug", "feature", "chore", "refactor", "docs", "perf"] as const;
+export const VibeItemType = Schema.Literals(VIBE_ITEM_TYPES);
+export type VibeItemType = typeof VibeItemType.Type;
+
+export const VIBE_ITEM_PRIORITIES = ["blocker", "high", "medium", "low"] as const;
+export const VibeItemPriority = Schema.Literals(VIBE_ITEM_PRIORITIES);
+export type VibeItemPriority = typeof VibeItemPriority.Type;
+
+export const VibeTag = TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_TAG_MAX_LENGTH));
+export type VibeTag = typeof VibeTag.Type;
 export const VIBE_REVIEW_SUMMARY_MAX_LENGTH = 4_000;
 export const VIBE_MAX_REVIEW_DISCIPLINES = 8;
 /** Items one board holds, done ones included; keeps the board snapshot bounded. */
@@ -80,7 +95,9 @@ export type VibeItemStatus = typeof VibeItemStatus.Type;
 export const VibeAttentionKind = Schema.Literals([
   /** Creating the item's worktree or chat failed. */
   "setup-failed",
-  /** The worker's turn errored. */
+  /** The worker, advisor, or reviewer hit a provider usage limit. */
+  "usage-limit",
+  /** The worker, advisor, or reviewer's turn errored. */
   "turn-failed",
   /** Someone stopped the worker or reviewer in its chat. */
   "stopped",
@@ -149,6 +166,10 @@ export const VibeItem = Schema.Struct({
   submittedSummary: Schema.NullOr(Schema.String),
   attention: Schema.NullOr(VibeAttention),
   mergedCommit: Schema.NullOr(TrimmedNonEmptyString),
+  itemType: Schema.optionalKey(Schema.NullOr(VibeItemType)),
+  priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
+  tags: Schema.optionalKey(Schema.Array(VibeTag)),
+  attachments: Schema.optionalKey(Schema.Array(ChatImageAttachment)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   startedAt: Schema.NullOr(IsoDateTime),
@@ -212,6 +233,15 @@ export const VibeItemCounts = Schema.Struct({
 });
 export type VibeItemCounts = typeof VibeItemCounts.Type;
 
+export const VibeBoardAttentionItem = Schema.Struct({
+  itemId: VibeItemId,
+  title: TrimmedNonEmptyString,
+  kind: VibeAttentionKind,
+  message: TrimmedNonEmptyString,
+  at: IsoDateTime,
+});
+export type VibeBoardAttentionItem = typeof VibeBoardAttentionItem.Type;
+
 export const VibeBoardSummary = Schema.Struct({
   projectId: ProjectId,
   status: VibeBoardStatus,
@@ -223,6 +253,8 @@ export const VibeBoardSummary = Schema.Struct({
   reviewsFailed: NonNegativeInt,
   /** Titles of the items being worked on or reviewed right now. */
   activeTitles: Schema.Array(Schema.String),
+  /** Items currently waiting on user attention (usage limit, error, merge block, etc.). */
+  attentionItems: Schema.optionalKey(Schema.Array(VibeBoardAttentionItem)),
   updatedAt: IsoDateTime,
 });
 export type VibeBoardSummary = typeof VibeBoardSummary.Type;
@@ -285,6 +317,12 @@ export const VibeItemCreateInput = Schema.Struct({
   projectId: ProjectId,
   title: VibeItemTitle,
   description: VibeItemDescription,
+  itemType: Schema.optional(Schema.NullOr(VibeItemType)),
+  priority: Schema.optional(Schema.NullOr(VibeItemPriority)),
+  tags: Schema.optional(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_TAGS_PER_ITEM))),
+  attachments: Schema.optional(
+    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
 });
 export type VibeItemCreateInput = typeof VibeItemCreateInput.Type;
 
@@ -292,6 +330,13 @@ export const VibeItemUpdateInput = Schema.Struct({
   itemId: VibeItemId,
   title: Schema.optional(VibeItemTitle),
   description: Schema.optional(VibeItemDescription),
+  itemType: Schema.optional(Schema.NullOr(VibeItemType)),
+  priority: Schema.optional(Schema.NullOr(VibeItemPriority)),
+  tags: Schema.optional(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_TAGS_PER_ITEM))),
+  addAttachments: Schema.optional(
+    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+  removeAttachmentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
 export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
 

@@ -6,6 +6,7 @@ import {
   type ProjectId,
   type ThreadId,
   type TurnId,
+  VibeAttention,
   VibeBoard,
   VibeItem,
   VibeNote,
@@ -93,6 +94,13 @@ export interface VibeActiveTitle {
   readonly title: string;
 }
 
+export interface VibeAttentionItemRow {
+  readonly projectId: ProjectId;
+  readonly itemId: VibeItemId;
+  readonly title: string;
+  readonly attention: VibeAttention;
+}
+
 export interface VibeImageRow {
   readonly threadId: ThreadId;
   readonly attachmentId: string;
@@ -176,6 +184,10 @@ export interface VibeStoreShape {
   >;
   readonly activeTitles: () => Effect.Effect<
     ReadonlyArray<VibeActiveTitle>,
+    ProjectionRepositoryError
+  >;
+  readonly attentionItems: () => Effect.Effect<
+    ReadonlyArray<VibeAttentionItemRow>,
     ProjectionRepositoryError
   >;
 
