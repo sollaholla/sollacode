@@ -1,4 +1,6 @@
 import { ProviderInstanceId, ThreadId, type TurnId } from "@t3tools/contracts";
+import { isBrowserTabCleanupMessageId } from "@t3tools/shared/browserTabCleanup";
+import { isResponseRequestNudgeMessageId } from "@t3tools/shared/responseApprovalPrompt";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -15,7 +17,7 @@ import type {
 import {
   activeTurnMessageIdFromSourceTurnId,
   isSyntheticAgentLoopUserMessage,
-  isVmAgentTaskPromptMessageId,
+  isUserScheduledPromptMessageId,
 } from "../../agentModeContinuation.ts";
 import type {
   ThreadWorkExecutionOutcome,
@@ -114,16 +116,19 @@ export const emptyAdmissionState = (): AdmissionState => ({
 // They still obey the normal global and per-provider concurrency caps.
 export const recoveryKind = (kind: ThreadWorkKind): boolean => kind === "authentication-resume";
 
-// Explicit sends must not wait for unrelated, potentially hours-long turns.
-// They still own a per-thread lease and count toward capacity, so automatic
-// work cannot expand while the user is already keeping the provider busy.
+// Explicit sends and immediate post-turn follow-ups (user-card nudges and
+// browser-tab cleanup) must not wait for unrelated, potentially hours-long
+// turns. They still own a per-thread lease and count toward capacity, so
+// automatic background work cannot expand while the provider is already busy.
 export const isUserDelivery = (obligation: ThreadWorkObligation): boolean => {
   if (obligation.kind !== "active-turn-recovery") return false;
   const messageId = activeTurnMessageIdFromSourceTurnId(obligation.sourceTurnId);
   return (
     messageId !== null &&
-    !isVmAgentTaskPromptMessageId(messageId) &&
-    !isSyntheticAgentLoopUserMessage({ role: "user", id: messageId })
+    !isUserScheduledPromptMessageId(messageId) &&
+    (isResponseRequestNudgeMessageId(messageId) ||
+      isBrowserTabCleanupMessageId(messageId) ||
+      !isSyntheticAgentLoopUserMessage({ role: "user", id: messageId }))
   );
 };
 

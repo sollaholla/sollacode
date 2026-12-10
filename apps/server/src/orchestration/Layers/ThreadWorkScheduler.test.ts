@@ -1080,4 +1080,82 @@ userDeliveryLayer("ThreadWorkScheduler user delivery", (it) => {
         }),
       ),
   );
+
+  it.effect(
+    "delivers post-turn user-card nudges and browser-tab cleanup even when provider capacity is full",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repository = yield* ThreadWorkObligationRepository;
+          const scheduler = yield* ThreadWorkScheduler;
+          const backgroundStarted = yield* Deferred.make<void>();
+          const releaseBackground = yield* Deferred.make<void>();
+          const nudgeStarted = yield* Deferred.make<void>();
+          const cleanupStarted = yield* Deferred.make<void>();
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const provider = ProviderInstanceId.make("codex");
+          const insert = (
+            id: string,
+            threadId: ThreadId,
+            kind: "agent-continuation" | "active-turn-recovery",
+            sourceTurnId: TurnId,
+          ) =>
+            repository.insert({
+              obligationId: id,
+              threadId,
+              sourceTurnId,
+              kind,
+              state: "pending",
+              providerInstanceId: provider,
+              attempt: 0,
+              nextAttemptAt: null,
+              claimedAt: null,
+              leaseExpiresAt: null,
+              blockedReason: null,
+              createdAt: now,
+              updatedAt: now,
+            });
+
+          yield* scheduler.registerHandler("agent-continuation", () =>
+            Deferred.succeed(backgroundStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseBackground)),
+              Effect.as({ state: "completed" as const }),
+            ),
+          );
+          yield* scheduler.registerHandler("active-turn-recovery", (work) =>
+            Deferred.succeed(
+              work.obligationId === "nudge-followup" ? nudgeStarted : cleanupStarted,
+              undefined,
+            ).pipe(Effect.as({ state: "completed" as const })),
+          );
+
+          yield* insert(
+            "busy-background",
+            ThreadId.make("busy-bg-thread"),
+            "agent-continuation",
+            TurnId.make("bg-turn"),
+          );
+          yield* scheduler.start();
+          yield* Deferred.await(backgroundStarted);
+
+          yield* insert(
+            "nudge-followup",
+            ThreadId.make("nudge-thread"),
+            "active-turn-recovery",
+            activeTurnWorkSourceId(MessageId.make("response-request-nudge:assistant:turn-1")),
+          );
+          yield* insert(
+            "cleanup-followup",
+            ThreadId.make("cleanup-thread"),
+            "active-turn-recovery",
+            activeTurnWorkSourceId(MessageId.make("browser-tab-cleanup-message:thread-1:turn-1")),
+          );
+          yield* scheduler.wake();
+
+          yield* Deferred.await(nudgeStarted);
+          yield* Deferred.await(cleanupStarted);
+          yield* Deferred.succeed(releaseBackground, undefined);
+        }),
+      ),
+  );
 });
