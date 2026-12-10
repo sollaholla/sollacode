@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import {
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
   type ProjectId,
@@ -32,6 +33,11 @@ const fixture = vi.hoisted(() => ({
   projectThreads: [] as Array<Record<string, unknown>>,
   updateBoard: vi.fn(async () => ({ _tag: "Success" })),
   autoTag: vi.fn(async () => ({ _tag: "Success" })),
+  autoIntake: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success" as const,
+    value: { threadId: "thread-intake-1" as ThreadId },
+  })),
+  createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
 }));
@@ -92,6 +98,8 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: { readonly _tag?: string }) => {
     if (cmd?._tag === "updateBoard") return fixture.updateBoard;
     if (cmd?._tag === "autoTag") return fixture.autoTag;
+    if (cmd?._tag === "autoIntake") return fixture.autoIntake;
+    if (cmd?._tag === "createItem") return fixture.createItem;
     return fixture.noopCommand;
   },
 }));
@@ -212,17 +220,33 @@ function renderBoard(container: HTMLDivElement) {
 }
 
 describe("VibeBoardPage", () => {
+  let originalGetAnimationsDescriptor: PropertyDescriptor | undefined;
+  let patchedGetAnimations = false;
+
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    patchedGetAnimations = false;
+    originalGetAnimationsDescriptor = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "getAnimations",
+    );
     if (typeof Element.prototype.getAnimations !== "function") {
       Object.defineProperty(Element.prototype, "getAnimations", {
         configurable: true,
         value: () => [],
       });
+      patchedGetAnimations = true;
     }
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
     fixture.updateBoard.mockClear();
     fixture.autoTag.mockClear();
+    fixture.autoIntake.mockReset();
+    fixture.autoIntake.mockImplementation(async () => ({
+      _tag: "Success" as const,
+      value: { threadId: "thread-intake-1" as ThreadId },
+    }));
+    fixture.createItem.mockReset();
+    fixture.createItem.mockImplementation(async () => ({ _tag: "Success" as const }));
     fixture.configs = new Map([[ENV_ID, { providers: [], environment: { label: "Studio Mac" } }]]);
     fixture.projects = [
       {
@@ -238,6 +262,13 @@ describe("VibeBoardPage", () => {
   });
 
   afterEach(() => {
+    if (patchedGetAnimations) {
+      if (originalGetAnimationsDescriptor) {
+        Object.defineProperty(Element.prototype, "getAnimations", originalGetAnimationsDescriptor);
+      } else {
+        delete (Element.prototype as { getAnimations?: unknown }).getAnimations;
+      }
+    }
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -459,7 +490,7 @@ describe("VibeBoardPage", () => {
         });
       };
 
-      const dispatchClipboardPaste = async (
+      const dispatchClipboardPaste = (
         target: Element,
         clipboardData: {
           readonly files: ReadonlyArray<File>;
@@ -469,15 +500,16 @@ describe("VibeBoardPage", () => {
             readonly getAsFile: () => File | null;
           }>;
         },
+        options?: { readonly defaultPrevented?: boolean },
       ) => {
         const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+        if (options?.defaultPrevented) {
+          pasteEvent.preventDefault();
+        }
         Object.defineProperty(pasteEvent, "clipboardData", {
           value: clipboardData,
         });
-        await act(async () => {
-          target.dispatchEvent(pasteEvent);
-          await new Promise((resolve) => setTimeout(resolve, 25));
-        });
+        target.dispatchEvent(pasteEvent);
         return pasteEvent;
       };
 
@@ -487,30 +519,62 @@ describe("VibeBoardPage", () => {
       expect(autoTextarea).not.toBeNull();
 
       // Plain text paste does not preventDefault or attach anything.
-      const textPaste = await dispatchClipboardPaste(autoTextarea!, {
-        files: [],
-        items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+      let textPaste!: Event;
+      await act(async () => {
+        textPaste = dispatchClipboardPaste(autoTextarea!, {
+          files: [],
+          items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+        });
       });
       expect(textPaste.defaultPrevented).toBe(false);
       expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(0);
 
-      // Single screenshot exposed via both files and items with different lastModified attaches once.
-      const shotFromFiles = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+      // Single screenshot exposed via both files and items with different lastModified attaches once
+      // and stops propagation so outer paste listeners do not also see it.
+      const outerPasteSpy = vi.fn();
+      document.body.addEventListener("paste", outerPasteSpy);
+      try {
+        const shotFromFiles = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+          type: "image/png",
+          lastModified: 1_700_000_000_000,
+        });
+        const shotFromItems = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+          type: "image/png",
+          lastModified: 1_700_000_000_015,
+        });
+        let singleImagePaste!: Event;
+        await act(async () => {
+          singleImagePaste = dispatchClipboardPaste(autoTextarea!, {
+            files: [shotFromFiles],
+            items: [{ kind: "file", type: "image/png", getAsFile: () => shotFromItems }],
+          });
+        });
+        expect(singleImagePaste.defaultPrevented).toBe(true);
+        expect(outerPasteSpy).not.toHaveBeenCalled();
+        await vi.waitFor(() => {
+          expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(1);
+        });
+      } finally {
+        document.body.removeEventListener("paste", outerPasteSpy);
+      }
+
+      // Already-defaultPrevented paste event is ignored.
+      const ignoredShot = new File([new Uint8Array([7, 7, 7])], "ignored.png", {
         type: "image/png",
-        lastModified: 1_700_000_000_000,
       });
-      const shotFromItems = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
-        type: "image/png",
-        lastModified: 1_700_000_000_015,
+      await act(async () => {
+        dispatchClipboardPaste(
+          autoTextarea!,
+          {
+            files: [ignoredShot],
+            items: [{ kind: "file", type: "image/png", getAsFile: () => ignoredShot }],
+          },
+          { defaultPrevented: true },
+        );
       });
-      const singleImagePaste = await dispatchClipboardPaste(autoTextarea!, {
-        files: [shotFromFiles],
-        items: [{ kind: "file", type: "image/png", getAsFile: () => shotFromItems }],
-      });
-      expect(singleImagePaste.defaultPrevented).toBe(true);
       expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(1);
 
-      // Switch to Manual tab and paste two distinct images in one clipboard action.
+      // Switch to Manual tab and paste two distinct images where items carry distinct lastModified timestamps.
       const manualTab = Array.from(
         document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
       ).find((tab) => tab.textContent?.trim() === "Manual");
@@ -522,23 +586,291 @@ describe("VibeBoardPage", () => {
       const manualTitleInput = document.querySelector<HTMLInputElement>("#vibe-new-title");
       expect(manualTitleInput).not.toBeNull();
 
-      const secondShot = new File([new Uint8Array([5, 6, 7])], "second.png", {
+      const secondShotFiles = new File([new Uint8Array([5, 6, 7])], "second.png", {
         type: "image/png",
         lastModified: 1_700_000_001_000,
       });
-      const thirdShot = new File([new Uint8Array([8, 9, 10])], "third.png", {
+      const secondShotItems = new File([new Uint8Array([5, 6, 7])], "second.png", {
         type: "image/png",
-        lastModified: 1_700_000_001_000,
+        lastModified: 1_700_000_001_011,
       });
-      const multiPaste = await dispatchClipboardPaste(manualTitleInput!, {
-        files: [secondShot, thirdShot],
-        items: [
-          { kind: "file", type: "image/png", getAsFile: () => secondShot },
-          { kind: "file", type: "image/png", getAsFile: () => thirdShot },
-        ],
+      const thirdShotFiles = new File([new Uint8Array([8, 9, 10])], "third.png", {
+        type: "image/png",
+        lastModified: 1_700_000_002_000,
+      });
+      const thirdShotItems = new File([new Uint8Array([8, 9, 10])], "third.png", {
+        type: "image/png",
+        lastModified: 1_700_000_002_019,
+      });
+      let multiPaste!: Event;
+      await act(async () => {
+        multiPaste = dispatchClipboardPaste(manualTitleInput!, {
+          files: [secondShotFiles, thirdShotFiles],
+          items: [
+            { kind: "file", type: "image/png", getAsFile: () => secondShotItems },
+            { kind: "file", type: "image/png", getAsFile: () => thirdShotItems },
+          ],
+        });
       });
       expect(multiPaste.defaultPrevented).toBe(true);
-      expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(3);
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(3);
+      });
+
+      // Pasting the same screenshot again in a separate Cmd+V and removing one removes only that copy.
+      const duplicateCopy = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
+        type: "image/png",
+        lastModified: 1_700_000_003_000,
+      });
+      await act(async () => {
+        dispatchClipboardPaste(manualTitleInput!, {
+          files: [duplicateCopy],
+          items: [],
+        });
+      });
+      await vi.waitFor(() => {
+        expect(
+          document.querySelectorAll('button[aria-label="Remove screenshot.png"]'),
+        ).toHaveLength(2);
+      });
+      const removeScreenshotButtons = document.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="Remove screenshot.png"]',
+      );
+      await act(async () => {
+        removeScreenshotButtons[0]?.click();
+      });
+      await vi.waitFor(() => {
+        expect(
+          document.querySelectorAll('button[aria-label="Remove screenshot.png"]'),
+        ).toHaveLength(1);
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("handles non-image drops, concurrent cap overflow, FileReader errors, and creating/submit cancellation in the New Vibe dialog", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const addButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.includes("New item"),
+      );
+      await act(async () => {
+        addButton?.click();
+      });
+
+      const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(autoTextarea).not.toBeNull();
+
+      // Dropping a non-image file calls preventDefault + stopPropagation and surfaces an error.
+      const outerDropSpy = vi.fn();
+      document.body.addEventListener("drop", outerDropSpy);
+      try {
+        const textDrop = new Event("drop", { bubbles: true, cancelable: true });
+        const txtFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+        Object.defineProperty(textDrop, "dataTransfer", {
+          value: { files: [txtFile], items: [] },
+        });
+        await act(async () => {
+          autoTextarea!.dispatchEvent(textDrop);
+        });
+        expect(textDrop.defaultPrevented).toBe(true);
+        expect(outerDropSpy).not.toHaveBeenCalled();
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain(
+            "Only image attachments are supported right now.",
+          );
+        });
+      } finally {
+        document.body.removeEventListener("drop", outerDropSpy);
+      }
+
+      // Concurrent pastes racing near VIBE_MAX_ITEM_ATTACHMENTS clamp to the cap and keep the limit error visible.
+      const makeBatch = (prefix: string, count: number) =>
+        Array.from(
+          { length: count },
+          (_, index) =>
+            new File([new Uint8Array([index + 1, 2, 3])], `${prefix}-${index}.png`, {
+              type: "image/png",
+            }),
+        );
+      const batchA = makeBatch("a", VIBE_MAX_ITEM_ATTACHMENTS - 1);
+      const batchB = makeBatch("b", 3);
+      await act(async () => {
+        const pasteA = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(pasteA, "clipboardData", { value: { files: batchA, items: [] } });
+        const pasteB = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(pasteB, "clipboardData", { value: { files: batchB, items: [] } });
+        autoTextarea!.dispatchEvent(pasteA);
+        autoTextarea!.dispatchEvent(pasteB);
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(
+          VIBE_MAX_ITEM_ATTACHMENTS,
+        );
+        expect(document.body.textContent).toContain(
+          `At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`,
+        );
+      });
+
+      // Remove all attachments, then verify FileReader errors are caught and shown cleanly.
+      while (document.querySelector('button[aria-label^="Remove "]')) {
+        await act(async () => {
+          document.querySelector<HTMLButtonElement>('button[aria-label^="Remove "]')?.click();
+        });
+      }
+
+      const originalFileReader = globalThis.FileReader;
+      class FailingFileReader {
+        error = new DOMException("Disk read failed", "NotReadableError");
+        result: string | null = null;
+        private listeners = new Map<string, Array<() => void>>();
+        addEventListener(type: string, listener: () => void) {
+          const list = this.listeners.get(type) ?? [];
+          list.push(listener);
+          this.listeners.set(type, list);
+        }
+        readAsDataURL() {
+          queueMicrotask(() => {
+            for (const listener of this.listeners.get("error") ?? []) listener();
+          });
+        }
+      }
+      vi.stubGlobal("FileReader", FailingFileReader);
+      try {
+        const badPaste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(badPaste, "clipboardData", {
+          value: {
+            files: [new File([new Uint8Array([1, 2])], "broken.png", { type: "image/png" })],
+            items: [],
+          },
+        });
+        await act(async () => {
+          autoTextarea!.dispatchEvent(badPaste);
+        });
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain("Disk read failed");
+        });
+      } finally {
+        vi.stubGlobal("FileReader", originalFileReader);
+      }
+
+      // While submitting (creating === true), paste is ignored and an in-flight read does not leak after reset.
+      let resolveSubmit:
+        | ((value: {
+            readonly _tag: "Success";
+            readonly value: { readonly threadId: ThreadId };
+          }) => void)
+        | null = null;
+      fixture.autoIntake.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            resolveSubmit = resolve;
+          }),
+      );
+
+      let finishDeferredRead: (() => void) | null = null;
+      class DeferredFileReader {
+        error = null;
+        result = "data:image/png;base64,AQID";
+        private listeners = new Map<string, Array<() => void>>();
+        addEventListener(type: string, listener: () => void) {
+          const list = this.listeners.get(type) ?? [];
+          list.push(listener);
+          this.listeners.set(type, list);
+        }
+        readAsDataURL() {
+          finishDeferredRead = () => {
+            for (const listener of this.listeners.get("load") ?? []) listener();
+          };
+        }
+      }
+
+      // Attach one valid image first so Auto submit button is enabled.
+      const readyPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(readyPaste, "clipboardData", {
+        value: {
+          files: [new File([new Uint8Array([1, 2, 3])], "ready.png", { type: "image/png" })],
+          items: [],
+        },
+      });
+      await act(async () => {
+        autoTextarea!.dispatchEvent(readyPaste);
+      });
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(1);
+      });
+
+      // Start an in-flight FileReader, then immediately click submit.
+      vi.stubGlobal("FileReader", DeferredFileReader);
+      try {
+        const inflightPaste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(inflightPaste, "clipboardData", {
+          value: {
+            files: [new File([new Uint8Array([4, 5, 6])], "inflight.png", { type: "image/png" })],
+            items: [],
+          },
+        });
+        await act(async () => {
+          autoTextarea!.dispatchEvent(inflightPaste);
+        });
+        expect(finishDeferredRead).not.toBeNull();
+
+        const submitButton = Array.from(
+          document.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((button) => button.textContent?.includes("Auto-route"));
+        expect(submitButton).toBeDefined();
+        await act(async () => {
+          submitButton?.click();
+        });
+
+        // While creating, Add images button and file input are disabled and new pastes are ignored.
+        const addImagesButton = Array.from(
+          document.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((button) => button.textContent?.includes("Add images"));
+        expect(addImagesButton?.disabled).toBe(true);
+        const fileInput = document.querySelector<HTMLInputElement>('input[type="file"]');
+        expect(fileInput?.disabled).toBe(true);
+        const blockedPaste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(blockedPaste, "clipboardData", {
+          value: {
+            files: [
+              new File([new Uint8Array([9, 9, 9])], "during-submit.png", { type: "image/png" }),
+            ],
+            items: [],
+          },
+        });
+        await act(async () => {
+          autoTextarea!.dispatchEvent(blockedPaste);
+        });
+        expect(blockedPaste.defaultPrevented).toBe(true);
+
+        // Complete the submit and then resolve the stale in-flight FileReader.
+        await act(async () => {
+          resolveSubmit?.({
+            _tag: "Success",
+            value: { threadId: "thread-intake-1" as ThreadId },
+          });
+        });
+        await act(async () => {
+          finishDeferredRead?.();
+        });
+
+        // Reopen the dialog and confirm no stale attachment leaked into the fresh draft.
+        await act(async () => {
+          addButton?.click();
+        });
+        expect(document.querySelectorAll('button[aria-label^="Remove "]')).toHaveLength(0);
+      } finally {
+        vi.stubGlobal("FileReader", originalFileReader);
+      }
     } finally {
       await unmount();
       container.remove();

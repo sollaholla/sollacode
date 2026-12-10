@@ -9,7 +9,7 @@ import {
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 
-import { readClipboardFiles } from "../../composerTransferClipboard";
+import { extractTransferImages } from "../../lib/clipboardFiles";
 
 export const VIBE_TAG_COLOR_PALETTE: Record<
   VibeTagColor,
@@ -242,12 +242,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-export function extractClipboardImages(
-  data: Pick<DataTransfer, "files" | "items"> | null,
-): ReadonlyArray<File> {
-  if (!data) return [];
-  return readClipboardFiles(data).filter((file) => file.type.toLowerCase().startsWith("image/"));
-}
+export const extractClipboardImages = extractTransferImages;
 
 export async function readImageFilesToUploads(
   files: ReadonlyArray<File>,

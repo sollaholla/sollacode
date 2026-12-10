@@ -571,43 +571,7 @@ export async function writeComposerTransferToClipboard(
   return false;
 }
 
-/**
- * Reads native file entries from a paste event without assuming Chromium put
- * them in `DataTransfer.files`. On macOS and Windows clipboard files may be
- * exposed only as file-kind `items`, even though a normal file drop populates
- * both collections.
- *
- * Preserve native File objects whenever possible. Electron's
- * `webUtils.getPathForFile` can resolve a disk-backed File, but a reconstructed
- * copy no longer carries that backing path.
- */
-export function readClipboardFiles(clipboardData: Pick<DataTransfer, "files" | "items">): File[] {
-  let files: File[] = [];
-  try {
-    files = Array.from(clipboardData.files);
-  } catch {
-    // Some synthetic and restricted clipboard objects throw while enumerating.
-  }
-  if (files.length > 0) return files;
-
-  try {
-    return Array.from(clipboardData.items).flatMap((item) => {
-      if (item.kind !== "file") return [];
-      const declaredType = item.type.toLowerCase();
-      const file = item.getAsFile();
-      if (!file) return [];
-      if (!declaredType.startsWith("image/") || file.type.startsWith("image/")) return [file];
-      return [
-        new File([file], file.name || "clipboard-image", {
-          type: declaredType,
-          lastModified: file.lastModified,
-        }),
-      ];
-    });
-  } catch {
-    return [];
-  }
-}
+export { readClipboardFiles } from "./lib/clipboardFiles";
 
 export function readComposerTransferFromClipboard(
   clipboardData: Pick<DataTransfer, "getData">,

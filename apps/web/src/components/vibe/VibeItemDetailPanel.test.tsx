@@ -153,22 +153,30 @@ async function renderPanel({
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(async () => {
-    root.render(
-      <TooltipProvider>
-        <VibeItemDetailPanel
-          environmentId={ENV_ID}
-          workspaceRoot="/Users/me/acme"
-          item={item}
-          notes={notes}
-          reviews={reviews}
-          onClose={() => {}}
-        />
-      </TooltipProvider>,
-    );
-  });
+  const renderWith = async (next: {
+    readonly item?: VibeItem;
+    readonly notes?: ReadonlyArray<VibeNote>;
+    readonly reviews?: ReadonlyArray<VibeReview>;
+  }) => {
+    await act(async () => {
+      root.render(
+        <TooltipProvider>
+          <VibeItemDetailPanel
+            environmentId={ENV_ID}
+            workspaceRoot="/Users/me/acme"
+            item={next.item ?? item}
+            notes={next.notes ?? notes}
+            reviews={next.reviews ?? reviews}
+            onClose={() => {}}
+          />
+        </TooltipProvider>,
+      );
+    });
+  };
+  await renderWith({ item, notes, reviews });
   return {
     container,
+    rerender: renderWith,
     unmount: async () => {
       await act(async () => {
         root.unmount();
@@ -417,6 +425,20 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
       const panel = container.querySelector<HTMLElement>('aside[aria-label="Item details"]');
       expect(panel).not.toBeNull();
 
+      // Plain text paste passes through without preventDefault or upload.
+      const textPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(textPaste, "clipboardData", {
+        value: {
+          files: [],
+          items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
+        },
+      });
+      await act(async () => {
+        panel!.dispatchEvent(textPaste);
+      });
+      expect(textPaste.defaultPrevented).toBe(false);
+      expect(fixture.noopCommand).not.toHaveBeenCalled();
+
       const fileFromFiles = new File([new Uint8Array([1, 2, 3, 4])], "screenshot.png", {
         type: "image/png",
         lastModified: 1_700_000_000_000,
@@ -437,36 +459,242 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
         return event;
       };
 
-      const firstPaste = makePasteEvent();
-      const duplicatePaste = makePasteEvent();
+      const outerPasteSpy = vi.fn();
+      document.body.addEventListener("paste", outerPasteSpy);
+      try {
+        const firstPaste = makePasteEvent();
+        const duplicatePaste = makePasteEvent();
 
+        await act(async () => {
+          panel!.dispatchEvent(firstPaste);
+          // Second paste fires before React commits uploadingAttachments state.
+          panel!.dispatchEvent(duplicatePaste);
+        });
+
+        await vi.waitFor(() => {
+          expect(fixture.noopCommand).toHaveBeenCalledTimes(1);
+        });
+
+        expect(firstPaste.defaultPrevented).toBe(true);
+        expect(outerPasteSpy).not.toHaveBeenCalled();
+        const callArgs = fixture.noopCommand.mock.calls[0]?.[0] as {
+          readonly input: { readonly addAttachments?: ReadonlyArray<{ readonly name: string }> };
+        };
+        expect(callArgs.input.addAttachments).toHaveLength(1);
+        expect(callArgs.input.addAttachments?.[0]?.name).toBe("screenshot.png");
+
+        await act(async () => {
+          resolveUpdate?.({ _tag: "Success" });
+        });
+
+        // Already defaultPrevented paste events are ignored.
+        const preventedEvent = makePasteEvent();
+        preventedEvent.preventDefault();
+        await act(async () => {
+          panel!.dispatchEvent(preventedEvent);
+        });
+        expect(fixture.noopCommand).toHaveBeenCalledTimes(1);
+      } finally {
+        document.body.removeEventListener("paste", outerPasteSpy);
+      }
+    } finally {
+      fixture.noopCommand.mockReset();
+      fixture.noopCommand.mockImplementation(async () => ({ _tag: "Success" }));
+      await unmount();
+    }
+  });
+
+  it("ignores paste and drop when item status is done, cancels non-image drops, catches FileReader errors, and isolates item switches", async () => {
+    fixture.noopCommand.mockClear();
+    const { container, rerender, unmount } = await renderPanel({
+      item: makeItem({ status: "done" }),
+    });
+    try {
+      const panel = container.querySelector<HTMLElement>('aside[aria-label="Item details"]');
+      expect(panel).not.toBeNull();
+
+      // Done items cannot edit attachments: paste and drop are ignored.
+      const shot = new File([new Uint8Array([1, 2, 3])], "done.png", { type: "image/png" });
+      const donePaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(donePaste, "clipboardData", {
+        value: { files: [shot], items: [] },
+      });
+      const doneDrop = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(doneDrop, "dataTransfer", {
+        value: { files: [shot], items: [] },
+      });
       await act(async () => {
-        panel!.dispatchEvent(firstPaste);
-        // Second paste fires before React commits uploadingAttachments state.
-        panel!.dispatchEvent(duplicatePaste);
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        panel!.dispatchEvent(donePaste);
+        panel!.dispatchEvent(doneDrop);
+      });
+      expect(donePaste.defaultPrevented).toBe(false);
+      expect(doneDrop.defaultPrevented).toBe(false);
+      expect(fixture.noopCommand).not.toHaveBeenCalled();
+
+      // Switch to editable queued item.
+      await rerender({ item: makeItem({ itemId: "item-a" as VibeItemId, status: "queued" }) });
+
+      // Dropping a non-image file calls preventDefault + stopPropagation and surfaces an error.
+      const outerDropSpy = vi.fn();
+      document.body.addEventListener("drop", outerDropSpy);
+      try {
+        const textDrop = new Event("drop", { bubbles: true, cancelable: true });
+        Object.defineProperty(textDrop, "dataTransfer", {
+          value: { files: [new File(["hello"], "notes.txt", { type: "text/plain" })], items: [] },
+        });
+        await act(async () => {
+          panel!.dispatchEvent(textDrop);
+        });
+        expect(textDrop.defaultPrevented).toBe(true);
+        expect(outerDropSpy).not.toHaveBeenCalled();
+        await vi.waitFor(() => {
+          expect(container.textContent).toContain(
+            "Only image attachments are supported right now.",
+          );
+        });
+      } finally {
+        document.body.removeEventListener("drop", outerDropSpy);
+      }
+
+      // FileReader rejection is caught cleanly and releases the upload lock.
+      const originalFileReader = globalThis.FileReader;
+      class FailingFileReader {
+        error = new DOMException("Read aborted", "AbortError");
+        result: string | null = null;
+        private listeners = new Map<string, Array<() => void>>();
+        addEventListener(type: string, listener: () => void) {
+          const list = this.listeners.get(type) ?? [];
+          list.push(listener);
+          this.listeners.set(type, list);
+        }
+        readAsDataURL() {
+          queueMicrotask(() => {
+            for (const listener of this.listeners.get("error") ?? []) listener();
+          });
+        }
+      }
+      vi.stubGlobal("FileReader", FailingFileReader);
+      try {
+        const badPaste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(badPaste, "clipboardData", {
+          value: { files: [shot], items: [] },
+        });
+        await act(async () => {
+          panel!.dispatchEvent(badPaste);
+        });
+        await vi.waitFor(() => {
+          expect(container.textContent).toContain("Read aborted");
+        });
+      } finally {
+        vi.stubGlobal("FileReader", originalFileReader);
+      }
+
+      // Switching items while Item A's upload is in-flight resets the lock and does not bleed errors onto Item B.
+      let resolveItemA: ((value: { readonly _tag: "Failure" }) => void) | null = null;
+      fixture.noopCommand.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveItemA = resolve;
+          }),
+      );
+      const itemAPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(itemAPaste, "clipboardData", {
+        value: { files: [shot], items: [] },
+      });
+      await act(async () => {
+        panel!.dispatchEvent(itemAPaste);
+      });
+      await vi.waitFor(() => {
+        expect(fixture.noopCommand).toHaveBeenCalledTimes(1);
       });
 
-      expect(firstPaste.defaultPrevented).toBe(true);
-      expect(fixture.noopCommand).toHaveBeenCalledTimes(1);
-      const callArgs = fixture.noopCommand.mock.calls[0]?.[0] as {
-        readonly input: { readonly addAttachments?: ReadonlyArray<{ readonly name: string }> };
+      // Switch to Item B before Item A's upload finishes.
+      await rerender({
+        item: makeItem({ itemId: "item-b" as VibeItemId, title: "Item B", status: "queued" }),
+      });
+
+      // Item A's failure must not bleed onto Item B.
+      await act(async () => {
+        resolveItemA?.({ _tag: "Failure" });
+      });
+      expect(container.textContent).not.toContain("Could not add attachment.");
+
+      // Item B is not blocked by Item A's in-flight upload lock.
+      fixture.noopCommand.mockImplementationOnce(async () => ({ _tag: "Success" }));
+      const itemBPaste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(itemBPaste, "clipboardData", {
+        value: { files: [shot], items: [] },
+      });
+      await act(async () => {
+        panel!.dispatchEvent(itemBPaste);
+      });
+      await vi.waitFor(() => {
+        expect(fixture.noopCommand).toHaveBeenCalledTimes(2);
+      });
+      const itemBCall = fixture.noopCommand.mock.calls[1]?.[0] as {
+        readonly input: { readonly itemId: string };
       };
-      expect(callArgs.input.addAttachments).toHaveLength(1);
-      expect(callArgs.input.addAttachments?.[0]?.name).toBe("screenshot.png");
+      expect(itemBCall.input.itemId).toBe("item-b");
+    } finally {
+      fixture.noopCommand.mockReset();
+      fixture.noopCommand.mockImplementation(async () => ({ _tag: "Success" }));
+      await unmount();
+    }
+  });
 
-      await act(async () => {
-        resolveUpdate?.({ _tag: "Success" });
-      });
+  it("prevents concurrent attachment removal and recovers the lock when remove fails", async () => {
+    fixture.noopCommand.mockClear();
+    let rejectRemove: ((reason: Error) => void) | null = null;
+    fixture.noopCommand.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectRemove = reject;
+        }),
+    );
 
-      // Already defaultPrevented paste events are ignored.
-      const preventedEvent = makePasteEvent();
-      preventedEvent.preventDefault();
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "queued",
+        attachments: [
+          {
+            type: "image",
+            id: "att-1",
+            name: "first.png",
+            mimeType: "image/png",
+            sizeBytes: 128,
+          },
+        ],
+      }),
+    });
+    try {
+      const removeButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove first.png"]',
+      );
+      expect(removeButton).not.toBeNull();
+
+      // Two synchronous clicks only fire one remove request.
       await act(async () => {
-        panel!.dispatchEvent(preventedEvent);
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        removeButton!.click();
+        removeButton!.click();
       });
       expect(fixture.noopCommand).toHaveBeenCalledTimes(1);
+
+      // Even if updateItem rejects, try/finally releases the lock and surfaces an error.
+      await act(async () => {
+        rejectRemove?.(new Error("Network offline"));
+      });
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain("Network offline");
+      });
+
+      // Subsequent remove succeeds because the lock was released.
+      fixture.noopCommand.mockImplementationOnce(async () => ({ _tag: "Success" }));
+      await act(async () => {
+        removeButton!.click();
+      });
+      await vi.waitFor(() => {
+        expect(fixture.noopCommand).toHaveBeenCalledTimes(2);
+      });
     } finally {
       fixture.noopCommand.mockReset();
       fixture.noopCommand.mockImplementation(async () => ({ _tag: "Success" }));

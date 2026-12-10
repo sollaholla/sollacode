@@ -145,6 +145,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
+import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
@@ -157,7 +158,6 @@ import {
   type VibeTagFilterState,
 } from "./VibeTagFilterBar";
 import {
-  extractClipboardImages,
   readImageFilesToUploads,
   resolveItemTypePresentation,
   resolvePriorityPresentation,
@@ -1080,8 +1080,11 @@ export function VibeBoardPage({
   const [newAttachments, setNewAttachments] = useState<
     ReadonlyArray<{ readonly id: string; readonly upload: UploadChatImageAttachment }>
   >([]);
+  const newAttachmentsRef = useRef(newAttachments);
+  const draftAttachmentGenerationRef = useRef(0);
   const nextDraftAttachmentIdRef = useRef(0);
   const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
@@ -1369,130 +1372,172 @@ export function VibeBoardPage({
     setNewTagDraft("");
   }
 
+  function clearNewAttachments() {
+    draftAttachmentGenerationRef.current += 1;
+    newAttachmentsRef.current = [];
+    setNewAttachments([]);
+  }
+
+  function removeNewAttachment(id: string) {
+    const next = newAttachmentsRef.current.filter((entry) => entry.id !== id);
+    newAttachmentsRef.current = next;
+    setNewAttachments(next);
+  }
+
   async function addNewItemFiles(files: ReadonlyArray<File>) {
-    if (files.length === 0) return;
-    const remaining = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - newAttachments.length);
-    if (remaining === 0) {
+    if (files.length === 0 || creatingRef.current) return;
+    const generation = draftAttachmentGenerationRef.current;
+    const initialRemaining = Math.max(
+      0,
+      VIBE_MAX_ITEM_ATTACHMENTS - newAttachmentsRef.current.length,
+    );
+    if (initialRemaining === 0) {
       setCreateError(`At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`);
       return;
     }
-    const { uploads, rejectedReason } = await readImageFilesToUploads(files, remaining);
-    if (uploads.length > 0) {
-      const staged = uploads.map((upload) => ({
+    let uploads: ReadonlyArray<UploadChatImageAttachment>;
+    let rejectedReason: string | null;
+    try {
+      const result = await readImageFilesToUploads(files, initialRemaining);
+      uploads = result.uploads;
+      rejectedReason = result.rejectedReason;
+    } catch (error) {
+      if (draftAttachmentGenerationRef.current === generation) {
+        setCreateError(error instanceof Error ? error.message : "Could not read image file.");
+      }
+      return;
+    }
+    if (draftAttachmentGenerationRef.current !== generation || creatingRef.current) return;
+    const current = newAttachmentsRef.current;
+    const available = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - current.length);
+    const acceptedUploads = uploads.slice(0, available);
+    const overflowed = uploads.length > available;
+    if (acceptedUploads.length > 0) {
+      const staged = acceptedUploads.map((upload) => ({
         id: `draft-attachment-${(nextDraftAttachmentIdRef.current += 1)}`,
         upload,
       }));
-      setNewAttachments((prev) => {
-        const available = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - prev.length);
-        if (available === 0) return prev;
-        return [...prev, ...staged.slice(0, available)];
-      });
+      const next = [...current, ...staged];
+      newAttachmentsRef.current = next;
+      setNewAttachments(next);
     }
     if (rejectedReason) {
       setCreateError(rejectedReason);
-    } else if (uploads.length > 0) {
+    } else if (overflowed) {
+      setCreateError(`At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`);
+    } else if (acceptedUploads.length > 0) {
       setCreateError(null);
     }
   }
 
   function handleCreateDialogPaste(event: ReactClipboardEvent<HTMLElement>) {
     if (event.defaultPrevented) return;
-    const files = extractClipboardImages(event.clipboardData);
+    const files = extractTransferImages(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
-    if (creating) return;
+    if (creatingRef.current) return;
     void addNewItemFiles(files);
   }
 
   function handleCreateDialogDrop(event: ReactDragEvent<HTMLElement>) {
     if (event.defaultPrevented) return;
-    const files = Array.from(event.dataTransfer.files).filter((file) =>
-      file.type.toLowerCase().startsWith("image/"),
-    );
+    const files = readClipboardFiles(event.dataTransfer);
     if (files.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
-    if (creating) return;
+    if (creatingRef.current) return;
     void addNewItemFiles(files);
   }
 
   async function handleAutoIntake() {
     const trimmed = autoPrompt.trim();
-    if ((trimmed.length === 0 && newAttachments.length === 0) || creating) return;
+    if ((trimmed.length === 0 && newAttachments.length === 0) || creatingRef.current) return;
+    draftAttachmentGenerationRef.current += 1;
+    creatingRef.current = true;
     setCreating(true);
     setCreateError(null);
-    const result = await autoIntake({
-      environmentId,
-      input: {
-        projectId,
-        prompt: trimmed,
-        modelSelection: effectiveAutoIntakeSelection,
-        ...(newAttachments.length > 0
-          ? { attachments: newAttachments.map((entry) => entry.upload) }
-          : {}),
-      },
-    });
-    setCreating(false);
-    if (result._tag === "Failure") {
-      const err = squashAtomCommandFailure(result);
-      setCreateError(err instanceof Error ? err.message : "Could not start Auto intake.");
-      return;
-    }
-    const triageThreadId = result.value.threadId;
-    setAutoPrompt("");
-    setNewAttachments([]);
-    setCreateOpen(false);
-    const toastId = toastManager.add({
-      type: "info",
-      title: "Auto-routing request",
-      description:
-        "Triage agent is matching your request to active work or creating a tagged Vibe item.",
-      actionProps: {
-        children: "Open chat",
-        onClick: () => {
-          toastManager.close(toastId);
-          void navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(scopeThreadRef(environmentId, triageThreadId)),
-          });
+    try {
+      const result = await autoIntake({
+        environmentId,
+        input: {
+          projectId,
+          prompt: trimmed,
+          modelSelection: effectiveAutoIntakeSelection,
+          ...(newAttachments.length > 0
+            ? { attachments: newAttachments.map((entry) => entry.upload) }
+            : {}),
         },
-      },
-    });
+      });
+      if (result._tag === "Failure") {
+        const err = squashAtomCommandFailure(result);
+        setCreateError(err instanceof Error ? err.message : "Could not start Auto intake.");
+        return;
+      }
+      const triageThreadId = result.value.threadId;
+      setAutoPrompt("");
+      clearNewAttachments();
+      setCreateOpen(false);
+      const toastId = toastManager.add({
+        type: "info",
+        title: "Auto-routing request",
+        description:
+          "Triage agent is matching your request to active work or creating a tagged Vibe item.",
+        actionProps: {
+          children: "Open chat",
+          onClick: () => {
+            toastManager.close(toastId);
+            void navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(scopeThreadRef(environmentId, triageThreadId)),
+            });
+          },
+        },
+      });
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
+    }
   }
 
   async function handleCreateItem() {
     const trimmed = newTitle.trim();
-    if (!trimmed || creating) return;
+    if (!trimmed || creatingRef.current) return;
+    draftAttachmentGenerationRef.current += 1;
+    creatingRef.current = true;
     setCreating(true);
     setCreateError(null);
-    const result = await createItem({
-      environmentId,
-      input: {
-        projectId,
-        title: trimmed,
-        description: newDescription,
-        ...(newItemType !== null ? { itemType: newItemType } : {}),
-        ...(newPriority !== null ? { priority: newPriority } : {}),
-        ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
-        ...(newAttachments.length > 0
-          ? { attachments: newAttachments.map((entry) => entry.upload) }
-          : {}),
-      },
-    });
-    setCreating(false);
-    if (result._tag === "Failure") {
-      setCreateError("Could not create item.");
-      return;
+    try {
+      const result = await createItem({
+        environmentId,
+        input: {
+          projectId,
+          title: trimmed,
+          description: newDescription,
+          ...(newItemType !== null ? { itemType: newItemType } : {}),
+          ...(newPriority !== null ? { priority: newPriority } : {}),
+          ...(newTags.length > 0 ? { tags: [...newTags] } : {}),
+          ...(newAttachments.length > 0
+            ? { attachments: newAttachments.map((entry) => entry.upload) }
+            : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        setCreateError("Could not create item.");
+        return;
+      }
+      setNewTitle("");
+      setNewDescription("");
+      setNewItemType(null);
+      setNewPriority(null);
+      setNewTags([]);
+      setNewTagDraft("");
+      clearNewAttachments();
+      setCreateOpen(false);
+    } finally {
+      creatingRef.current = false;
+      setCreating(false);
     }
-    setNewTitle("");
-    setNewDescription("");
-    setNewItemType(null);
-    setNewPriority(null);
-    setNewTags([]);
-    setNewTagDraft("");
-    setNewAttachments([]);
-    setCreateOpen(false);
   }
 
   function handleDragStart(event: DragStartEvent) {
@@ -3292,6 +3337,7 @@ export function VibeBoardPage({
 
       {selectedItem ? (
         <VibeItemDetailPanel
+          key={selectedItem.itemId}
           environmentId={environmentId}
           workspaceRoot={project?.workspaceRoot}
           item={selectedItem}
@@ -3900,9 +3946,11 @@ export function VibeBoardPage({
                   accept="image/*"
                   multiple
                   className="hidden"
+                  disabled={creating || newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
                   onChange={(event) => {
                     const files = Array.from(event.target.files ?? []);
                     event.target.value = "";
+                    if (creatingRef.current) return;
                     void addNewItemFiles(files);
                   }}
                 />
@@ -3910,7 +3958,7 @@ export function VibeBoardPage({
                   type="button"
                   size="xs"
                   variant="outline"
-                  disabled={newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
+                  disabled={creating || newAttachments.length >= VIBE_MAX_ITEM_ATTACHMENTS}
                   onClick={() => createAttachmentInputRef.current?.click()}
                 >
                   <PaperclipIcon className="size-3" />
@@ -3935,9 +3983,7 @@ export function VibeBoardPage({
                       <button
                         type="button"
                         aria-label={`Remove ${upload.name}`}
-                        onClick={() =>
-                          setNewAttachments((prev) => prev.filter((entry) => entry.id !== id))
-                        }
+                        onClick={() => removeNewAttachment(id)}
                         className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
                       >
                         <XIcon className="size-3" />

@@ -56,6 +56,7 @@ import {
 } from "react";
 
 import { displayAssetThumbnailUrl, useAssetUrl } from "../../assets/assetUrls";
+import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -77,7 +78,6 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
-  extractClipboardImages,
   readImageFilesToUploads,
   resolveItemTypePresentation,
   resolvePriorityPresentation,
@@ -490,6 +490,8 @@ export function VibeItemDetailPanel({
   const [saving, setSaving] = useState(false);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const uploadingAttachmentsRef = useRef(false);
+  const activeItemIdRef = useRef(item.itemId);
+  const mountedRef = useRef(true);
   const [autoTagging, setAutoTagging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -504,6 +506,19 @@ export function VibeItemDetailPanel({
   const [visibleScreenshotCount, setVisibleScreenshotCount] = useState(SCREENSHOT_PAGE_SIZE);
   const [visibleNoteCount, setVisibleNoteCount] = useState(ACTIVITY_PAGE_SIZE);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    activeItemIdRef.current = item.itemId;
+    uploadingAttachmentsRef.current = false;
+    setUploadingAttachments(false);
+  }, [item.itemId]);
 
   useEffect(() => {
     setTitle(item.title);
@@ -686,48 +701,65 @@ export function VibeItemDetailPanel({
       setError(`At most ${VIBE_MAX_ITEM_ATTACHMENTS} attachments per item.`);
       return;
     }
+    const targetItemId = item.itemId;
     uploadingAttachmentsRef.current = true;
     setUploadingAttachments(true);
     setError(null);
     try {
       const { uploads, rejectedReason } = await readImageFilesToUploads(files, remaining);
+      if (!mountedRef.current || activeItemIdRef.current !== targetItemId) return;
       if (rejectedReason) setError(rejectedReason);
       if (uploads.length === 0) return;
       const result = await updateItem({
         environmentId,
-        input: { itemId: item.itemId, addAttachments: [...uploads] },
+        input: { itemId: targetItemId, addAttachments: [...uploads] },
       });
+      if (!mountedRef.current || activeItemIdRef.current !== targetItemId) return;
       if (result._tag === "Failure") {
         setError("Could not add attachment.");
       }
+    } catch (err) {
+      if (mountedRef.current && activeItemIdRef.current === targetItemId) {
+        setError(err instanceof Error ? err.message : "Could not read image file.");
+      }
     } finally {
-      uploadingAttachmentsRef.current = false;
-      setUploadingAttachments(false);
+      if (mountedRef.current && activeItemIdRef.current === targetItemId) {
+        uploadingAttachmentsRef.current = false;
+        setUploadingAttachments(false);
+      }
     }
   }
 
   async function handleRemoveAttachment(attachmentId: string) {
     if (!canEditAttachments || uploadingAttachmentsRef.current) return;
+    const targetItemId = item.itemId;
     uploadingAttachmentsRef.current = true;
     setUploadingAttachments(true);
     setError(null);
     try {
       const result = await updateItem({
         environmentId,
-        input: { itemId: item.itemId, removeAttachmentIds: [attachmentId] },
+        input: { itemId: targetItemId, removeAttachmentIds: [attachmentId] },
       });
+      if (!mountedRef.current || activeItemIdRef.current !== targetItemId) return;
       if (result._tag === "Failure") {
         setError("Could not remove attachment.");
       }
+    } catch (err) {
+      if (mountedRef.current && activeItemIdRef.current === targetItemId) {
+        setError(err instanceof Error ? err.message : "Could not remove attachment.");
+      }
     } finally {
-      uploadingAttachmentsRef.current = false;
-      setUploadingAttachments(false);
+      if (mountedRef.current && activeItemIdRef.current === targetItemId) {
+        uploadingAttachmentsRef.current = false;
+        setUploadingAttachments(false);
+      }
     }
   }
 
   function handlePaste(event: ReactClipboardEvent<HTMLElement>) {
     if (event.defaultPrevented || !canEditAttachments) return;
-    const files = extractClipboardImages(event.clipboardData);
+    const files = extractTransferImages(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
@@ -736,9 +768,7 @@ export function VibeItemDetailPanel({
 
   function handleDrop(event: ReactDragEvent<HTMLElement>) {
     if (event.defaultPrevented || !canEditAttachments) return;
-    const files = Array.from(event.dataTransfer.files).filter((file) =>
-      file.type.toLowerCase().startsWith("image/"),
-    );
+    const files = readClipboardFiles(event.dataTransfer);
     if (files.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
