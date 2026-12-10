@@ -323,6 +323,9 @@ export const VibeItemCreateInput = Schema.Struct({
   attachments: Schema.optional(
     Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
   ),
+  attachmentIds: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
 });
 export type VibeItemCreateInput = typeof VibeItemCreateInput.Type;
 
@@ -336,9 +339,26 @@ export const VibeItemUpdateInput = Schema.Struct({
   addAttachments: Schema.optional(
     Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
   ),
+  addAttachmentIds: Schema.optional(
+    Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
   removeAttachmentIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
 export type VibeItemUpdateInput = typeof VibeItemUpdateInput.Type;
+
+export const VibeAutoIntakeInput = Schema.Struct({
+  projectId: ProjectId,
+  prompt: VibeItemDescription,
+  attachments: Schema.optional(
+    Schema.Array(UploadChatImageAttachment).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS)),
+  ),
+});
+export type VibeAutoIntakeInput = typeof VibeAutoIntakeInput.Type;
+
+export const VibeAutoIntakeResult = Schema.Struct({
+  threadId: ThreadId,
+});
+export type VibeAutoIntakeResult = typeof VibeAutoIntakeResult.Type;
 
 /** Moves a queued item to just before `beforeItemId`, or to the end of the queue when `null`. */
 export const VibeItemMoveInput = Schema.Struct({
@@ -411,6 +431,7 @@ export type VibeError = typeof VibeError.Type;
 export const VIBE_WORKER_THREAD_ID_PREFIX = "vibe-item:";
 export const VIBE_ADVISOR_THREAD_ID_PREFIX = "vibe-advisor:";
 export const VIBE_REVIEW_THREAD_ID_PREFIX = "vibe-review:";
+export const VIBE_INTAKE_THREAD_ID_PREFIX = "vibe-intake:";
 /** Message-id prefix of every prompt the Vibe loop sends. */
 export const VIBE_PROMPT_MESSAGE_ID_PREFIX = "vibe:";
 
@@ -420,5 +441,7 @@ export const isVibeAdvisorThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_ADVISOR_THREAD_ID_PREFIX);
 export const isVibeReviewThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX);
+export const isVibeIntakeThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX);
 export const isVibePromptMessageId = (messageId: string): boolean =>
   messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX);

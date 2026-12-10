@@ -61,6 +61,7 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import {
+  extractClipboardImages,
   readImageFilesToUploads,
   VIBE_ITEM_TYPE_META,
   VIBE_PRIORITY_META,
@@ -363,9 +364,7 @@ export function VibeItemDetailPanel({
 
   function handlePaste(event: ReactClipboardEvent<HTMLElement>) {
     if (!canEditAttachments) return;
-    const files = Array.from(event.clipboardData.files).filter((file) =>
-      file.type.startsWith("image/"),
-    );
+    const files = extractClipboardImages(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
     void handleAddAttachmentFiles(files);

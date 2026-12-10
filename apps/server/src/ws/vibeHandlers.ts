@@ -69,6 +69,10 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemImages, boards.itemImages(input.itemId), {
           "rpc.aggregate": "vibe-item",
         }),
+      [WS_METHODS.vibeAutoIntake]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeAutoIntake, boards.autoIntake(input), {
+          "rpc.aggregate": "vibe-board",
+        }),
     };
     return handlers;
   });

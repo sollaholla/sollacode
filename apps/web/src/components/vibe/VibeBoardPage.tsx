@@ -14,6 +14,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   ProviderDriverKind,
@@ -98,6 +99,7 @@ import { environmentServerConfigsAtom, serverEnvironment } from "../../state/ser
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVibeNavigationStore } from "../../vibeStore";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
@@ -123,9 +125,11 @@ import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 import {
+  extractClipboardImages,
   readImageFilesToUploads,
   VIBE_ITEM_TYPE_META,
   VIBE_PRIORITY_META,
@@ -731,6 +735,7 @@ export function VibeBoardPage({
 
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const createItem = useAtomCommand(vibeEnvironment.createItem, { reportFailure: false });
+  const autoIntake = useAtomCommand(vibeEnvironment.autoIntake, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -750,8 +755,10 @@ export function VibeBoardPage({
   const [draftReviewer, setDraftReviewer] = useState<ModelSelection | null | undefined>(undefined);
   const [applyingModels, setApplyingModels] = useState(false);
 
-  // New item dialog state
+  // New item dialog state ("auto" quick triage vs "manual" structured card)
   const [createOpen, setCreateOpen] = useState(false);
+  const [createMode, setCreateMode] = useState<"auto" | "manual">("auto");
+  const [autoPrompt, setAutoPrompt] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newItemType, setNewItemType] = useState<VibeItemType | null>(null);
@@ -982,9 +989,7 @@ export function VibeBoardPage({
   }
 
   function handleCreateDialogPaste(event: ReactClipboardEvent<HTMLElement>) {
-    const files = Array.from(event.clipboardData.files).filter((file) =>
-      file.type.startsWith("image/"),
-    );
+    const files = extractClipboardImages(event.clipboardData);
     if (files.length === 0) return;
     event.preventDefault();
     void addNewItemFiles(files);
@@ -997,6 +1002,47 @@ export function VibeBoardPage({
     if (files.length === 0) return;
     event.preventDefault();
     void addNewItemFiles(files);
+  }
+
+  async function handleAutoIntake() {
+    const trimmed = autoPrompt.trim();
+    if ((trimmed.length === 0 && newAttachments.length === 0) || creating) return;
+    setCreating(true);
+    setCreateError(null);
+    const result = await autoIntake({
+      environmentId,
+      input: {
+        projectId,
+        prompt: trimmed,
+        ...(newAttachments.length > 0 ? { attachments: [...newAttachments] } : {}),
+      },
+    });
+    setCreating(false);
+    if (result._tag === "Failure") {
+      const err = squashAtomCommandFailure(result);
+      setCreateError(err instanceof Error ? err.message : "Could not start Auto intake.");
+      return;
+    }
+    const triageThreadId = result.value.threadId;
+    setAutoPrompt("");
+    setNewAttachments([]);
+    setCreateOpen(false);
+    const toastId = toastManager.add({
+      type: "info",
+      title: "Auto-routing request",
+      description:
+        "Triage agent is matching your request to active work or creating a tagged Vibe item.",
+      actionProps: {
+        children: "Open chat",
+        onClick: () => {
+          toastManager.close(toastId);
+          void navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(scopeThreadRef(environmentId, triageThreadId)),
+          });
+        },
+      },
+    });
   }
 
   async function handleCreateItem() {
@@ -1880,7 +1926,7 @@ export function VibeBoardPage({
         />
       ) : null}
 
-      {/* New Vibe item dialog with tags + attachments */}
+      {/* New Vibe item dialog with Auto triage + Manual tabs, tags, and media paste */}
       <Dialog open={createOpen} onOpenChange={setCreateOpen}>
         <DialogContent
           className="max-w-lg"
@@ -1893,15 +1939,60 @@ export function VibeBoardPage({
           onDrop={handleCreateDialogDrop}
         >
           <DialogHeader>
-            <div className="flex items-center gap-2">
-              <span className="inline-flex size-7 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
-                <SparklesIcon className="size-3.5" />
-              </span>
-              <DialogTitle>New Vibe item</DialogTitle>
+            <div className="flex items-center justify-between gap-2 pr-8">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex size-7 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
+                  <SparklesIcon className="size-3.5" />
+                </span>
+                <DialogTitle>New Vibe request</DialogTitle>
+              </div>
+              <div
+                role="tablist"
+                aria-label="New request mode"
+                className="inline-flex rounded-lg border border-border/80 bg-muted/50 p-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={createMode === "auto"}
+                  onClick={() => {
+                    setCreateMode("auto");
+                    setCreateError(null);
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
+                    createMode === "auto"
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <SparklesIcon className="size-3" />
+                  Auto
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={createMode === "manual"}
+                  onClick={() => {
+                    setCreateMode("manual");
+                    setCreateError(null);
+                  }}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
+                    createMode === "manual"
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <PlusIcon className="size-3" />
+                  Manual
+                </button>
+              </div>
             </div>
             <DialogDescription>
-              Add a task to the queue. The Builder implements it in its own chat, then an
-              independent Reviewer grades the work before landing.
+              {createMode === "auto"
+                ? "Drop a quick bug report, tweak, or screenshots (⌘V). An agent routes it to the right active thread/item or creates a new card with the right tags."
+                : "Add a structured task to the queue. The Builder implements it in its own chat, then an independent Reviewer grades the work before landing."}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-4">
@@ -1910,150 +2001,191 @@ export function VibeBoardPage({
                 {createError}
               </div>
             ) : null}
-            <div className="flex flex-col gap-1.5">
-              <label htmlFor="vibe-new-title" className="text-xs font-medium text-foreground">
-                Title
-              </label>
-              <Input
-                id="vibe-new-title"
-                value={newTitle}
-                onChange={(event) => setNewTitle(event.target.value)}
-                onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                    event.preventDefault();
-                    void handleCreateItem();
-                  }
-                }}
-                placeholder="e.g. Add keyboard navigation to the Kanban board"
-                aria-label="New item title"
-                autoFocus
-              />
-            </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
+            {createMode === "auto" ? (
               <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-foreground">Type</span>
-                <Select
-                  value={newItemType ?? "__none__"}
-                  onValueChange={(value) =>
-                    setNewItemType(value && value !== "__none__" ? (value as VibeItemType) : null)
-                  }
-                >
-                  <SelectTrigger size="sm" aria-label="New item type" className="w-full text-xs">
-                    {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="__none__">None</SelectItem>
-                    {VIBE_ITEM_TYPES.map((type) => (
-                      <SelectItem key={type} value={type}>
-                        {VIBE_ITEM_TYPE_META[type].label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
-              <div className="flex flex-col gap-1.5">
-                <span className="text-xs font-medium text-foreground">Priority</span>
-                <Select
-                  value={newPriority ?? "__none__"}
-                  onValueChange={(value) =>
-                    setNewPriority(
-                      value && value !== "__none__" ? (value as VibeItemPriority) : null,
-                    )
-                  }
-                >
-                  <SelectTrigger
-                    size="sm"
-                    aria-label="New item priority"
-                    className="w-full text-xs"
-                  >
-                    {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="__none__">None</SelectItem>
-                    {VIBE_ITEM_PRIORITIES.map((priority) => (
-                      <SelectItem key={priority} value={priority}>
-                        {VIBE_PRIORITY_META[priority].label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="vibe-new-description"
-                  className="text-xs font-medium text-foreground"
-                >
-                  Brief &amp; acceptance criteria
-                </label>
-                <span className="text-[11px] text-muted-foreground">Markdown supported</span>
-              </div>
-              <Textarea
-                id="vibe-new-description"
-                value={newDescription}
-                onChange={(event) => setNewDescription(event.target.value)}
-                onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                    event.preventDefault();
-                    void handleCreateItem();
-                  }
-                }}
-                rows={5}
-                placeholder="Describe the goal, edge cases, constraints, and how it should be verified…"
-                aria-label="New item description"
-              />
-            </div>
-
-            <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium text-foreground">Tags</span>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {newTags.map((tag) => (
-                  <span
-                    key={tag}
-                    className={cn(
-                      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
-                      vibeCustomTagClassName(tag),
-                    )}
-                  >
-                    {tag}
-                    <button
-                      type="button"
-                      aria-label={`Remove tag ${tag}`}
-                      onClick={() => setNewTags((prev) => prev.filter((entry) => entry !== tag))}
-                      className="rounded-full p-0.5 opacity-70 hover:opacity-100"
-                    >
-                      <XIcon className="size-2.5" />
-                    </button>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="vibe-auto-prompt" className="text-xs font-medium text-foreground">
+                    Request
+                  </label>
+                  <span className="text-[11px] text-muted-foreground">
+                    Paste screenshots anywhere with ⌘V
                   </span>
-                ))}
-                {newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
-                  <input
-                    type="text"
-                    value={newTagDraft}
-                    onChange={(event) => setNewTagDraft(event.target.value)}
+                </div>
+                <Textarea
+                  id="vibe-auto-prompt"
+                  value={autoPrompt}
+                  onChange={(event) => setAutoPrompt(event.target.value)}
+                  onKeyDown={(event) => {
+                    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                      event.preventDefault();
+                      void handleAutoIntake();
+                    }
+                  }}
+                  rows={6}
+                  placeholder="e.g. Shadows flicker on the bridge at sunset — see screenshot. Check if an active task already owns lighting or queue a high-priority bug."
+                  aria-label="Auto request"
+                  autoFocus
+                />
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="vibe-new-title" className="text-xs font-medium text-foreground">
+                    Title
+                  </label>
+                  <Input
+                    id="vibe-new-title"
+                    value={newTitle}
+                    onChange={(event) => setNewTitle(event.target.value)}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === ",") {
+                      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                         event.preventDefault();
-                        addDraftTag(newTagDraft);
+                        void handleCreateItem();
                       }
                     }}
-                    onBlur={() => {
-                      if (newTagDraft.trim()) addDraftTag(newTagDraft);
-                    }}
-                    placeholder="+ Add tag (Enter)"
-                    aria-label="Add tag"
-                    className="h-7 min-w-28 flex-1 rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                    placeholder="e.g. Add keyboard navigation to the Kanban board"
+                    aria-label="New item title"
+                    autoFocus
                   />
-                ) : null}
-              </div>
-            </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">Type</span>
+                    <Select
+                      value={newItemType ?? "__none__"}
+                      onValueChange={(value) =>
+                        setNewItemType(
+                          value && value !== "__none__" ? (value as VibeItemType) : null,
+                        )
+                      }
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        aria-label="New item type"
+                        className="w-full text-xs"
+                      >
+                        {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value="__none__">None</SelectItem>
+                        {VIBE_ITEM_TYPES.map((type) => (
+                          <SelectItem key={type} value={type}>
+                            {VIBE_ITEM_TYPE_META[type].label}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    <span className="text-xs font-medium text-foreground">Priority</span>
+                    <Select
+                      value={newPriority ?? "__none__"}
+                      onValueChange={(value) =>
+                        setNewPriority(
+                          value && value !== "__none__" ? (value as VibeItemPriority) : null,
+                        )
+                      }
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        aria-label="New item priority"
+                        className="w-full text-xs"
+                      >
+                        {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
+                      </SelectTrigger>
+                      <SelectPopup>
+                        <SelectItem value="__none__">None</SelectItem>
+                        {VIBE_ITEM_PRIORITIES.map((priority) => (
+                          <SelectItem key={priority} value={priority}>
+                            {VIBE_PRIORITY_META[priority].label}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="vibe-new-description"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Brief &amp; acceptance criteria
+                    </label>
+                    <span className="text-[11px] text-muted-foreground">Markdown supported</span>
+                  </div>
+                  <Textarea
+                    id="vibe-new-description"
+                    value={newDescription}
+                    onChange={(event) => setNewDescription(event.target.value)}
+                    onKeyDown={(event) => {
+                      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                        event.preventDefault();
+                        void handleCreateItem();
+                      }
+                    }}
+                    rows={5}
+                    placeholder="Describe the goal, edge cases, constraints, and how it should be verified…"
+                    aria-label="New item description"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-medium text-foreground">Tags</span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {newTags.map((tag) => (
+                      <span
+                        key={tag}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                          vibeCustomTagClassName(tag),
+                        )}
+                      >
+                        {tag}
+                        <button
+                          type="button"
+                          aria-label={`Remove tag ${tag}`}
+                          onClick={() =>
+                            setNewTags((prev) => prev.filter((entry) => entry !== tag))
+                          }
+                          className="rounded-full p-0.5 opacity-70 hover:opacity-100"
+                        >
+                          <XIcon className="size-2.5" />
+                        </button>
+                      </span>
+                    ))}
+                    {newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
+                      <input
+                        type="text"
+                        value={newTagDraft}
+                        onChange={(event) => setNewTagDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" || event.key === ",") {
+                            event.preventDefault();
+                            addDraftTag(newTagDraft);
+                          }
+                        }}
+                        onBlur={() => {
+                          if (newTagDraft.trim()) addDraftTag(newTagDraft);
+                        }}
+                        placeholder="+ Add tag (Enter)"
+                        aria-label="Add tag"
+                        className="h-7 min-w-28 flex-1 rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                      />
+                    ) : null}
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="flex flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">Attachments</span>
+                <span className="text-xs font-medium text-foreground">
+                  {createMode === "auto" ? "Media & screenshots" : "Attachments"}
+                </span>
                 <input
                   ref={createAttachmentInputRef}
                   type="file"
@@ -2107,7 +2239,7 @@ export function VibeBoardPage({
                 </div>
               ) : (
                 <p className="rounded-lg border border-dashed border-border/70 px-3 py-2 text-center text-[11px] text-muted-foreground">
-                  Paste screenshots, drop images, or click Add images.
+                  Press ⌘V to paste screenshots, drop images here, or click Add images.
                 </p>
               )}
             </div>
@@ -2118,7 +2250,7 @@ export function VibeBoardPage({
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
                 ⌘↵
               </kbd>{" "}
-              to queue
+              {createMode === "auto" ? "to route" : "to queue"}
             </span>
             <div className="flex flex-col-reverse gap-2 sm:flex-row">
               <Button
@@ -2129,14 +2261,27 @@ export function VibeBoardPage({
               >
                 Cancel
               </Button>
-              <Button
-                type="button"
-                disabled={creating || newTitle.trim().length === 0}
-                onClick={() => void handleCreateItem()}
-              >
-                <PlusIcon className="size-3.5" />
-                {creating ? "Adding…" : "Add to queue"}
-              </Button>
+              {createMode === "auto" ? (
+                <Button
+                  type="button"
+                  disabled={
+                    creating || (autoPrompt.trim().length === 0 && newAttachments.length === 0)
+                  }
+                  onClick={() => void handleAutoIntake()}
+                >
+                  <SparklesIcon className="size-3.5" />
+                  {creating ? "Routing…" : "Auto-route"}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  disabled={creating || newTitle.trim().length === 0}
+                  onClick={() => void handleCreateItem()}
+                >
+                  <PlusIcon className="size-3.5" />
+                  {creating ? "Adding…" : "Add to queue"}
+                </Button>
+              )}
             </div>
           </DialogFooter>
         </DialogContent>

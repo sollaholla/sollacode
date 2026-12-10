@@ -231,3 +231,39 @@ export function vibeReviewerNudgePrompt(): string {
     "Call the t3-code MCP tool `vibe_submit_review` now with a grade and findings for every discipline you reviewed, then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
+
+/** Prompt for a Vibe Auto intake thread that triages a raw request + media onto the board or active chat. */
+export function vibeAutoIntakePrompt(input: {
+  readonly projectTitle: string;
+  readonly prompt: string;
+  readonly attachments: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+}): string {
+  const trimmed = input.prompt.trim();
+  return [
+    `You are handling a Vibe Auto intake request for project "${input.projectTitle}".`,
+    "",
+    "User request:",
+    trimmed.length > 0 ? trimmed : "(See attached media.)",
+    ...(input.attachments.length > 0
+      ? [
+          "",
+          "Attached media (already attached to this message; pass these exact `attachmentIds` when creating or updating a Vibe item):",
+          ...input.attachments.map((entry) => `- ${entry.id} (${entry.name})`),
+        ]
+      : []),
+    "",
+    "Your job is to triage and route this request cleanly — do NOT implement the code yourself:",
+    '1. Call `vibe_board` with `action: "get_board"` to inspect existing queued, in-progress, in-review, and needs-you items, and call `workspace_consult` with `action: "list_threads"` if needed to see active project threads.',
+    "2. If an existing Vibe item or active thread already covers this exact issue or area:",
+    '   - Update that Vibe item via `vibe_board` (`action: "update_item"`, passing `attachmentIds` to attach the user\'s media, updated tags/priority, and/or updated brief if queued).',
+    '   - If the relevant work is actively running in a thread, notify that thread via `workspace_consult` (`action: "ask"`, `waitMs: 0`) with the new details so the active agent incorporates it right away.',
+    '3. Otherwise, if no existing item or thread fits, create a new Vibe item via `vibe_board` (`action: "create_item"`) with:',
+    "   - A crisp, specific `title`.",
+    "   - A self-contained Markdown `description` (clear goal, observed issue/context, and concrete acceptance criteria).",
+    "   - The right `itemType` (`bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`), `priority` (`blocker`, `high`, `medium`, or `low`), and 1–4 concise `tags`.",
+    "   - `attachmentIds` for any attached media above.",
+    "   - For urgent blockers, optionally move it to the front of the queue with `move_item`.",
+    "",
+    "Once routed, reply with a concise 1–2 sentence summary of what you updated or created, then end with AGENT_STOP on its own line.",
+  ].join("\n");
+}

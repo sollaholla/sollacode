@@ -3,6 +3,8 @@ import * as Rpc from "effect/unstable/rpc/Rpc";
 
 import { EnvironmentAuthorizationError } from "../auth.ts";
 import {
+  VibeAutoIntakeInput,
+  VibeAutoIntakeResult,
   VibeBoardRef,
   VibeBoardSnapshot,
   VibeBoardStreamItem,
@@ -88,5 +90,12 @@ export const WsVibeItemRequeueRpc = Rpc.make(WS_METHODS.vibeItemRequeue, {
 export const WsVibeItemImagesRpc = Rpc.make(WS_METHODS.vibeItemImages, {
   payload: VibeItemImagesInput,
   success: VibeItemImagesResult,
+  error: VibeRpcError,
+});
+
+/** Launches an autonomous intake chat to triage a freeform request + media into the Vibe board. */
+export const WsVibeAutoIntakeRpc = Rpc.make(WS_METHODS.vibeAutoIntake, {
+  payload: VibeAutoIntakeInput,
+  success: VibeAutoIntakeResult,
   error: VibeRpcError,
 });

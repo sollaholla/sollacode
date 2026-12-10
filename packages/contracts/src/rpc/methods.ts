@@ -266,4 +266,5 @@ export const WS_METHODS = {
   vibeItemRetry: "vibe.item.retry",
   vibeItemRequeue: "vibe.item.requeue",
   vibeItemImages: "vibe.item.images",
+  vibeAutoIntake: "vibe.autoIntake",
 } as const;

@@ -9,8 +9,10 @@ import {
   MessageId,
   NonNegativeInt,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  ThreadId,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
   VIBE_DEFAULT_TARGET_GRADE,
+  VIBE_INTAKE_THREAD_ID_PREFIX,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_MAX_NOTES_PER_ITEM,
@@ -29,8 +31,9 @@ import {
   type ChatImageAttachment,
   type ModelSelection,
   type ProjectId,
-  type ThreadId,
   type UploadChatImageAttachment,
+  type VibeAutoIntakeInput,
+  type VibeAutoIntakeResult,
   type VibeBoard,
   type VibeBoardSnapshot,
   type VibeBoardStreamItem,
@@ -78,6 +81,7 @@ import {
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { detectVibeWorkspace, type VibeGitRunner, type VibeWorkspaceDetection } from "./vibeGit.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
+import { vibeAutoIntakePrompt } from "./vibePrompts.ts";
 
 /** How long a project's git detection is reused before it is checked again. */
 const WORKSPACE_DETECTION_TTL_MS = 30_000;
@@ -135,6 +139,9 @@ export interface VibeBoardsShape {
     placement: "front" | "end",
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
+  readonly autoIntake: (
+    input: VibeAutoIntakeInput,
+  ) => Effect.Effect<VibeAutoIntakeResult, VibeError>;
 
   /** MCP: a worker or reviewer chat notes its progress on its own item. */
   readonly reportProgress: (input: {
@@ -262,6 +269,34 @@ export const make = Effect.gen(function* () {
     string,
     { readonly at: number; readonly root: string; readonly detection: VibeWorkspaceDetection }
   >();
+  /** Recently persisted intake image attachments so the triage agent can attach them by ID. */
+  const intakeAttachmentsById = new Map<string, ChatImageAttachment>();
+  const recordIntakeAttachments = (attachments: ReadonlyArray<ChatImageAttachment>) => {
+    for (const attachment of attachments) {
+      intakeAttachmentsById.set(attachment.id, attachment);
+    }
+    while (intakeAttachmentsById.size > 500) {
+      const oldest = intakeAttachmentsById.keys().next().value;
+      if (oldest === undefined) break;
+      intakeAttachmentsById.delete(oldest);
+    }
+  };
+  const resolveExistingAttachmentIds = (
+    ids: ReadonlyArray<string> | undefined,
+  ): ReadonlyArray<ChatImageAttachment> => {
+    if (!ids || ids.length === 0) return [];
+    const seen = new Set<string>();
+    const resolved: Array<ChatImageAttachment> = [];
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      const found = intakeAttachmentsById.get(id);
+      if (found) {
+        seen.add(id);
+        resolved.push(found);
+      }
+    }
+    return resolved;
+  };
 
   const withLock: VibeBoardsShape["withLock"] = (effect) => Semaphore.withPermits(lock, 1)(effect);
   const changed: VibeBoardsShape["changed"] = (projectId) =>
@@ -597,7 +632,7 @@ export const make = Effect.gen(function* () {
       : NodePath.join(NodeOS.tmpdir(), "solla-vibe-attachments");
 
   const persistUploadedAttachments = (
-    itemId: VibeItemId,
+    ownerKey: string,
     uploads: ReadonlyArray<UploadChatImageAttachment> | undefined,
   ) =>
     Effect.tryPromise({
@@ -617,7 +652,7 @@ export const make = Effect.gen(function* () {
             name: upload.name,
             maxOutputBytes: PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
           });
-          const id = createAttachmentId(`vibe-${itemId}`);
+          const id = createAttachmentId(`vibe-${ownerKey}`);
           if (!id) continue;
           const attachment: ChatImageAttachment = {
             type: "image",
@@ -673,7 +708,12 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(storeFailure("reading the queue")));
         const now = yield* nowIso;
         const itemId = VibeItemId.make(NodeCrypto.randomUUID());
-        const attachments = yield* persistUploadedAttachments(itemId, input.attachments);
+        const uploadedAttachments = yield* persistUploadedAttachments(itemId, input.attachments);
+        const referencedAttachments = resolveExistingAttachmentIds(input.attachmentIds);
+        const attachments = [...uploadedAttachments, ...referencedAttachments].slice(
+          0,
+          VIBE_MAX_ITEM_ATTACHMENTS,
+        );
         const item: VibeItemRecord = {
           itemId,
           projectId: input.projectId,
@@ -737,10 +777,15 @@ export const make = Effect.gen(function* () {
         const removeIds = new Set(input.removeAttachmentIds ?? []);
         const removedAttachments = existingAttachments.filter((entry) => removeIds.has(entry.id));
         const keptAttachments = existingAttachments.filter((entry) => !removeIds.has(entry.id));
-        const addedAttachments = yield* persistUploadedAttachments(
+        const uploadedAttachments = yield* persistUploadedAttachments(
           item.itemId,
           input.addAttachments,
         );
+        const existingIds = new Set(keptAttachments.map((entry) => entry.id));
+        const referencedAttachments = resolveExistingAttachmentIds(input.addAttachmentIds).filter(
+          (entry) => !existingIds.has(entry.id),
+        );
+        const addedAttachments = [...uploadedAttachments, ...referencedAttachments];
         const nextAttachments = [...keptAttachments, ...addedAttachments].slice(
           0,
           VIBE_MAX_ITEM_ATTACHMENTS,
@@ -1109,6 +1154,109 @@ export const make = Effect.gen(function* () {
       };
     });
 
+  const autoIntake: VibeBoardsShape["autoIntake"] = (input) =>
+    Effect.gen(function* () {
+      const prompt = input.prompt.trim();
+      const uploadCount = input.attachments?.length ?? 0;
+      if (prompt.length === 0 && uploadCount === 0) {
+        return yield* new VibeInvalidRequestError({
+          detail: "Enter a request or attach media before submitting.",
+        });
+      }
+      if (Option.isNone(engine)) {
+        return yield* new VibeOperationError({
+          operation: "starting Auto intake",
+          detail: "Orchestration engine is unavailable on this host.",
+        });
+      }
+      const context = yield* requireProject(input.projectId);
+      const board = yield* ensureBoard(input.projectId);
+      const latestModel = yield* store
+        .latestProjectModelSelection(input.projectId)
+        .pipe(Effect.orElseSucceed(() => Option.none<ModelSelection>()));
+      const modelSelection =
+        board.advisorModelSelection ??
+        board.modelSelection ??
+        context.defaultModelSelection ??
+        Option.getOrNull(latestModel);
+      if (modelSelection === null) {
+        return yield* new VibeInvalidRequestError({
+          detail: "Choose a Builder or Advisor model on the Vibe board before using Auto intake.",
+        });
+      }
+
+      const intakeId = NodeCrypto.randomBytes(6).toString("hex");
+      const attachments = yield* persistUploadedAttachments(
+        `intake-${intakeId}`,
+        input.attachments,
+      );
+      recordIntakeAttachments(attachments);
+
+      const threadId = ThreadId.make(
+        `${VIBE_INTAKE_THREAD_ID_PREFIX}${input.projectId}:${intakeId}`,
+      );
+      const firstLine = prompt.split(/\r?\n/u)[0]?.trim() ?? "";
+      const title = clip(firstLine.length > 0 ? `Auto: ${firstLine}` : "Auto: Media request", 80);
+      const now = yield* nowIso;
+      yield* engine.value
+        .dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`vibe-intake-thread:${threadId}`),
+          threadId,
+          projectId: input.projectId,
+          title: title as VibeItem["title"],
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          branch: null,
+          worktreePath: null,
+          createdAt: now,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: "creating Auto intake chat",
+                detail: error.message,
+              }),
+          ),
+        );
+
+      const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}intake:${intakeId}`);
+      yield* engine.value
+        .dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(`vibe-intake-turn:${intakeId}`),
+          threadId,
+          message: {
+            messageId,
+            role: "user",
+            text: vibeAutoIntakePrompt({
+              projectTitle: context.title,
+              prompt,
+              attachments: attachments.map((entry) => ({ id: entry.id, name: entry.name })),
+            }),
+            inputOrigin: "agent-loop",
+            attachments: [...attachments],
+          },
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "agent",
+          createdAt: now,
+        })
+        .pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: "starting Auto intake turn",
+                detail: error.message,
+              }),
+          ),
+        );
+
+      return { threadId };
+    });
+
   const itemForChat = (threadId: ThreadId) =>
     Effect.gen(function* () {
       const asWorker = yield* store.getItemByWorkerThread(threadId);
@@ -1242,6 +1390,7 @@ export const make = Effect.gen(function* () {
     deleteItem,
     retryItem,
     itemImages,
+    autoIntake,
     reportProgress,
     submitWork,
     submitReview,

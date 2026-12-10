@@ -1159,4 +1159,53 @@ describe("VibeBoards", () => {
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
+
+  it.effect(
+    "auto-intake launches a triage chat with uploaded media and resolves attachmentIds on item create",
+    () => {
+      const world = newWorld();
+      const tinyPngDataUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+      const upload: UploadChatImageAttachment = {
+        type: "image",
+        name: "bug-screenshot.png" as UploadChatImageAttachment["name"],
+        mimeType: "image/png" as UploadChatImageAttachment["mimeType"],
+        sizeBytes: NonNegativeInt.make(68),
+        dataUrl: tinyPngDataUrl as UploadChatImageAttachment["dataUrl"],
+      };
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const result = yield* boards.autoIntake({
+          projectId,
+          prompt: "Button flickers on mobile after pasting a screenshot.",
+          attachments: [upload],
+        });
+        assert.isTrue(result.threadId.startsWith("vibe-intake:"));
+
+        const intakeTurn = lastTurnStart(world);
+        assert.strictEqual(intakeTurn.threadId, result.threadId);
+        assert.include(intakeTurn.message.text, "Button flickers on mobile");
+        assert.include(intakeTurn.message.text, "vibe_board");
+        assert.strictEqual(intakeTurn.message.attachments.length, 1);
+        const persistedId = intakeTurn.message.attachments[0]!.id;
+        assert.include(intakeTurn.message.text, persistedId);
+
+        // Simulate the triage agent creating a tagged Vibe item referencing that attachmentId.
+        const created = yield* boards.createItem({
+          projectId,
+          title: "Fix mobile button flicker",
+          description: "Reported via Auto intake.",
+          itemType: "bug",
+          priority: "high",
+          tags: ["mobile" as VibeTag],
+          attachmentIds: [persistedId],
+        });
+        assert.strictEqual(created.itemType, "bug");
+        assert.strictEqual(created.priority, "high");
+        assert.deepStrictEqual(created.tags, ["mobile"]);
+        assert.strictEqual(created.attachments?.length, 1);
+        assert.strictEqual(created.attachments?.[0]?.id, persistedId);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

@@ -107,6 +107,28 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+export function extractClipboardImages(data: DataTransfer | null): ReadonlyArray<File> {
+  if (!data) return [];
+  const files: Array<File> = [];
+  const seen = new Set<string>();
+  const pushIfImage = (file: File | null) => {
+    if (!file || !file.type.startsWith("image/")) return;
+    const key = `${file.name}:${file.size}:${file.type}:${file.lastModified}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    files.push(file);
+  };
+  for (const file of Array.from(data.files ?? [])) {
+    pushIfImage(file);
+  }
+  for (const item of Array.from(data.items ?? [])) {
+    if (item.kind === "file" && item.type.startsWith("image/")) {
+      pushIfImage(item.getAsFile());
+    }
+  }
+  return files;
+}
+
 export async function readImageFilesToUploads(
   files: ReadonlyArray<File>,
   remainingSlots = VIBE_MAX_ITEM_ATTACHMENTS,

@@ -250,6 +250,7 @@ import {
 } from "./rpc/workspace.ts";
 
 import {
+  WsVibeAutoIntakeRpc,
   WsVibeBoardSubscribeRpc,
   WsVibeBoardUpdateRpc,
   WsVibeItemCreateRpc,
@@ -520,4 +521,5 @@ export const WsRpcGroup = RpcGroup.make(
   WsVibeItemRetryRpc,
   WsVibeItemRequeueRpc,
   WsVibeItemImagesRpc,
+  WsVibeAutoIntakeRpc,
 );

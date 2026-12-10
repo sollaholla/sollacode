@@ -4,6 +4,7 @@ import {
   VIBE_ITEM_DESCRIPTION_MAX_LENGTH,
   VIBE_ITEM_TITLE_MAX_LENGTH,
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_REVIEW_DISCIPLINES,
   VIBE_MAX_REVIEW_ROUNDS_LIMIT,
   VIBE_MAX_TAGS_PER_ITEM,
@@ -119,6 +120,12 @@ export const VibeBoardToolInput = Schema.Struct({
   ).annotate({
     description:
       "Optional list of short labels/tags for create_item or update_item (e.g. ['ui', 'mobile', 'auth']).",
+  }),
+  attachmentIds: Schema.optional(
+    Schema.NullOr(Schema.Array(NonBlank(128)).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS))),
+  ).annotate({
+    description:
+      "Optional persisted image attachment IDs (for example from a Vibe Auto intake prompt) to attach on create_item or add on update_item.",
   }),
   status: Schema.optional(Schema.NullOr(VibeBoardStatus)).annotate({
     description: "For update_board: 'running' or 'paused'.",
