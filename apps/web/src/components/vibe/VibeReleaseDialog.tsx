@@ -232,18 +232,20 @@ function ReleaseItemCard({
         ) : null}
 
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
             <button
               type="button"
               onClick={() => setExpanded((prev) => !prev)}
-              className="flex min-w-0 flex-1 items-center gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring"
+              className="flex min-w-0 flex-1 items-start gap-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring sm:items-center"
             >
               {expanded ? (
-                <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <ChevronDownIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground sm:mt-0" />
               ) : (
-                <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                <ChevronRightIcon className="mt-0.5 size-3.5 shrink-0 text-muted-foreground sm:mt-0" />
               )}
-              <span className="truncate text-sm font-semibold text-foreground">{item.title}</span>
+              <span className="line-clamp-2 text-sm font-semibold leading-snug text-foreground sm:truncate">
+                {item.title}
+              </span>
             </button>
 
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
@@ -306,9 +308,12 @@ function ReleaseItemCard({
               </span>
             ))}
             {item.branch ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]">
-                <GitBranchIcon className="size-2.5" />
-                {item.branch}
+              <span
+                title={item.branch}
+                className="inline-flex max-w-full items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 font-mono text-[10px]"
+              >
+                <GitBranchIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 truncate">{item.branch}</span>
               </span>
             ) : null}
             <span className="tabular-nums">
@@ -471,6 +476,7 @@ function ReleaseItemCard({
                         placeholder="Optional feedback for the Builder before sending back…"
                         value={rejectFeedback}
                         onChange={(event) => setRejectFeedback(event.target.value)}
+                        className="text-base sm:text-xs pointer-coarse:text-base"
                       />
                       <div className="flex items-center justify-end gap-1.5">
                         <Button
@@ -695,13 +701,13 @@ function ReleaseHistoryRow({
             {entry.autoApproved ? "Auto-merged" : "Released"}
           </span>
           {entry.baseBranch ? (
-            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
-              <GitBranchIcon className="size-3" aria-hidden="true" />
-              {entry.baseBranch}
+            <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
+              <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 truncate">{entry.baseBranch}</span>
             </span>
           ) : null}
         </div>
-        <span className="text-[11px] text-muted-foreground">{formattedTime}</span>
+        <span className="shrink-0 text-[11px] text-muted-foreground">{formattedTime}</span>
       </div>
 
       <div className="flex flex-wrap gap-1.5">
@@ -858,6 +864,7 @@ export function VibeReleaseDialog({
   const workflowInputId = `${idPrefix}-workflow-file`;
   const workflowErrorId = `${idPrefix}-workflow-error`;
   const deployPromptId = `${idPrefix}-deploy-prompt`;
+  const versionInputId = `${idPrefix}-release-version`;
 
   const previewAtom = useMemo(
     () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
@@ -1415,42 +1422,28 @@ export function VibeReleaseDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-4xl">
-        <DialogHeader className="gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
-            <div className="flex items-center gap-2.5">
-              <span className="inline-flex size-8 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-                <RocketIcon className="size-4" />
-              </span>
-              <div>
-                <DialogTitle className="text-base">Release · {projectTitle}</DialogTitle>
-                <DialogDescription className="text-xs">
-                  Merge Done worktree items into{" "}
-                  <code className="font-mono">{effectiveTargetBranch ?? "base branch"}</code> with
-                  Release Agent audit, conflict checks, and archived version history.
-                </DialogDescription>
-              </div>
+        <DialogHeader className="gap-2 max-sm:px-4 max-sm:pt-4 max-sm:pb-3">
+          <div className="flex items-start gap-2.5 pr-8 sm:items-center sm:pr-6">
+            <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
+              <RocketIcon className="size-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <DialogTitle className="text-base leading-snug">Release · {projectTitle}</DialogTitle>
+              <DialogDescription className="text-xs leading-snug">
+                Merge Done worktree items into{" "}
+                <code className="font-mono">{effectiveTargetBranch ?? "base branch"}</code> with
+                Release Agent audit, conflict checks, and archived version history.
+              </DialogDescription>
             </div>
-            {tab !== "deploy" ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={busy}
-                onClick={() => refreshPreview()}
-              >
-                <RefreshCwIcon className="size-3" />
-                Refresh diff
-              </Button>
-            ) : null}
           </div>
 
           {/* Mode + Tabs bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-col gap-2 pt-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:pt-1">
             <div
               role="tablist"
               aria-label="Release sections"
               onKeyDown={handleTabKeyDown}
-              className="grid grid-cols-3 gap-1 rounded-xl border border-border/75 bg-muted/45 p-1"
+              className="grid w-full grid-cols-3 gap-1 rounded-xl border border-border/75 bg-muted/45 p-1 sm:w-auto"
             >
               <button
                 ref={(el) => {
@@ -1464,7 +1457,7 @@ export function VibeReleaseDialog({
                 tabIndex={tab === "current" ? 0 : -1}
                 onClick={() => setTab("current")}
                 className={cn(
-                  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3",
+                  "inline-flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-3",
                   tab === "current"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
@@ -1493,7 +1486,7 @@ export function VibeReleaseDialog({
                 tabIndex={tab === "deploy" ? 0 : -1}
                 onClick={() => setTab("deploy")}
                 className={cn(
-                  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3",
+                  "inline-flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-3",
                   tab === "deploy"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
@@ -1510,9 +1503,15 @@ export function VibeReleaseDialog({
                     {failedDeployCount}
                   </span>
                 ) : deployConfigured ? (
-                  <span className="rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                    {effectiveDeployMode === "auto" ? "Auto" : "Manual"}
-                  </span>
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 shrink-0 rounded-full bg-emerald-500 sm:hidden"
+                    />
+                    <span className="hidden rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold text-emerald-700 sm:inline-flex dark:text-emerald-300">
+                      {effectiveDeployMode === "auto" ? "Auto" : "Manual"}
+                    </span>
+                  </>
                 ) : null}
               </button>
               <button
@@ -1527,7 +1526,7 @@ export function VibeReleaseDialog({
                 tabIndex={tab === "history" ? 0 : -1}
                 onClick={() => setTab("history")}
                 className={cn(
-                  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-3",
+                  "inline-flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-3",
                   tab === "history"
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground",
@@ -1544,34 +1543,50 @@ export function VibeReleaseDialog({
             </div>
 
             {tab !== "deploy" ? (
-              <div className="inline-flex items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs">
-                <button
+              <div className="flex flex-wrap items-center justify-between gap-1.5 sm:justify-end sm:gap-2">
+                <div className="grid min-w-0 flex-1 grid-cols-2 items-center gap-1 rounded-xl border border-border/75 bg-muted/35 p-1 text-xs sm:inline-flex sm:flex-none">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleToggleApproval("manual")}
+                    className={cn(
+                      "inline-flex min-w-0 items-center justify-center truncate whitespace-nowrap rounded-lg px-1.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-2.5",
+                      effectiveApproval === "manual"
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    Approve manually
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleToggleApproval("auto")}
+                    className={cn(
+                      "inline-flex min-w-0 items-center justify-center gap-1 truncate whitespace-nowrap rounded-lg px-1.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:px-2.5",
+                      effectiveApproval === "auto"
+                        ? "bg-emerald-500/15 text-emerald-700 shadow-xs dark:text-emerald-300"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <SparklesIcon className="size-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">Auto-approve</span>
+                  </button>
+                </div>
+                <Button
                   type="button"
+                  size="xs"
+                  variant="outline"
                   disabled={busy}
-                  onClick={() => void handleToggleApproval("manual")}
-                  className={cn(
-                    "rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    effectiveApproval === "manual"
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
+                  aria-label="Refresh diff"
+                  className="shrink-0"
+                  onClick={() => refreshPreview()}
                 >
-                  Approve manually
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleToggleApproval("auto")}
-                  className={cn(
-                    "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    effectiveApproval === "auto"
-                      ? "bg-emerald-500/15 text-emerald-700 shadow-xs dark:text-emerald-300"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <SparklesIcon className="size-3" aria-hidden="true" />
-                  Auto-approve
-                </button>
+                  <RefreshCwIcon className="size-3" />
+                  <span>
+                    Refresh<span className="hidden sm:inline"> diff</span>
+                  </span>
+                </Button>
               </div>
             ) : null}
           </div>
@@ -1583,7 +1598,7 @@ export function VibeReleaseDialog({
           aria-labelledby={
             tab === "current" ? currentTabId : tab === "deploy" ? deployTabId : historyTabId
           }
-          className="flex flex-col gap-3"
+          className="flex flex-col gap-3 max-sm:px-4 max-sm:py-3"
         >
           {loading && !preview ? (
             <div className="py-10 text-center text-xs text-muted-foreground">
@@ -1707,7 +1722,7 @@ export function VibeReleaseDialog({
               {/* Workflow files + custom prompt */}
               <div className="flex flex-col gap-3 rounded-2xl border border-border/75 bg-card/80 p-3">
                 <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                     <label
                       htmlFor={workflowInputId}
                       className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground"
@@ -1729,7 +1744,7 @@ export function VibeReleaseDialog({
                       placeholder="e.g. .github/workflows/deploy.yml or scripts/deploy.sh"
                       aria-invalid={workflowFileError !== null}
                       aria-describedby={workflowFileError ? workflowErrorId : undefined}
-                      className="h-8 font-mono text-xs"
+                      className="min-w-0 flex-1 font-mono text-base sm:h-8 sm:text-xs pointer-coarse:h-auto pointer-coarse:text-base"
                       onKeyDown={(event) => {
                         if (event.key === "Enter") {
                           event.preventDefault();
@@ -1742,6 +1757,7 @@ export function VibeReleaseDialog({
                       size="xs"
                       variant="outline"
                       disabled={busy || workflowFileInput.trim().length === 0}
+                      className="h-11 shrink-0 px-3 sm:h-8 sm:px-2.5 pointer-coarse:h-11"
                       onClick={handleAddWorkflowFile}
                     >
                       <PlusIcon className="size-3" />
@@ -1828,7 +1844,7 @@ export function VibeReleaseDialog({
                     value={draftDeployPrompt}
                     onChange={(event) => setDraftDeployPrompt(event.target.value)}
                     placeholder="Optional instructions for the Deploy Agent (e.g. build artifacts, run migrations, smoke-test staging, publish release)…"
-                    className="min-h-24 text-xs"
+                    className="min-h-24 text-base sm:text-xs pointer-coarse:text-base"
                   />
                 </div>
 
@@ -1891,7 +1907,7 @@ export function VibeReleaseDialog({
 
               {/* Shipped releases deploy status & manual trigger */}
               <div className="flex flex-col gap-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Recent shipped releases
                   </span>
@@ -1996,12 +2012,12 @@ export function VibeReleaseDialog({
                       Merge target branch
                     </span>
                     {customBranchMode ? (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
                         <Input
                           value={customBranchInput}
                           onChange={(event) => setCustomBranchInput(event.target.value)}
                           placeholder="e.g. dev or release/v2"
-                          className="h-8 font-mono text-xs"
+                          className="min-w-0 flex-1 font-mono text-base sm:h-8 sm:text-xs pointer-coarse:h-auto pointer-coarse:text-base"
                           onKeyDown={(event) => {
                             if (event.key === "Enter" && customBranchInput.trim().length > 0) {
                               event.preventDefault();
@@ -2015,6 +2031,7 @@ export function VibeReleaseDialog({
                           type="button"
                           size="xs"
                           disabled={busy || customBranchInput.trim().length === 0}
+                          className="h-11 shrink-0 px-3 sm:h-8 sm:px-2.5 pointer-coarse:h-11"
                           onClick={() => void handleSaveTargetBranch(customBranchInput.trim())}
                         >
                           Use
@@ -2023,6 +2040,7 @@ export function VibeReleaseDialog({
                           type="button"
                           size="xs"
                           variant="ghost"
+                          className="h-11 shrink-0 px-3 sm:h-8 sm:px-2.5 pointer-coarse:h-11"
                           onClick={() => setCustomBranchMode(false)}
                         >
                           Cancel
@@ -2162,7 +2180,7 @@ export function VibeReleaseDialog({
                   </div>
 
                   {/* Release stats + optional version badge override */}
-                  <div className="flex flex-wrap items-center gap-3 text-xs sm:col-span-2 sm:justify-between sm:border-t sm:border-border/50 sm:pt-2">
+                  <div className="flex flex-col gap-2.5 border-t border-border/50 pt-2.5 text-xs sm:col-span-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-3 sm:pt-2">
                     <div className="flex flex-wrap items-center gap-3">
                       <span className="font-semibold tabular-nums text-foreground">
                         {stagedItems.length} in Done
@@ -2180,14 +2198,21 @@ export function VibeReleaseDialog({
                         </span>
                       </span>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] text-muted-foreground">Version:</span>
+                    <div className="flex w-full items-center gap-2 sm:w-auto sm:gap-1.5">
+                      <label
+                        htmlFor={versionInputId}
+                        className="shrink-0 text-[11px] text-muted-foreground"
+                      >
+                        Version:
+                      </label>
                       <Input
+                        id={versionInputId}
+                        size="sm"
                         value={versionInput}
                         onChange={(event) => setVersionInput(event.target.value)}
                         placeholder="Auto (agent decides)"
                         aria-label="Optional release version"
-                        className="h-7 w-40 font-mono text-xs"
+                        className="min-w-0 flex-1 font-mono text-base sm:h-7 sm:w-48 sm:flex-none sm:text-xs pointer-coarse:h-auto pointer-coarse:text-base sm:pointer-coarse:w-60"
                       />
                     </div>
                   </div>
@@ -2299,8 +2324,8 @@ export function VibeReleaseDialog({
           )}
         </DialogPanel>
 
-        <DialogFooter className="flex-wrap items-center justify-between gap-2 sm:justify-between">
-          <span className="text-[11px] text-muted-foreground">
+        <DialogFooter className="flex-row flex-wrap items-center justify-between gap-2 max-sm:px-4 max-sm:py-3 sm:justify-between">
+          <span className="min-w-0 text-[11px] text-muted-foreground">
             {tab === "deploy"
               ? !deployConfigured
                 ? "Deploy instructions not configured"
@@ -2315,7 +2340,7 @@ export function VibeReleaseDialog({
                     ? "Auto-approve enabled"
                     : "Manual release approval"}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
               Close
             </Button>

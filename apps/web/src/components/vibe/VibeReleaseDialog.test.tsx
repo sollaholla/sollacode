@@ -371,4 +371,161 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("prevents mobile tap-to-zoom, input clipping, and squished icons across Release and Deploy tabs", async () => {
+    const shippedRelease: VibeReleaseHistoryEntry = {
+      releaseId: "rel-mobile-1" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v1.2.3",
+      status: "shipped",
+      autoApproved: true,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Render Markdown in Activity feed"],
+      landedCommits: ["abcdef1234567890"],
+      createdAt: "2026-12-10T10:00:00.000Z",
+      shippedAt: "2026-12-10T10:05:00.000Z",
+      deployStatus: null,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+    };
+
+    const assertNoMobileZoomOrClipping = (
+      field: HTMLInputElement | HTMLTextAreaElement,
+      options: { readonly isInput: boolean },
+    ) => {
+      const wrapper = field.closest<HTMLElement>(
+        options.isInput ? "[data-slot='input-control']" : "[data-slot='textarea-control']",
+      );
+      expect(wrapper).not.toBeNull();
+
+      const wrapperTokens = wrapper!.className.split(/\s+/);
+      const fieldTokens = field.className.split(/\s+/);
+
+      // >= 16px on mobile (< sm) and coarse pointers; never unprefixed text-xs.
+      expect(wrapperTokens).toContain("text-base");
+      expect(wrapperTokens).toContain("pointer-coarse:text-base");
+      expect(wrapperTokens).not.toContain("text-xs");
+      expect(fieldTokens).toContain("pointer-coarse:text-base");
+
+      if (options.isInput) {
+        // Never crush mobile/coarse 44px input height with unprefixed h-7/h-8.
+        expect(wrapperTokens).not.toContain("h-7");
+        expect(wrapperTokens).not.toContain("h-8");
+        expect(wrapperTokens).toContain("pointer-coarse:h-auto");
+        expect(fieldTokens).toContain("pointer-coarse:h-11");
+        expect(fieldTokens).toContain("pointer-coarse:leading-11");
+      }
+    };
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              recentReleases={[shippedRelease]}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      // 1. Header rocket icon badge must not squish horizontally.
+      const dialogHeader = document.body.querySelector<HTMLElement>("[data-slot='dialog-header']");
+      expect(dialogHeader).not.toBeNull();
+      const headerRocketBadge = dialogHeader!.querySelector<HTMLElement>("span.rounded-xl");
+      expect(headerRocketBadge).not.toBeNull();
+      expect(headerRocketBadge!.className.split(/\s+/)).toContain("shrink-0");
+
+      // 2. Footer stays horizontal on mobile rather than tall flex-col-reverse.
+      const dialogFooter = document.body.querySelector<HTMLElement>("[data-slot='dialog-footer']");
+      expect(dialogFooter).not.toBeNull();
+      expect(dialogFooter!.className.split(/\s+/)).toContain("flex-row");
+
+      // 3. ReleaseItemCard branch pill icon has shrink-0 and branch text truncates cleanly.
+      const branchPill = document.body.querySelector<HTMLElement>("[title='vibe/render-markdown']");
+      expect(branchPill).not.toBeNull();
+      const branchIcon = branchPill!.querySelector("svg");
+      expect(branchIcon?.getAttribute("class")).toContain("shrink-0");
+
+      // 4. Current release tab — Version input.
+      const versionInput = document.body.querySelector<HTMLInputElement>(
+        "input[aria-label='Optional release version']",
+      );
+      expect(versionInput).not.toBeNull();
+      assertNoMobileZoomOrClipping(versionInput!, { isInput: true });
+
+      // 5. Current release tab — Rejection feedback textarea.
+      const sendBackButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.includes("Send back"));
+      expect(sendBackButton).toBeDefined();
+      await act(async () => {
+        sendBackButton!.click();
+      });
+      const rejectTextarea = document.body.querySelector<HTMLTextAreaElement>(
+        "textarea[placeholder*='feedback for the Builder']",
+      );
+      expect(rejectTextarea).not.toBeNull();
+      assertNoMobileZoomOrClipping(rejectTextarea!, { isInput: false });
+
+      // 6. Current release tab — Custom target branch input.
+      const branchSelectTrigger = document.body.querySelector<HTMLButtonElement>(
+        "button[aria-label='Target merge branch']",
+      );
+      expect(branchSelectTrigger).not.toBeNull();
+      await act(async () => {
+        branchSelectTrigger!.click();
+      });
+      const customBranchOption = Array.from(
+        document.body.querySelectorAll<HTMLElement>("[role='option']"),
+      ).find((el) => el.textContent?.includes("Other / new branch"));
+      expect(customBranchOption).toBeDefined();
+      await act(async () => {
+        customBranchOption!.click();
+      });
+      const customBranchInput = document.body.querySelector<HTMLInputElement>(
+        "input[placeholder*='release/v2']",
+      );
+      expect(customBranchInput).not.toBeNull();
+      assertNoMobileZoomOrClipping(customBranchInput!, { isInput: true });
+
+      // 7. Deploy tab — Workflow file(s) input & Custom deploy prompt textarea.
+      const deployTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
+      ).find((el) => el.textContent?.includes("Deploy"));
+      expect(deployTab).toBeDefined();
+      await act(async () => {
+        deployTab!.click();
+      });
+      const workflowInput = document.body.querySelector<HTMLInputElement>(
+        "input[placeholder*='deploy.yml']",
+      );
+      expect(workflowInput).not.toBeNull();
+      assertNoMobileZoomOrClipping(workflowInput!, { isInput: true });
+
+      const deployPromptTextarea = document.body.querySelector<HTMLTextAreaElement>(
+        "textarea[placeholder*='Deploy Agent']",
+      );
+      expect(deployPromptTextarea).not.toBeNull();
+      assertNoMobileZoomOrClipping(deployPromptTextarea!, { isInput: false });
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });
