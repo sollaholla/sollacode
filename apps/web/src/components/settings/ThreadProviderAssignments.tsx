@@ -19,10 +19,17 @@ import {
   formatAssignmentAccountName,
   formatAssignmentProviderName,
   isAssignableThread,
+  pausedOnAnotherInstance,
   providerAllowedForThread,
   runsOnAnotherInstance,
 } from "@t3tools/client-runtime/state/thread-provider-assignments";
-import { ProviderDriverKind, type ModelSelection, type ServerProvider } from "@t3tools/contracts";
+import {
+  MessageId,
+  ProviderDriverKind,
+  type ModelSelection,
+  type ServerProvider,
+} from "@t3tools/contracts";
+import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
@@ -40,6 +47,7 @@ import {
 import { cn, newMessageId } from "../../lib/utils";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { useThreadShells } from "../../state/entities";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -250,9 +258,19 @@ export function ThreadProviderAssignments() {
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [feedback, setFeedback] = useState("");
+  const [resumingEnvironmentId, setResumingEnvironmentId] = useState<
+    EnvironmentThreadShell["environmentId"] | null
+  >(null);
+  const [stoppingResume, setStoppingResume] = useState(false);
   const [bulk, setBulk] = useState<BulkAssignmentDraft>({});
   const update = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const resumePausedThreads = useAtomCommand(orchestrationEnvironment.resumePausedThreads, {
+    reportFailure: false,
+  });
+  const stopResumingThreads = useAtomCommand(orchestrationEnvironment.stopResumingThreads, {
+    reportFailure: false,
+  });
 
   const agentsAtom = useMemo(
     () => (environmentId ? vmAgentEnvironment.agents({ environmentId, input: {} }) : null),
@@ -397,12 +415,15 @@ export function ThreadProviderAssignments() {
   ) {
     const changed = changes.filter(
       ({ row, selection }) =>
-        selection !== row.modelSelection || runsOnAnotherInstance(row, selection),
+        selection !== row.modelSelection ||
+        runsOnAnotherInstance(row, selection) ||
+        pausedOnAnotherInstance(row, selection),
     );
     if (savingRef.current || changed.length === 0) return;
     savingRef.current = true;
     setSaving(true);
     setFeedback("");
+    setResumingEnvironmentId(null);
     try {
       const outcome = await applyThreadAssignments(changed, {
         save: async (row, selection) =>
@@ -431,6 +452,41 @@ export function ThreadProviderAssignments() {
               },
             })
           )._tag === "Success",
+        resumePaused: async (pausedRows) => {
+          if (pausedRows.length === 0) return 0;
+          const targetEnvironmentId = pausedRows[0]!.row.environmentId;
+          if (config?.environment.capabilities.pausedThreadBulkResume === true) {
+            const result = await resumePausedThreads({
+              environmentId: targetEnvironmentId,
+              input: {
+                threadIds: pausedRows.slice(0, 200).map(({ row }) => row.id),
+              },
+            });
+            if (result._tag !== "Success") return 0;
+            if (result.value.queued > 0) setResumingEnvironmentId(targetEnvironmentId);
+            return result.value.queued;
+          }
+          let resumed = 0;
+          for (const { row, selection } of pausedRows) {
+            const result = await startTurn({
+              environmentId: row.environmentId,
+              input: {
+                threadId: row.id,
+                message: {
+                  messageId: MessageId.make(newMessageId()),
+                  role: "user",
+                  text: RESUME_PROMPT,
+                  attachments: [],
+                },
+                modelSelection: selection,
+                runtimeMode: row.runtimeMode,
+                interactionMode: row.interactionMode,
+              },
+            });
+            if (result._tag === "Success") resumed += 1;
+          }
+          return resumed;
+        },
         latest: (row) => latestRowById.current.get(String(row.id)),
         newId: newMessageId,
         serverGuardsRunningTurn: config?.environment.capabilities.turnStartActiveTurnGuard === true,
@@ -440,6 +496,27 @@ export function ThreadProviderAssignments() {
       savingRef.current = false;
       setSaving(false);
       setBulk({});
+    }
+  }
+
+  async function stopResuming() {
+    if (!resumingEnvironmentId || stoppingResume) return;
+    setStoppingResume(true);
+    try {
+      const result = await stopResumingThreads({
+        environmentId: resumingEnvironmentId,
+        input: {},
+      });
+      setResumingEnvironmentId(null);
+      setFeedback(
+        result._tag === "Failure"
+          ? "Could not stop resuming remaining chats."
+          : result.value.stopped
+            ? "Stopped resuming remaining chats."
+            : "Every chat had already resumed.",
+      );
+    } finally {
+      setStoppingResume(false);
     }
   }
 
@@ -495,6 +572,7 @@ export function ThreadProviderAssignments() {
                 setBulk({});
                 resetScroll();
                 setFeedback("");
+                setResumingEnvironmentId(null);
               }}
             >
               {[...configs].map(([id, value]) => (
@@ -793,9 +871,24 @@ export function ThreadProviderAssignments() {
           </TableBody>
         </Table>
       )}
-      <p role="status" className="mt-2 text-xs text-muted-foreground empty:mt-0">
-        {saving ? "Saving assignments…" : feedback}
-      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2 empty:mt-0">
+        {saving || feedback ? (
+          <p role="status" className="text-xs text-muted-foreground">
+            {saving ? "Saving assignments…" : feedback}
+          </p>
+        ) : null}
+        {!saving && resumingEnvironmentId !== null ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={stoppingResume}
+            onClick={() => void stopResuming()}
+          >
+            {stoppingResume ? "Stopping…" : "Stop resuming"}
+          </Button>
+        ) : null}
+      </div>
     </SettingsSection>
   );
 }

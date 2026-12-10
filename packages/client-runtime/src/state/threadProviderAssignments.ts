@@ -19,6 +19,7 @@ import {
   threadModelPolicyChain,
 } from "@t3tools/shared/modelAccessPolicy";
 import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
+import { isPausedFailedSession } from "@t3tools/shared/threadPause";
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { SwitchCandidateStatus } from "./threadActivity.ts";
 
@@ -196,7 +197,9 @@ function assignBulkModel(
 type AssignmentSession = Pick<
   NonNullable<EnvironmentThreadShell["session"]>,
   "status" | "activeTurnId" | "providerInstanceId"
->;
+> & {
+  readonly lastError?: NonNullable<EnvironmentThreadShell["session"]>["lastError"];
+};
 
 /** The turn a chat is working through right now, or null when it is not working. */
 function runningTurnId(row: { readonly session?: AssignmentSession | null }): TurnId | null {
@@ -219,9 +222,31 @@ export function runsOnAnotherInstance(
   );
 }
 
+/**
+ * True while a chat is paused on a usage limit or resumable provider failure
+ * from a different provider instance than `selection`. Saving the same
+ * assignment again is then not a no-op: the paused chat still has to resume.
+ */
+export function pausedOnAnotherInstance(
+  row: {
+    readonly session?: AssignmentSession | null;
+    readonly pendingWork?: unknown;
+  },
+  selection: ModelSelection,
+): boolean {
+  const instanceId = row.session?.providerInstanceId;
+  return (
+    isPausedFailedSession(row) && instanceId !== undefined && instanceId !== selection.instanceId
+  );
+}
+
 /** Compute dependent choices and a complete update for each compatible chat. */
 export function buildBulkThreadAssignments<
-  Row extends { modelSelection: ModelSelection; session?: AssignmentSession | null },
+  Row extends {
+    modelSelection: ModelSelection;
+    session?: AssignmentSession | null;
+    pendingWork?: unknown;
+  },
 >(
   rows: ReadonlyArray<Row>,
   providers: ReadonlyArray<ServerProvider>,
@@ -271,7 +296,10 @@ export function buildBulkThreadAssignments<
         next = draft.effort ? assignEffort(selection, target, draft.effort) : selection;
       }
     }
-    if (next !== undefined && (next !== current || runsOnAnotherInstance(row, next)))
+    if (
+      next !== undefined &&
+      (next !== current || runsOnAnotherInstance(row, next) || pausedOnAnotherInstance(row, next))
+    )
       changes.push({ row, selection: next });
   }
 
@@ -323,8 +351,11 @@ function describeAssignedSelection(selection: ModelSelection): string {
 
 type AssignmentRow = Pick<
   EnvironmentThreadShell,
-  "modelSelection" | "session" | "backgroundTasks" | "runtimeMode" | "interactionMode"
->;
+  "modelSelection" | "backgroundTasks" | "runtimeMode" | "interactionMode"
+> & {
+  readonly session?: AssignmentSession | null;
+  readonly pendingWork?: EnvironmentThreadShell["pendingWork"];
+};
 
 /** The turn start that hands a chat's running work to its new assignment. */
 export interface RunningTurnSwitch {
@@ -376,15 +407,19 @@ export interface ThreadAssignmentOutcome {
   readonly failed: number;
   /** Working chats whose running turn was handed to the new assignment. */
   readonly switching: number;
+  /** Usage-paused or failed chats resumed with the updated assignment. */
+  readonly resuming: number;
 }
 
 /**
- * Saves each assignment and moves the chats that are working right now.
+ * Saves each assignment, moves chats that are working right now, and resumes
+ * chats that are paused on a usage limit or resumable provider failure.
  *
  * A saved assignment only steers a chat's next turn, so a chat mid-turn kept
- * running on its old provider until that turn ended, however long that took
- * (six minutes on 2026-11-29, until the person stepped in). Stopped, idle and
- * paused chats are only saved: applying an assignment must never resume them.
+ * running on its old provider until that turn ended (six minutes on 2026-11-29,
+ * until the person stepped in), and usage-paused or failed chats stayed stuck
+ * until opened one by one. Cleanly stopped and idle chats are only saved and
+ * never started.
  */
 export async function applyThreadAssignments<Row extends AssignmentRow>(
   changes: ReadonlyArray<{ readonly row: Row; readonly selection: ModelSelection }>,
@@ -393,6 +428,14 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
     readonly save: (row: Row, selection: ModelSelection) => Promise<boolean>;
     /** True when the server accepted the hand-off of the running turn. */
     readonly switchRunningTurn: (row: Row, request: RunningTurnSwitch) => Promise<boolean>;
+    /**
+     * Resumes chats that were paused on a usage limit or resumable provider
+     * failure after their new assignment is saved. Returns how many chats are
+     * resuming.
+     */
+    readonly resumePaused?: (
+      rows: ReadonlyArray<{ readonly row: Row; readonly selection: ModelSelection }>,
+    ) => Promise<number>;
     /** The chat as it is now, not as it was when the person pressed Apply. */
     readonly latest: (row: Row) => Row | undefined;
     readonly newId: () => string;
@@ -407,6 +450,7 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
   let saved = 0;
   let failed = 0;
   let switching = 0;
+  const paused: Array<{ readonly row: Row; readonly selection: ModelSelection }> = [];
   for (const { row, selection } of changes) {
     const needsSave = selection !== row.modelSelection;
     // Agent-mode chats roll from turn to turn, so the turn seen when Apply was
@@ -420,8 +464,12 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
       }
       saved += 1;
     }
-    if (!commands.serverGuardsRunningTurn) continue;
     const now = commands.latest(row) ?? row;
+    if (isPausedFailedSession(now)) {
+      paused.push({ row: now, selection });
+      continue;
+    }
+    if (!commands.serverGuardsRunningTurn) continue;
     const request = runningTurnSwitch(now, selection, commands.newId);
     if (request === null) continue;
     // Already on the assigned instance: only a turn that was running before the
@@ -434,7 +482,11 @@ export async function applyThreadAssignments<Row extends AssignmentRow>(
       continue;
     if (await commands.switchRunningTurn(now, request).catch(() => false)) switching += 1;
   }
-  return { saved, failed, switching };
+  const resuming =
+    paused.length > 0 && commands.resumePaused
+      ? await commands.resumePaused(paused).catch(() => 0)
+      : 0;
+  return { saved, failed, switching, resuming };
 }
 
 /** Maps a provider driver identifier to its user-facing display label across web and mobile. */
@@ -482,20 +534,29 @@ export function formatAssignmentAccountName(
   return `Account ${accounts.findIndex((account) => account.instanceId === provider.instanceId) + 1}`;
 }
 
-/** One line telling the person what Apply did, separating saved from moved. */
+/** One line telling the person what Apply did, separating saved, moved, and resumed. */
 export function describeThreadAssignmentOutcome(
   outcome: ThreadAssignmentOutcome,
   unchanged = 0,
 ): string {
   const chats = (count: number) => (count === 1 ? "chat" : "chats");
   const parts: string[] = [];
-  if (outcome.saved > 0 || (outcome.failed === 0 && outcome.switching === 0))
+  if (
+    outcome.saved > 0 ||
+    (outcome.failed === 0 && outcome.switching === 0 && outcome.resuming === 0)
+  )
     parts.push(`${outcome.saved} ${chats(outcome.saved)} updated.`);
   if (outcome.switching > 0)
     parts.push(
       outcome.switching === 1
         ? "1 working chat is switching now."
         : `${outcome.switching} working chats are switching now.`,
+    );
+  if (outcome.resuming > 0)
+    parts.push(
+      outcome.resuming === 1
+        ? "1 paused chat is resuming."
+        : `${outcome.resuming} paused chats are resuming.`,
     );
   if (outcome.failed > 0) parts.push(`${outcome.failed} could not be updated.`);
   if (unchanged > 0) parts.push(`${unchanged} unchanged.`);

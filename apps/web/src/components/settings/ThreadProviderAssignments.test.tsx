@@ -15,16 +15,33 @@ const fixture = vi.hoisted(() => {
     modelSelection: { instanceId: "existing", model: "model" },
     runtimeMode: "full-access",
     interactionMode: "agent",
-    // Two chats are mid-turn; one of them also has a build in the background.
+    // Two chats are mid-turn (one with a background task), one is cleanly stopped,
+    // one is usage paused, and one is in a resumable failure state.
     session:
       index < 2
         ? {
             status: "running",
             activeTurnId: `turn-${index}`,
             providerInstanceId: "existing",
+            lastError: null,
           }
-        : { status: index === 2 ? "stopped" : "ready", activeTurnId: null },
+        : index === 3
+          ? {
+              status: "error",
+              activeTurnId: null,
+              providerInstanceId: "existing",
+              lastError: "You hit your usage limit",
+            }
+          : index === 4
+            ? {
+                status: "error",
+                activeTurnId: null,
+                providerInstanceId: "existing",
+                lastError: "Provider crashed unexpectedly",
+              }
+            : { status: index === 2 ? "stopped" : "ready", activeTurnId: null, lastError: null },
     backgroundTasks: index === 1 ? { count: 1 } : null,
+    pendingWork: null,
   }));
   const provider = {
     instanceId: "studio-codex",
@@ -62,7 +79,9 @@ const fixture = vi.hoisted(() => {
         {
           settings: {},
           providers: [provider],
-          environment: { capabilities: { turnStartActiveTurnGuard: true } },
+          environment: {
+            capabilities: { turnStartActiveTurnGuard: true, pausedThreadBulkResume: true },
+          },
         },
       ],
     ]),
@@ -70,6 +89,13 @@ const fixture = vi.hoisted(() => {
     startTurn: vi.fn(async (_command: { readonly input: Record<string, unknown> }) => ({
       _tag: "Success",
     })),
+    resumePausedThreads: vi.fn(
+      async (command: { readonly input: { readonly threadIds: ReadonlyArray<string> } }) => ({
+        _tag: "Success",
+        value: { queued: command.input.threadIds.length },
+      }),
+    ),
+    stopResumingThreads: vi.fn(async () => ({ _tag: "Success", value: { stopped: true } })),
   };
 });
 
@@ -79,13 +105,23 @@ vi.mock("@effect/atom-react", async (importOriginal) => ({
 }));
 vi.mock("../../state/entities", () => ({ useThreadShells: () => fixture.threads }));
 vi.mock("../../state/environments", () => ({ usePrimaryEnvironmentId: () => "host" }));
+vi.mock("../../state/orchestration", () => ({
+  orchestrationEnvironment: {
+    resumePausedThreads: "resumePausedThreads",
+    stopResumingThreads: "stopResumingThreads",
+  },
+}));
 vi.mock("../../state/server", () => ({ environmentServerConfigsAtom: {} }));
 vi.mock("../../state/threads", () => ({
   threadEnvironment: { updateMetadata: "updateMetadata", startTurn: "startTurn" },
 }));
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: (command: string) =>
-    command === "startTurn" ? fixture.startTurn : fixture.update,
+  useAtomCommand: (command: string) => {
+    if (command === "startTurn") return fixture.startTurn;
+    if (command === "resumePausedThreads") return fixture.resumePausedThreads;
+    if (command === "stopResumingThreads") return fixture.stopResumingThreads;
+    return fixture.update;
+  },
 }));
 
 it("sorts the whole result set and selects matching chats beyond the displayed page", async () => {
@@ -154,9 +190,24 @@ it("sorts the whole result set and selects matching chats beyond the displayed p
         }),
       }),
     );
-    expect(container.textContent).toContain("30 chats updated. 2 working chats are switching now.");
-    // Only the chats that were mid-turn are handed over; a stopped or idle
-    // chat is saved and never started.
+    expect(container.textContent).toContain(
+      "30 chats updated. 2 working chats are switching now. 2 paused chats are resuming.",
+    );
+    // Usage-paused and resumable failed chats resume after their assignments are saved.
+    expect(fixture.resumePausedThreads).toHaveBeenCalledTimes(1);
+    expect(fixture.resumePausedThreads).toHaveBeenCalledWith({
+      environmentId: "host",
+      input: { threadIds: ["thread-4", "thread-3"] },
+    });
+    const stopResuming = Array.from(container.querySelectorAll("button")).find(
+      (button) => button.textContent === "Stop resuming",
+    );
+    expect(stopResuming).toBeDefined();
+    await click(stopResuming!);
+    expect(fixture.stopResumingThreads).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("Stopped resuming remaining chats.");
+    // Only the chats that were mid-turn are handed over; cleanly stopped or idle
+    // chats are saved and never started.
     expect(fixture.startTurn).toHaveBeenCalledTimes(2);
     const handOffs = new Map(
       fixture.startTurn.mock.calls.map(([call]) => {

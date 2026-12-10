@@ -6,6 +6,8 @@ Use the controls on a row to change that chat. The header checkbox selects all m
 
 A chat that is working when you apply a new assignment moves to it right away: its running turn stops and the chat carries on with the new provider, model, and effort, the same as changing the model in the chat and pressing **Apply**. If that chat has background work running, the move waits for it to finish. Open the chat to send it now or cancel it.
 
-A chat that is stopped, idle, or paused is only changed. It is never started, and uses the new assignment the next time it runs.
+A chat that is paused on a usage limit or stopped on a resumable provider failure resumes automatically with the updated provider, account, model, and effort—one at a time, stopping if the provider refuses again. Use **Stop resuming** next to the status line to cancel the remaining queue; chats already updated keep their new assignment.
 
-The line under the table says how many chats were updated and how many working chats are switching. A connected computer running an older version of Solla Code only saves the assignment; its working chats pick it up on their next turn.
+A chat that is cleanly stopped or idle is only changed. It is never started, and uses the new assignment the next time it runs.
+
+The line under the table says how many chats were updated, how many working chats are switching, and how many paused chats are resuming. A connected computer running an older version of Solla Code only saves the assignment for working chats; they pick it up on their next turn.

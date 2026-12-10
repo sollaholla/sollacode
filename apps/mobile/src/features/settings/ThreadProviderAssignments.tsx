@@ -15,11 +15,13 @@ import {
   formatAssignmentAccountName,
   formatAssignmentProviderName,
   isAssignableThread,
+  pausedOnAnotherInstance,
   providerAllowedForThread,
   runsOnAnotherInstance,
 } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
-import type { ModelSelection, ServerProvider } from "@t3tools/contracts";
+import { MessageId, type ModelSelection, type ServerProvider } from "@t3tools/contracts";
+import { RESUME_PROMPT } from "@t3tools/shared/resumePrompt";
 import type { MenuAction } from "@react-native-menu/menu";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
@@ -31,7 +33,9 @@ import { AppText as Text } from "../../components/AppText";
 import { ControlPill, ControlPillMenu } from "../../components/ControlPill";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { uuidv4 } from "../../lib/uuid";
+import { defaultBulkResumeStore } from "../../state/composer/bulkResumeState";
 import { useServerConfigs, useThreadShells } from "../../state/entities";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vmAgentEnvironment } from "../../state/vmAgents";
@@ -111,11 +115,21 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [status, setStatus] = useState("");
+  const [resumingEnvironmentId, setResumingEnvironmentId] = useState<
+    EnvironmentThreadShell["environmentId"] | null
+  >(null);
+  const [stoppingResume, setStoppingResume] = useState(false);
   const [bulk, setBulk] = useState<BulkAssignmentDraft>({});
   const [expandedTitle, setExpandedTitle] = useState<string | null>(null);
   const insets = useSafeAreaInsets();
   const update = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
   const startTurn = useAtomCommand(threadEnvironment.startTurn, { reportFailure: false });
+  const resumePausedThreads = useAtomCommand(orchestrationEnvironment.resumePausedThreads, {
+    reportFailure: false,
+  });
+  const stopResumingThreads = useAtomCommand(orchestrationEnvironment.stopResumingThreads, {
+    reportFailure: false,
+  });
   const config = useMemo(
     () =>
       [...configs.values()].find(
@@ -201,11 +215,14 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
       .map((row) => ({ row, selection: change(row) }))
       .filter(
         ({ row, selection }) =>
-          selection !== row.modelSelection || runsOnAnotherInstance(row, selection),
+          selection !== row.modelSelection ||
+          runsOnAnotherInstance(row, selection) ||
+          pausedOnAnotherInstance(row, selection),
       );
     if (edits.length === 0) return;
     savingRef.current = true;
     setSaving(true);
+    setResumingEnvironmentId(null);
     try {
       const outcome = await applyThreadAssignments(edits, {
         save: async (row, selection) =>
@@ -234,6 +251,48 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
               },
             })
           )._tag === "Success",
+        resumePaused: async (pausedRows) => {
+          if (pausedRows.length === 0) return 0;
+          const targetEnvironmentId = pausedRows[0]!.row.environmentId;
+          if (config?.environment.capabilities.pausedThreadBulkResume === true) {
+            const result = await resumePausedThreads({
+              environmentId: targetEnvironmentId,
+              input: {
+                threadIds: pausedRows.slice(0, 200).map(({ row }) => row.id),
+              },
+            });
+            if (result._tag !== "Success") return 0;
+            if (result.value.queued > 0) {
+              setResumingEnvironmentId(targetEnvironmentId);
+              defaultBulkResumeStore.start({
+                count: result.value.queued,
+                mode: "switch",
+                environmentIds: [targetEnvironmentId],
+              });
+            }
+            return result.value.queued;
+          }
+          let resumed = 0;
+          for (const { row, selection } of pausedRows) {
+            const result = await startTurn({
+              environmentId: row.environmentId,
+              input: {
+                threadId: row.id,
+                message: {
+                  messageId: MessageId.make(uuidv4()),
+                  role: "user",
+                  text: RESUME_PROMPT,
+                  attachments: [],
+                },
+                modelSelection: selection,
+                runtimeMode: row.runtimeMode,
+                interactionMode: row.interactionMode,
+              },
+            });
+            if (result._tag === "Success") resumed += 1;
+          }
+          return resumed;
+        },
         latest: (row) => latestById.current.get(String(row.id)),
         newId: uuidv4,
         serverGuardsRunningTurn: config?.environment.capabilities.turnStartActiveTurnGuard === true,
@@ -243,6 +302,28 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
       savingRef.current = false;
       setSaving(false);
       setBulk({});
+    }
+  }
+
+  async function stopResuming() {
+    if (!resumingEnvironmentId || stoppingResume) return;
+    setStoppingResume(true);
+    try {
+      const result = await stopResumingThreads({
+        environmentId: resumingEnvironmentId,
+        input: {},
+      });
+      setResumingEnvironmentId(null);
+      defaultBulkResumeStore.dismiss();
+      setStatus(
+        result._tag === "Failure"
+          ? "Could not stop resuming remaining chats."
+          : result.value.stopped
+            ? "Stopped resuming remaining chats."
+            : "Every chat had already resumed.",
+      );
+    } finally {
+      setStoppingResume(false);
     }
   }
 
@@ -331,6 +412,7 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
               setSelected(new Set());
               setBulk({});
               setStatus("");
+              setResumingEnvironmentId(null);
             }}
           />
         ) : null}
@@ -402,10 +484,22 @@ function ThreadProviderAssignmentsModal({ onClose }: { readonly onClose: () => v
             </>
           ) : null}
         </View>
-        {saving || status ? (
-          <Text accessibilityLiveRegion="polite" className="mb-2 text-xs text-foreground-muted">
-            {saving ? "Saving assignments…" : status}
-          </Text>
+        {saving || status || resumingEnvironmentId !== null ? (
+          <View className="mb-2 flex-row flex-wrap items-center gap-2">
+            {saving || status ? (
+              <Text accessibilityLiveRegion="polite" className="text-xs text-foreground-muted">
+                {saving ? "Saving assignments…" : status}
+              </Text>
+            ) : null}
+            {!saving && resumingEnvironmentId !== null ? (
+              <ControlPill
+                variant="pill"
+                label={stoppingResume ? "Stopping…" : "Stop resuming"}
+                disabled={stoppingResume}
+                onPress={() => void stopResuming()}
+              />
+            ) : null}
+          </View>
         ) : null}
         <FlatList
           className="flex-1"
