@@ -4,7 +4,10 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { isExecutableInspectionUnavailable } from "@t3tools/client-runtime/state/shell";
+import {
+  isExecutableInspectionUnavailable,
+  isExecutableInspectionWorkspaceRestricted,
+} from "@t3tools/client-runtime/state/shell";
 import type {
   EnvironmentId,
   ExecutableInspection,
@@ -112,14 +115,16 @@ export function useThreadFeedLinkActions(input: {
           setFileInspectionFailure(null);
           const result = await inspectExecutable({
             environmentId,
-            input: { path: hostPath },
+            input: { path: hostPath, threadId },
           });
           if (result._tag === "Failure") {
             if (isAtomCommandInterrupted(result)) return;
-            const olderHost = isExecutableInspectionUnavailable(squashAtomCommandFailure(result));
-            if (!olderHost || hasExecutableFileName(hostPath)) {
+            const failure = squashAtomCommandFailure(result);
+            const olderHost = isExecutableInspectionUnavailable(failure);
+            const workspaceRestricted = isExecutableInspectionWorkspaceRestricted(failure);
+            if (!(olderHost || workspaceRestricted) || hasExecutableFileName(hostPath)) {
               setFileInspectionFailure(
-                olderHost
+                olderHost || workspaceRestricted
                   ? "Update the host to open this executable."
                   : "Unable to check file type on the host.",
               );

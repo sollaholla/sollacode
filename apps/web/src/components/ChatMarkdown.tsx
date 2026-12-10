@@ -1,5 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isExecutableInspectionUnavailable } from "@t3tools/client-runtime/state/shell";
+import {
+  isExecutableInspectionUnavailable,
+  isExecutableInspectionWorkspaceRestricted,
+} from "@t3tools/client-runtime/state/shell";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -175,17 +178,27 @@ function ChatMarkdown({
   const inspectBeforeOpen = useCallback(
     async (path: string) => {
       if (!environmentId) return false;
-      const result = await inspectExecutable({ environmentId, input: { path } });
+      const result = await inspectExecutable({
+        environmentId,
+        input: {
+          path,
+          ...(threadRef ? { threadId: threadRef.threadId } : {}),
+          ...(sourceActivityId ? { sourceActivityId } : {}),
+        },
+      });
       if (result._tag === "Failure") {
         if (isAtomCommandInterrupted(result)) return false;
-        const olderHost = isExecutableInspectionUnavailable(squashAtomCommandFailure(result));
-        if (olderHost && !hasExecutableFileName(path)) return true;
+        const failure = squashAtomCommandFailure(result);
+        const olderHost = isExecutableInspectionUnavailable(failure);
+        const workspaceRestricted = isExecutableInspectionWorkspaceRestricted(failure);
+        if ((olderHost || workspaceRestricted) && !hasExecutableFileName(path)) return true;
         toastManager.add(
           stackedThreadToast({
             type: "error",
-            title: olderHost
-              ? "Update the host to open this executable"
-              : "Unable to check file type on the host",
+            title:
+              olderHost || workspaceRestricted
+                ? "Update the host to open this executable"
+                : "Unable to check file type on the host",
           }),
         );
         return false;
@@ -194,7 +207,7 @@ function ChatMarkdown({
       setExecutable(result.value);
       return false;
     },
-    [environmentId, inspectExecutable],
+    [environmentId, inspectExecutable, sourceActivityId, threadRef],
   );
   const { resolveArtifactLink, openArtifactLink } = useArtifactLinkOpener(environmentId);
   const primaryEnvironmentId = usePrimaryEnvironmentId();

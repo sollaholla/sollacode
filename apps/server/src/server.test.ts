@@ -5130,6 +5130,69 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  it.effect(
+    "allows shell.inspectExecutable for a thread-referenced external file while rejecting unreferenced ones",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const registeredDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-registered-" });
+        const externalDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ws-external-" });
+        const mentionedFile = path.join(externalDir, "plan.md");
+        const unmentionedFile = path.join(externalDir, "secret.txt");
+        yield* fs.writeFileString(mentionedFile, "# Plan\n");
+        yield* fs.writeFileString(unmentionedFile, "secret\n");
+
+        const threadId = ThreadId.make("thread-ext-inspect");
+        const baseProjection = registeredWorkspaceProjectionLayer(registeredDir);
+        yield* buildAppUnderTest({
+          layers: {
+            projectionSnapshotQuery: {
+              ...baseProjection,
+              listThreadAssistantMessagesMentioning: (requestedThreadId) =>
+                Effect.succeed(
+                  requestedThreadId === threadId
+                    ? [
+                        {
+                          id: MessageId.make("msg-ext-inspect"),
+                          role: "assistant" as const,
+                          text: `Updated [plan.md](file://${mentionedFile})`,
+                          turnId: null,
+                          streaming: false,
+                          createdAt: "2026-01-01T00:00:00.000Z",
+                          updatedAt: "2026-01-01T00:00:00.000Z",
+                        },
+                      ]
+                    : [],
+                ),
+            },
+          },
+        });
+
+        const wsUrl = yield* getWsServerUrl("/ws");
+        const results = yield* Effect.scoped(
+          withWsRpcClient(wsUrl, (client) =>
+            Effect.all({
+              mentioned: client[WS_METHODS.shellInspectExecutable]({
+                path: mentionedFile,
+                threadId,
+              }).pipe(Effect.result),
+              unmentioned: client[WS_METHODS.shellInspectExecutable]({
+                path: unmentionedFile,
+                threadId,
+              }).pipe(Effect.result),
+            }),
+          ),
+        );
+
+        assert.equal(results.mentioned._tag, "Success");
+        if (results.mentioned._tag === "Success") {
+          assert.deepEqual(results.mentioned.success, { kind: "ordinary" });
+        }
+        assert.equal(results.unmentioned._tag, "Failure");
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("routes websocket rpc git methods", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest({

@@ -1,6 +1,7 @@
 import * as NodeOS from "node:os";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import { hasGitMetadataSegment, isUncPath } from "@t3tools/shared/fileView";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import {
@@ -26,7 +27,12 @@ import {
   WS_METHODS,
 } from "@t3tools/contracts";
 
-import { expandHostHomePath } from "../../assets/ThreadAssetAuthorization.ts";
+import {
+  activityAuthorizesExternalFilePath,
+  expandHostHomePath,
+  messageAuthorizesExternalFilePath,
+  threadFileMentionTerms,
+} from "../../assets/ThreadAssetAuthorization.ts";
 import { isPathWithinCanonicalRoot } from "../../fileView.ts";
 import * as ProjectionSnapshotQuery from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { createExecutableConfirmations } from "../../process/executableFile.ts";
@@ -155,8 +161,10 @@ export const makeProjectFilesystemWorkspaceHandlers = (
 ) =>
   Effect.gen(function* () {
     const { observeRpcEffect, serverCommandId } = ctx;
-    const { loadAuthorizedWorkspaceRoots, verifyAuthorizedWorkspaceCwd } = workspaceAuth;
+    const { isSensitiveHostPath, loadAuthorizedWorkspaceRoots, verifyAuthorizedWorkspaceCwd } =
+      workspaceAuth;
     const { dispatchNormalizedCommand } = deps;
+    const path = yield* Path.Path;
     const platform = yield* HostProcessPlatform;
     const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
     const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
@@ -493,17 +501,99 @@ export const makeProjectFilesystemWorkspaceHandlers = (
             "rpc.aggregate": "workspace",
           },
         ),
-      [WS_METHODS.shellInspectExecutable]: ({ path: targetPath }) =>
+      [WS_METHODS.shellInspectExecutable]: ({ path: targetPath, threadId, sourceActivityId }) =>
         observeRpcEffect(
           WS_METHODS.shellInspectExecutable,
           Effect.gen(function* () {
-            const expanded = expandHostHomePath(targetPath, NodeOS.homedir());
+            const homeDirectory = NodeOS.homedir();
+            const expanded = expandHostHomePath(targetPath, homeDirectory);
             const check = yield* verifyAuthorizedWorkspaceCwd(expanded);
             if (!check.authorized) {
-              return yield* new EnvironmentAuthorizationError({
-                message: "Executable inspection is restricted to authorized workspaces.",
-                requiredScope: AuthOrchestrationReadScope,
-              });
+              const safeExternalPath =
+                !isUncPath(expanded) &&
+                !isUncPath(check.canonicalCwd) &&
+                !hasGitMetadataSegment(expanded) &&
+                !hasGitMetadataSegment(check.canonicalCwd) &&
+                !isSensitiveHostPath(check.canonicalCwd);
+              let authorizedByThread = false;
+              if (safeExternalPath) {
+                const terms = [
+                  ...new Set([
+                    ...threadFileMentionTerms(expanded),
+                    ...threadFileMentionTerms(check.canonicalCwd),
+                  ]),
+                ];
+                if (threadId !== undefined) {
+                  if (sourceActivityId && projectionSnapshotQuery.getThreadAssetSource) {
+                    const { activity } = yield* projectionSnapshotQuery
+                      .getThreadAssetSource(threadId, { activityId: sourceActivityId })
+                      .pipe(
+                        Effect.catchDefect(() => Effect.succeed({ activity: null })),
+                        Effect.orElseSucceed(() => ({ activity: null })),
+                      );
+                    if (
+                      activity &&
+                      (activityAuthorizesExternalFilePath(activity, expanded, path) ||
+                        activityAuthorizesExternalFilePath(activity, check.canonicalCwd, path))
+                    ) {
+                      authorizedByThread = true;
+                    }
+                  }
+                  if (!authorizedByThread) {
+                    const messages = yield* (
+                      projectionSnapshotQuery.listThreadAssistantMessagesMentioning?.(
+                        threadId,
+                        terms,
+                      ) ?? Effect.succeed([])
+                    ).pipe(
+                      Effect.catchDefect(() => Effect.succeed([])),
+                      Effect.orElseSucceed(() => []),
+                    );
+                    authorizedByThread = messages.some(
+                      (message) =>
+                        messageAuthorizesExternalFilePath(message, expanded, homeDirectory) ||
+                        messageAuthorizesExternalFilePath(
+                          message,
+                          check.canonicalCwd,
+                          homeDirectory,
+                        ),
+                    );
+                  }
+                } else {
+                  const messages = yield* (
+                    projectionSnapshotQuery.listAnyAssistantMessagesMentioning?.(terms) ??
+                    Effect.succeed([])
+                  ).pipe(
+                    Effect.catchDefect(() => Effect.succeed([])),
+                    Effect.orElseSucceed(() => []),
+                  );
+                  authorizedByThread = messages.some(
+                    (message) =>
+                      messageAuthorizesExternalFilePath(message, expanded, homeDirectory) ||
+                      messageAuthorizesExternalFilePath(message, check.canonicalCwd, homeDirectory),
+                  );
+                }
+                if (!authorizedByThread) {
+                  const activities = yield* (
+                    projectionSnapshotQuery.listAnyFileToolActivitiesMentioning?.(terms) ??
+                    Effect.succeed([])
+                  ).pipe(
+                    Effect.catchDefect(() => Effect.succeed([])),
+                    Effect.orElseSucceed(() => []),
+                  );
+                  authorizedByThread = activities.some(
+                    (activity) =>
+                      activityAuthorizesExternalFilePath(activity, expanded, path) ||
+                      activityAuthorizesExternalFilePath(activity, check.canonicalCwd, path),
+                  );
+                }
+              }
+              if (!authorizedByThread) {
+                return yield* new EnvironmentAuthorizationError({
+                  message: "Executable inspection is restricted to authorized workspaces.",
+                  requiredScope: AuthOrchestrationReadScope,
+                });
+              }
             }
             return yield* Effect.promise(() => executableConfirmations.inspect(check.canonicalCwd));
           }),

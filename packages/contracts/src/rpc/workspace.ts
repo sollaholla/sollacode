@@ -16,6 +16,7 @@ import {
 } from "../artifacts.ts";
 import { AssetAccessError, AssetCreateUrlInput, AssetCreateUrlResult } from "../assets.ts";
 import { EnvironmentAuthorizationError } from "../auth.ts";
+import { EventId, ThreadId } from "../baseSchemas.ts";
 import {
   CodeDebugControlInput,
   CodeDebugDetectConfigsInput,
@@ -352,7 +353,11 @@ export class RunExecutableError extends Schema.TaggedErrorClass<RunExecutableErr
 ) {}
 
 export const WsShellInspectExecutableRpc = Rpc.make(WS_METHODS.shellInspectExecutable, {
-  payload: Schema.Struct({ path: Schema.String.check(Schema.isMaxLength(4096)) }),
+  payload: Schema.Struct({
+    path: Schema.String.check(Schema.isMaxLength(4096)),
+    threadId: Schema.optional(ThreadId),
+    sourceActivityId: Schema.optional(EventId),
+  }),
   success: ExecutableInspection,
   error: EnvironmentAuthorizationError,
 });

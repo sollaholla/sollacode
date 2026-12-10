@@ -123,12 +123,21 @@ it("requires exact confirmation before launching a chat-linked executable on the
   }
 });
 
-it.each([false, true])(
-  "opens a tool-only text file in its own panel tab with its activity ID (older host: %s)",
-  async (olderHost) => {
-    if (olderHost) {
+it.each(["live", "older-host", "workspace-restricted"] as const)(
+  "opens a tool-only text file in its own panel tab with its activity ID (%s)",
+  async (mode) => {
+    if (mode === "older-host") {
       mocks.inspectExecutable.mockResolvedValue(
         AsyncResult.failure(Cause.die("Unknown request tag: shell.inspectExecutable")),
+      );
+    } else if (mode === "workspace-restricted") {
+      mocks.inspectExecutable.mockResolvedValue(
+        AsyncResult.failure(
+          Cause.fail({
+            _tag: "EnvironmentAuthorizationError",
+            message: "Executable inspection is restricted to authorized workspaces.",
+          }),
+        ),
       );
     }
     Object.defineProperty(window, "desktopBridge", { configurable: true, value: {} });
@@ -151,6 +160,14 @@ it.each([false, true])(
       const link = container.querySelector("a");
       expect(link).not.toBeNull();
       await act(async () => link!.click());
+      expect(mocks.inspectExecutable).toHaveBeenCalledExactlyOnceWith({
+        environmentId: threadRef.environmentId,
+        input: {
+          path: "D:/work/Sample.cs",
+          threadId: threadRef.threadId,
+          sourceActivityId,
+        },
+      });
       // The panel's own viewer reads the file; no browser tab on the host.
       expect(
         selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, threadRef),
