@@ -302,8 +302,36 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
   dismissRef,
 }: ExpandedImageDialogProps) {
   const [editing, setEditing] = useState(false);
-  const [zoomPercent, setZoomPercent] = useState(100);
+  const zoomPercentRef = useRef(100);
   const zoomControlsRef = useRef<ZoomableImageHandle | null>(null);
+  const zoomOutButtonRef = useRef<HTMLButtonElement | null>(null);
+  const zoomResetButtonRef = useRef<HTMLButtonElement | null>(null);
+  const zoomInButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  /**
+   * Writes zoom readout and boundary disabled states directly to the toolbar
+   * DOM nodes so continuous 60-120Hz pinch/wheel gestures never re-render
+   * ExpandedImageDialog or churn window listeners.
+   */
+  const syncZoomReadout = useCallback((percent: number) => {
+    zoomPercentRef.current = percent;
+    const zoomed = percent > 100;
+    if (zoomOutButtonRef.current) {
+      zoomOutButtonRef.current.disabled = !zoomed;
+    }
+    if (zoomResetButtonRef.current) {
+      zoomResetButtonRef.current.disabled = !zoomed;
+      zoomResetButtonRef.current.textContent = `${percent}%`;
+      zoomResetButtonRef.current.setAttribute(
+        "aria-label",
+        zoomed ? `Reset zoom (${percent}%)` : "Zoom level 100%",
+      );
+      zoomResetButtonRef.current.title = zoomed ? "Reset zoom (0)" : "100%";
+    }
+    if (zoomInButtonRef.current) {
+      zoomInButtonRef.current.disabled = percent >= 600;
+    }
+  }, []);
   // Which side the shown image came in from, so it slides in from there.
   const [enterFrom, setEnterFrom] = useState<-1 | 1 | null>(null);
   const [mobileHistoryEntryId] = useState(
@@ -391,8 +419,12 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
 
   const currentItemKey = visible[index]?.key ?? "";
   useEffect(() => {
-    setZoomPercent(100);
-  }, [currentItemKey]);
+    syncZoomReadout(100);
+  }, [currentItemKey, syncZoomReadout]);
+
+  useEffect(() => {
+    syncZoomReadout(zoomPercentRef.current);
+  }, [fullScreenMobile, syncZoomReadout]);
 
   useEffect(() => {
     if (editing) return;
@@ -416,7 +448,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         zoomControlsRef.current?.resetZoom();
         return;
       }
-      if (zoomPercent > 100) {
+      if (zoomPercentRef.current > 100) {
         if (event.key === "ArrowLeft") {
           event.preventDefault();
           event.stopPropagation();
@@ -456,7 +488,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [count, editing, navigateImage, zoomPercent]);
+  }, [count, editing, navigateImage]);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const [initialInvokingControl] = useState<HTMLElement | null>(() =>
@@ -556,10 +588,11 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
       className="pointer-events-auto inline-flex items-center gap-0.5 rounded-full border border-white/15 bg-black/65 px-1.5 py-0.5 text-white shadow-sm backdrop-blur-xs"
     >
       <Button
+        ref={zoomOutButtonRef}
         type="button"
         variant="ghost"
         size="icon-xs"
-        disabled={zoomPercent <= 100}
+        disabled
         aria-label="Zoom out"
         title="Zoom out (-)"
         className="size-7 rounded-full text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15 disabled:opacity-40"
@@ -568,22 +601,23 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
         <MinusIcon className="size-3.5 text-current opacity-100" />
       </Button>
       <Button
+        ref={zoomResetButtonRef}
         type="button"
         variant="ghost"
         size="xs"
-        disabled={zoomPercent <= 100}
-        aria-label={zoomPercent > 100 ? `Reset zoom (${zoomPercent}%)` : "Zoom level 100%"}
-        title={zoomPercent > 100 ? "Reset zoom (0)" : "100%"}
+        disabled
+        aria-label="Zoom level 100%"
+        title="100%"
         className="h-7 min-w-11 rounded-full px-1.5 font-mono text-[11px] tabular-nums text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15 disabled:opacity-80"
         onClick={() => zoomControlsRef.current?.resetZoom()}
       >
-        {zoomPercent}%
+        100%
       </Button>
       <Button
+        ref={zoomInButtonRef}
         type="button"
         variant="ghost"
         size="icon-xs"
-        disabled={zoomPercent >= 600}
         aria-label="Zoom in"
         title="Zoom in (+)"
         className="size-7 rounded-full text-white hover:bg-white/15 hover:text-white [:hover,[data-pressed]]:bg-white/15 disabled:opacity-40"
@@ -650,7 +684,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               compactScreen
               onUnavailable={markUnavailable}
               controlsRef={zoomControlsRef}
-              onZoomChange={setZoomPercent}
+              onZoomChange={syncZoomReadout}
               wheelZoom
               // Fitted to the area from the picture's shape: a small image
               // scales up and a huge one down, both to the same fit.
@@ -737,7 +771,7 @@ export const ExpandedImageDialog = memo(function ExpandedImageDialog({
               itemKey={itemKey}
               onUnavailable={markUnavailable}
               controlsRef={zoomControlsRef}
-              onZoomChange={setZoomPercent}
+              onZoomChange={syncZoomReadout}
               wheelZoom
               // One fitted size from the picture's shape, so a small copy
               // shows at the same size as the original that replaces it.

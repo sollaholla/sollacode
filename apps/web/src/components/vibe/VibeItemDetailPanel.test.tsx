@@ -1040,20 +1040,32 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
       expect(lightboxSurface.getAttribute("data-zoomable-image")).toBe("fit");
       expect(lightboxImg.style.transform).toBe("");
 
-      // Plain wheel zoom works on desktop without Ctrl.
-      const plainWheel = new WheelEvent("wheel", {
-        bubbles: true,
-        cancelable: true,
-        deltaY: -200,
-      });
-      Object.defineProperties(plainWheel, {
-        clientX: { value: 400 },
-        clientY: { value: 300 },
-      });
-      await act(async () => {
-        lightboxSurface.dispatchEvent(plainWheel);
-      });
+      // Plain wheel zoom works on desktop without Ctrl and does NOT churn window keydown listeners.
+      const addWindowListenerSpy = vi.spyOn(window, "addEventListener");
+      try {
+        for (const deltaY of [-40, -60, -100]) {
+          const plainWheel = new WheelEvent("wheel", {
+            bubbles: true,
+            cancelable: true,
+            deltaY,
+          });
+          Object.defineProperties(plainWheel, {
+            clientX: { value: 400 },
+            clientY: { value: 300 },
+          });
+          await act(async () => {
+            lightboxSurface.dispatchEvent(plainWheel);
+          });
+        }
+        const keydownReattachments = addWindowListenerSpy.mock.calls.filter(
+          ([eventName]) => String(eventName) === "keydown",
+        ).length;
+        expect(keydownReattachments).toBe(0);
+      } finally {
+        addWindowListenerSpy.mockRestore();
+      }
       expect(lightboxSurface.getAttribute("data-zoomable-image")).toBe("zoomed");
+      expect(zoomOutBtn.disabled).toBe(false);
       const beforeDrag = parseTranslate3d(lightboxImg.style.transform)!;
       expect(beforeDrag.scale).toBeGreaterThan(1.4);
 
