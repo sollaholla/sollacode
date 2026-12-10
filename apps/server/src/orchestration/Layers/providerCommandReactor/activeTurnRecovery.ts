@@ -65,6 +65,7 @@ export function makeActiveTurnRecovery(
     threadModelSelections,
     pendingForks,
     forkHeldDeliveries,
+    manualStopRequestedAt,
     appendProviderFailureActivity,
     appendQueuedTurnPromotionActivity,
     appendQueuedTurnHandoffActivity,
@@ -178,6 +179,23 @@ export function makeActiveTurnRecovery(
       const thread = yield* resolveThread(input.context.threadId).pipe(
         Effect.orElseSucceed(() => undefined),
       );
+      // If the user explicitly clicked Stop (e.g., accidental double-tap while
+      // the provider session was initializing), cancel cleanly instead of
+      // writing a provider error that triggers the usage/failure pause card.
+      const manualStopAt = manualStopRequestedAt.get(input.context.threadId);
+      const stoppedByUser =
+        (manualStopAt !== undefined && manualStopAt >= input.context.createdAt) ||
+        (thread?.session?.status === "stopped" &&
+          thread.session.lastError === null &&
+          thread.session.updatedAt >= input.context.createdAt) ||
+        (thread?.latestTurn?.state === "interrupted" &&
+          thread.latestTurn.requestedAt >= input.context.createdAt);
+      if (stoppedByUser) {
+        return {
+          state: "cancelled" as const,
+          reason: "stopped by user during turn initialization",
+        };
+      }
       // A message sent again goes on the thread's selection, not the one its
       // turn-start recorded.
       const followsThread =

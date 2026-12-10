@@ -61,6 +61,31 @@ export const VibeSubmitReviewInput = Schema.Struct({
 });
 export type VibeSubmitReviewInput = typeof VibeSubmitReviewInput.Type;
 
+export const VibeSubmitReleaseDecisionInput = Schema.Struct({
+  verdict: Schema.Literals(["approve", "request_changes"]).annotate({
+    description:
+      "'approve' when the final candidate merge commit is clean and safe to land on the target branch, or 'request_changes' when conflicts, regressions, or unresolved issues require the Builder to fix the ticket first.",
+  }),
+  summary: NonBlank(VIBE_REVIEW_SUMMARY_MAX_LENGTH).annotate({
+    description: "Concise release audit verdict summarizing what you checked.",
+  }),
+  issues: Schema.optional(
+    Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_REVIEW_SUMMARY_MAX_LENGTH))),
+  ).annotate({
+    description:
+      "Concrete actionable issues, conflict resolutions, or regressions the Builder must fix when verdict='request_changes'.",
+  }),
+  blocker: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "Set true when verdict='request_changes' due to a real merge blocker so Solla pauses other in-progress board items and prioritizes fixing this ticket first.",
+  }),
+  releaseVersion: Schema.optional(Schema.NullOr(NonBlank(64))).annotate({
+    description:
+      "Release version badge label (e.g. 'v1.2.4' or '0.1.1014') inferred from the repo's release/versioning workflow when verdict='approve'.",
+  }),
+});
+export type VibeSubmitReleaseDecisionInput = typeof VibeSubmitReleaseDecisionInput.Type;
+
 export const VibeToolResult = Schema.Struct({
   status: Schema.Literal("recorded"),
   detail: Schema.String,
@@ -101,6 +126,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "delete_item",
   "retry_item",
   "requeue_item",
+  "start_item",
   "accept_item",
   "update_board",
   "preview_release",
@@ -114,7 +140,7 @@ export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 export const VibeBoardToolInput = Schema.Struct({
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, releaseApproval 'manual'|'auto', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'manual'|'auto', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -217,7 +243,23 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
     description:
-      "For update_board: 'manual' (stage passed worktree items in Release for approval) or 'auto' (auto-approve and merge into base branch).",
+      "For update_board: 'manual' (default; passed worktree items stay in Done on their worktree until Release ships them) or 'auto' (auto-approve and run Release immediately).",
+  }),
+  targetBranch: Schema.optional(Schema.NullOr(NonBlank(120))).annotate({
+    description:
+      "For update_board or ship_release: target git branch that Release merges Done items into (e.g. 'dev' or 'main'). Pass null in update_board to use the repository's current branch.",
+  }),
+  autoReleaseReview: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For update_board: true (default) to run the Release Agent final audit before landing merges, or false to merge directly.",
+  }),
+  releaseVersion: Schema.optional(Schema.NullOr(NonBlank(64))).annotate({
+    description:
+      "For ship_release: optional explicit version badge label (e.g. 'v1.2.4'). Omit to let the Release Agent infer the version from the repository workflow.",
+  }),
+  autoDequeue: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For update_board: true (default) to start queued items automatically as agent slots open, or false to hold queued items until started manually via start_item.",
   }),
   builderModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
@@ -230,6 +272,10 @@ export const VibeBoardToolInput = Schema.Struct({
   reviewerModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
     description:
       "For update_board: set Reviewer model ({ instanceId, model, effort? }), or pass null to match the Builder model.",
+  }),
+  releaseModel: Schema.optional(Schema.NullOr(VibeBoardRoleModelInput)).annotate({
+    description:
+      "For update_board: set Release Agent model ({ instanceId, model, effort? }), or pass null to match the Reviewer model.",
   }),
 });
 export type VibeBoardToolInput = typeof VibeBoardToolInput.Type;

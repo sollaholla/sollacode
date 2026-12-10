@@ -1,5 +1,6 @@
 import {
   isVibeAdvisorThreadId,
+  isVibeReleaseThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
   type ModelSelection,
@@ -25,6 +26,7 @@ import {
   type VibeBoardToolAction,
   type VibeBoardToolInput,
   type VibeReportProgressInput,
+  type VibeSubmitReleaseDecisionInput,
   type VibeSubmitReviewInput,
   type VibeSubmitWorkInput,
 } from "./types.ts";
@@ -94,10 +96,35 @@ export const handleVibeSubmitReview = Effect.fn("VibeToolkit.submitReview")(func
   };
 });
 
+export const handleVibeSubmitReleaseDecision = Effect.fn("VibeToolkit.submitReleaseDecision")(
+  function* (input: VibeSubmitReleaseDecisionInput) {
+    const { threadId, boards } = yield* invokingVibeChat;
+    yield* boards
+      .submitReleaseDecision({
+        threadId,
+        verdict: input.verdict,
+        summary: input.summary,
+        issues: input.issues ?? undefined,
+        blocker: input.blocker ?? undefined,
+        releaseVersion: input.releaseVersion ?? undefined,
+      })
+      .pipe(Effect.mapError(toToolError(threadId)));
+    yield* boards.wake;
+    return {
+      status: "recorded" as const,
+      detail:
+        input.verdict === "approve"
+          ? "Release approved. Solla will finish merging; end your turn with AGENT_STOP."
+          : "Changes requested. Solla sent the item back to the Builder with priority; end your turn with AGENT_STOP.",
+    };
+  },
+);
+
 export const VibeToolkitHandlersLive = VibeToolkit.toLayer({
   vibe_report_progress: handleVibeReportProgress,
   vibe_submit_work: handleVibeSubmitWork,
   vibe_submit_review: handleVibeSubmitReview,
+  vibe_submit_release_decision: handleVibeSubmitReleaseDecision,
 } satisfies Parameters<typeof VibeToolkit.toLayer>[0]);
 
 const requireItemId = (
@@ -171,6 +198,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
   if (
     isVibeReviewThreadId(threadId) ||
     isVibeAdvisorThreadId(threadId) ||
+    isVibeReleaseThreadId(threadId) ||
     (!isOrchestratorThreadId(threadId) && !invocation.capabilities.has("collaboration"))
   ) {
     return yield* new VibeToolError({
@@ -320,6 +348,15 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         item,
       };
     }
+    case "start_item": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards.startItem(itemId).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Started "${item.title}" from the queue.`,
+        item,
+      };
+    }
     case "accept_item": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
       const item = yield* boards
@@ -340,11 +377,13 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       let modelSelection: ModelSelection | null | undefined;
       let advisorModelSelection: ModelSelection | null | undefined;
       let reviewerModelSelection: ModelSelection | null | undefined;
+      let releaseModelSelection: ModelSelection | null | undefined;
 
       if (
         input.builderModel !== undefined ||
         input.advisorModel !== undefined ||
-        input.reviewerModel !== undefined
+        input.reviewerModel !== undefined ||
+        input.releaseModel !== undefined
       ) {
         const [providers, currentBoard] = yield* Effect.all([
           (yield* ProviderRegistry).getProviders,
@@ -377,6 +416,15 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             providers,
           });
         }
+        if (input.releaseModel !== undefined) {
+          releaseModelSelection = yield* resolveRoleModelOrError({
+            threadId,
+            roleLabel: "releaseModel",
+            requested: input.releaseModel,
+            current: currentBoard.releaseModelSelection ?? null,
+            providers,
+          });
+        }
       }
 
       const board = yield* boards
@@ -389,14 +437,20 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.targetGrade != null ? { targetGrade: input.targetGrade } : {}),
           ...(input.maxReviewRounds != null ? { maxReviewRounds: input.maxReviewRounds } : {}),
           ...(input.releaseApproval != null ? { releaseApproval: input.releaseApproval } : {}),
+          ...(input.targetBranch !== undefined ? { targetBranch: input.targetBranch } : {}),
+          ...(input.autoReleaseReview != null
+            ? { autoReleaseReview: input.autoReleaseReview }
+            : {}),
+          ...(input.autoDequeue != null ? { autoDequeue: input.autoDequeue } : {}),
           ...(modelSelection !== undefined ? { modelSelection } : {}),
           ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
           ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
+          ...(releaseModelSelection !== undefined ? { releaseModelSelection } : {}),
         })
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, releaseApproval=${board.board.releaseApproval ?? "manual"}).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, releaseApproval=${board.board.releaseApproval ?? "manual"}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}).`,
         board,
       };
     }
@@ -405,7 +459,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const releasePreview = yield* boards.releasePreview(projectId).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Release preview: ${releasePreview.stagedItems.length} staged ${releasePreview.stagedItems.length === 1 ? "item" : "items"}, ${releasePreview.shippingItems.length} shipping (releaseApproval=${releasePreview.releaseApproval}).`,
+        detail: `Release preview: ${releasePreview.stagedItems.length} staged ${releasePreview.stagedItems.length === 1 ? "item" : "items"}, ${releasePreview.shippingItems.length} shipping (targetBranch=${releasePreview.targetBranch ?? "default"}, releaseApproval=${releasePreview.releaseApproval}).`,
         releasePreview,
       };
     }
@@ -415,6 +469,8 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .shipRelease({
           projectId,
           ...(input.itemIds != null && input.itemIds.length > 0 ? { itemIds: input.itemIds } : {}),
+          ...(input.targetBranch != null ? { targetBranch: input.targetBranch } : {}),
+          ...(input.releaseVersion != null ? { releaseVersion: input.releaseVersion } : {}),
         })
         .pipe(Effect.mapError(mapErr));
       return {

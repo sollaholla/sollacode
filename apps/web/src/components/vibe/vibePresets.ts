@@ -27,6 +27,7 @@ export interface VibeRolePreset {
   readonly builder: ModelSelection;
   readonly advisor: ModelSelection;
   readonly reviewer: ModelSelection;
+  readonly release: ModelSelection;
   readonly description: string;
 }
 
@@ -264,7 +265,8 @@ export function buildVibeRolePresets(
       builder: picked.builder,
       advisor: picked.advisor,
       reviewer: picked.reviewer,
-      description: `Builder: ${formatRoleChoice(picked.builder, entry.models)} · Advisor: ${formatRoleChoice(picked.advisor, entry.models)} · Reviewer: ${formatRoleChoice(picked.reviewer, entry.models)}`,
+      release: picked.reviewer,
+      description: `Builder: ${formatRoleChoice(picked.builder, entry.models)} · Advisor: ${formatRoleChoice(picked.advisor, entry.models)} · Reviewer & Release: ${formatRoleChoice(picked.reviewer, entry.models)}`,
     });
   }
 

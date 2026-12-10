@@ -58,6 +58,7 @@ export const SOLLA_MCP_TOOL_NAMES = [
   "thread_terminals",
   "vibe_board",
   "vibe_report_progress",
+  "vibe_submit_release_decision",
   "vibe_submit_review",
   "vibe_submit_work",
   "workspace_consult",
@@ -917,6 +918,14 @@ export function describeSollaToolCall(
       return described("send", "Handed the work in for review", text(args, "summary"));
     case "vibe_submit_review":
       return described("approval", "Submitted the review grades", text(args, "summary"));
+    case "vibe_submit_release_decision":
+      return described(
+        "approval",
+        text(args, "verdict") === "approve"
+          ? "Approved the release merge"
+          : "Requested fixes before release",
+        text(args, "summary"),
+      );
     case "jev_decide":
       return described("decide", "Weighed a decision");
     case "lookup_contact":

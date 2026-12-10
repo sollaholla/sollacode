@@ -78,6 +78,7 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
       sollaSkillsStore,
       wakeDeliveryStateWaiters,
       threadModelSelections,
+      noteManualStopRequested,
       deferredSteerRetries,
       pendingForks,
       providerSessionModelSelections,
@@ -896,6 +897,12 @@ const make = (options?: ProviderCommandReactorLiveOptions) =>
           // can never interleave their interrupt and release steps.
           event.type === "thread.queued-message-send-now-requested"
         ) {
+          if (
+            event.type === "thread.turn-interrupt-requested" ||
+            event.type === "thread.session-stop-requested"
+          ) {
+            noteManualStopRequested(event.payload.threadId, event.payload.createdAt);
+          }
           return yield* controlDispatcher.enqueue(event);
         }
         // Recorded on arrival, not behind the worker's queue: a send accepted in

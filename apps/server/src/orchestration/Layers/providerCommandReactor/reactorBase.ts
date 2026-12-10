@@ -165,6 +165,23 @@ export const makeProviderCommandReactorBase = () =>
      * durable, so only in-flight sends need this.
      */
     const dispatchedHeldMessageIds = new Set<string>();
+    /**
+     * Latest explicit Stop timestamp per thread, recorded immediately when
+     * `thread.turn-interrupt-requested` or `thread.session-stop-requested`
+     * arrives on the control lane so an in-flight startup failure caused by
+     * that Stop is never recorded as a provider/usage failure.
+     */
+    const manualStopRequestedAt = new Map<ThreadId, string>();
+    const noteManualStopRequested = (threadId: ThreadId, createdAt: string) => {
+      const existing = manualStopRequestedAt.get(threadId);
+      if (existing === undefined || createdAt >= existing) {
+        manualStopRequestedAt.set(threadId, createdAt);
+      }
+      if (manualStopRequestedAt.size > 2_000) {
+        const oldest = manualStopRequestedAt.keys().next().value;
+        if (oldest !== undefined) manualStopRequestedAt.delete(oldest);
+      }
+    };
     const noteHeldMessageDispatched = (messageId: MessageId | undefined) => {
       if (messageId === undefined || !isHeldMessageId(messageId)) return;
       dispatchedHeldMessageIds.delete(String(messageId));
@@ -755,6 +772,8 @@ export const makeProviderCommandReactorBase = () =>
       forkHeldDeliveries,
       dispatchedHeldMessageIds,
       noteHeldMessageDispatched,
+      manualStopRequestedAt,
+      noteManualStopRequested,
       awaitPendingFork,
       settlePendingFork,
       modelSelectionsEqual,

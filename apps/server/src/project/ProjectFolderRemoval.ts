@@ -19,6 +19,7 @@ import * as Option from "effect/Option";
 
 import * as ServerConfig from "../config.ts";
 import { ProcessRunner } from "../processRunner.ts";
+import { walkFolder } from "./ProjectFolderUsage.ts";
 
 /**
  * Moving a project's folder to the Trash when the person removes the project.
@@ -31,6 +32,7 @@ import { ProcessRunner } from "../processRunner.ts";
  */
 
 const TRASH_TIMEOUT = Duration.minutes(10);
+const FOLDER_SIZE_CHECK_TIMEOUT = Duration.seconds(4);
 
 /** Folders straight inside a home folder that hold a person's whole life, not a project. */
 const STANDARD_HOME_FOLDERS = new Set([
@@ -232,6 +234,8 @@ export class ProjectFolderRemoval extends Context.Service<
         readonly title: string;
         readonly workspaceRoot: string;
       }>;
+      /** When true and the folder is removable, quickly measure its disk size. */
+      readonly measureSize?: boolean;
     }) => Effect.Effect<ProjectFolderRemovalCheck>;
     /**
      * Hands the folder to the Trash. The project is already gone by now, so
@@ -254,12 +258,16 @@ export const make = Effect.gen(function* () {
       : fileSystem.realPath(value).pipe(Effect.orElseSucceed(() => value));
 
   const check: ProjectFolderRemoval["Service"]["check"] = Effect.fn("ProjectFolderRemoval.check")(
-    function* ({ otherProjects, project }) {
-      const answer = (reason: string | null): ProjectFolderRemovalCheck => ({
+    function* ({ measureSize, otherProjects, project }) {
+      const answer = (
+        reason: string | null,
+        folderBytes: number | null = null,
+      ): ProjectFolderRemovalCheck => ({
         workspaceRoot: project.workspaceRoot,
         removable: reason === null,
         reason,
         trashName,
+        folderBytes,
       });
       if (isUncPath(project.workspaceRoot)) {
         return answer("Network share folders cannot be moved to Trash.");
@@ -282,20 +290,36 @@ export const make = Effect.gen(function* () {
         return answer("Network share folders cannot be moved to Trash.");
       }
 
-      return answer(
-        folderRemovalRefusal({
-          folder: canonicalFolder,
-          homeDir: yield* resolved(NodeOS.homedir()),
-          dataDir: yield* resolved(config.baseDir),
-          runningFrom: [yield* resolved(config.cwd), yield* resolved(process.execPath)],
-          otherProjects: yield* Effect.forEach(otherProjects, (other) =>
-            resolved(other.workspaceRoot).pipe(
-              Effect.map((workspaceRoot) => ({ title: other.title, workspaceRoot })),
-            ),
+      const refusal = folderRemovalRefusal({
+        folder: canonicalFolder,
+        homeDir: yield* resolved(NodeOS.homedir()),
+        dataDir: yield* resolved(config.baseDir),
+        runningFrom: [yield* resolved(config.cwd), yield* resolved(process.execPath)],
+        otherProjects: yield* Effect.forEach(otherProjects, (other) =>
+          resolved(other.workspaceRoot).pipe(
+            Effect.map((workspaceRoot) => ({ title: other.title, workspaceRoot })),
           ),
-          platform,
-        }),
-      );
+        ),
+        platform,
+      });
+      const folderBytes =
+        refusal === null && measureSize === true
+          ? yield* walkFolder({
+              root: canonicalFolder,
+              skip: [],
+              known: [],
+              measure: platform === "win32" ? "apparent" : "allocated",
+            }).pipe(
+              Effect.map((walked) => walked.bytes),
+              Effect.timeoutOrElse({
+                duration: FOLDER_SIZE_CHECK_TIMEOUT,
+                orElse: () => Effect.succeed<number | null>(null),
+              }),
+              Effect.orElseSucceed((): number | null => null),
+            )
+          : null;
+
+      return answer(refusal, folderBytes);
     },
   );
 

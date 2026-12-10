@@ -36,6 +36,7 @@ import {
   HammerIcon,
   ImageIcon,
   PaperclipIcon,
+  PlayIcon,
   PlusIcon,
   RocketIcon,
   RotateCcwIcon,
@@ -507,6 +508,7 @@ export function VibeItemDetailPanel({
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
+  const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const rejectReleaseItem = useAtomCommand(vibeEnvironment.rejectReleaseItem, {
@@ -532,6 +534,7 @@ export function VibeItemDetailPanel({
   }, [imagesResult]);
 
   const canEditBrief = item.status === "queued";
+  const canStartNow = item.status === "queued";
   const canReturnToQueue = item.status === "working" || item.status === "reviewing";
   const canAcceptAsIs =
     item.status === "working" || item.status === "reviewing" || item.status === "needs-you";
@@ -544,6 +547,30 @@ export function VibeItemDetailPanel({
         .toSorted((left, right) => right.round - left.round)[0] ?? null,
     [reviews],
   );
+
+  async function handleStartNow() {
+    setSaving(true);
+    setError(null);
+    try {
+      const result = await startItem({
+        environmentId,
+        input: { itemId: item.itemId },
+      });
+      if (result._tag === "Failure") {
+        setError(
+          "Could not start this item (make sure the board is running and an agent slot is free).",
+        );
+      } else {
+        toastManager.add({
+          type: "success",
+          title: `Started "${item.title}"`,
+          description: "Moved from Queue into In progress.",
+        });
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function handleConfirmAccept(target: VibeReview | "latest") {
     const review = target === "latest" ? latestGradedReview : target;
@@ -884,14 +911,28 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
-          {/* Workspace / chat links & Return to queue / Accept as-is */}
+          {/* Workspace / chat links & Start / Return to queue / Accept as-is */}
           {item.workerThreadId ||
           item.advisorThreadId ||
           item.branch ||
           item.mergedCommit ||
+          canStartNow ||
           canReturnToQueue ||
           canAcceptAsIs ? (
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              {canStartNow ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={saving}
+                  className="border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                  onClick={() => void handleStartNow()}
+                >
+                  <PlayIcon className="size-3" />
+                  Start now
+                </Button>
+              ) : null}
               {canAcceptAsIs ? (
                 <Button
                   type="button"
@@ -1325,6 +1366,72 @@ export function VibeItemDetailPanel({
                   </div>
                 ) : null}
               </div>
+            </section>
+          ) : null}
+
+          {/* Preserved Builder summary (kept even after the Builder chat is archived/settled) */}
+          {item.submittedSummary ? (
+            <section className="flex flex-col gap-2">
+              <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Builder summary
+              </h3>
+              <div className="max-h-48 overflow-y-auto rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
+                <ChatMarkdown
+                  text={item.submittedSummary}
+                  cwd={markdownCwd}
+                  threadRef={activeThreadRef}
+                  lineBreaks
+                />
+              </div>
+            </section>
+          ) : null}
+
+          {/* Preserved Release Agent audit summary, version badge, and chat link */}
+          {item.releaseSummary || item.releaseVersion || item.releaseThreadId ? (
+            <section className="flex flex-col gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Release
+                  </h3>
+                  {item.releaseVersion ? (
+                    <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      {item.releaseVersion}
+                    </span>
+                  ) : null}
+                  {item.mergedCommit ? (
+                    <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                      {item.mergedCommit.slice(0, 8)}
+                    </span>
+                  ) : null}
+                </div>
+                {item.releaseThreadId ? (
+                  <Link
+                    to="/$environmentId/$threadId"
+                    params={buildThreadRouteParams(
+                      scopeThreadRef(environmentId, item.releaseThreadId),
+                    )}
+                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
+                  >
+                    Release chat
+                    <ExternalLinkIcon className="size-3" />
+                  </Link>
+                ) : null}
+              </div>
+              {item.releaseSummary ? (
+                <div className="max-h-48 overflow-y-auto rounded-xl border border-border/75 bg-background/60 p-3 text-xs leading-relaxed text-foreground">
+                  <ChatMarkdown
+                    text={item.releaseSummary}
+                    cwd={markdownCwd}
+                    threadRef={
+                      item.releaseThreadId
+                        ? scopeThreadRef(environmentId, item.releaseThreadId)
+                        : activeThreadRef
+                    }
+                    lineBreaks
+                  />
+                </div>
+              ) : null}
             </section>
           ) : null}
 

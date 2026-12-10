@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import { getProviderOrchestrationCapabilities } from "../../../provider/providerCapabilities.ts";
+import { isSyntheticAgentLoopUserMessage } from "../../agentModeContinuation.ts";
 import { type ProjectionThreadIngestionContext } from "../../Services/ProjectionSnapshotQuery.ts";
 import type { AssistantAndPlanBuffering } from "./assistantAndPlanBuffering.ts";
 import {
@@ -167,25 +168,51 @@ export function makeRuntimeEventContentProcessor(
       }
 
       if (streamedAgentStop && assistantTurnId !== undefined) {
-        yield* Cache.set(
-          emittedAgentStopByTurnKey,
-          providerTurnKey(thread.id, assistantTurnId),
-          true,
+        // If the user sent a new message while this final response was still
+        // streaming (steered into the finishing turn), do NOT interrupt the
+        // turn on AGENT_STOP or the user's request gets swallowed.
+        const threadContext = yield* getLoadedThreadContext();
+        const activeAssistantMessageId = Option.getOrUndefined(
+          yield* getActiveAssistantMessageIdForTurn(thread.id, assistantTurnId),
         );
-        yield* providerService
-          .interruptTurn({
-            threadId: thread.id,
-            turnId: assistantTurnId,
-          })
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("agent-stop.stream-interrupt-failed", {
-                threadId: thread.id,
-                turnId: assistantTurnId,
-                cause: Cause.pretty(cause),
+        const assistantIdx =
+          threadContext !== null && activeAssistantMessageId !== undefined
+            ? threadContext.messages.findIndex((msg) => msg.id === activeAssistantMessageId)
+            : -1;
+        const hasNewerUserMessage =
+          threadContext !== null &&
+          assistantIdx !== -1 &&
+          threadContext.messages.slice(assistantIdx + 1).some(
+            (msg) =>
+              msg.role === "user" &&
+              !isSyntheticAgentLoopUserMessage({
+                role: msg.role,
+                id: msg.id,
+                text: msg.text,
+                inputOrigin: msg.inputOrigin,
               }),
-            ),
           );
+        if (!hasNewerUserMessage) {
+          yield* Cache.set(
+            emittedAgentStopByTurnKey,
+            providerTurnKey(thread.id, assistantTurnId),
+            true,
+          );
+          yield* providerService
+            .interruptTurn({
+              threadId: thread.id,
+              turnId: assistantTurnId,
+            })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("agent-stop.stream-interrupt-failed", {
+                  threadId: thread.id,
+                  turnId: assistantTurnId,
+                  cause: Cause.pretty(cause),
+                }),
+              ),
+            );
+        }
       }
 
       const pauseForUserTurnId =

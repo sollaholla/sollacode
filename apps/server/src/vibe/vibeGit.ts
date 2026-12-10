@@ -67,6 +67,85 @@ export type VibeLandResult =
   | { readonly kind: "conflict"; readonly files: ReadonlyArray<string> }
   | { readonly kind: "blocked"; readonly detail: string };
 
+export type VibePrepareMergeResult =
+  | { readonly kind: "clean"; readonly commit: string; readonly diffStat: string }
+  | { readonly kind: "conflict"; readonly files: ReadonlyArray<string> }
+  | { readonly kind: "blocked"; readonly detail: string };
+
+/** Lightweight safe check for a user-supplied local git branch name. */
+export function isValidVibeBranchName(branch: string): boolean {
+  const trimmed = branch.trim();
+  if (trimmed.length === 0 || trimmed.length > 120) return false;
+  if (
+    trimmed.startsWith("-") ||
+    trimmed.startsWith("/") ||
+    trimmed.endsWith("/") ||
+    trimmed.endsWith(".") ||
+    trimmed.endsWith(".lock") ||
+    trimmed.includes("..") ||
+    trimmed.includes("@{") ||
+    trimmed.includes("//") ||
+    trimmed.includes("\\") ||
+    /[\s~^:?*[\]]/u.test(trimmed)
+  ) {
+    return false;
+  }
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const code = trimmed.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+/** Lists non-vibe local git branches, placing the repository's current branch first when known. */
+export const listLocalBranches = (
+  git: VibeGitRunner,
+  root: string,
+  currentBranch?: string | null,
+): Effect.Effect<ReadonlyArray<string>> =>
+  git
+    .run(root, ["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"])
+    .pipe(
+      Effect.map((result) => {
+        if (result.exitCode !== 0) return currentBranch ? [currentBranch] : [];
+        const branches = result.stdout
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .filter((name) => name.length > 0 && !name.startsWith("vibe/"));
+        const unique = [...new Set(branches)];
+        if (currentBranch && currentBranch.length > 0) {
+          return [currentBranch, ...unique.filter((name) => name !== currentBranch)];
+        }
+        return unique;
+      }),
+      Effect.orElseSucceed((): ReadonlyArray<string> => (currentBranch ? [currentBranch] : [])),
+    );
+
+/** Ensures `refs/heads/<branch>` exists locally, creating it from `fromBranch` (or HEAD) if missing. */
+export const ensureLocalBranch = (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly branch: string;
+    readonly fromBranch?: string | null;
+  },
+) =>
+  Effect.gen(function* () {
+    const ref = `refs/heads/${input.branch}`;
+    const existing = yield* git.run(input.root, ["rev-parse", "--verify", "--quiet", ref]);
+    if (existing.exitCode === 0) return { ok: true as const, created: false };
+    const startPoint =
+      input.fromBranch && input.fromBranch.trim().length > 0 ? input.fromBranch : "HEAD";
+    const created = yield* git.run(input.root, ["branch", "--", input.branch, startPoint]);
+    if (created.exitCode !== 0) {
+      return {
+        ok: false as const,
+        detail: `Could not create branch ${input.branch} from ${startPoint}: ${brief(created)}`,
+      };
+    }
+    return { ok: true as const, created: true };
+  });
+
 const FINGERPRINT_MAX_DIFF_BYTES = 32 * 1024 * 1024;
 const PREVIEW_DIFF_MAX_CHARS = 120_000;
 const PREVIEW_MAX_COMMITS = 50;
@@ -414,26 +493,22 @@ export function parseWorktreeList(output: string): ReadonlyArray<WorktreeEntry> 
 }
 
 /**
- * Lands a passed item on its base branch.
- *
- * 1. Commits anything the agent left uncommitted in the item's worktree.
- * 2. Merges the base branch into the item branch, inside the item's worktree,
- *    so any conflict happens where the agent can resolve it. A conflict is
- *    aborted at once and reported; the item branch is left as it was.
- * 3. Fast-forwards the base branch to the item: with `merge --ff-only` where
- *    the base is checked out (git itself refuses to touch local changes), or
- *    with a compare-and-swap `update-ref` where it is not.
+ * Phase 1 of a Release Agent merge: commits worktree leftovers, ensures `targetBranch`
+ * exists, and merges `targetBranch` into the item's worktree so the Release Agent can
+ * audit the exact candidate final merge commit (or inspect exact conflict files) without
+ * touching `targetBranch`.
  */
-export const landVibeItem = (
+export const prepareVibeMergeInWorktree = (
   git: VibeGitRunner,
   input: {
     readonly root: string;
     readonly worktree: string;
-    readonly baseBranch: string;
+    readonly targetBranch: string;
+    readonly fallbackBaseBranch?: string | null;
     readonly title: string;
   },
 ) =>
-  Effect.gen(function* (): Effect.fn.Return<VibeLandResult, VibeGitError> {
+  Effect.gen(function* (): Effect.fn.Return<VibePrepareMergeResult, VibeGitError> {
     const leftovers = yield* commitLeftovers(git, input.worktree, input.title);
     if (!leftovers.ok) {
       return {
@@ -441,8 +516,16 @@ export const landVibeItem = (
         detail: `Could not commit the work left uncommitted in the item's worktree: ${leftovers.detail}`,
       };
     }
+    const ensured = yield* ensureLocalBranch(git, {
+      root: input.root,
+      branch: input.targetBranch,
+      ...(input.fallbackBaseBranch !== undefined ? { fromBranch: input.fallbackBaseBranch } : {}),
+    });
+    if (!ensured.ok) {
+      return { kind: "blocked", detail: ensured.detail };
+    }
 
-    const merge = yield* git.run(input.worktree, ["merge", "--no-edit", input.baseBranch]);
+    const merge = yield* git.run(input.worktree, ["merge", "--no-edit", input.targetBranch]);
     if (merge.exitCode !== 0) {
       const unmerged = yield* git.run(input.worktree, ["diff", "--name-only", "--diff-filter=U"]);
       yield* git.run(input.worktree, ["merge", "--abort"]);
@@ -453,10 +536,41 @@ export const landVibeItem = (
       if (files.length > 0) return { kind: "conflict", files };
       return {
         kind: "blocked",
-        detail: `Merging ${input.baseBranch} into the item branch failed: ${brief(merge)}`,
+        detail: `Merging ${input.targetBranch} into the item branch failed: ${brief(merge)}`,
       };
     }
 
+    const head = yield* git.run(input.worktree, ["rev-parse", "HEAD"]);
+    const itemHead = firstLine(head.stdout);
+    if (head.exitCode !== 0 || itemHead.length === 0) {
+      return { kind: "blocked", detail: `Could not read the item's commit: ${brief(head)}` };
+    }
+    const statResult = yield* git.run(input.worktree, [
+      "diff",
+      "--stat",
+      "--no-color",
+      `${input.targetBranch}..HEAD`,
+    ]);
+    return {
+      kind: "clean",
+      commit: itemHead,
+      diffStat: statResult.exitCode === 0 ? statResult.stdout.trim() : "",
+    };
+  });
+
+/**
+ * Phase 2 of a Release Agent merge: fast-forwards `targetBranch` to the already-prepared
+ * and Release-Agent-approved commit in `worktree`.
+ */
+export const fastForwardTargetToWorktree = (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly targetBranch: string;
+  },
+) =>
+  Effect.gen(function* (): Effect.fn.Return<VibeLandResult, VibeGitError> {
     const head = yield* git.run(input.worktree, ["rev-parse", "HEAD"]);
     const itemHead = firstLine(head.stdout);
     if (head.exitCode !== 0 || itemHead.length === 0) {
@@ -470,14 +584,14 @@ export const landVibeItem = (
         detail: `Could not list the repository's worktrees: ${brief(list)}`,
       };
     }
-    const baseRef = `refs/heads/${input.baseBranch}`;
+    const baseRef = `refs/heads/${input.targetBranch}`;
     const checkout = parseWorktreeList(list.stdout).find((entry) => entry.branch === baseRef);
     if (checkout) {
       const fastForward = yield* git.run(checkout.path, ["merge", "--ff-only", itemHead]);
       if (fastForward.exitCode !== 0) {
         return {
           kind: "blocked",
-          detail: `${input.baseBranch} is checked out in ${checkout.path} and could not move forward to the item's work: ${brief(fastForward)}`,
+          detail: `${input.targetBranch} is checked out in ${checkout.path} and could not move forward to the item's work: ${brief(fastForward)}`,
         };
       }
       return { kind: "landed", commit: itemHead, note: null };
@@ -486,7 +600,7 @@ export const landVibeItem = (
     const current = yield* git.run(input.root, ["rev-parse", "--verify", "--quiet", baseRef]);
     const baseHead = firstLine(current.stdout);
     if (current.exitCode !== 0 || baseHead.length === 0) {
-      return { kind: "blocked", detail: `The branch ${input.baseBranch} no longer exists.` };
+      return { kind: "blocked", detail: `The branch ${input.targetBranch} no longer exists.` };
     }
     const ancestor = yield* git.run(input.root, [
       "merge-base",
@@ -497,17 +611,48 @@ export const landVibeItem = (
     if (ancestor.exitCode !== 0) {
       return {
         kind: "blocked",
-        detail: `${input.baseBranch} moved while the item was landing. Retry to merge the latest work.`,
+        detail: `${input.targetBranch} moved while the item was landing. Retry to merge the latest work.`,
       };
     }
     const update = yield* git.run(input.root, ["update-ref", baseRef, itemHead, baseHead]);
     if (update.exitCode !== 0) {
       return {
         kind: "blocked",
-        detail: `Could not move ${input.baseBranch} to the item's work: ${brief(update)}`,
+        detail: `Could not move ${input.targetBranch} to the item's work: ${brief(update)}`,
       };
     }
     return { kind: "landed", commit: itemHead, note: null };
+  });
+
+/**
+ * Lands a passed item on its target branch in one step (used when autoReleaseReview is off).
+ */
+export const landVibeItem = (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly baseBranch: string;
+    readonly fallbackBaseBranch?: string | null;
+    readonly title: string;
+  },
+) =>
+  Effect.gen(function* (): Effect.fn.Return<VibeLandResult, VibeGitError> {
+    const prepared = yield* prepareVibeMergeInWorktree(git, {
+      root: input.root,
+      worktree: input.worktree,
+      targetBranch: input.baseBranch,
+      ...(input.fallbackBaseBranch !== undefined
+        ? { fallbackBaseBranch: input.fallbackBaseBranch }
+        : {}),
+      title: input.title,
+    });
+    if (prepared.kind !== "clean") return prepared;
+    return yield* fastForwardTargetToWorktree(git, {
+      root: input.root,
+      worktree: input.worktree,
+      targetBranch: input.baseBranch,
+    });
   });
 
 /**

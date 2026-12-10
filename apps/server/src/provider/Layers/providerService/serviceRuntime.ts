@@ -25,6 +25,7 @@ import {
   type ProviderTurnAdeInjection,
   type ThreadId,
   isVibeAdvisorThreadId,
+  isVibeReleaseThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
 } from "@t3tools/contracts";
@@ -226,8 +227,9 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
       // get the vibe capability to submit grades.
       const isVibeReviewer = isVibeReviewThreadId(threadId);
       const isVibeAdvisor = isVibeAdvisorThreadId(threadId);
-      const isVibeReadOnly = isVibeReviewer || isVibeAdvisor;
-      const isVibeChat = isVibeReviewer || isVibeWorkerThreadId(threadId);
+      const isVibeRelease = isVibeReleaseThreadId(threadId);
+      const isVibeReadOnly = isVibeReviewer || isVibeAdvisor || isVibeRelease;
+      const isVibeChat = isVibeReviewer || isVibeRelease || isVibeWorkerThreadId(threadId);
       const canUpdateDesktopApp =
         !isVmAgent &&
         !isVibeReadOnly &&

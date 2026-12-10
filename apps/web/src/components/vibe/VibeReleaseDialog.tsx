@@ -1,15 +1,21 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  ProjectId,
-  VibeItemId,
-  VibeReleaseApprovalMode,
-  VibeReleaseChangedFile,
-  VibeReleaseHistoryEntry,
-  VibeReleasePreviewItem,
-  VibeTagStylesMap,
+import {
+  ProviderDriverKind,
+  type EnvironmentId,
+  type ModelSelection,
+  type ProjectId,
+  type ProviderInstanceId,
+  type ServerProvider,
+  type VibeItemId,
+  type VibeReleaseApprovalMode,
+  type VibeReleaseChangedFile,
+  type VibeReleaseHistoryEntry,
+  type VibeReleasePreviewItem,
+  type VibeTagStylesMap,
 } from "@t3tools/contracts";
+import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { createModelSelection } from "@t3tools/shared/model";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
@@ -26,12 +32,20 @@ import {
   RotateCcwIcon,
   ShieldCheckIcon,
   SparklesIcon,
+  TagIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { cn } from "../../lib/utils";
+import {
+  getCustomModelOptionsByInstance,
+  selectAppModelWithHighEffort,
+} from "../../modelSelection";
+import type { ProviderInstanceEntry } from "../../providerInstances";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { TraitsPicker } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -42,6 +56,8 @@ import {
   DialogPanel,
   DialogTitle,
 } from "../ui/dialog";
+import { Input } from "../ui/input";
+import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import {
@@ -495,7 +511,13 @@ function ReleaseItemCard({
   );
 }
 
-function ReleaseHistoryRow({ entry }: { readonly entry: VibeReleaseHistoryEntry }) {
+function ReleaseHistoryRow({
+  entry,
+  onInspectItem,
+}: {
+  readonly entry: VibeReleaseHistoryEntry;
+  readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
+}) {
   const timestamp = entry.shippedAt ?? entry.createdAt;
   const formattedTime = useMemo(() => {
     const date = new Date(timestamp);
@@ -512,7 +534,13 @@ function ReleaseHistoryRow({ entry }: { readonly entry: VibeReleaseHistoryEntry 
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-border/75 bg-card/80 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {entry.releaseVersion ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+              <TagIcon className="size-2.5" />
+              {entry.releaseVersion}
+            </span>
+          ) : null}
           <span
             className={cn(
               "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
@@ -529,7 +557,7 @@ function ReleaseHistoryRow({ entry }: { readonly entry: VibeReleaseHistoryEntry 
             {entry.status === "shipped" ? "Shipped" : "Shipping…"}
           </span>
           <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-            {entry.autoApproved ? "Auto-approved" : "Approved"}
+            {entry.autoApproved ? "Auto-merged" : "Released"}
           </span>
           {entry.baseBranch ? (
             <span className="inline-flex items-center gap-1 font-mono text-[11px] text-muted-foreground">
@@ -542,14 +570,26 @@ function ReleaseHistoryRow({ entry }: { readonly entry: VibeReleaseHistoryEntry 
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        {entry.itemTitles.map((title, offset) => (
-          <span
-            key={`${entry.releaseId}:${entry.itemIds[offset] ?? title}`}
-            className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90"
-          >
-            {title}
-          </span>
-        ))}
+        {entry.itemTitles.map((title, offset) => {
+          const itemId = entry.itemIds[offset];
+          return itemId && onInspectItem ? (
+            <button
+              key={`${entry.releaseId}:${itemId}`}
+              type="button"
+              onClick={() => onInspectItem(itemId)}
+              className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90 transition-colors hover:border-primary/40 hover:bg-primary/5"
+            >
+              {title}
+            </button>
+          ) : (
+            <span
+              key={`${entry.releaseId}:${itemId ?? title}`}
+              className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90"
+            >
+              {title}
+            </span>
+          );
+        })}
       </div>
 
       {entry.landedCommits.length > 0 ? (
@@ -566,6 +606,8 @@ function ReleaseHistoryRow({ entry }: { readonly entry: VibeReleaseHistoryEntry 
   );
 }
 
+const CUSTOM_BRANCH_VALUE = "__custom_branch__";
+
 export function VibeReleaseDialog({
   open,
   onOpenChange,
@@ -573,7 +615,13 @@ export function VibeReleaseDialog({
   projectId,
   projectTitle,
   releaseApproval,
+  releaseModelSelection,
+  fallbackReleaseSelection,
+  instanceEntries,
+  envProviders,
+  environmentSettings,
   tagStyles,
+  onInspectItem,
 }: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -581,7 +629,13 @@ export function VibeReleaseDialog({
   readonly projectId: ProjectId;
   readonly projectTitle: string;
   readonly releaseApproval: VibeReleaseApprovalMode;
+  readonly releaseModelSelection?: ModelSelection | null | undefined;
+  readonly fallbackReleaseSelection?: ModelSelection | undefined;
+  readonly instanceEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
+  readonly envProviders?: ReadonlyArray<ServerProvider> | undefined;
+  readonly environmentSettings?: UnifiedSettings | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
+  readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
 }) {
   const previewAtom = useMemo(
     () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
@@ -601,11 +655,15 @@ export function VibeReleaseDialog({
   const [tab, setTab] = useState<"current" | "history">("current");
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<VibeItemId>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [customBranchMode, setCustomBranchMode] = useState(false);
+  const [customBranchInput, setCustomBranchInput] = useState("");
+  const [versionInput, setVersionInput] = useState("");
 
   // Refresh git preview whenever the dialog opens.
   useEffect(() => {
     if (open) {
       refreshPreview();
+      setCustomBranchMode(false);
     }
   }, [open, refreshPreview]);
 
@@ -617,10 +675,111 @@ export function VibeReleaseDialog({
   }, [preview, stagedIdsKey]);
 
   const effectiveApproval: VibeReleaseApprovalMode = preview?.releaseApproval ?? releaseApproval;
+  const effectiveAutoReleaseReview = preview?.autoReleaseReview ?? true;
+  const effectiveTargetBranch = preview?.targetBranch ?? preview?.baseBranch ?? null;
+  const availableBranches = preview?.availableBranches ?? [];
   const stagedItems = preview?.stagedItems ?? [];
   const shippingItems = preview?.shippingItems ?? [];
   const recentReleases = preview?.recentReleases ?? [];
   const overlappingFiles = preview?.overlappingFiles ?? [];
+
+  const effectiveReleaseSelection = releaseModelSelection ?? fallbackReleaseSelection ?? null;
+  const releaseModelOptionsByInstance = useMemo(() => {
+    if (!environmentSettings || !envProviders || !effectiveReleaseSelection) {
+      return new Map();
+    }
+    return getCustomModelOptionsByInstance(
+      environmentSettings,
+      envProviders,
+      effectiveReleaseSelection.instanceId,
+      effectiveReleaseSelection.model,
+    );
+  }, [effectiveReleaseSelection, envProviders, environmentSettings]);
+  const activeReleaseEntry = useMemo(
+    () =>
+      (instanceEntries ?? []).find(
+        (entry) => entry.instanceId === effectiveReleaseSelection?.instanceId,
+      ) ?? null,
+    [effectiveReleaseSelection?.instanceId, instanceEntries],
+  );
+
+  const handleSaveTargetBranch = async (branch: string | null) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await updateBoard({
+        environmentId,
+        input: { projectId, targetBranch: branch },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not update target branch",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        setCustomBranchMode(false);
+        setCustomBranchInput("");
+        toastManager.add({
+          type: "success",
+          title: `Merge target set to ${branch ?? preview?.baseBranch ?? "default branch"}`,
+        });
+        refreshPreview();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveReleaseModel = async (next: ModelSelection | null) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await updateBoard({
+        environmentId,
+        input: { projectId, releaseModelSelection: next },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not update Release Agent model",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: next ? "Updated Release Agent model" : "Release Agent set to match Reviewer",
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleReleaseReview = async (enabled: boolean) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await updateBoard({
+        environmentId,
+        input: { projectId, autoReleaseReview: enabled },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not update Release Agent setting",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        refreshPreview();
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleToggleApproval = async (mode: VibeReleaseApprovalMode) => {
     if (mode === effectiveApproval || busy) return;
@@ -640,12 +799,11 @@ export function VibeReleaseDialog({
       } else {
         toastManager.add({
           type: "success",
-          title:
-            mode === "auto" ? "Auto-approve releases enabled" : "Manual release approval enabled",
+          title: mode === "auto" ? "Auto-merge enabled" : "Manual release mode enabled",
           description:
             mode === "auto"
-              ? "Passed worktree items will merge automatically with auto-conflict resolution."
-              : "Passed worktree items will stage here for your inspection before landing.",
+              ? "Done items will automatically enter the Release workflow and merge."
+              : "Done items stay on their worktrees in the Done lane until you ship a Release.",
         });
         refreshPreview();
       }
@@ -659,9 +817,15 @@ export function VibeReleaseDialog({
     if (targets.length === 0 || busy) return;
     setBusy(true);
     try {
+      const trimmedVersion = versionInput.trim();
       const result = await shipRelease({
         environmentId,
-        input: { projectId, itemIds: [...targets] },
+        input: {
+          projectId,
+          itemIds: [...targets],
+          ...(effectiveTargetBranch ? { targetBranch: effectiveTargetBranch } : {}),
+          ...(trimmedVersion.length > 0 ? { releaseVersion: trimmedVersion } : {}),
+        },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
@@ -671,11 +835,13 @@ export function VibeReleaseDialog({
           description: failure instanceof Error ? failure.message : String(failure),
         });
       } else {
+        setVersionInput("");
         toastManager.add({
           type: "success",
-          title: `Shipping ${targets.length} ${targets.length === 1 ? "item" : "items"}`,
-          description:
-            "Merging into the base branch sequentially. Any conflicts will be resolved automatically by the Builder.",
+          title: `Releasing ${targets.length} ${targets.length === 1 ? "item" : "items"} → ${effectiveTargetBranch ?? "base branch"}`,
+          description: effectiveAutoReleaseReview
+            ? "Release Agent is auditing each candidate merge, checking conflicts & prior reviews, and assigning the version tag."
+            : "Merging directly into the target branch.",
         });
         refreshPreview();
       }
@@ -721,9 +887,9 @@ export function VibeReleaseDialog({
               <div>
                 <DialogTitle className="text-base">Release · {projectTitle}</DialogTitle>
                 <DialogDescription className="text-xs">
-                  Inspect staged worktree diffs, approve and ship to{" "}
-                  <code className="font-mono">{preview?.baseBranch ?? "base branch"}</code>, or
-                  enable auto-approve with automatic conflict resolution.
+                  Merge Done worktree items into{" "}
+                  <code className="font-mono">{effectiveTargetBranch ?? "base branch"}</code> with
+                  Release Agent audit, conflict checks, and archived version history.
                 </DialogDescription>
               </div>
             </div>
@@ -833,52 +999,225 @@ export function VibeReleaseDialog({
             ) : (
               <div className="flex flex-col gap-2.5">
                 {recentReleases.map((entry) => (
-                  <ReleaseHistoryRow key={entry.releaseId} entry={entry} />
+                  <ReleaseHistoryRow
+                    key={entry.releaseId}
+                    entry={entry}
+                    onInspectItem={
+                      onInspectItem
+                        ? (itemId) => {
+                            onOpenChange(false);
+                            onInspectItem(itemId);
+                          }
+                        : undefined
+                    }
+                  />
                 ))}
               </div>
             )
           ) : (
             <>
-              {/* Release summary strip */}
+              {/* Release configuration bar: Target branch, Release Agent model, Version & Audit toggle */}
               {preview ? (
-                <div className="grid grid-cols-2 gap-2 rounded-2xl border border-border/75 bg-muted/25 p-3 sm:grid-cols-4">
-                  <div>
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Target branch
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-1 font-mono text-xs font-semibold text-foreground">
-                      <GitBranchIcon className="size-3 text-muted-foreground" />
-                      {preview.baseBranch ?? "Shared folder"}
-                    </div>
+                <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-border/75 bg-muted/25 p-3 sm:grid-cols-2">
+                  {/* Target merge branch selector */}
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Merge target branch
+                    </span>
+                    {customBranchMode ? (
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          value={customBranchInput}
+                          onChange={(event) => setCustomBranchInput(event.target.value)}
+                          placeholder="e.g. dev or release/v2"
+                          className="h-8 font-mono text-xs"
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && customBranchInput.trim().length > 0) {
+                              event.preventDefault();
+                              void handleSaveTargetBranch(customBranchInput.trim());
+                            } else if (event.key === "Escape") {
+                              setCustomBranchMode(false);
+                            }
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={busy || customBranchInput.trim().length === 0}
+                          onClick={() => void handleSaveTargetBranch(customBranchInput.trim())}
+                        >
+                          Use
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => setCustomBranchMode(false)}
+                        >
+                          Cancel
+                        </Button>
+                      </div>
+                    ) : (
+                      <Select
+                        value={effectiveTargetBranch ?? ""}
+                        onValueChange={(value) => {
+                          if (value === CUSTOM_BRANCH_VALUE) {
+                            setCustomBranchInput(effectiveTargetBranch ?? "");
+                            setCustomBranchMode(true);
+                            return;
+                          }
+                          if (value) {
+                            void handleSaveTargetBranch(
+                              value === preview.baseBranch ? null : value,
+                            );
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          aria-label="Target merge branch"
+                          className="h-8 w-full font-mono text-xs"
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                            <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" />
+                            <span className="truncate">
+                              {effectiveTargetBranch ?? "Shared folder"}
+                            </span>
+                            {effectiveTargetBranch &&
+                            !availableBranches.includes(effectiveTargetBranch) ? (
+                              <span className="rounded bg-primary/15 px-1 text-[10px] text-primary">
+                                new
+                              </span>
+                            ) : null}
+                          </span>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {availableBranches.map((branch) => (
+                            <SelectItem key={branch} value={branch}>
+                              {branch}
+                              {branch === preview.baseBranch ? " (current)" : ""}
+                            </SelectItem>
+                          ))}
+                          {effectiveTargetBranch &&
+                          !availableBranches.includes(effectiveTargetBranch) ? (
+                            <SelectItem value={effectiveTargetBranch}>
+                              {effectiveTargetBranch} (will be created)
+                            </SelectItem>
+                          ) : null}
+                          <SelectItem value={CUSTOM_BRANCH_VALUE}>Other / new branch…</SelectItem>
+                        </SelectPopup>
+                      </Select>
+                    )}
                   </div>
-                  <div>
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Ready to ship
-                    </div>
-                    <div className="mt-0.5 text-xs font-semibold tabular-nums text-foreground">
-                      {stagedItems.length} staged
-                      {shippingItems.length > 0 ? ` · ${shippingItems.length} shipping` : ""}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Files touched
-                    </div>
-                    <div className="mt-0.5 text-xs font-semibold tabular-nums text-foreground">
-                      {preview.totalFiles} {preview.totalFiles === 1 ? "file" : "files"}
-                    </div>
-                  </div>
-                  <div>
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Diff size
-                    </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 font-mono text-xs font-semibold tabular-nums">
-                      <span className="text-emerald-700 dark:text-emerald-400">
-                        +{preview.totalAdditions}
+
+                  {/* Release Agent model + audit toggle */}
+                  <div className="flex flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Release Agent
                       </span>
-                      <span className="text-rose-700 dark:text-rose-400">
-                        -{preview.totalDeletions}
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={effectiveAutoReleaseReview}
+                        disabled={busy}
+                        onClick={() => void handleToggleReleaseReview(!effectiveAutoReleaseReview)}
+                        className={cn(
+                          "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                          effectiveAutoReleaseReview
+                            ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                            : "border-border bg-muted text-muted-foreground",
+                        )}
+                      >
+                        {effectiveAutoReleaseReview ? "Audit On" : "Direct Merge"}
+                      </button>
+                    </div>
+                    {effectiveAutoReleaseReview &&
+                    effectiveReleaseSelection &&
+                    instanceEntries &&
+                    envProviders ? (
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <ProviderModelPicker
+                          activeInstanceId={effectiveReleaseSelection.instanceId}
+                          model={effectiveReleaseSelection.model}
+                          lockedProvider={null}
+                          instanceEntries={instanceEntries}
+                          modelOptionsByInstance={releaseModelOptionsByInstance}
+                          triggerVariant="outline"
+                          triggerClassName="h-8 min-w-0 flex-1 max-w-none bg-background/80 text-xs"
+                          triggerAriaLabel="Release Agent model"
+                          onInstanceModelChange={(
+                            instanceId: ProviderInstanceId,
+                            model: string,
+                          ) => {
+                            const nextSelection = selectAppModelWithHighEffort(
+                              effectiveReleaseSelection,
+                              createModelSelection(instanceId, model),
+                              envProviders,
+                            );
+                            void handleSaveReleaseModel(nextSelection);
+                          }}
+                        />
+                        <TraitsPicker
+                          provider={
+                            activeReleaseEntry?.driverKind ?? ProviderDriverKind.make("codex")
+                          }
+                          models={activeReleaseEntry?.models ?? []}
+                          model={effectiveReleaseSelection.model}
+                          prompt=""
+                          onPromptChange={() => {}}
+                          modelOptions={effectiveReleaseSelection.options}
+                          allowPromptInjectedEffort={false}
+                          triggerVariant="outline"
+                          triggerClassName="h-8 shrink-0 bg-background/80 text-xs"
+                          onModelOptionsChange={(nextOptions) => {
+                            void handleSaveReleaseModel(
+                              createModelSelection(
+                                effectiveReleaseSelection.instanceId,
+                                effectiveReleaseSelection.model,
+                                nextOptions,
+                              ),
+                            );
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      <div className="flex h-8 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground">
+                        {effectiveAutoReleaseReview
+                          ? "Matches Reviewer model"
+                          : "Direct git merge (skips Release Agent audit)"}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Release stats + optional version badge override */}
+                  <div className="flex flex-wrap items-center gap-3 text-xs sm:col-span-2 sm:justify-between sm:border-t sm:border-border/50 sm:pt-2">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="font-semibold tabular-nums text-foreground">
+                        {stagedItems.length} in Done
+                        {shippingItems.length > 0 ? ` · ${shippingItems.length} releasing` : ""}
                       </span>
+                      <span className="tabular-nums text-muted-foreground">
+                        {preview.totalFiles} {preview.totalFiles === 1 ? "file" : "files"}
+                      </span>
+                      <span className="flex items-center gap-1.5 font-mono font-semibold tabular-nums">
+                        <span className="text-emerald-700 dark:text-emerald-400">
+                          +{preview.totalAdditions}
+                        </span>
+                        <span className="text-rose-700 dark:text-rose-400">
+                          -{preview.totalDeletions}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] text-muted-foreground">Version:</span>
+                      <Input
+                        value={versionInput}
+                        onChange={(event) => setVersionInput(event.target.value)}
+                        placeholder="Auto (agent decides)"
+                        aria-label="Optional release version"
+                        className="h-7 w-40 font-mono text-xs"
+                      />
                     </div>
                   </div>
                 </div>

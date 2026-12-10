@@ -101,6 +101,13 @@ export const WsVibeItemAcceptRpc = Rpc.make(WS_METHODS.vibeItemAccept, {
   error: VibeRpcError,
 });
 
+/** Manually starts a queued item immediately (useful when auto-dequeue is disabled). */
+export const WsVibeItemStartRpc = Rpc.make(WS_METHODS.vibeItemStart, {
+  payload: VibeItemRef,
+  success: VibeItem,
+  error: VibeRpcError,
+});
+
 /** The newest images the item's worker and reviewer chats produced, newest first. */
 export const WsVibeItemImagesRpc = Rpc.make(WS_METHODS.vibeItemImages, {
   payload: VibeItemImagesInput,

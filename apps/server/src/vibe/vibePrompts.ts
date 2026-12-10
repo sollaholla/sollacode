@@ -35,7 +35,7 @@ const workspaceLines = (workspace: VibeWorkspaceBrief): ReadonlyArray<string> =>
   workspace.kind === "worktree"
     ? [
         `You work in your own git worktree at ${workspace.directory}, on branch \`${workspace.branch}\`, made from \`${workspace.baseBranch}\`.`,
-        "Other agents work on other items in their own worktrees at the same time. Stay inside your worktree, commit your work on your branch as you go, and never switch branches, rebase, push or touch other worktrees. When your item passes review, Solla merges your branch back.",
+        "Other agents work on other items in their own worktrees at the same time. Stay inside your worktree, commit your work on your branch as you go, and never switch branches, rebase, merge into the base/target branch, push, or touch other worktrees. Solla's Release workflow handles merging after review.",
       ]
     : [
         `You work directly in the project folder at ${workspace.directory}.${workspace.folderReason ? ` ${workspace.folderReason}` : ""}`,
@@ -229,6 +229,114 @@ export function vibeReviewerNudgePrompt(): string {
   return [
     "Your review has not been submitted yet.",
     "Call the t3-code MCP tool `vibe_submit_review` now with a grade and findings for every discipline you reviewed, then end with AGENT_STOP on its own line.",
+  ].join("\n");
+}
+
+/** Final Release Agent prompt: audits candidate merge commit, conflicts, prior reviews, and release version. */
+export function vibeReleaseAgentPrompt(input: {
+  readonly item: VibeItemBrief;
+  readonly targetBranch: string;
+  readonly conflictFiles: ReadonlyArray<string>;
+  readonly diffStat: string;
+  readonly priorReviews: ReadonlyArray<{
+    readonly round: number;
+    readonly status: string;
+    readonly summary: string | null;
+    readonly grades: ReadonlyArray<VibeDisciplineGrade>;
+  }>;
+  readonly requestedVersion?: string | null;
+}): string {
+  const reviewHistory =
+    input.priorReviews.length > 0
+      ? input.priorReviews.flatMap((review) => [
+          `### Round ${review.round} (${review.status})`,
+          ...(review.summary ? [review.summary.trim()] : []),
+          ...findingsBlock(review.grades),
+        ])
+      : ["(No prior review records.)"];
+
+  return [
+    `You are the final Release Agent auditing "${input.item.title}" before merging into \`${input.targetBranch}\`.`,
+    "",
+    ...itemBlock(input.item),
+    "",
+    `Workspace: ${input.item.workspace.directory} (branch \`${input.item.workspace.branch}\`, target branch \`${input.targetBranch}\`).`,
+    ...(input.conflictFiles.length > 0
+      ? [
+          "",
+          `MERGE CONFLICTS DETECTED against \`${input.targetBranch}\` in:`,
+          ...input.conflictFiles.slice(0, 50).map((file) => `- ${file}`),
+          ...(input.conflictFiles.length > 50
+            ? [`- …and ${input.conflictFiles.length - 50} more`]
+            : []),
+          "",
+          'Because git could not merge cleanly, you MUST NOT approve this release yet. Inspect the conflicts and diffs against the target branch and prior reviews, diagnose the exact resolution needed, and call `vibe_submit_release_decision` with `verdict: "request_changes"` (setting `blocker: true` if this is a real merge blocker that should pause other in-progress board work and take top priority).',
+        ]
+      : [
+          "",
+          `\`${input.targetBranch}\` has already been merged into this worktree's HEAD so you can inspect the exact final candidate merge commit (\`git diff ${input.targetBranch}..HEAD\`).`,
+          ...(input.diffStat.trim().length > 0
+            ? ["", "Candidate merge diff stat:", "```", input.diffStat.trim().slice(0, 3000), "```"]
+            : []),
+        ]),
+    "",
+    "Prior review history on this item:",
+    ...reviewHistory,
+    "",
+    "Audit checklist:",
+    `1. Inspect \`git diff ${input.targetBranch}..HEAD\` and verify the final merge commit is clean, complete, and has no semantic conflicts or regressions against recent changes on \`${input.targetBranch}\`.`,
+    "2. Cross-check all prior review findings above to confirm nothing slipped through or regressed after merging with the target branch.",
+    "3. Run targeted checks/tests if needed to confirm the merged state is healthy.",
+    input.requestedVersion
+      ? `4. Version badge: the user requested release version \`${input.requestedVersion}\` — pass that in \`releaseVersion\` unless repository release conventions require adjusting it.`
+      : "4. Version badge: inspect the repository's versioning workflow (e.g. `package.json`, `Cargo.toml`, `pyproject.toml`, recent `git tag` history, or CHANGELOG) and determine the appropriate release version label (e.g. `v1.2.4` or `0.1.1014`) to pass in `releaseVersion` when approving.",
+    "",
+    "Read only. Do not edit, create, delete, or commit any files in the worktree.",
+    "When finished, call the t3-code MCP tool `vibe_submit_release_decision` exactly once:",
+    '- If the final merge commit is clean and safe to ship: `verdict: "approve"`, concise `summary`, and `releaseVersion`.',
+    '- If there are conflicts, regressions, or unresolved issues: `verdict: "request_changes"`, concise `summary`, concrete `issues` for the Builder to fix, and `blocker: true` when this is a real merge blocker that should pause other in-progress items and take priority.',
+    "Then end with AGENT_STOP on its own line.",
+  ].join("\n");
+}
+
+/** Reminds a Release Agent that stopped without submitting its decision. */
+export function vibeReleaseAgentNudgePrompt(): string {
+  return [
+    "Your release audit decision has not been submitted yet.",
+    'Call the t3-code MCP tool `vibe_submit_release_decision` now with `verdict: "approve"` (and `releaseVersion`) or `verdict: "request_changes"` (with `issues` and `blocker`), then end with AGENT_STOP on its own line.',
+  ].join("\n");
+}
+
+/** Sends Release Agent findings back to the item's Builder chat with top priority. */
+export function vibeWorkerReleaseKickbackPrompt(input: {
+  readonly item: VibeItemBrief;
+  readonly targetBranch: string;
+  readonly summary: string;
+  readonly issues: string | null;
+  readonly conflictFiles: ReadonlyArray<string>;
+  readonly blocker: boolean;
+}): string {
+  return [
+    input.blocker
+      ? `PRIORITY MERGE BLOCKER: The Release Agent paused other board work and sent "${input.item.title}" back with top priority before merging into \`${input.targetBranch}\`.`
+      : `The Release Agent requested fixes on "${input.item.title}" before merging into \`${input.targetBranch}\`.`,
+    "",
+    "Release Agent summary:",
+    input.summary.trim(),
+    ...(input.issues && input.issues.trim().length > 0
+      ? ["", "Required fixes:", input.issues.trim()]
+      : []),
+    ...(input.conflictFiles.length > 0
+      ? [
+          "",
+          `Conflicting files against \`${input.targetBranch}\`:`,
+          ...input.conflictFiles.slice(0, 50).map((file) => `- ${file}`),
+          "",
+          `Merge \`${input.targetBranch}\` into your branch in your worktree and resolve every conflict cleanly so both sides' intent survives.`,
+        ]
+      : []),
+    "",
+    "Fix every issue above, verify with tests/checks, commit your changes on your branch, and call `vibe_submit_work` when ready, then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
 

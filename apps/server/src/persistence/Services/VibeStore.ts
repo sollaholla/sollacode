@@ -48,6 +48,12 @@ export const VibeItemRecord = Schema.Struct({
   advisorPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   advisorPromptAttempts: NonNegativeInt,
   advisorReason: Schema.NullOr(VibeAdvisorReason),
+  releasePromptMessageId: Schema.NullOr(MessageId),
+  releasePromptDispatchedAt: Schema.NullOr(IsoDateTime),
+  releasePromptAttempts: NonNegativeInt,
+  releaseWorkspaceFingerprint: Schema.NullOr(Schema.String),
+  releaseNudgedAt: Schema.NullOr(IsoDateTime),
+  releaseConflictFiles: Schema.Array(Schema.String),
 });
 export type VibeItemRecord = typeof VibeItemRecord.Type;
 
@@ -124,6 +130,9 @@ export interface VibeStoreShape {
     itemId: VibeItemId,
   ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
   readonly getItemByWorkerThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly getItemByReleaseThread: (
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
   readonly listItems: (
@@ -216,6 +225,21 @@ export interface VibeStoreShape {
     readonly threadIds: ReadonlyArray<ThreadId>;
     readonly limit: number;
   }) => Effect.Effect<ReadonlyArray<VibeImageRow>, ProjectionRepositoryError>;
+  /** All non-archived, non-settled Vibe advisor threads in the projection. */
+  readonly listUnsettledAdvisorThreads: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionRepositoryError
+  >;
+  /** All non-archived, non-settled Vibe release threads in the projection. */
+  readonly listUnsettledReleaseThreads: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionRepositoryError
+  >;
+  /** All non-archived, non-settled Vibe Auto-intake and Auto-tag helper threads. */
+  readonly listUnsettledHelperThreads: () => Effect.Effect<
+    ReadonlyArray<ThreadId>,
+    ProjectionRepositoryError
+  >;
 
   readonly listReleases: (
     projectId: ProjectId,

@@ -8,6 +8,7 @@ import {
   VibeBoardToolInput,
   VibeBoardToolResult,
   VibeReportProgressInput,
+  VibeSubmitReleaseDecisionInput,
   VibeSubmitReviewInput,
   VibeSubmitWorkInput,
   VibeToolError,
@@ -64,15 +65,30 @@ export const VibeSubmitReviewTool = Tool.make("vibe_submit_review", {
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, false);
 
+export const VibeSubmitReleaseDecisionTool = Tool.make("vibe_submit_release_decision", {
+  description:
+    "Submit the final Release Agent decision for the Vibe item this chat is auditing. Call once with verdict='approve' (plus optional releaseVersion) when clean to merge, or verdict='request_changes' (with concrete issues and blocker=true if real merge blockers should pause other active board items). Then end your turn with AGENT_STOP.",
+  parameters: VibeSubmitReleaseDecisionInput,
+  success: VibeToolResult,
+  failure: VibeToolError,
+  dependencies,
+})
+  .annotate(Tool.Title, "Submit Vibe release decision")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, false)
+  .annotate(Tool.OpenWorld, false);
+
 export const VibeToolkit = Toolkit.make(
   VibeReportProgressTool,
   VibeSubmitWorkTool,
   VibeSubmitReviewTool,
+  VibeSubmitReleaseDecisionTool,
 );
 
 export const VibeBoardTool = Tool.make("vibe_board", {
   description:
-    "Inspect and manage project Vibe Kanban boards (defaults to this chat's project when projectId is omitted). Solla already automates the normal Builder -> Reviewer -> Advisor loop, so only manage board settings, models, item lifecycle, or releases when the user explicitly asks you to oversee the Vibe workflow or handle manual releases. Supports reading boards (get_board, list_boards), checking provider headroom & models (provider_usage), managing items (create_item, update_item, move_item, delete_item, retry_item, requeue_item, accept_item, auto_tag, rename_tag), configuring board settings & role models (update_board with status, maxConcurrentAgents, targetGrade, releaseApproval 'manual'|'auto', builderModel, advisorModel, reviewerModel), and managing releases (preview_release, ship_release, reject_release). Vibe worker threads may only inspect or file separate follow-up bugs via create_item.",
+    "Inspect and manage project Vibe Kanban boards (defaults to this chat's project when projectId is omitted). Solla already automates the normal Builder -> Reviewer -> Advisor -> Release loop, so only manage board settings, models, item lifecycle, or releases when the user explicitly asks you to oversee the Vibe workflow or handle manual releases. Supports reading boards (get_board, list_boards), checking provider headroom & models (provider_usage), managing items (create_item, update_item, move_item, delete_item, retry_item, requeue_item, start_item, accept_item, auto_tag, rename_tag), configuring board settings & role models (update_board with status, maxConcurrentAgents, targetGrade, autoDequeue, releaseApproval 'manual'|'auto', autoReleaseReview, targetBranch, builderModel, advisorModel, reviewerModel, releaseModel), and managing releases (preview_release, ship_release with optional targetBranch & releaseVersion, reject_release). Vibe worker threads may only inspect or file separate follow-up bugs via create_item.",
   parameters: VibeBoardToolInput,
   success: VibeBoardToolResult,
   failure: VibeToolError,

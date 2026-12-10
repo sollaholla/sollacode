@@ -748,7 +748,8 @@ describe("VibeScheduler in a git project", () => {
     world.workspaceRoot = repo;
 
     return Effect.gen(function* () {
-      yield* setUp;
+      const boards = yield* setUp;
+      yield* boards.updateBoard({ projectId, autoReleaseReview: false });
       const item = yield* startItem(world, "Add a second line");
       assert.strictEqual(item.workspaceKind, "worktree");
       assert.strictEqual(item.baseBranch, "main");
@@ -767,7 +768,6 @@ describe("VibeScheduler in a git project", () => {
       const staged = yield* getItem(item.itemId);
       assert.strictEqual(staged.status, "ready-to-release");
 
-      const boards = yield* VibeBoards;
       const preview = yield* boards.releasePreview(projectId);
       assert.strictEqual(preview.stagedItems.length, 1);
       assert.strictEqual(preview.stagedItems[0]?.itemId, item.itemId);
@@ -832,7 +832,7 @@ describe("VibeScheduler in a git project", () => {
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
-        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2, autoReleaseReview: false });
 
         const a = yield* boards.createItem({ projectId, title: "Change A", description: "" });
         const b = yield* boards.createItem({ projectId, title: "Change B", description: "" });
@@ -927,6 +927,7 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
         const scheduler = yield* VibeScheduler;
         const item = yield* startItem(world, "Polish feature");
         assert.ok(item.worktreePath);
@@ -987,6 +988,7 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
         const scheduler = yield* VibeScheduler;
         const item = yield* startItem(world, "Accept grade C snapshot");
         assert.ok(item.worktreePath);
@@ -1054,6 +1056,178 @@ describe("VibeScheduler in a git project", () => {
       );
     },
   );
+
+  it.effect(
+    "Release Agent audits candidate merge into a custom dev branch, records version badge, and settles",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-agent-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+
+        // Target a custom "dev" branch instead of main, with Release Agent audit enabled (default).
+        yield* boards.updateBoard({ projectId, targetBranch: "dev" });
+        const item = yield* startItem(world, "Ship to dev branch");
+        assert.strictEqual(item.baseBranch, "dev");
+        assert.ok(item.worktreePath);
+
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "base\ndev-feature\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+
+        // Ship release -> spawns Release Agent thread auditing candidate merge into dev.
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.strictEqual(auditing.status, "merging");
+        assert.ok(auditing.releaseThreadId, "Release Agent thread spawned");
+        const releasePrompt = lastTurnStart(world);
+        assert.strictEqual(releasePrompt.threadId, auditing.releaseThreadId);
+        assert.include(releasePrompt.message.text, "`dev`");
+
+        // Release Agent approves and supplies a version badge.
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId!,
+          verdict: "approve",
+          summary: "Clean merge onto dev; all prior review checks verified.",
+          releaseVersion: "v1.4.0",
+        });
+        yield* scheduler.drain;
+
+        const shipped = yield* getItem(item.itemId);
+        assert.strictEqual(shipped.status, "done");
+        assert.strictEqual(shipped.releaseVersion, "v1.4.0");
+        assert.ok(shipped.mergedCommit);
+        // Main stayed untouched while dev advanced to the merged commit!
+        assert.strictEqual(git(repo, "rev-parse", "dev"), shipped.mergedCommit);
+        assert.notStrictEqual(git(repo, "rev-parse", "main"), shipped.mergedCommit);
+
+        const afterPreview = yield* boards.releasePreview(projectId);
+        assert.strictEqual(afterPreview.recentReleases[0]?.status, "shipped");
+        assert.strictEqual(afterPreview.recentReleases[0]?.releaseVersion, "v1.4.0");
+        assert.strictEqual(afterPreview.recentReleases[0]?.baseBranch, "dev");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "Release Agent blocker kicks ticket back with priority, pauses other active work, and holds auto-dequeue until resolved",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-blocker-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+
+        const a = yield* boards.createItem({ projectId, title: "Item A", description: "" });
+        const b = yield* boards.createItem({ projectId, title: "Item B", description: "" });
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const itemA = yield* getItem(a.itemId);
+        const itemB = yield* getItem(b.itemId);
+        assert.strictEqual(itemA.status, "working");
+        assert.strictEqual(itemB.status, "working");
+
+        // Item A finishes review and enters Release audit while Item B is still working.
+        NodeFS.writeFileSync(NodePath.join(itemA.worktreePath!, "app.txt"), "item-a\n");
+        const reviewA = yield* handInAndOpenReview(world, a.itemId);
+        yield* gradeAndSettle(world, reviewA, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditingA = yield* getItem(a.itemId);
+        assert.ok(auditingA.releaseThreadId);
+
+        // Release Agent finds a real merge blocker -> kicks A back with priority and pauses B!
+        yield* boards.submitReleaseDecision({
+          threadId: auditingA.releaseThreadId!,
+          verdict: "request_changes",
+          summary: "Breaking regression detected in shared API.",
+          issues: "Restore backwards compatibility before landing.",
+          blocker: true,
+        });
+
+        const kickedA = yield* getItem(a.itemId);
+        const pausedB = yield* getItem(b.itemId);
+        assert.strictEqual(kickedA.status, "working");
+        assert.strictEqual(kickedA.mergePriority, true);
+        assert.strictEqual(kickedA.priority, "blocker");
+        assert.strictEqual(pausedB.status, "queued");
+
+        // Even with maxConcurrentAgents=2, scheduler holds B queued while merge blocker A runs.
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(b.itemId)).status, "queued");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect("autoDequeue=false holds queued items until started manually via startItem", () => {
+    const world = newWorld();
+    return Effect.gen(function* () {
+      const boards = yield* setUp;
+      const scheduler = yield* VibeScheduler;
+      yield* boards.updateBoard({ projectId, autoDequeue: false });
+
+      const item = yield* boards.createItem({
+        projectId,
+        title: "Manual start task",
+        description: "",
+      });
+      yield* scheduler.drain;
+      assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
+
+      const started = yield* boards.startItem(item.itemId);
+      assert.strictEqual(started.status, "working");
+      yield* scheduler.drain;
+      assert.ok((yield* getItem(item.itemId)).workerThreadId);
+    }).pipe(Effect.provide(makeLayer(world)));
+  });
 });
 
 describe("VibeBoards", () => {

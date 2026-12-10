@@ -37,7 +37,7 @@ export function vibeReviewPasses(
   return grades.length > 0 && grades.every((entry) => vibeGradeMeetsTarget(entry.grade, target));
 }
 
-/** Board column an item shows in. `merging` belongs with review; `needs-you` has its own. */
+/** Board column an item shows in. Passed/merging items sit in `done`; `needs-you` has its own. */
 export type VibeColumn = "queue" | "in-progress" | "in-review" | "done" | "needs-you";
 
 export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
@@ -47,9 +47,9 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
     case "working":
       return "in-progress";
     case "reviewing":
+      return "in-review";
     case "ready-to-release":
     case "merging":
-      return "in-review";
     case "done":
       return "done";
     case "needs-you":

@@ -175,7 +175,7 @@ export const makeProjectFilesystemWorkspaceHandlers = (
     const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
     const projectFolderRemoval = yield* ProjectFolderRemoval.ProjectFolderRemoval;
 
-    const checkFolderRemoval = (projectId: ProjectId) =>
+    const checkFolderRemoval = (projectId: ProjectId, measureSize: boolean) =>
       Effect.gen(function* () {
         const toRemovalError = (cause: { readonly message: string }) =>
           new ProjectFolderRemovalError({ detail: cause.message });
@@ -191,6 +191,7 @@ export const makeProjectFilesystemWorkspaceHandlers = (
         const check = yield* projectFolderRemoval.check({
           project,
           otherProjects: snapshot.projects.filter((candidate) => candidate.id !== projectId),
+          measureSize,
         });
         return { check };
       });
@@ -291,14 +292,14 @@ export const makeProjectFilesystemWorkspaceHandlers = (
       [WS_METHODS.projectsCheckFolderRemoval]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsCheckFolderRemoval,
-          checkFolderRemoval(input.projectId).pipe(Effect.map(({ check }) => check)),
+          checkFolderRemoval(input.projectId, true).pipe(Effect.map(({ check }) => check)),
           { "rpc.aggregate": "workspace" },
         ),
       [WS_METHODS.projectsRemoveWithFolder]: (input) =>
         observeRpcEffect(
           WS_METHODS.projectsRemoveWithFolder,
           Effect.gen(function* () {
-            const { check } = yield* checkFolderRemoval(input.projectId);
+            const { check } = yield* checkFolderRemoval(input.projectId, false);
             // Checked again here: a client's earlier answer proves nothing.
             if (!check.removable) {
               return yield* new ProjectFolderRemovalError({

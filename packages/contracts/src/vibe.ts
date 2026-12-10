@@ -182,8 +182,20 @@ export const VibeBoard = Schema.Struct({
   reviewerModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** Whether passed worktree items wait in Release for approval or auto-merge on pass. */
+  /** Optional Release Agent model for final merge/release review; `null` uses the Reviewer's model. */
+  releaseModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Whether passed worktree items wait in Done/Release for approval or auto-merge on pass. */
   releaseApproval: Schema.optionalKey(VibeReleaseApprovalMode),
+  /** Target branch that Release merges Done items into; `null` uses the repository's current base branch. */
+  targetBranch: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Whether the Release Agent audits the candidate merge commit before landing (defaults to true). */
+  autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Whether queued items start automatically as agent slots open (defaults to true). */
+  autoDequeue: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Custom display labels and colors keyed by `priority:<p>`, `type:<t>`, or `tag:<lowercase>`. */
   tagStyles: Schema.optionalKey(VibeTagStylesMap),
   createdAt: IsoDateTime,
@@ -213,6 +225,22 @@ export const VibeItem = Schema.Struct({
   mergedCommit: Schema.NullOr(TrimmedNonEmptyString),
   /** Set once the user approves the item for release (or auto-release approves it). */
   releaseApprovedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  /** Active or last Release Agent review chat for this item. */
+  releaseThreadId: Schema.NullOr(ThreadId).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Latest Release Agent verdict (`approved` or `changes-requested`). */
+  releaseDecision: Schema.NullOr(Schema.Literals(["approved", "changes-requested"])).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Latest Release Agent summary preserved even after its thread is settled/archived. */
+  releaseSummary: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Version badge assigned when this item shipped in a release (e.g. `v1.2.4`). */
+  releaseVersion: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** True when the Release Agent sent this item back as a priority merge fix. */
+  mergePriority: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   itemType: Schema.optionalKey(Schema.NullOr(VibeItemType)),
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   tags: Schema.optionalKey(Schema.Array(VibeTag)),
@@ -272,6 +300,12 @@ export const VibeBoardSnapshot = Schema.Struct({
   reviews: Schema.Array(VibeReview),
   /** Whether items get their own git worktree; `false` for a folder that is not a git repository. */
   usesWorktrees: Schema.Boolean,
+  /** Repository's detected base branch, or `null` for non-worktree boards. */
+  baseBranch: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Non-vibe local git branches available as merge targets. */
+  availableBranches: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
 });
 export type VibeBoardSnapshot = typeof VibeBoardSnapshot.Type;
 
@@ -371,7 +405,11 @@ export const VibeBoardUpdateInput = Schema.Struct({
   modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   advisorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   reviewerModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  releaseModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   releaseApproval: Schema.optional(VibeReleaseApprovalMode),
+  targetBranch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  autoReleaseReview: Schema.optional(Schema.Boolean),
+  autoDequeue: Schema.optional(Schema.Boolean),
   tagStyles: Schema.optional(VibeTagStylesMap),
 });
 export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
@@ -534,6 +572,10 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   releaseId: VibeReleaseId,
   projectId: ProjectId,
   baseBranch: Schema.NullOr(Schema.String),
+  /** Release version badge (e.g. `v1.2.4`) determined by the Release Agent or specified by the user. */
+  releaseVersion: Schema.NullOr(TrimmedNonEmptyString).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   status: VibeReleaseStatus,
   autoApproved: Schema.Boolean,
   itemIds: Schema.Array(VibeItemId),
@@ -548,7 +590,14 @@ export const VibeReleasePreviewResult = Schema.Struct({
   projectId: ProjectId,
   usesWorktrees: Schema.Boolean,
   baseBranch: Schema.NullOr(Schema.String),
+  /** Effective merge target branch (`board.targetBranch ?? baseBranch`). */
+  targetBranch: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** Non-vibe local branches available for target selection. */
+  availableBranches: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   releaseApproval: VibeReleaseApprovalMode,
+  autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   stagedItems: Schema.Array(VibeReleasePreviewItem),
   shippingItems: Schema.Array(VibeReleasePreviewItem),
   /** Files modified by more than one staged/shipping item (auto-conflict resolution handles overlaps). */
@@ -564,6 +613,10 @@ export const VibeReleaseShipInput = Schema.Struct({
   projectId: ProjectId,
   /** When omitted, approves and ships every item currently staged in `ready-to-release`. */
   itemIds: Schema.optional(Schema.Array(VibeItemId)),
+  /** Optional explicit target branch override for this release. */
+  targetBranch: Schema.optional(TrimmedNonEmptyString),
+  /** Optional explicit release version badge (otherwise determined by the Release Agent). */
+  releaseVersion: Schema.optional(TrimmedNonEmptyString),
 });
 export type VibeReleaseShipInput = typeof VibeReleaseShipInput.Type;
 
@@ -624,6 +677,7 @@ export type VibeError = typeof VibeError.Type;
 export const VIBE_WORKER_THREAD_ID_PREFIX = "vibe-item:";
 export const VIBE_ADVISOR_THREAD_ID_PREFIX = "vibe-advisor:";
 export const VIBE_REVIEW_THREAD_ID_PREFIX = "vibe-review:";
+export const VIBE_RELEASE_THREAD_ID_PREFIX = "vibe-release:";
 export const VIBE_INTAKE_THREAD_ID_PREFIX = "vibe-intake:";
 export const VIBE_TAG_THREAD_ID_PREFIX = "vibe-tag:";
 /** Message-id prefix of every prompt the Vibe loop sends. */
@@ -635,6 +689,8 @@ export const isVibeAdvisorThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_ADVISOR_THREAD_ID_PREFIX);
 export const isVibeReviewThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_REVIEW_THREAD_ID_PREFIX);
+export const isVibeReleaseThreadId = (threadId: string): boolean =>
+  threadId.startsWith(VIBE_RELEASE_THREAD_ID_PREFIX);
 export const isVibeIntakeThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX);
 export const isVibeTagThreadId = (threadId: string): boolean =>

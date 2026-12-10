@@ -684,10 +684,9 @@ function DeleteProject(props: { readonly entry: ProjectOverview; readonly onDele
     props.onDeleted();
   };
 
+  const resolvedFolderBytes = props.entry.folder?.bytes ?? folderCheck?.folderBytes ?? null;
   const folderSize =
-    props.entry.folder?.bytes != null
-      ? ` (${formatByteSize(props.entry.folder.bytes)} on disk)`
-      : "";
+    resolvedFolderBytes != null ? ` (${formatByteSize(resolvedFolderBytes)} on disk)` : "";
   const confirm = () => {
     const title = `Remove “${project.title}”?`;
     const message = [

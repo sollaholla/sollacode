@@ -50,7 +50,11 @@ import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
+  ArrowDownIcon,
+  ArrowDownToLineIcon,
   ArrowLeftIcon,
+  ArrowUpIcon,
+  ArrowUpToLineIcon,
   CheckCircle2Icon,
   CheckIcon,
   CompassIcon,
@@ -127,6 +131,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
@@ -159,6 +164,7 @@ type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "do
 const PRESET_AGENT_COUNTS = [1, 2, 3, 4] as const;
 const CUSTOM_AGENTS_VALUE = "__custom__";
 const QUEUE_DROPPABLE_ID = "vibe-column-queue";
+const IN_PROGRESS_DROPPABLE_ID = "vibe-column-in-progress";
 const DONE_DROPPABLE_ID = "vibe-column-done";
 
 function selectionSignature(selection: ModelSelection | null): string {
@@ -426,6 +432,15 @@ function RoleModelCard({
   );
 }
 
+interface MobileCardAction {
+  readonly id: string;
+  readonly label: string;
+  readonly icon: ReactNode;
+  readonly disabled?: boolean;
+  readonly separatorBefore?: boolean;
+  readonly onSelect: () => void;
+}
+
 function VibeItemCard({
   item,
   latestNote,
@@ -433,8 +448,10 @@ function VibeItemCard({
   tagStyles,
   selected,
   onSelect,
+  onStart,
   dragHandleProps,
   dragHandleLabel,
+  mobileActions,
 }: {
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
@@ -442,14 +459,17 @@ function VibeItemCard({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
   readonly onSelect: () => void;
+  readonly onStart?: (() => void) | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
+  readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const lowest = latestReview ? lowestVibeGrade(latestReview.grades) : null;
   const isConsultingAdvisor = item.status === "working" && (item.advisorThreadId ?? null) !== null;
   const tags = item.tags ?? [];
   const attachmentsCount = item.attachments?.length ?? 0;
   const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
+  const hasMobileActions = (mobileActions?.length ?? 0) > 0;
 
   return (
     <div
@@ -464,11 +484,41 @@ function VibeItemCard({
         <button
           type="button"
           aria-label={dragHandleLabel ?? `Drag ${item.title}`}
-          className="mt-0.5 flex shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing max-md:size-9"
+          className={cn(
+            "mt-0.5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing",
+            hasMobileActions ? "hidden md:flex" : "flex max-md:size-9",
+          )}
           {...dragHandleProps}
         >
           <GripVerticalIcon className="size-3.5" />
         </button>
+      ) : null}
+      {hasMobileActions ? (
+        <Menu>
+          <MenuTrigger
+            aria-label={`Reorder or move ${item.title}`}
+            className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <GripVerticalIcon className="size-4" />
+          </MenuTrigger>
+          <MenuPopup align="start" side="bottom" className="min-w-44">
+            {mobileActions?.map((action) => (
+              <div key={action.id}>
+                {action.separatorBefore ? <MenuSeparator /> : null}
+                <MenuItem
+                  disabled={action.disabled}
+                  onClick={() => {
+                    action.onSelect();
+                  }}
+                >
+                  {action.icon}
+                  <span>{action.label}</span>
+                </MenuItem>
+              </div>
+            ))}
+          </MenuPopup>
+        </Menu>
       ) : null}
       <button
         type="button"
@@ -479,7 +529,12 @@ function VibeItemCard({
           <span className="line-clamp-2 text-[13px] font-medium leading-snug text-foreground">
             {item.title}
           </span>
-          {isConsultingAdvisor ? (
+          {item.mergePriority && item.status !== "done" ? (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+              <AlertTriangleIcon className="size-2.5" />
+              Merge priority
+            </span>
+          ) : isConsultingAdvisor ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
               <CompassIcon className="size-2.5" />
               Advisor
@@ -491,18 +546,28 @@ function VibeItemCard({
             </span>
           ) : item.status === "merging" ? (
             <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
-              Shipping…
+              {item.releaseThreadId ? "Release audit…" : "Merging…"}
             </span>
           ) : (item.status === "working" || item.status === "reviewing") &&
             item.releaseApprovedAt != null ? (
             <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
               Resolving merge…
             </span>
-          ) : item.status === "done" && lowest ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-              <CheckCircle2Icon className="size-2.5" />
-              {lowest}
-            </span>
+          ) : item.status === "done" ? (
+            <div className="flex shrink-0 items-center gap-1">
+              {item.releaseVersion ? (
+                <span className="inline-flex items-center gap-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  <TagIcon className="size-2.5" />
+                  {item.releaseVersion}
+                </span>
+              ) : null}
+              {lowest ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  <CheckCircle2Icon className="size-2.5" />
+                  {lowest}
+                </span>
+              ) : null}
+            </div>
           ) : null}
         </div>
 
@@ -589,6 +654,22 @@ function VibeItemCard({
           </div>
         ) : null}
       </button>
+      {onStart ? (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          aria-label={`Start ${item.title}`}
+          className="h-6 shrink-0 self-start border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+          onClick={(event) => {
+            event.stopPropagation();
+            onStart();
+          }}
+        >
+          <PlayIcon className="size-2.5" />
+          Start
+        </Button>
+      ) : null}
     </div>
   );
 }
@@ -600,6 +681,8 @@ function SortableQueuedCard({
   tagStyles,
   selected,
   onSelect,
+  onStart,
+  mobileActions,
 }: {
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
@@ -607,6 +690,8 @@ function SortableQueuedCard({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
   readonly onSelect: () => void;
+  readonly onStart?: (() => void) | undefined;
+  readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.itemId,
@@ -625,8 +710,10 @@ function SortableQueuedCard({
         tagStyles={tagStyles}
         selected={selected}
         onSelect={onSelect}
+        onStart={onStart}
         dragHandleProps={{ ...attributes, ...listeners }}
         dragHandleLabel={`Reorder ${item.title}`}
+        mobileActions={mobileActions}
       />
     </div>
   );
@@ -639,6 +726,7 @@ function DraggableActiveCard({
   tagStyles,
   selected,
   onSelect,
+  mobileActions,
 }: {
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
@@ -646,6 +734,7 @@ function DraggableActiveCard({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
   readonly onSelect: () => void;
+  readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const canDrag =
     item.status === "working" || item.status === "reviewing" || item.status === "needs-you";
@@ -671,7 +760,46 @@ function DraggableActiveCard({
         onSelect={onSelect}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
         dragHandleLabel={`Drag ${item.title} to Queue or Done`}
+        mobileActions={canDrag ? mobileActions : undefined}
       />
+    </div>
+  );
+}
+
+function InProgressDropColumn({
+  hidden,
+  draggingQueuedItem,
+  header,
+  children,
+}: {
+  readonly hidden: boolean;
+  readonly draggingQueuedItem: boolean;
+  readonly header: ReactNode;
+  readonly children: ReactNode;
+}) {
+  const { isOver, setNodeRef } = useDroppable({ id: IN_PROGRESS_DROPPABLE_ID });
+  return (
+    <div
+      ref={setNodeRef}
+      className={cn(
+        "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:bg-card/60 md:shadow-2xs md:transition-[border-color,box-shadow,background-color] md:dark:bg-card/45",
+        draggingQueuedItem && isOver
+          ? "md:border-sky-500/70 md:bg-sky-500/[0.06] md:ring-2 md:ring-sky-500/30"
+          : draggingQueuedItem
+            ? "md:border-sky-500/40 md:border-dashed"
+            : "md:border-border/75",
+        hidden && "max-md:hidden",
+      )}
+    >
+      {header}
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto max-md:px-3 max-md:py-2.5 md:p-3">
+        {draggingQueuedItem ? (
+          <div className="rounded-xl border border-dashed border-sky-500/50 bg-sky-500/10 px-3 py-2 text-center text-[11px] font-medium text-sky-700 dark:text-sky-300">
+            Drop here to start now
+          </div>
+        ) : null}
+        {children}
+      </div>
     </div>
   );
 }
@@ -822,6 +950,7 @@ export function VibeBoardPage({
   const autoTag = useAtomCommand(vibeEnvironment.autoTag, { reportFailure: false });
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
+  const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -845,11 +974,13 @@ export function VibeBoardPage({
   const [mobileModelsOpen, setMobileModelsOpen] = useState(false);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
 
-  // Local drafts for Builder, Advisor, and Reviewer (Apply / Revert workflow)
+  // Local drafts for Builder, Advisor, Reviewer, and Release Agent (Apply / Revert workflow)
   const [draftBuilder, setDraftBuilder] = useState<ModelSelection | null | undefined>(undefined);
   const [draftAdvisor, setDraftAdvisor] = useState<ModelSelection | null | undefined>(undefined);
   const [draftReviewer, setDraftReviewer] = useState<ModelSelection | null | undefined>(undefined);
+  const [draftRelease, setDraftRelease] = useState<ModelSelection | null | undefined>(undefined);
   const [applyingModels, setApplyingModels] = useState(false);
+  const [showShippedArchive, setShowShippedArchive] = useState(false);
 
   // New item dialog state ("auto" quick triage vs "manual" structured card)
   const [createOpen, setCreateOpen] = useState(false);
@@ -873,6 +1004,8 @@ export function VibeBoardPage({
     setDraftBuilder(undefined);
     setDraftAdvisor(undefined);
     setDraftReviewer(undefined);
+    setDraftRelease(undefined);
+    setShowShippedArchive(false);
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
   }, [environmentId, projectId]);
 
@@ -909,7 +1042,9 @@ export function VibeBoardPage({
     const inProgress: VibeItem[] = [];
     const inReview: VibeItem[] = [];
     const done: VibeItem[] = [];
+    const shippedArchive: VibeItem[] = [];
     const needsYou: VibeItem[] = [];
+    const usesWorktrees = snapshot?.usesWorktrees === true;
     for (const item of filteredItems) {
       switch (vibeColumnForStatus(item.status)) {
         case "queue":
@@ -922,7 +1057,11 @@ export function VibeBoardPage({
           inReview.push(item);
           break;
         case "done":
-          done.push(item);
+          if (usesWorktrees && item.status === "done") {
+            shippedArchive.push(item);
+          } else {
+            done.push(item);
+          }
           break;
         case "needs-you":
           needsYou.push(item);
@@ -930,8 +1069,11 @@ export function VibeBoardPage({
       }
     }
     queued.sort((a, b) => a.position - b.position);
-    return { queued, inProgress, inReview, done, needsYou };
-  }, [filteredItems]);
+    shippedArchive.sort((a, b) =>
+      (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt),
+    );
+    return { queued, inProgress, inReview, done, shippedArchive, needsYou };
+  }, [filteredItems, snapshot?.usesWorktrees]);
 
   const selectedItem = useMemo(
     () =>
@@ -948,16 +1090,25 @@ export function VibeBoardPage({
         : null,
     [draggingItemId, snapshot?.items],
   );
+  const draggingQueuedItem = draggingItem?.status === "queued";
   const draggingActiveItem =
     draggingItem?.status === "working" || draggingItem?.status === "reviewing";
   const draggingAcceptableItem = draggingActiveItem || draggingItem?.status === "needs-you";
 
   // Active / needs-you cards must only hit Queue or Done when the pointer is
   // actually inside that dropzone — `closestCenter` matched neighboring columns
-  // even when releasing a card in place.
+  // even when releasing a card in place. For queued cards, prefer pointerWithin
+  // on the In progress dropzone so dragging Queue -> In progress works cleanly.
   const collisionDetection = useCallback<CollisionDetection>(
-    (args) => (draggingAcceptableItem ? pointerWithin(args) : closestCenter(args)),
-    [draggingAcceptableItem],
+    (args) => {
+      if (draggingAcceptableItem) return pointerWithin(args);
+      if (draggingQueuedItem) {
+        const inside = pointerWithin(args).filter((entry) => entry.id === IN_PROGRESS_DROPPABLE_ID);
+        if (inside.length > 0) return inside;
+      }
+      return closestCenter(args);
+    },
+    [draggingAcceptableItem, draggingQueuedItem],
   );
 
   const envProviders = useMemo(() => config?.providers ?? [], [config?.providers]);
@@ -969,6 +1120,9 @@ export function VibeBoardPage({
   const board = snapshot?.board;
   const effectiveBuilderSelection =
     (draftBuilder !== undefined ? draftBuilder : board?.modelSelection) ?? projectDefaultSelection;
+  const effectiveReviewerSelection =
+    (draftReviewer !== undefined ? draftReviewer : board?.reviewerModelSelection) ??
+    effectiveBuilderSelection;
   const activeBuilderProvider = useMemo(
     () =>
       envProviders.find(
@@ -1048,12 +1202,18 @@ export function VibeBoardPage({
     board !== undefined &&
     draftReviewer !== undefined &&
     !sameNullableSelection(draftReviewer, board.reviewerModelSelection ?? null);
-  const dirtyRoleCount = Number(builderDirty) + Number(advisorDirty) + Number(reviewerDirty);
+  const releaseDirty =
+    board !== undefined &&
+    draftRelease !== undefined &&
+    !sameNullableSelection(draftRelease, board.releaseModelSelection ?? null);
+  const dirtyRoleCount =
+    Number(builderDirty) + Number(advisorDirty) + Number(reviewerDirty) + Number(releaseDirty);
 
   async function applyModelChanges(patch: {
     readonly modelSelection?: ModelSelection | null;
     readonly advisorModelSelection?: ModelSelection | null;
     readonly reviewerModelSelection?: ModelSelection | null;
+    readonly releaseModelSelection?: ModelSelection | null;
   }) {
     if (applyingModels) return;
     setApplyingModels(true);
@@ -1066,6 +1226,7 @@ export function VibeBoardPage({
       if ("modelSelection" in patch) setDraftBuilder(undefined);
       if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
       if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
+      if ("releaseModelSelection" in patch) setDraftRelease(undefined);
     }
   }
 
@@ -1227,6 +1388,12 @@ export function VibeBoardPage({
       return;
     }
 
+    // Dragging a queued item directly into In progress starts it immediately
+    if (activeItem.status === "queued" && overId === IN_PROGRESS_DROPPABLE_ID) {
+      void handleStartQueuedItem(activeItem);
+      return;
+    }
+
     // Reordering inside the Queue
     if (activeItem.status !== "queued" || activeId === overId) return;
     const oldIndex = columns.queued.findIndex((item) => item.itemId === activeId);
@@ -1253,6 +1420,28 @@ export function VibeBoardPage({
   }
 
   const isRunning = board?.status === "running";
+  const autoDequeue = board?.autoDequeue !== false;
+
+  const handleStartQueuedItem = async (item: VibeItem) => {
+    const result = await startItem({
+      environmentId,
+      input: { itemId: item.itemId },
+    });
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: `Could not start "${item.title}"`,
+        description: failure instanceof Error ? failure.message : String(failure),
+      });
+    } else {
+      toastManager.add({
+        type: "success",
+        title: `Started "${item.title}"`,
+        description: "Moved from Queue into In progress.",
+      });
+    }
+  };
   const effectiveMobileColumn: MobileColumnKey =
     mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
   const mobileColumnTabs: ReadonlyArray<{
@@ -1786,6 +1975,31 @@ export function VibeBoardPage({
                   ))}
                 </SelectPopup>
               </Select>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoDequeue}
+                onClick={() =>
+                  void updateBoard({
+                    environmentId,
+                    input: { projectId, autoDequeue: !autoDequeue },
+                  })
+                }
+                className="col-span-2 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
+              >
+                <span className="font-medium text-foreground">Auto-dequeue queue</span>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                    autoDequeue
+                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                  )}
+                >
+                  {autoDequeue ? "Auto" : "Manual"}
+                </span>
+              </button>
             </div>
 
             {envProviders.length > 0 || rolePresets.length > 0 ? (
@@ -1807,10 +2021,15 @@ export function VibeBoardPage({
                           draftReviewer !== undefined
                             ? draftReviewer
                             : (board.reviewerModelSelection ?? null);
+                        const effectiveRelease =
+                          draftRelease !== undefined
+                            ? draftRelease
+                            : (board.releaseModelSelection ?? null);
                         const matches =
                           sameNullableSelection(effectiveBuilder, preset.builder) &&
                           sameNullableSelection(effectiveAdvisor, preset.advisor) &&
-                          sameNullableSelection(effectiveReviewer, preset.reviewer);
+                          sameNullableSelection(effectiveReviewer, preset.reviewer) &&
+                          sameNullableSelection(effectiveRelease, preset.release);
                         const ProviderIcon = PROVIDER_ICON_BY_PROVIDER[preset.driverKind];
                         return (
                           <Tooltip key={preset.id}>
@@ -1823,6 +2042,7 @@ export function VibeBoardPage({
                                     setDraftBuilder(preset.builder);
                                     setDraftAdvisor(preset.advisor);
                                     setDraftReviewer(preset.reviewer);
+                                    setDraftRelease(preset.release);
                                   }}
                                   className={cn(
                                     "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors",
@@ -1876,6 +2096,7 @@ export function VibeBoardPage({
                         setDraftBuilder(undefined);
                         setDraftAdvisor(undefined);
                         setDraftReviewer(undefined);
+                        setDraftRelease(undefined);
                       }}
                     >
                       <Undo2Icon className="size-3" />
@@ -1893,6 +2114,7 @@ export function VibeBoardPage({
                           ...(reviewerDirty
                             ? { reviewerModelSelection: draftReviewer ?? null }
                             : {}),
+                          ...(releaseDirty ? { releaseModelSelection: draftRelease ?? null } : {}),
                         })
                       }
                     >
@@ -1904,7 +2126,7 @@ export function VibeBoardPage({
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3 md:gap-3">
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4">
               <RoleModelCard
                 environmentId={environmentId}
                 role="Builder"
@@ -2008,9 +2230,76 @@ export function VibeBoardPage({
                 onManageAccounts={() => void navigate({ to: "/settings" })}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
+
+              <RoleModelCard
+                environmentId={environmentId}
+                role="Release"
+                subtitle="Audits final merges, conflicts & version tags"
+                icon={<RocketIcon className="size-3.5" />}
+                accentClassName="border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                savedSelection={board.releaseModelSelection ?? null}
+                draftSelection={draftRelease}
+                fallbackSelection={effectiveReviewerSelection}
+                defaultTag="Same as Reviewer"
+                resetLabel="Reset Release Agent to match Reviewer model"
+                resetIcon="reset"
+                applying={applyingModels}
+                instanceEntries={instanceEntries}
+                envProviders={envProviders}
+                environmentSettings={environmentSettings}
+                activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                onChangeDraft={setDraftRelease}
+                onApply={() =>
+                  void applyModelChanges({
+                    releaseModelSelection:
+                      draftRelease !== undefined
+                        ? draftRelease
+                        : (board.releaseModelSelection ?? null),
+                  })
+                }
+                onRevert={() => setDraftRelease(undefined)}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSignInAccount={(instanceId) =>
+                  void accountSwitch.beginProviderAccountSwitch(instanceId)
+                }
+                onManageAccounts={() => void navigate({ to: "/settings" })}
+                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+              />
             </div>
           </div>
         ) : null}
+
+        {/* Priority merge blocker alert banner */}
+        {(() => {
+          const priorityBlocker = (snapshot?.items ?? []).find(
+            (item) =>
+              item.mergePriority &&
+              (item.status === "working" ||
+                item.status === "reviewing" ||
+                item.status === "merging"),
+          );
+          if (!priorityBlocker) return null;
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-950 dark:text-rose-100 md:px-5">
+              <div className="flex min-w-0 items-center gap-2">
+                <AlertTriangleIcon className="size-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <span className="truncate font-medium">
+                  Priority merge blocker on &ldquo;{priorityBlocker.title}&rdquo; — other board work
+                  is paused until resolved.
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="border-rose-500/40 bg-background/80 text-xs"
+                onClick={() => setSelectedItemId(priorityBlocker.itemId)}
+              >
+                Inspect blocker
+              </Button>
+            </div>
+          );
+        })()}
 
         {/* Actionable release bar when passed worktree items await approval */}
         {snapshot?.usesWorktrees && readyToReleaseItems.length > 0 ? (
@@ -2176,41 +2465,167 @@ export function VibeBoardPage({
                           {columns.queued.length}
                         </span>
                       </div>
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label="Add item to queue"
-                              className="text-muted-foreground hover:text-foreground"
-                              onClick={() => setCreateOpen(true)}
-                            />
-                          }
-                        >
-                          <PlusIcon className="size-3.5" />
-                        </TooltipTrigger>
-                        <TooltipPopup>Add item to queue</TooltipPopup>
-                      </Tooltip>
+                      <div className="flex items-center gap-1.5">
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <button
+                                type="button"
+                                role="switch"
+                                aria-checked={autoDequeue}
+                                aria-label="Toggle automatic dequeue"
+                                onClick={() =>
+                                  void updateBoard({
+                                    environmentId,
+                                    input: { projectId, autoDequeue: !autoDequeue },
+                                  })
+                                }
+                                className={cn(
+                                  "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                  autoDequeue
+                                    ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                                    : "border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300",
+                                )}
+                              />
+                            }
+                          >
+                            {autoDequeue ? "Auto" : "Manual"}
+                          </TooltipTrigger>
+                          <TooltipPopup>
+                            {autoDequeue
+                              ? "Auto-dequeue is on: queued items start automatically as agent slots open. Click for manual dequeue."
+                              : "Manual dequeue: queued items wait until you click Start or drag them into In progress. Click to re-enable auto-dequeue."}
+                          </TooltipPopup>
+                        </Tooltip>
+                        <Tooltip>
+                          <TooltipTrigger
+                            render={
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label="Add item to queue"
+                                className="text-muted-foreground hover:text-foreground"
+                                onClick={() => setCreateOpen(true)}
+                              />
+                            }
+                          >
+                            <PlusIcon className="size-3.5" />
+                          </TooltipTrigger>
+                          <TooltipPopup>Add item to queue</TooltipPopup>
+                        </Tooltip>
+                      </div>
                     </div>
                   }
                 >
+                  {!autoDequeue ? (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 md:hidden">
+                      <span>Manual dequeue — tap Start on an item</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateBoard({
+                            environmentId,
+                            input: { projectId, autoDequeue: true },
+                          })
+                        }
+                        className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
+                      >
+                        Auto
+                      </button>
+                    </div>
+                  ) : null}
                   <SortableContext
                     items={columns.queued.map((item) => item.itemId)}
                     strategy={verticalListSortingStrategy}
                   >
-                    {columns.queued.map((item) => (
-                      <SortableQueuedCard
-                        key={item.itemId}
-                        item={item}
-                        latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                        latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                        tagStyles={board?.tagStyles}
-                        selected={selectedItemId === item.itemId}
-                        onSelect={() => setSelectedItemId(item.itemId)}
-                      />
-                    ))}
+                    {columns.queued.map((item, index) => {
+                      const isFirst = index === 0;
+                      const isLast = index === columns.queued.length - 1;
+                      const topTargetId = columns.queued[0]?.itemId ?? null;
+                      const prevTargetId =
+                        index > 0 ? (columns.queued[index - 1]?.itemId ?? null) : null;
+                      const afterNextTargetId =
+                        index + 2 < columns.queued.length
+                          ? (columns.queued[index + 2]?.itemId ?? null)
+                          : null;
+                      const queuedMobileActions: ReadonlyArray<MobileCardAction> = [
+                        {
+                          id: "move-top",
+                          label: "Move to top",
+                          icon: <ArrowUpToLineIcon className="size-4" />,
+                          disabled: isFirst,
+                          onSelect: () => {
+                            if (isFirst || !topTargetId || topTargetId === item.itemId) return;
+                            void moveItem({
+                              environmentId,
+                              input: { itemId: item.itemId, beforeItemId: topTargetId },
+                            });
+                          },
+                        },
+                        {
+                          id: "move-up",
+                          label: "Move up",
+                          icon: <ArrowUpIcon className="size-4" />,
+                          disabled: isFirst,
+                          onSelect: () => {
+                            if (isFirst || !prevTargetId) return;
+                            void moveItem({
+                              environmentId,
+                              input: { itemId: item.itemId, beforeItemId: prevTargetId },
+                            });
+                          },
+                        },
+                        {
+                          id: "move-down",
+                          label: "Move down",
+                          icon: <ArrowDownIcon className="size-4" />,
+                          disabled: isLast,
+                          onSelect: () => {
+                            if (isLast) return;
+                            void moveItem({
+                              environmentId,
+                              input: { itemId: item.itemId, beforeItemId: afterNextTargetId },
+                            });
+                          },
+                        },
+                        {
+                          id: "move-bottom",
+                          label: "Move to bottom",
+                          icon: <ArrowDownToLineIcon className="size-4" />,
+                          disabled: isLast,
+                          onSelect: () => {
+                            if (isLast) return;
+                            void moveItem({
+                              environmentId,
+                              input: { itemId: item.itemId, beforeItemId: null },
+                            });
+                          },
+                        },
+                        {
+                          id: "start-now",
+                          label: "Start now",
+                          icon: <PlayIcon className="size-4" />,
+                          separatorBefore: true,
+                          onSelect: () => void handleStartQueuedItem(item),
+                        },
+                      ];
+                      return (
+                        <SortableQueuedCard
+                          key={item.itemId}
+                          item={item}
+                          latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                          latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                          tagStyles={board?.tagStyles}
+                          selected={selectedItemId === item.itemId}
+                          onSelect={() => setSelectedItemId(item.itemId)}
+                          onStart={
+                            !autoDequeue ? () => void handleStartQueuedItem(item) : undefined
+                          }
+                          mobileActions={queuedMobileActions}
+                        />
+                      );
+                    })}
                   </SortableContext>
                   {columns.queued.length === 0 ? (
                     <ColumnEmptyState
@@ -2261,51 +2676,80 @@ export function VibeBoardPage({
                           tagStyles={board?.tagStyles}
                           selected={selectedItemId === item.itemId}
                           onSelect={() => setSelectedItemId(item.itemId)}
+                          mobileActions={[
+                            {
+                              id: "accept-done",
+                              label: "Accept as Done…",
+                              icon: <CheckCircle2Icon className="size-4" />,
+                              onSelect: () => setPendingDoneDropItem(item),
+                            },
+                          ]}
                         />
                       ))}
                     </div>
                   </div>
                 ) : null}
 
-                {/* In progress (draggable back to Queue) */}
-                <div
-                  className={cn(
-                    "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-border/75 md:bg-card/60 md:shadow-2xs md:dark:bg-card/45",
-                    effectiveMobileColumn !== "in-progress" && "max-md:hidden",
-                  )}
-                >
-                  <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
-                    <div className="flex items-center gap-2">
-                      <span className="size-2 rounded-full bg-sky-500" />
-                      <span className="text-xs font-semibold tracking-tight text-foreground">
-                        In progress
-                      </span>
-                      <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                        {columns.inProgress.length}
-                      </span>
+                {/* In progress (draggable back to Queue; droppable from Queue to start manually) */}
+                <InProgressDropColumn
+                  hidden={effectiveMobileColumn !== "in-progress"}
+                  draggingQueuedItem={draggingQueuedItem}
+                  header={
+                    <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
+                      <div className="flex items-center gap-2">
+                        <span className="size-2 rounded-full bg-sky-500" />
+                        <span className="text-xs font-semibold tracking-tight text-foreground">
+                          In progress
+                        </span>
+                        <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                          {columns.inProgress.length}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto max-md:px-3 max-md:py-2.5 md:p-3">
-                    {columns.inProgress.map((item) => (
-                      <DraggableActiveCard
-                        key={item.itemId}
-                        item={item}
-                        latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                        latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                        tagStyles={board?.tagStyles}
-                        selected={selectedItemId === item.itemId}
-                        onSelect={() => setSelectedItemId(item.itemId)}
-                      />
-                    ))}
-                    {columns.inProgress.length === 0 ? (
-                      <ColumnEmptyState
-                        icon={<HammerIcon className="size-4" />}
-                        title="No active builders"
-                        description="Queued items start automatically when the board is running."
-                      />
-                    ) : null}
-                  </div>
-                </div>
+                  }
+                >
+                  {columns.inProgress.map((item) => (
+                    <DraggableActiveCard
+                      key={item.itemId}
+                      item={item}
+                      latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                      latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                      tagStyles={board?.tagStyles}
+                      selected={selectedItemId === item.itemId}
+                      onSelect={() => setSelectedItemId(item.itemId)}
+                      mobileActions={[
+                        {
+                          id: "return-queue",
+                          label: "Return to queue",
+                          icon: <Undo2Icon className="size-4" />,
+                          onSelect: () =>
+                            void moveItem({
+                              environmentId,
+                              input: { itemId: item.itemId, beforeItemId: null },
+                            }),
+                        },
+                        {
+                          id: "accept-done",
+                          label: "Accept as Done…",
+                          icon: <CheckCircle2Icon className="size-4" />,
+                          separatorBefore: true,
+                          onSelect: () => setPendingDoneDropItem(item),
+                        },
+                      ]}
+                    />
+                  ))}
+                  {columns.inProgress.length === 0 ? (
+                    <ColumnEmptyState
+                      icon={<HammerIcon className="size-4" />}
+                      title="No active builders"
+                      description={
+                        autoDequeue
+                          ? "Queued items start automatically when the board is running."
+                          : "Manual dequeue is on — click Start on a queued item or drag it here."
+                      }
+                    />
+                  ) : null}
+                </InProgressDropColumn>
 
                 {/* In review (draggable back to Queue) */}
                 <div
@@ -2335,6 +2779,25 @@ export function VibeBoardPage({
                         tagStyles={board?.tagStyles}
                         selected={selectedItemId === item.itemId}
                         onSelect={() => setSelectedItemId(item.itemId)}
+                        mobileActions={[
+                          {
+                            id: "return-queue",
+                            label: "Return to queue",
+                            icon: <Undo2Icon className="size-4" />,
+                            onSelect: () =>
+                              void moveItem({
+                                environmentId,
+                                input: { itemId: item.itemId, beforeItemId: null },
+                              }),
+                          },
+                          {
+                            id: "accept-done",
+                            label: "Accept as Done…",
+                            icon: <CheckCircle2Icon className="size-4" />,
+                            separatorBefore: true,
+                            onSelect: () => setPendingDoneDropItem(item),
+                          },
+                        ]}
                       />
                     ))}
                     {columns.inReview.length === 0 ? (
@@ -2352,9 +2815,9 @@ export function VibeBoardPage({
                   hidden={effectiveMobileColumn !== "done"}
                   draggingAcceptableItem={draggingAcceptableItem}
                   header={
-                    <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
-                      <div className="flex items-center gap-2">
-                        <span className="size-2 rounded-full bg-emerald-500" />
+                    <div className="hidden items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5 md:flex">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
                         <span className="text-xs font-semibold tracking-tight text-foreground">
                           Done
                         </span>
@@ -2362,6 +2825,56 @@ export function VibeBoardPage({
                           {columns.done.length}
                         </span>
                       </div>
+                      {snapshot?.usesWorktrees && board ? (
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={releaseApproval === "auto"}
+                                  aria-label="Toggle automatic merge"
+                                  onClick={() =>
+                                    void updateBoard({
+                                      environmentId,
+                                      input: {
+                                        projectId,
+                                        releaseApproval:
+                                          releaseApproval === "auto" ? "manual" : "auto",
+                                      },
+                                    })
+                                  }
+                                  className={cn(
+                                    "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                    releaseApproval === "auto"
+                                      ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                                      : "border-border/80 bg-background/70 text-muted-foreground hover:text-foreground",
+                                  )}
+                                />
+                              }
+                            >
+                              {releaseApproval === "auto" ? "Auto-merge" : "Manual"}
+                            </TooltipTrigger>
+                            <TooltipPopup>
+                              {releaseApproval === "auto"
+                                ? "Auto-merge is ON: Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
+                                : "Manual release (default): Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                            </TooltipPopup>
+                          </Tooltip>
+                          <button
+                            type="button"
+                            onClick={() => setReleaseOpen(true)}
+                            title="Configure target merge branch and ship Release"
+                            className="inline-flex h-5 max-w-[7rem] items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                          >
+                            <GitBranchIcon className="size-2.5 shrink-0" />
+                            <span className="truncate">
+                              {board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                            </span>
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
                   }
                 >
@@ -2379,9 +2892,47 @@ export function VibeBoardPage({
                   {columns.done.length === 0 ? (
                     <ColumnEmptyState
                       icon={<LayersIcon className="size-4" />}
-                      title="Nothing shipped yet"
-                      description="Items land here after meeting your target grade or being accepted."
+                      title={
+                        snapshot?.usesWorktrees && columns.shippedArchive.length > 0
+                          ? "All Done items shipped"
+                          : "Nothing done yet"
+                      }
+                      description={
+                        snapshot?.usesWorktrees
+                          ? "Passed items stay here on their worktrees until Release merges and archives them."
+                          : "Items land here after meeting your target grade or being accepted."
+                      }
                     />
+                  ) : null}
+                  {snapshot?.usesWorktrees && columns.shippedArchive.length > 0 ? (
+                    <div className="mt-1 border-t border-border/60 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowShippedArchive((prev) => !prev)}
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <RocketIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
+                          Shipped archive ({columns.shippedArchive.length})
+                        </span>
+                        <span className="text-[10px]">{showShippedArchive ? "Hide" : "View"}</span>
+                      </button>
+                      {showShippedArchive ? (
+                        <div className="mt-1.5 flex flex-col gap-2">
+                          {columns.shippedArchive.map((item) => (
+                            <VibeItemCard
+                              key={item.itemId}
+                              item={item}
+                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                              latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                              tagStyles={board?.tagStyles}
+                              selected={selectedItemId === item.itemId}
+                              onSelect={() => setSelectedItemId(item.itemId)}
+                            />
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                   ) : null}
                 </DoneDropColumn>
               </>
@@ -2412,7 +2963,13 @@ export function VibeBoardPage({
           projectId={projectId}
           projectTitle={project?.title ?? "Vibe board"}
           releaseApproval={releaseApproval}
+          releaseModelSelection={board?.releaseModelSelection ?? null}
+          fallbackReleaseSelection={effectiveReviewerSelection}
+          instanceEntries={instanceEntries}
+          envProviders={envProviders}
+          environmentSettings={environmentSettings}
           tagStyles={board?.tagStyles}
+          onInspectItem={(itemId) => setSelectedItemId(itemId)}
         />
       ) : null}
 
@@ -2473,7 +3030,6 @@ export function VibeBoardPage({
                           input: {
                             itemId: targetItem.itemId,
                             ...(graded ? { reviewId: graded.reviewId } : {}),
-                            shipImmediately: true,
                           },
                         });
                         if (result._tag === "Failure") {

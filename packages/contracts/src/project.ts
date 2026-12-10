@@ -115,6 +115,8 @@ export const ProjectFolderRemovalCheck = Schema.Struct({
   reason: Schema.NullOr(Schema.String),
   /** What this computer calls it: Trash, or Recycle Bin. */
   trashName: Schema.String,
+  /** Bytes on disk inside the folder when measured quickly, or null if unavailable. */
+  folderBytes: Schema.optional(Schema.NullOr(NonNegativeInt)),
 });
 export type ProjectFolderRemovalCheck = typeof ProjectFolderRemovalCheck.Type;
 
