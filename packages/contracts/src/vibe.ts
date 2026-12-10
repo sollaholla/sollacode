@@ -113,6 +113,7 @@ export type VibeBoardStatus = typeof VibeBoardStatus.Type;
 /** Whether passed worktree items wait for release approval or merge automatically. */
 export const VibeReleaseApprovalMode = Schema.Literals(["manual", "auto"]);
 export type VibeReleaseApprovalMode = typeof VibeReleaseApprovalMode.Type;
+export const VIBE_DEFAULT_RELEASE_APPROVAL: VibeReleaseApprovalMode = "auto";
 
 /** Whether a shipped release deploys only on manual trigger or automatically after landing. */
 export const VibeDeployMode = Schema.Literals(["manual", "auto"]);
@@ -209,8 +210,10 @@ export const VibeBoard = Schema.Struct({
   releaseModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** Whether passed worktree items wait in Done/Release for approval or auto-merge on pass. */
-  releaseApproval: Schema.optionalKey(VibeReleaseApprovalMode),
+  /** Whether passed worktree items auto-merge on pass (default) or wait in Done/Release for approval. */
+  releaseApproval: VibeReleaseApprovalMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(VIBE_DEFAULT_RELEASE_APPROVAL)),
+  ),
   /** Target branch that Release merges Done items into; `null` uses the repository's current base branch. */
   targetBranch: Schema.NullOr(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),

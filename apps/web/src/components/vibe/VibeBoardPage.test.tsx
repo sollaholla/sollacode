@@ -162,6 +162,8 @@ function makeItem(id: string, status: VibeItem["status"]): VibeItem {
 function makeSnapshot(overrides: {
   readonly status?: "running" | "paused";
   readonly autoDequeue?: boolean;
+  readonly releaseApproval?: "auto" | "manual";
+  readonly usesWorktrees?: boolean;
   readonly items?: ReadonlyArray<VibeItem>;
 }): VibeBoardSnapshot {
   return {
@@ -175,7 +177,7 @@ function makeSnapshot(overrides: {
       advisorModelSelection: null,
       reviewerModelSelection: null,
       releaseModelSelection: null,
-      releaseApproval: "manual",
+      releaseApproval: overrides.releaseApproval ?? "auto",
       targetBranch: null,
       autoReleaseReview: true,
       deployMode: "manual",
@@ -192,7 +194,7 @@ function makeSnapshot(overrides: {
     reviews: [],
     notes: [],
     recentReleases: [],
-    usesWorktrees: false,
+    usesWorktrees: overrides.usesWorktrees ?? false,
     baseBranch: "main",
     availableBranches: ["main"],
   };
@@ -1002,6 +1004,40 @@ describe("VibeBoardPage", () => {
       });
       await vi.waitFor(() => {
         expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("defaults worktree release approval toggle to Auto-merge and allows switching to Manual", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+
+      const toggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      expect(toggle).not.toBeNull();
+      expect(toggle?.getAttribute("aria-checked")).toBe("true");
+      expect(toggle?.textContent).toContain("Auto-merge");
+
+      await act(async () => {
+        toggle?.click();
+      });
+
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          releaseApproval: "manual",
+        },
       });
     } finally {
       await unmount();

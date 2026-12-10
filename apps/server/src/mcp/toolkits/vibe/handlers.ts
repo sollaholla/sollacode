@@ -4,6 +4,7 @@ import {
   isVibeReleaseThreadId,
   isVibeReviewThreadId,
   isVibeWorkerThreadId,
+  VIBE_DEFAULT_RELEASE_APPROVAL,
   type ModelSelection,
   type ProjectId,
   type ServerProvider,
@@ -257,7 +258,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const board = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval ?? "manual"}).`,
+        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL}).`,
         board,
       };
     }
@@ -494,7 +495,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval ?? "manual"}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}).`,
         board,
       };
     }

@@ -393,7 +393,7 @@ it.effect(
               advisorModelSelection: null,
               reviewerModelSelection: null,
               releaseModelSelection: null,
-              releaseApproval: "manual",
+              releaseApproval: "auto",
               targetBranch: null,
               autoReleaseReview: true,
               deployMode: "manual",
@@ -420,7 +420,7 @@ it.effect(
                   advisorModelSelection: input.advisorModelSelection ?? null,
                   reviewerModelSelection: input.reviewerModelSelection ?? null,
                   releaseModelSelection: input.releaseModelSelection ?? null,
-                  releaseApproval: input.releaseApproval ?? "manual",
+                  releaseApproval: input.releaseApproval ?? "auto",
                   targetBranch: input.targetBranch ?? null,
                   autoReleaseReview: input.autoReleaseReview ?? true,
                   deployMode: input.deployMode ?? "manual",
@@ -491,6 +491,7 @@ it.effect(
         deployModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "high" },
       }).pipe(Effect.provide(layer));
       assert.strictEqual(updated.action, "update_board");
+      assert.include(updated.detail, "releaseApproval=manual");
       assert.deepStrictEqual((updates[0] as { modelSelection?: unknown }).modelSelection, {
         instanceId: "antigravity",
         model: "gemini-4-neon",

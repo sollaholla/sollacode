@@ -24,6 +24,7 @@ import {
 import {
   isVibeTagThreadId,
   ProviderDriverKind,
+  VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_GRADES,
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
@@ -1716,7 +1717,7 @@ export function VibeBoardPage({
     setReleaseInitialTab(resolvedTab);
     setReleaseOpen(true);
   };
-  const releaseApproval = board?.releaseApproval ?? "manual";
+  const releaseApproval = board?.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL;
   const activeTagFilterCount = activeVibeTagFilterCount(tagFilter);
   const hasAnyBoardTags = useMemo(
     () =>
@@ -3254,8 +3255,8 @@ export function VibeBoardPage({
                             </TooltipTrigger>
                             <TooltipPopup>
                               {releaseApproval === "auto"
-                                ? "Auto-merge is ON: Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
-                                : "Manual release (default): Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                                ? "Auto-merge (default): Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
+                                : "Manual release: Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
                             </TooltipPopup>
                           </Tooltip>
                           <button

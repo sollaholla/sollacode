@@ -12,6 +12,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   ThreadId,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
+  VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_DEFAULT_TARGET_GRADE,
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
   VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
@@ -507,7 +508,7 @@ export const make = Effect.gen(function* () {
         advisorModelSelection: null,
         reviewerModelSelection: null,
         releaseModelSelection: null,
-        releaseApproval: "manual",
+        releaseApproval: VIBE_DEFAULT_RELEASE_APPROVAL,
         targetBranch: null,
         autoReleaseReview: true,
         deployMode: "manual",
@@ -787,7 +788,10 @@ export const make = Effect.gen(function* () {
         yield* store.saveBoard(next).pipe(Effect.mapError(storeFailure("saving the board")));
 
         // Switching to auto-release ships any already-staged items right away.
-        if (input.releaseApproval === "auto" && (board.releaseApproval ?? "manual") !== "auto") {
+        if (
+          input.releaseApproval === "auto" &&
+          (board.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL) !== "auto"
+        ) {
           const allItems = yield* store
             .listItems(input.projectId)
             .pipe(Effect.mapError(storeFailure("listing items")));
@@ -1605,7 +1609,8 @@ export const make = Effect.gen(function* () {
         const isWorktree = item.workspaceKind === "worktree";
         const shouldMergeNow =
           isWorktree &&
-          ((board.releaseApproval ?? "manual") === "auto" || input.shipImmediately === true);
+          ((board.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL) === "auto" ||
+            input.shipImmediately === true);
         const nextStatus: VibeItemRecord["status"] = !isWorktree
           ? "done"
           : shouldMergeNow
@@ -2151,7 +2156,7 @@ export const make = Effect.gen(function* () {
         baseBranch,
         targetBranch,
         availableBranches,
-        releaseApproval: board.releaseApproval ?? "manual",
+        releaseApproval: board.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL,
         autoReleaseReview: board.autoReleaseReview !== false,
         deployMode: board.deployMode ?? "manual",
         deployWorkflowFiles: board.deployWorkflowFiles ?? [],
