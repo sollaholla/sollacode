@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 
 import type {
+  AssetResource,
   EnvironmentId,
   ProjectId,
   ThreadId,
   VibeItem,
   VibeItemId,
+  VibeItemImage,
   VibeNote,
   VibeNoteId,
   VibeReview,
@@ -18,6 +20,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 const fixture = vi.hoisted(() => ({
   itemImagesAtom: { _tag: "vibe-item-images" },
+  itemImages: [] as ReadonlyArray<VibeItemImage>,
+  assetUrls: new Map<string, string>(),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
 }));
 
@@ -27,9 +31,31 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
     ...actual,
     useAtomValue: (atom: unknown) => {
       if (atom === fixture.itemImagesAtom) {
-        return AsyncResult.success({ images: [] });
+        return AsyncResult.success({ images: fixture.itemImages });
       }
       return actual.useAtomValue(atom as never);
+    },
+  };
+});
+
+vi.mock("../../assets/assetUrls", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../assets/assetUrls")>();
+  const resolveMockUrl = (resource: AssetResource): string | null =>
+    resource._tag === "attachment" ? (fixture.assetUrls.get(resource.attachmentId) ?? null) : null;
+  return {
+    ...actual,
+    useAssetUrl: (_environmentId: EnvironmentId, resource: AssetResource) =>
+      resolveMockUrl(resource),
+    useAssetUrlState: (_environmentId: EnvironmentId, resource: AssetResource) => {
+      const url = resolveMockUrl(resource);
+      return url
+        ? {
+            _tag: "Success" as const,
+            url,
+            expiresAt: Date.now() + 60_000,
+            baseUrl: "https://example.test",
+          }
+        : { _tag: "Loading" as const };
     },
   };
 });
@@ -145,10 +171,12 @@ async function renderPanel({
   item = makeItem(),
   notes = [],
   reviews = [],
+  onClose = () => {},
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
   readonly reviews?: ReadonlyArray<VibeReview>;
+  readonly onClose?: () => void;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -167,7 +195,7 @@ async function renderPanel({
             item={next.item ?? item}
             notes={next.notes ?? notes}
             reviews={next.reviews ?? reviews}
-            onClose={() => {}}
+            onClose={onClose}
           />
         </TooltipProvider>,
       );
@@ -698,6 +726,328 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
     } finally {
       fixture.noopCommand.mockReset();
       fixture.noopCommand.mockImplementation(async () => ({ _tag: "Success" }));
+      await unmount();
+    }
+  });
+});
+
+describe("VibeItemDetailPanel image preview lightbox", () => {
+  const originalMatchMedia = window.matchMedia;
+
+  function mockViewport(matchesMobilePortrait: boolean) {
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((query: string) => ({
+        matches: matchesMobilePortrait && query.includes("max-width: 639px"),
+        media: query,
+        onchange: null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        addListener: () => {},
+        removeListener: () => {},
+        dispatchEvent: () => false,
+      })),
+    });
+  }
+
+  function sizeElement(element: Element, width: number, height: number) {
+    for (const [key, value] of Object.entries({
+      offsetWidth: width,
+      offsetHeight: height,
+      clientWidth: width,
+      clientHeight: height,
+    })) {
+      Object.defineProperty(element, key, { configurable: true, value });
+    }
+  }
+
+  function dispatchPointer(
+    target: Element,
+    type: "pointerdown" | "pointermove" | "pointerup",
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    pointerType: "touch" | "mouse",
+  ) {
+    target.dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        pointerId,
+        pointerType,
+        clientX,
+        clientY,
+        button: 0,
+      }),
+    );
+  }
+
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    HTMLElement.prototype.setPointerCapture ??= () => {};
+    fixture.itemImages = [];
+    fixture.assetUrls.clear();
+  });
+
+  afterEach(() => {
+    fixture.itemImages = [];
+    fixture.assetUrls.clear();
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      writable: true,
+      value: originalMatchMedia,
+    });
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  it("opens Attachments in a centered zoomable lightbox with progressive loading and clean dismissal on desktop", async () => {
+    mockViewport(false);
+    const loadingImages: Array<{ src: string; listeners: Map<string, () => void> }> = [];
+    class FakeImage {
+      readonly listeners = new Map<string, () => void>();
+      src = "";
+      addEventListener(type: string, listener: () => void) {
+        this.listeners.set(type, listener);
+        if (type === "load") loadingImages.push(this);
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+
+    const fullUrl = "https://example.test/api/assets/att-desktop/design.png";
+    fixture.assetUrls.set("att-desktop", fullUrl);
+    const onClose = vi.fn();
+
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        attachments: [
+          {
+            type: "image",
+            id: "att-desktop",
+            name: "design.png",
+            mimeType: "image/png",
+            sizeBytes: 1024,
+          },
+        ],
+      }),
+      onClose,
+    });
+
+    try {
+      const tileImg = container.querySelector<HTMLImageElement>('img[alt="design.png"]')!;
+      expect(tileImg).not.toBeNull();
+      expect(tileImg.getAttribute("src")).toBe(`${fullUrl}?thumbnail=1`);
+
+      // Tile finishing load registers the cached thumbnail for progressive display.
+      await act(async () => {
+        tileImg.dispatchEvent(new Event("load"));
+      });
+
+      const tileButton = tileImg.closest("button")!;
+      await act(async () => {
+        tileButton.click();
+      });
+
+      const dialog = document.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Expanded image preview"]',
+      );
+      expect(dialog).not.toBeNull();
+      expect(dialog?.className).toContain("flex items-center justify-center");
+      expect(dialog?.querySelector('[data-slot="dialog-popup"]')).toBeNull();
+
+      // Progressive loading: cached tile thumbnail displays immediately while screen copy loads.
+      const lightboxSurface = dialog!.querySelector<HTMLElement>("[data-zoomable-image]")!;
+      const lightboxImg = lightboxSurface.querySelector<HTMLImageElement>("img")!;
+      expect(lightboxImg.getAttribute("src")).toBe(`${fullUrl}?thumbnail=1`);
+      expect(loadingImages.some((entry) => entry.src === `${fullUrl}?thumbnail=2048`)).toBe(true);
+
+      await act(async () => {
+        for (const entry of loadingImages) {
+          if (entry.src === `${fullUrl}?thumbnail=2048`) entry.listeners.get("load")?.();
+        }
+      });
+      expect(lightboxImg.getAttribute("src")).toBe(`${fullUrl}?thumbnail=2048`);
+
+      // Desktop zoom and pan work without dismissing the lightbox.
+      sizeElement(lightboxSurface, 800, 600);
+      sizeElement(lightboxImg, 800, 450);
+
+      const wheelZoomEvent = new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        deltaY: -100,
+      });
+      Object.defineProperties(wheelZoomEvent, {
+        ctrlKey: { value: true },
+        clientX: { value: 400 },
+        clientY: { value: 300 },
+      });
+      await act(async () => {
+        lightboxSurface.dispatchEvent(wheelZoomEvent);
+      });
+      expect(lightboxSurface.getAttribute("data-zoomable-image")).toBe("zoomed");
+      expect(lightboxImg.style.transform).toContain("scale(");
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
+      ).not.toBeNull();
+
+      // Drag-panning while zoomed keeps the lightbox open and clamps pan cleanly.
+      await act(async () => {
+        dispatchPointer(lightboxSurface, "pointerdown", 1, 0, 0, "mouse");
+        dispatchPointer(lightboxSurface, "pointermove", 1, 40, 20, "mouse");
+        dispatchPointer(lightboxSurface, "pointerup", 1, 40, 20, "mouse");
+      });
+      expect(lightboxSurface.getAttribute("data-zoomable-image")).toBe("zoomed");
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
+      ).not.toBeNull();
+
+      // Mouse click resets zoom back to fit.
+      await act(async () => {
+        dispatchPointer(lightboxSurface, "pointerdown", 1, 0, 0, "mouse");
+        dispatchPointer(lightboxSurface, "pointerup", 1, 0, 0, "mouse");
+      });
+      expect(lightboxSurface.getAttribute("data-zoomable-image")).toBe("fit");
+      expect(lightboxImg.style.transform).toBe("");
+
+      // Escape dismisses only the lightbox and does not close the underlying detail panel.
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
+      ).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+
+      // Reopen and verify backdrop click dismissal.
+      await act(async () => {
+        tileButton.click();
+      });
+      const reopened = document.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Expanded image preview"]',
+      )!;
+      const backdrop = reopened.querySelector<HTMLElement>('[aria-hidden="true"].cursor-zoom-out')!;
+      await act(async () => {
+        backdrop.click();
+      });
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
+      ).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("opens Verification screenshots centered full-screen on mobile portrait with pinch/double-tap zoom, gallery navigation, and abort cleanup on close", async () => {
+    mockViewport(true);
+    const loadingImages: Array<{ src: string; listeners: Map<string, () => void> }> = [];
+    class FakeImage {
+      readonly listeners = new Map<string, () => void>();
+      src = "";
+      addEventListener(type: string, listener: () => void) {
+        this.listeners.set(type, listener);
+        if (type === "load") loadingImages.push(this);
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+
+    const shot1Url = "https://example.test/api/assets/shot-1/downtown.png";
+    const shot2Url = "https://example.test/api/assets/shot-2/uptown.png";
+    fixture.assetUrls.set("shot-1", shot1Url);
+    fixture.assetUrls.set("shot-2", shot2Url);
+    fixture.itemImages = [
+      {
+        threadId: "thread-worker-1" as ThreadId,
+        attachmentId: "shot-1",
+        title: "Downtown view",
+        createdAt: "2026-12-10T10:02:00.000Z",
+      },
+      {
+        threadId: "thread-worker-1" as ThreadId,
+        attachmentId: "shot-2",
+        title: "Uptown view",
+        createdAt: "2026-12-10T10:01:00.000Z",
+      },
+    ];
+
+    const onClose = vi.fn();
+    const { container, unmount } = await renderPanel({ onClose });
+
+    try {
+      const tileImg = container.querySelector<HTMLImageElement>('img[alt="Downtown view"]')!;
+      expect(tileImg).not.toBeNull();
+      await act(async () => {
+        tileImg.dispatchEvent(new Event("load"));
+      });
+
+      await act(async () => {
+        tileImg.closest("button")!.click();
+      });
+
+      const dialog = document.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Expanded image preview"]',
+      );
+      expect(dialog).not.toBeNull();
+      // Full-screen centered mobile viewer (never a bottom-stuck sheet).
+      expect(dialog?.hasAttribute("data-mobile-fullscreen-image-viewer")).toBe(true);
+      expect(dialog?.className).toContain("fixed inset-0");
+      expect(dialog?.className).toContain("h-[100dvh]");
+      expect(dialog?.textContent).toContain("Downtown view (1/2)");
+
+      // Starts on cached tile thumbnail while requesting the compact 1024px mobile screen copy.
+      const surface = dialog!.querySelector<HTMLElement>("[data-zoomable-image]")!;
+      const img = surface.querySelector<HTMLImageElement>("img")!;
+      expect(img.getAttribute("src")).toBe(`${shot1Url}?thumbnail=1`);
+      const activeLoader = loadingImages.find(
+        (entry) => entry.src === `${shot1Url}?thumbnail=1024`,
+      );
+      expect(activeLoader).toBeDefined();
+
+      // Pinch-to-zoom and double-tap reset work on touch.
+      sizeElement(surface, 390, 700);
+      sizeElement(img, 390, 220);
+
+      await act(async () => {
+        dispatchPointer(surface, "pointerdown", 1, -40, 0, "touch");
+        dispatchPointer(surface, "pointerdown", 2, 40, 0, "touch");
+        dispatchPointer(surface, "pointermove", 2, 120, 0, "touch");
+        dispatchPointer(surface, "pointerup", 2, 120, 0, "touch");
+        dispatchPointer(surface, "pointerup", 1, -40, 0, "touch");
+      });
+      expect(surface.getAttribute("data-zoomable-image")).toBe("zoomed");
+      expect(img.style.transform).toContain("scale(2)");
+
+      // Double-tap resets zoom to fit.
+      await act(async () => {
+        dispatchPointer(surface, "pointerdown", 3, 20, 0, "touch");
+        dispatchPointer(surface, "pointerup", 3, 20, 0, "touch");
+        dispatchPointer(surface, "pointerdown", 4, 20, 0, "touch");
+        dispatchPointer(surface, "pointerup", 4, 20, 0, "touch");
+      });
+      expect(surface.getAttribute("data-zoomable-image")).toBe("fit");
+      expect(img.style.transform).toBe("");
+
+      // Closing while high-res load is still pending aborts the in-flight loader and releases img src.
+      const backButton = dialog!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Back from image preview"]',
+      )!;
+      await act(async () => {
+        backButton.click();
+      });
+      // In happy-dom window.history.back() may be async; Escape or popstate closes cleanly.
+      if (document.querySelector('[role="dialog"][aria-label="Expanded image preview"]')) {
+        await act(async () => {
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        });
+      }
+      expect(
+        document.querySelector('[role="dialog"][aria-label="Expanded image preview"]'),
+      ).toBeNull();
+      expect(activeLoader?.src).toBe("");
+      expect(img.getAttribute("src")).toBeNull();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally {
       await unmount();
     }
   });

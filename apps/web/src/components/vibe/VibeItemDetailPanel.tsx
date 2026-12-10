@@ -55,12 +55,16 @@ import {
   type DragEvent as ReactDragEvent,
 } from "react";
 
-import { displayAssetThumbnailUrl, useAssetUrl } from "../../assets/assetUrls";
+import { displayAssetThumbnailUrl, markDisplayedImage, useAssetUrl } from "../../assets/assetUrls";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import { ExpandedImageDialog } from "../chat/ExpandedImageDialog";
+import { expandedImagePreviewKey, type ExpandedImagePreview } from "../chat/ExpandedImagePreview";
+import { THIN_PORTRAIT_MOBILE_MEDIA_QUERY } from "../chat/mobileImageViewer";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import {
@@ -69,7 +73,6 @@ import {
   DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogPanel,
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
@@ -144,11 +147,7 @@ function VibeAttachmentTile({
   readonly attachment: ChatImageAttachment;
   readonly canRemove: boolean;
   readonly removing: boolean;
-  readonly onOpen: (image: {
-    readonly fullUrl: string;
-    readonly thumbUrl: string;
-    readonly title: string;
-  }) => void;
+  readonly onOpen: (url: string) => void;
   readonly onRemove: () => void;
 }) {
   const resource = useMemo(
@@ -161,10 +160,8 @@ function VibeAttachmentTile({
     <div className="group relative overflow-hidden rounded-xl border border-border/80 bg-muted/30">
       <button
         type="button"
-        disabled={!url || !thumbUrl}
-        onClick={() =>
-          url && thumbUrl && onOpen({ fullUrl: url, thumbUrl, title: attachment.name })
-        }
+        disabled={!url}
+        onClick={() => url && onOpen(url)}
         className="block w-full text-left focus-visible:outline-2 focus-visible:outline-ring"
       >
         {thumbUrl ? (
@@ -173,6 +170,7 @@ function VibeAttachmentTile({
             alt={attachment.name}
             loading="lazy"
             decoding="async"
+            onLoad={() => markDisplayedImage(thumbUrl)}
             className="aspect-video w-full object-cover transition-transform group-hover:scale-[1.02]"
           />
         ) : (
@@ -206,11 +204,7 @@ function VibeScreenshotTile({
 }: {
   readonly environmentId: EnvironmentId;
   readonly image: VibeItemImage;
-  readonly onOpen: (image: {
-    readonly fullUrl: string;
-    readonly thumbUrl: string;
-    readonly title: string;
-  }) => void;
+  readonly onOpen: (url: string) => void;
 }) {
   const resource = useMemo(
     () => ({ _tag: "attachment" as const, attachmentId: image.attachmentId }),
@@ -229,7 +223,7 @@ function VibeScreenshotTile({
   return (
     <button
       type="button"
-      onClick={() => onOpen({ fullUrl: url, thumbUrl, title: label })}
+      onClick={() => onOpen(url)}
       className="group relative overflow-hidden rounded-xl border border-border/80 bg-muted/30 text-left transition-colors hover:border-primary/40 focus-visible:outline-2 focus-visible:outline-ring"
     >
       <img
@@ -237,6 +231,7 @@ function VibeScreenshotTile({
         alt={label}
         loading="lazy"
         decoding="async"
+        onLoad={() => markDisplayedImage(thumbUrl)}
         className="aspect-video w-full object-cover transition-transform group-hover:scale-[1.02]"
       />
       {image.title ? (
@@ -245,81 +240,6 @@ function VibeScreenshotTile({
         </div>
       ) : null}
     </button>
-  );
-}
-
-/**
- * Displays the cached low-res thumbnail immediately, fetches the full-resolution
- * asset only while the lightbox is open, and aborts the download immediately on close.
- */
-function VibeProgressiveLightboxImage({
-  fullUrl,
-  thumbUrl,
-  title,
-}: {
-  readonly fullUrl: string;
-  readonly thumbUrl: string;
-  readonly title: string;
-}) {
-  const [highResUrl, setHighResUrl] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(fullUrl !== thumbUrl);
-
-  useEffect(() => {
-    if (fullUrl === thumbUrl) {
-      setHighResUrl(null);
-      setDownloading(false);
-      return;
-    }
-    const controller = new AbortController();
-    let createdObjectUrl: string | null = null;
-    setHighResUrl(null);
-    setDownloading(true);
-
-    void fetch(fullUrl, { signal: controller.signal, credentials: "include" })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const blob = await response.blob();
-        if (controller.signal.aborted) return;
-        createdObjectUrl = URL.createObjectURL(blob);
-        setHighResUrl(createdObjectUrl);
-        setDownloading(false);
-      })
-      .catch((error: unknown) => {
-        if (
-          controller.signal.aborted ||
-          (error instanceof DOMException && error.name === "AbortError")
-        ) {
-          return;
-        }
-        setDownloading(false);
-      });
-
-    return () => {
-      controller.abort();
-      if (createdObjectUrl !== null) {
-        URL.revokeObjectURL(createdObjectUrl);
-      }
-    };
-  }, [fullUrl, thumbUrl]);
-
-  return (
-    <div className="relative flex min-h-48 items-center justify-center overflow-hidden rounded-lg bg-muted/25">
-      <img
-        src={highResUrl ?? thumbUrl}
-        alt={title}
-        className="max-h-[75dvh] w-full rounded-lg object-contain"
-      />
-      {downloading ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className="pointer-events-none absolute top-2.5 right-2.5 inline-flex items-center gap-1.5 rounded-full border border-border/80 bg-background/90 px-2.5 py-1 text-[11px] font-medium text-foreground shadow-sm backdrop-blur-xs"
-        >
-          <span className="size-1.5 rounded-full bg-primary" />
-          Loading high-res…
-        </div>
-      ) : null}
-    </div>
   );
 }
 
@@ -495,11 +415,8 @@ export function VibeItemDetailPanel({
   const [autoTagging, setAutoTagging] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [expandedImage, setExpandedImage] = useState<{
-    readonly fullUrl: string;
-    readonly thumbUrl: string;
-    readonly title: string;
-  } | null>(null);
+  const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
+  const isPhonePortraitViewport = useMediaQuery(THIN_PORTRAIT_MOBILE_MEDIA_QUERY);
   const [pendingAcceptReview, setPendingAcceptReview] = useState<VibeReview | "latest" | null>(
     null,
   );
@@ -518,6 +435,7 @@ export function VibeItemDetailPanel({
     activeItemIdRef.current = item.itemId;
     uploadingAttachmentsRef.current = false;
     setUploadingAttachments(false);
+    setExpandedImage(null);
   }, [item.itemId]);
 
   useEffect(() => {
@@ -821,6 +739,44 @@ export function VibeItemDetailPanel({
   }
 
   const orderedReviews = useMemo(() => [...reviews].sort((a, b) => b.round - a.round), [reviews]);
+
+  function openAttachmentPreview(attachmentIndex: number, url: string) {
+    if (!itemAttachments[attachmentIndex]) return;
+    setExpandedImage({
+      images: itemAttachments.map((entry, idx) =>
+        idx === attachmentIndex
+          ? { name: entry.name, src: url }
+          : {
+              name: entry.name,
+              asset: {
+                environmentId,
+                resource: { _tag: "attachment" as const, attachmentId: entry.id },
+                revision: "",
+              },
+            },
+      ),
+      index: attachmentIndex,
+    });
+  }
+
+  function openScreenshotPreview(screenshotIndex: number, url: string) {
+    if (!images[screenshotIndex]) return;
+    setExpandedImage({
+      images: images.map((entry, idx) =>
+        idx === screenshotIndex
+          ? { name: entry.title ?? "Screenshot", src: url }
+          : {
+              name: entry.title ?? "Screenshot",
+              asset: {
+                environmentId,
+                resource: { _tag: "attachment" as const, attachmentId: entry.attachmentId },
+                revision: "",
+              },
+            },
+      ),
+      index: screenshotIndex,
+    });
+  }
 
   return (
     <>
@@ -1357,14 +1313,14 @@ export function VibeItemDetailPanel({
             ) : null}
             {itemAttachments.length > 0 ? (
               <div className="grid grid-cols-2 gap-2.5">
-                {itemAttachments.map((attachment) => (
+                {itemAttachments.map((attachment, index) => (
                   <VibeAttachmentTile
                     key={attachment.id}
                     environmentId={environmentId}
                     attachment={attachment}
                     canRemove={canEditAttachments}
                     removing={uploadingAttachments}
-                    onOpen={setExpandedImage}
+                    onOpen={(url) => openAttachmentPreview(index, url)}
                     onRemove={() => void handleRemoveAttachment(attachment.id)}
                   />
                 ))}
@@ -1405,12 +1361,12 @@ export function VibeItemDetailPanel({
                 className="max-h-[16.5rem] overflow-y-auto rounded-xl border border-border/60 bg-muted/15 p-2"
               >
                 <div className="grid grid-cols-2 gap-2">
-                  {images.slice(0, visibleScreenshotCount).map((image) => (
+                  {images.slice(0, visibleScreenshotCount).map((image, index) => (
                     <VibeScreenshotTile
                       key={`${image.threadId}:${image.attachmentId}`}
                       environmentId={environmentId}
                       image={image}
-                      onOpen={setExpandedImage}
+                      onOpen={(url) => openScreenshotPreview(index, url)}
                     />
                   ))}
                 </div>
@@ -1718,25 +1674,14 @@ export function VibeItemDetailPanel({
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={expandedImage !== null}
-        onOpenChange={(open) => !open && setExpandedImage(null)}
-      >
-        <DialogContent className="max-w-4xl">
-          <DialogHeader>
-            <DialogTitle>{expandedImage?.title ?? "Screenshot"}</DialogTitle>
-          </DialogHeader>
-          <DialogPanel>
-            {expandedImage ? (
-              <VibeProgressiveLightboxImage
-                fullUrl={expandedImage.fullUrl}
-                thumbUrl={expandedImage.thumbUrl}
-                title={expandedImage.title}
-              />
-            ) : null}
-          </DialogPanel>
-        </DialogContent>
-      </Dialog>
+      {expandedImage ? (
+        <ExpandedImageDialog
+          key={expandedImagePreviewKey(expandedImage)}
+          preview={expandedImage}
+          onClose={() => setExpandedImage(null)}
+          fullScreenMobile={isPhonePortraitViewport}
+        />
+      ) : null}
     </>
   );
 }
