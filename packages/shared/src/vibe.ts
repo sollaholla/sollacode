@@ -116,7 +116,7 @@ export function compareVibeReleaseOrder(
 }
 
 /** Precomputes the newest ever-deployed release per `(workspaceRoot, baseBranch)` scope in O(N). */
-export function buildLatestDeployedByBranch<T extends VibeReleaseDeployOrderEntry>(
+export function buildLatestDeployedByScope<T extends VibeReleaseDeployOrderEntry>(
   releases: ReadonlyArray<T>,
   scope?: string | null | VibeReleaseDeployScopeOptions,
 ): ReadonlyMap<string, T> {
@@ -163,7 +163,7 @@ export function findSupersedingDeployedRelease<T extends VibeReleaseDeployOrderE
 ): T | null {
   return findSupersedingDeployedReleaseFromMap(
     target,
-    buildLatestDeployedByBranch(releases, scope),
+    buildLatestDeployedByScope(releases, scope),
     scope,
   );
 }
@@ -180,6 +180,40 @@ export function isVibeReleaseSupersededByDeploy(
   return findSupersedingDeployedRelease(target, releases, scope) !== null;
 }
 
+/** Precomputes the newest queued or running shipped release per `(workspaceRoot, baseBranch)` scope in O(N). */
+export function buildLatestActiveDeployByScope<T extends VibeReleaseDeployOrderEntry>(
+  releases: ReadonlyArray<T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): ReadonlyMap<string, T> {
+  const latestByScope = new Map<string, T>();
+  for (const candidate of releases) {
+    if (candidate.status !== "shipped") continue;
+    if (candidate.deployStatus !== "queued" && candidate.deployStatus !== "running") continue;
+    const key = vibeReleaseDeployScopeKey(candidate, scope);
+    const existing = latestByScope.get(key);
+    if (existing === undefined || compareVibeReleaseOrder(candidate, existing) > 0) {
+      latestByScope.set(key, candidate);
+    }
+  }
+  return latestByScope;
+}
+
+/** O(1) lookup against a precomputed per-scope latest-active-deploy map. */
+export function findNewerActiveDeployFromMap<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  latestActiveByScope: ReadonlyMap<string, T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): T | null {
+  if (target.status !== undefined && target.status !== "shipped") return null;
+  const key = vibeReleaseDeployScopeKey(target, scope);
+  const latest = latestActiveByScope.get(key);
+  if (latest === undefined || latest.releaseId === target.releaseId) return null;
+  return compareVibeReleaseOrder(target, latest) < 0 ? latest : null;
+}
+
 /**
  * Returns the newest queued or running release in the same `(workspaceRoot, baseBranch)` scope
  * that is strictly newer than `target`, or `null` when no strictly newer deploy is currently active.
@@ -192,20 +226,11 @@ export function findNewerActiveDeploy<T extends VibeReleaseDeployOrderEntry>(
   releases: ReadonlyArray<T>,
   scope?: string | null | VibeReleaseDeployScopeOptions,
 ): T | null {
-  if (target.status !== undefined && target.status !== "shipped") return null;
-  const targetKey = vibeReleaseDeployScopeKey(target, scope);
-  let latest: T | null = null;
-  for (const candidate of releases) {
-    if (candidate.status !== "shipped") continue;
-    if (candidate.deployStatus !== "queued" && candidate.deployStatus !== "running") continue;
-    if (vibeReleaseDeployScopeKey(candidate, scope) !== targetKey) continue;
-    if (candidate.releaseId === target.releaseId) continue;
-    if (compareVibeReleaseOrder(target, candidate) >= 0) continue;
-    if (latest === null || compareVibeReleaseOrder(candidate, latest) > 0) {
-      latest = candidate;
-    }
-  }
-  return latest;
+  return findNewerActiveDeployFromMap(
+    target,
+    buildLatestActiveDeployByScope(releases, scope),
+    scope,
+  );
 }
 
 /** Rank of a grade: 0 is the best (`A+`). */

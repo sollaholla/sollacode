@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  buildLatestDeployedByBranch,
+  buildLatestActiveDeployByScope,
+  buildLatestDeployedByScope,
   compareVibeReleaseOrder,
   findNewerActiveDeploy,
+  findNewerActiveDeployFromMap,
   findSupersedingDeployedRelease,
   findSupersedingDeployedReleaseFromMap,
   hasVibeDeployConfig,
@@ -216,11 +218,15 @@ describe("vibe deploy helpers", () => {
     expect(compareVibeReleaseOrder(olderNullBranch, redeploying)).toBeLessThan(0);
     expect(compareVibeReleaseOrder(tieLowerId, tieHigherId)).toBeLessThan(0);
 
-    const map = buildLatestDeployedByBranch([redeploying], "main");
+    const map = buildLatestDeployedByScope([redeploying], "main");
     expect(findSupersedingDeployedReleaseFromMap(olderNullBranch, map, "main")?.releaseId).toBe(
       "rel-2",
     );
     expect(findSupersedingDeployedReleaseFromMap(redeploying, map, "main")).toBeNull();
+    const activeMap = buildLatestActiveDeployByScope([redeploying], "main");
+    expect(findNewerActiveDeployFromMap(olderNullBranch, activeMap, "main")?.releaseId).toBe(
+      "rel-2",
+    );
     expect(findNewerActiveDeploy(olderNullBranch, [redeploying], "main")?.releaseId).toBe("rel-2");
     expect(findNewerActiveDeploy(redeploying, [redeploying], "main")).toBeNull();
   });

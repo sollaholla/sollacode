@@ -3930,8 +3930,9 @@ describe("VibeBoards", () => {
         const ship2 = yield* boards.shipRelease({ projectId, releaseVersion: "v1.0.1" });
         yield* scheduler.drain;
 
-        // Queue both releases simultaneously -> only Release 1 launches; Release 2 stays queued.
+        // Launch Release 1, then queue Release 2 while Release 1 is running -> Release 2 stays queued until Release 1 finishes.
         yield* boards.deployRelease({ releaseId: ship1.releaseId });
+        yield* scheduler.drain;
         yield* boards.deployRelease({ releaseId: ship2.releaseId });
         yield* scheduler.drain;
 
@@ -4160,20 +4161,30 @@ describe("VibeBoards", () => {
         assert.strictEqual(stillBlockedAfterFailedRedeploy._tag, "VibeInvalidRequestError");
         assert.include(stillBlockedAfterFailedRedeploy.detail, "v1.0.4");
 
-        // Older release with baseBranch: null resolves via board.targetBranch ("main") and is also superseded.
-        yield* boards.updateBoard({ projectId, targetBranch: "main" });
+        // Older release with baseBranch: null resolves via scoped workspaceSettings.targetBranch (even when set to a non-default branch).
+        yield* boards.updateBoard({ projectId, targetBranch: "release/v2" });
+        const deployedReleaseV2 = makeRelease(
+          "rel-v2-deployed",
+          "v2.0.0-r2",
+          "2026-12-10T15:30:00.000Z",
+          {
+            baseBranch: "release/v2",
+            deployStatus: "succeeded",
+          },
+        );
         const olderNullBranch = {
           ...makeRelease("rel-null-branch", "v1.0.0", "2026-12-10T12:00:00Z", {
             baseBranch: null,
           }),
           shippedAt: null,
         };
+        yield* store.insertRelease(deployedReleaseV2);
         yield* store.insertRelease(olderNullBranch);
         const nullBranchErr = yield* Effect.flip(
           boards.deployRelease({ releaseId: olderNullBranch.releaseId }),
         );
         assert.strictEqual(nullBranchErr._tag, "VibeInvalidRequestError");
-        assert.include(nullBranchErr.detail, "v1.0.4");
+        assert.include(nullBranchErr.detail, "v2.0.0-r2");
 
         // Push 22 newer undeployed releases so latestDeployed falls outside the 20-item recentReleases window.
         for (let i = 1; i <= 22; i++) {
@@ -4245,54 +4256,61 @@ describe("VibeBoards", () => {
         yield* store.insertRelease(older);
         yield* store.insertRelease(newer);
 
-        // Queue newer first -> queueing older while newer is queued/running is rejected, and snapshot marks older as blockedByNewerDeploy.
+        // Queue older first, then queue newer before draining (both have real deployExecution + workspaceRoot):
+        // stepDeploy defers older and launches newer first rather than deploying older ahead of newer!
+        yield* boards.deployRelease({ releaseId: older.releaseId });
         yield* boards.deployRelease({ releaseId: newer.releaseId });
-        const snapWhileNewerQueued = yield* boards.snapshot(projectId);
+        const snapBothQueued = yield* boards.snapshot(projectId);
         assert.strictEqual(
-          snapWhileNewerQueued.recentReleases.find((r) => r.releaseId === older.releaseId)
+          snapBothQueued.recentReleases.find((r) => r.releaseId === older.releaseId)
             ?.blockedByNewerDeploy,
           true,
         );
         assert.strictEqual(
-          snapWhileNewerQueued.recentReleases.find((r) => r.releaseId === newer.releaseId)
+          snapBothQueued.recentReleases.find((r) => r.releaseId === newer.releaseId)
             ?.blockedByNewerDeploy,
           false,
         );
-        const activeBlock = yield* Effect.flip(
-          boards.deployRelease({ releaseId: older.releaseId }),
-        );
-        assert.strictEqual(activeBlock._tag, "VibeInvalidRequestError");
-        assert.include(activeBlock.detail, "v1.0.2");
+        yield* scheduler.drain;
 
-        // Simulate a queued older release remaining when newer has already succeeded -> stepDeploy cancels older without launching a Deploy Agent or creating a failure/hold.
-        yield* store.saveRelease({
-          ...newer,
-          deployStatus: "succeeded",
-          deployCompletedAt: "2026-12-10T15:05:00.000Z",
+        const newerAfterDrain = Option.getOrUndefined(yield* store.getRelease(newer.releaseId));
+        const olderWhileNewerRuns = Option.getOrUndefined(yield* store.getRelease(older.releaseId));
+        assert.strictEqual(newerAfterDrain?.deployStatus, "running");
+        assert.ok(newerAfterDrain?.deployThreadId);
+        assert.strictEqual(olderWhileNewerRuns?.deployStatus, "queued");
+        assert.strictEqual(olderWhileNewerRuns?.deployThreadId, null);
+
+        // Once newer succeeds, stepDeploy cancels older (with real deployExecution + workspaceRoot) cleanly even while paused!
+        yield* boards.submitDeployResult({
+          threadId: newerAfterDrain.deployThreadId,
+          status: "succeeded",
+          summary: "Newer deployed cleanly.",
         });
-        yield* store.saveRelease({
-          ...older,
-          deployStatus: "queued",
-        });
+        yield* boards.updateBoard({ projectId, status: "paused" });
         yield* scheduler.drain;
 
         const olderAfter = Option.getOrUndefined(yield* store.getRelease(older.releaseId));
         assert.strictEqual(olderAfter?.deployStatus, null);
+        assert.strictEqual(olderAfter?.deployExecution, null);
         assert.strictEqual(olderAfter?.deployThreadId, null);
 
-        // Crash-recovered superseded row (deployStatus === "running" && deployThreadId === null) is also cleared even while the board is paused.
-        yield* boards.updateBoard({ projectId, status: "paused" });
+        // Legacy recovery edge case: deployExecution !== null && workspaceRoot === null with an existing thread
+        // clears deployStatus without spinning and preserves the existing deployThreadId link.
+        const priorThreadId = ThreadId.make("vibe-deploy:prior-thread");
         yield* store.saveRelease({
-          ...older,
+          ...olderAfter!,
+          workspaceRoot: null,
+          deployExecution: newerAfterDrain.deployExecution ?? null,
           deployStatus: "running",
-          deployThreadId: null,
+          deployThreadId: priorThreadId,
         });
         yield* scheduler.drain;
-        const olderAfterCrashRecovery = Option.getOrUndefined(
+        const olderAfterLegacyRecovery = Option.getOrUndefined(
           yield* store.getRelease(older.releaseId),
         );
-        assert.strictEqual(olderAfterCrashRecovery?.deployStatus, null);
-        assert.strictEqual(olderAfterCrashRecovery?.deployThreadId, null);
+        assert.strictEqual(olderAfterLegacyRecovery?.deployStatus, null);
+        assert.strictEqual(olderAfterLegacyRecovery?.deployExecution, null);
+        assert.strictEqual(olderAfterLegacyRecovery?.deployThreadId, priorThreadId);
 
         // An in-flight "shipping" release (created earlier, shippedAt: null) is never marked superseded or blockedByNewerDeploy.
         const stillShipping = makeInitialReleaseRecord({

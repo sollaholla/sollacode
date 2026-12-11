@@ -1969,6 +1969,37 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(heldRow.textContent).not.toContain("Workspace deploy");
       const workspaceRow = rows.find((row) => row.textContent?.includes("/Users/me/static-site"))!;
       expect(workspaceRow.textContent).toContain("Workspace deploy");
+
+      // Superseded approval-required row hides badge, Approve deploy button, AND contradictory approval error text.
+      const supersededApproval: VibeReleaseHistoryEntry = {
+        ...approvalEntry,
+        releaseId: "rel-approval-superseded" as VibeReleaseId,
+        supersededByDeploy: true,
+      };
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              recentReleases={[supersededApproval]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              deployPrompt="Run deploy"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const supersededPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
+      expect(supersededPanel.textContent).not.toContain("Deploy approval required");
+      expect(supersededPanel.textContent).not.toContain("Approve deploy");
+      expect(supersededPanel.textContent).not.toContain(
+        "Review the deployment instructions and approve deployment",
+      );
     } finally {
       await act(async () => {
         root.unmount();

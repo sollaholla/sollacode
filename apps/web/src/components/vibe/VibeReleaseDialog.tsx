@@ -24,8 +24,9 @@ import {
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import {
-  buildLatestDeployedByBranch,
-  findNewerActiveDeploy,
+  buildLatestActiveDeployByScope,
+  buildLatestDeployedByScope,
+  findNewerActiveDeployFromMap,
   findSupersedingDeployedReleaseFromMap,
   hasUnacknowledgedDeployFailure,
   hasVibeDeployConfig,
@@ -1435,43 +1436,47 @@ export function VibeReleaseDialog({
     }
   };
 
-  const legacyFallbackBranch =
-    effectiveTargetBranch ?? recentReleases.find((entry) => entry.baseBranch)?.baseBranch ?? null;
+  const legacyFallbackScope = useMemo(
+    () => ({
+      fallbackWorkspaceRoot: preview?.deployWorkspaceRoot ?? workspaceRoot ?? null,
+      fallbackBranch: preview?.usesWorktrees === false ? null : (effectiveTargetBranch ?? null),
+    }),
+    [preview?.deployWorkspaceRoot, preview?.usesWorktrees, workspaceRoot, effectiveTargetBranch],
+  );
 
-  const fallbackLatestDeployedByBranch = useMemo(() => {
+  const fallbackLatestDeployedByScope = useMemo(() => {
     if (!recentReleases.some((entry) => entry.supersededByDeploy === undefined)) {
       return undefined;
     }
-    return buildLatestDeployedByBranch(recentReleases, legacyFallbackBranch);
-  }, [recentReleases, legacyFallbackBranch]);
+    return buildLatestDeployedByScope(recentReleases, legacyFallbackScope);
+  }, [recentReleases, legacyFallbackScope]);
 
-  const fallbackActiveDeploys = useMemo(() => {
+  const fallbackLatestActiveByScope = useMemo(() => {
     if (!recentReleases.some((entry) => entry.blockedByNewerDeploy === undefined)) {
       return undefined;
     }
-    return recentReleases.filter(
-      (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
-    );
-  }, [recentReleases]);
+    return buildLatestActiveDeployByScope(recentReleases, legacyFallbackScope);
+  }, [recentReleases, legacyFallbackScope]);
 
   const renderRelease = (
     entry: VibeReleaseHistoryEntry,
     pageFallback?: {
-      readonly latestDeployedByBranch?: ReadonlyMap<string, VibeReleaseHistoryEntry>;
-      readonly activeDeploys?: ReadonlyArray<VibeReleaseHistoryEntry>;
+      readonly latestDeployedByScope?: ReadonlyMap<string, VibeReleaseHistoryEntry>;
+      readonly latestActiveByScope?: ReadonlyMap<string, VibeReleaseHistoryEntry>;
     },
   ) => {
-    const latestMap = pageFallback?.latestDeployedByBranch ?? fallbackLatestDeployedByBranch;
+    const latestDeployedMap = pageFallback?.latestDeployedByScope ?? fallbackLatestDeployedByScope;
     const supersededByDeploy =
       entry.supersededByDeploy ??
-      (latestMap
-        ? findSupersedingDeployedReleaseFromMap(entry, latestMap, legacyFallbackBranch) !== null
+      (latestDeployedMap
+        ? findSupersedingDeployedReleaseFromMap(entry, latestDeployedMap, legacyFallbackScope) !==
+          null
         : false);
-    const activeDeploys = pageFallback?.activeDeploys ?? fallbackActiveDeploys;
+    const latestActiveMap = pageFallback?.latestActiveByScope ?? fallbackLatestActiveByScope;
     const blockedByNewerDeploy =
       entry.blockedByNewerDeploy ??
-      (activeDeploys && activeDeploys.length > 0
-        ? findNewerActiveDeploy(entry, activeDeploys, legacyFallbackBranch) !== null
+      (latestActiveMap
+        ? findNewerActiveDeployFromMap(entry, latestActiveMap, legacyFallbackScope) !== null
         : false);
     const isStrippedSummary =
       entry.itemIds.length === 0 &&
@@ -1839,7 +1844,7 @@ export function VibeReleaseDialog({
                         environmentId={environmentId}
                         projectId={projectId}
                         failuresOnly
-                        fallbackBranch={legacyFallbackBranch}
+                        fallbackScope={legacyFallbackScope}
                         fallbackReleases={recentReleases}
                         initialReleases={recentFailures}
                         renderRelease={renderRelease}
@@ -2212,7 +2217,7 @@ export function VibeReleaseDialog({
                 key="history"
                 environmentId={environmentId}
                 projectId={projectId}
-                fallbackBranch={legacyFallbackBranch}
+                fallbackScope={legacyFallbackScope}
                 fallbackReleases={recentReleases}
                 initialReleases={recentReleases}
                 renderRelease={renderRelease}

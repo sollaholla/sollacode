@@ -10,7 +10,12 @@ import type {
   VibeReleaseId,
 } from "@t3tools/contracts";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
-import { buildLatestDeployedByBranch, hasUnacknowledgedDeployFailure } from "@t3tools/shared/vibe";
+import {
+  buildLatestActiveDeployByScope,
+  buildLatestDeployedByScope,
+  hasUnacknowledgedDeployFailure,
+  type VibeReleaseDeployScopeOptions,
+} from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
@@ -355,7 +360,13 @@ export function ReleaseHistoryRow({
         </div>
       ) : null}
 
-      <DeployDetails entry={entry} showAlert={unacknowledgedFailure} />
+      <DeployDetails
+        entry={entry}
+        showAlert={unacknowledgedFailure}
+        hideApprovalError={
+          entry.deployApprovalRequired === true && (supersededByDeploy || blockedByNewerDeploy)
+        }
+      />
 
       {entry.hasPreviousDeployAttempts ? (
         <PreviousDeployAttempts
@@ -415,9 +426,11 @@ type DeployDetailsEntry = Pick<
 function DeployDetails({
   entry,
   showAlert = false,
+  hideApprovalError = false,
 }: {
   readonly entry: DeployDetailsEntry;
   readonly showAlert?: boolean;
+  readonly hideApprovalError?: boolean;
 }) {
   const started = entry.deployStartedAt ? formatShortTimestamp(entry.deployStartedAt) : null;
   const completed = entry.deployCompletedAt ? formatShortTimestamp(entry.deployCompletedAt) : null;
@@ -434,7 +447,7 @@ function DeployDetails({
           ) : null}
         </div>
       ) : null}
-      {entry.deployError ? (
+      {entry.deployError && !hideApprovalError ? (
         <div
           className={cn(
             "rounded-lg border px-2.5 py-1.5 text-[11px] wrap-anywhere",
@@ -520,7 +533,7 @@ export function VibeReleaseHistoryPages({
   environmentId,
   projectId,
   failuresOnly,
-  fallbackBranch,
+  fallbackScope,
   fallbackReleases,
   initialReleases,
   renderRelease,
@@ -528,14 +541,14 @@ export function VibeReleaseHistoryPages({
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly failuresOnly?: boolean;
-  readonly fallbackBranch?: string | null | undefined;
+  readonly fallbackScope?: VibeReleaseDeployScopeOptions | undefined;
   readonly fallbackReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly initialReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
   readonly renderRelease: (
     entry: VibeReleaseHistoryEntry,
     pageFallback?: {
-      readonly latestDeployedByBranch?: ReadonlyMap<string, VibeReleaseHistoryEntry>;
-      readonly activeDeploys?: ReadonlyArray<VibeReleaseHistoryEntry>;
+      readonly latestDeployedByScope?: ReadonlyMap<string, VibeReleaseHistoryEntry>;
+      readonly latestActiveByScope?: ReadonlyMap<string, VibeReleaseHistoryEntry>;
     },
   ) => ReactNode;
 }) {
@@ -572,19 +585,17 @@ export function VibeReleaseHistoryPages({
               ...releases.map((entry) => [entry.releaseId, entry] as const),
             ]).values(),
           );
-    const latestMap = needsSuperseded
-      ? buildLatestDeployedByBranch(combined, fallbackBranch)
+    const latestDeployedByScope = needsSuperseded
+      ? buildLatestDeployedByScope(combined, fallbackScope)
       : undefined;
-    const active = needsActive
-      ? combined.filter(
-          (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
-        )
+    const latestActiveByScope = needsActive
+      ? buildLatestActiveDeployByScope(combined, fallbackScope)
       : undefined;
     return {
-      ...(latestMap ? { latestDeployedByBranch: latestMap } : {}),
-      ...(active ? { activeDeploys: active } : {}),
+      ...(latestDeployedByScope ? { latestDeployedByScope } : {}),
+      ...(latestActiveByScope ? { latestActiveByScope } : {}),
     };
-  }, [fallbackBranch, fallbackReleases, initialReleases, releases]);
+  }, [fallbackScope, fallbackReleases, initialReleases, releases]);
   return (
     <div className="flex flex-col gap-2.5">
       {releases.map((entry) => renderRelease(entry, pageFallback))}

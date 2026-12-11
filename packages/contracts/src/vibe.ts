@@ -420,9 +420,9 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** True when a strictly newer release on the same branch has already deployed successfully. */
+  /** True when a strictly newer release in the same workspace and branch has already deployed successfully. */
   supersededByDeploy: Schema.optionalKey(Schema.Boolean),
-  /** True when a strictly newer release on the same branch is currently queued or running a deploy. */
+  /** True when a strictly newer release in the same workspace and branch is currently queued or running a deploy. */
   blockedByNewerDeploy: Schema.optionalKey(Schema.Boolean),
 });
 export type VibeReleaseHistoryEntry = typeof VibeReleaseHistoryEntry.Type;

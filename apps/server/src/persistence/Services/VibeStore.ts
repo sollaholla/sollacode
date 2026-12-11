@@ -453,8 +453,8 @@ export interface VibeStoreShape {
     threadId: ThreadId,
   ) => Effect.Effect<Option.Option<VibeReleaseRecord>, ProjectionRepositoryError>;
   /**
-   * Most recently shipped release per normalized branch that is currently deployed
-   * (`deployStatus === "succeeded"`) or has an archived succeeded deploy attempt.
+   * Most recently shipped release per normalized `(workspaceRoot, baseBranch)` scope that is
+   * currently deployed (`deployStatus === "succeeded"`) or has an archived succeeded deploy attempt.
    */
   readonly listLatestDeployedReleases: (
     projectId: ProjectId,

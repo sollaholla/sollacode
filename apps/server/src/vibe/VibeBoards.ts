@@ -77,8 +77,9 @@ import {
   type VibeTagStyle,
 } from "@t3tools/contracts";
 import {
-  buildLatestDeployedByBranch,
-  findNewerActiveDeploy,
+  buildLatestActiveDeployByScope,
+  buildLatestDeployedByScope,
+  findNewerActiveDeployFromMap,
   findSupersedingDeployedReleaseFromMap,
   hasVibeDeployConfig,
   lowestVibeGrade,
@@ -310,12 +311,16 @@ export interface VibeBoardsShape {
   readonly acknowledgeDeployFailure: (
     input: VibeReleaseAcknowledgeDeployFailureInput,
   ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
-  /** Scheduler helper: true when a strictly newer ever-deployed release exists on the same workspace/branch. */
-  readonly isReleaseSupersededByDeploy: (
+  /**
+   * Scheduler helper: classifies a queued/crash-recovered deploy as `"superseded"` (newer
+   * release in the same workspace/branch already deployed), `"deferred"` (strictly newer release
+   * in the same workspace/branch is queued or running), or `"ready"`.
+   */
+  readonly queuedDeployOrder: (
     release: VibeReleaseRecord,
     board: VibeStoredBoard,
     context: VibeProjectContext,
-  ) => Effect.Effect<boolean, VibeError>;
+  ) => Effect.Effect<"superseded" | "deferred" | "ready", VibeError>;
 
   /** MCP: a worker or reviewer chat notes its progress on its own item. */
   readonly reportProgress: (input: {
@@ -495,6 +500,28 @@ export function makeInitialReleaseRecord(
     deployStartedAt: null,
     deployCompletedAt: null,
     deployFailureAcknowledgedAt: null,
+    deployPromptMessageId: null,
+    deployPromptDispatchedAt: null,
+    deployPromptAttempts: NonNegativeInt.make(0),
+    deployNudgedAt: null,
+  };
+}
+
+/**
+ * Clears queued/crash-recovered deploy state for a superseded release while preserving the
+ * existing Deploy Agent thread link and summary/error metadata if a thread had already started.
+ */
+export function clearCancelledVibeDeploy(release: VibeReleaseRecord): VibeReleaseRecord {
+  const preserveThread = release.deployThreadId !== null;
+  return {
+    ...release,
+    deployExecution: null,
+    deployStatus: null,
+    deployThreadId: preserveThread ? release.deployThreadId : null,
+    deploySummary: preserveThread ? release.deploySummary : null,
+    deployError: preserveThread ? release.deployError : null,
+    deployStartedAt: preserveThread ? release.deployStartedAt : null,
+    deployCompletedAt: preserveThread ? release.deployCompletedAt : null,
     deployPromptMessageId: null,
     deployPromptDispatchedAt: null,
     deployPromptAttempts: NonNegativeInt.make(0),
@@ -887,18 +914,68 @@ export const make = Effect.gen(function* () {
   const addNote: VibeBoardsShape["addNote"] = (input) =>
     writeNote(input).pipe(Effect.mapError(storeFailure("saving a progress note")));
 
-  const resolveDeployScope = (
+  const loadDeployScopeState = (
     board: VibeStoredBoard,
     context: VibeProjectContext,
-    original: VibeProjectContext,
-  ) => ({
-    fallbackWorkspaceRoot: original.deployWorkspaceRoot,
-    fallbackBranch:
-      original.detection.kind === "worktree" &&
-      original.workspaceRoot === original.deployWorkspaceRoot
-        ? (board.targetBranch ?? original.detection.baseBranch)
-        : null,
-  });
+    releases: ReadonlyArray<VibeReleaseRecord>,
+    options?: {
+      readonly preloaded?: {
+        readonly latestDeployed: ReadonlyArray<VibeLatestDeployedRelease>;
+        readonly activeDeploys: ReadonlyArray<VibeActiveDeploySummary>;
+      };
+      readonly originalContext?: VibeProjectContext | null;
+    },
+  ) =>
+    Effect.gen(function* () {
+      const [latestDeployed, activeDeploys] = options?.preloaded
+        ? [options.preloaded.latestDeployed, options.preloaded.activeDeploys]
+        : yield* Effect.all([
+            store.listLatestDeployedReleases(board.projectId),
+            store.listProjectActiveDeploys(board.projectId),
+          ]).pipe(Effect.mapError(storeFailure("checking newer deployed releases")));
+      const needsOriginal =
+        releases.some((release) => !release.workspaceRoot) ||
+        latestDeployed.some((release) => !release.workspaceRoot) ||
+        activeDeploys.some((release) => !release.workspaceRoot);
+      const original =
+        options?.originalContext ??
+        (needsOriginal && (context.gitRepoPath !== null || context.deployWorkspacePath !== null)
+          ? yield* requireProject(board.projectId, { gitRepoPath: null, deployWorkspacePath: null })
+          : context);
+      const originalSettings =
+        original.detection.kind === "worktree" &&
+        original.workspaceRoot === original.deployWorkspaceRoot
+          ? yield* workspaceSettings(board, original, original.workspaceRoot)
+          : null;
+      const scope = {
+        fallbackWorkspaceRoot: original.deployWorkspaceRoot,
+        fallbackBranch:
+          original.detection.kind === "worktree" &&
+          original.workspaceRoot === original.deployWorkspaceRoot
+            ? (originalSettings?.targetBranch ?? original.detection.baseBranch)
+            : null,
+      };
+      const latestDeployedByScope = buildLatestDeployedByScope(latestDeployed, scope);
+      const latestActiveByScope = buildLatestActiveDeployByScope(activeDeploys, scope);
+      return {
+        original,
+        scope,
+        latestDeployedByScope,
+        latestActiveByScope,
+        findSuperseding: (release: VibeReleaseRecord) =>
+          findSupersedingDeployedReleaseFromMap(
+            { ...release, workspaceRoot: release.workspaceRoot ?? original.deployWorkspaceRoot },
+            latestDeployedByScope,
+            scope,
+          ),
+        findNewerActive: (release: VibeReleaseRecord) =>
+          findNewerActiveDeployFromMap(
+            { ...release, workspaceRoot: release.workspaceRoot ?? original.deployWorkspaceRoot },
+            latestActiveByScope,
+            scope,
+          ),
+      };
+    });
 
   const enrichReleaseHistory = (
     releases: ReadonlyArray<VibeReleaseRecord>,
@@ -911,40 +988,29 @@ export const make = Effect.gen(function* () {
   ) =>
     Effect.gen(function* () {
       if (releases.length === 0) return [];
-      const [latestDeployed, activeDeploys] = preloaded
-        ? [preloaded.latestDeployed, preloaded.activeDeploys]
-        : yield* Effect.all([
-            store.listLatestDeployedReleases(board.projectId),
-            store.listProjectActiveDeploys(board.projectId),
-          ]).pipe(Effect.mapError(storeFailure("checking newer deployed releases")));
-      const needsOriginal =
-        releases.some((release) => !release.workspaceRoot) ||
-        latestDeployed.some((release) => !release.workspaceRoot) ||
-        activeDeploys.some((release) => !release.workspaceRoot);
-      const original = needsOriginal
-        ? yield* requireProject(board.projectId, { gitRepoPath: null, deployWorkspacePath: null })
-        : context;
-      const scope = resolveDeployScope(board, context, original);
-      const latestByScope = buildLatestDeployedByBranch(latestDeployed, scope);
+      const deployState = yield* loadDeployScopeState(
+        board,
+        context,
+        releases,
+        preloaded ? { preloaded } : undefined,
+      );
       const roots = [
         ...new Set(
-          releases.map((release) => release.workspaceRoot ?? original.deployWorkspaceRoot),
+          releases.map(
+            (release) => release.workspaceRoot ?? deployState.original.deployWorkspaceRoot,
+          ),
         ),
       ];
       const settings = yield* store
         .listWorkspaceSettings(board.projectId, roots)
         .pipe(Effect.mapError(storeFailure("reading release workspace settings")));
       return releases.map((release) => {
-        const workspaceRoot = release.workspaceRoot ?? original.deployWorkspaceRoot;
+        const workspaceRoot = release.workspaceRoot ?? deployState.original.deployWorkspaceRoot;
         const isShipped = release.status === "shipped";
-        const scopedRelease = { ...release, workspaceRoot };
         return {
           ...toVibeReleaseHistoryEntry(release, {
-            supersededByDeploy:
-              isShipped &&
-              findSupersedingDeployedReleaseFromMap(scopedRelease, latestByScope, scope) !== null,
-            blockedByNewerDeploy:
-              isShipped && findNewerActiveDeploy(scopedRelease, activeDeploys, scope) !== null,
+            supersededByDeploy: isShipped && deployState.findSuperseding(release) !== null,
+            blockedByNewerDeploy: isShipped && deployState.findNewerActive(release) !== null,
           }),
           workspaceRoot,
           deployConfigured: hasVibeDeployConfig(
@@ -954,24 +1020,14 @@ export const make = Effect.gen(function* () {
       });
     });
 
-  const isReleaseSupersededByDeploy: VibeBoardsShape["isReleaseSupersededByDeploy"] = (
-    release,
-    board,
-    context,
-  ) =>
-    Effect.gen(function* () {
-      const latestDeployed = yield* store
-        .listLatestDeployedReleases(release.projectId)
-        .pipe(Effect.mapError(storeFailure("checking newer deployed releases")));
-      const needsOriginal =
-        !release.workspaceRoot || latestDeployed.some((entry) => !entry.workspaceRoot);
-      const original = needsOriginal
-        ? yield* requireProject(release.projectId, { gitRepoPath: null, deployWorkspacePath: null })
-        : context;
-      const scope = resolveDeployScope(board, context, original);
-      const latestByScope = buildLatestDeployedByBranch(latestDeployed, scope);
-      return findSupersedingDeployedReleaseFromMap(release, latestByScope, scope) !== null;
-    });
+  const queuedDeployOrder: VibeBoardsShape["queuedDeployOrder"] = (release, board, context) =>
+    loadDeployScopeState(board, context, [release]).pipe(
+      Effect.map((deployState) => {
+        if (deployState.findSuperseding(release) !== null) return "superseded" as const;
+        if (deployState.findNewerActive(release) !== null) return "deferred" as const;
+        return "ready" as const;
+      }),
+    );
 
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
@@ -1003,9 +1059,11 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listReviews(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listReleases(projectId, 20).pipe(Effect.mapError(storeFailure("reading the board"))),
-        store
-          .listLatestDeployedReleases(projectId)
-          .pipe(Effect.mapError(storeFailure("checking newer deployed releases"))),
+        Option.isSome(context)
+          ? store
+              .listLatestDeployedReleases(projectId)
+              .pipe(Effect.mapError(storeFailure("checking newer deployed releases")))
+          : Effect.succeed([] as ReadonlyArray<VibeLatestDeployedRelease>),
         store
           .listProjectActiveDeploys(projectId)
           .pipe(Effect.mapError(storeFailure("checking newer deployed releases"))),
@@ -1192,26 +1250,15 @@ export const make = Effect.gen(function* () {
       return { releases: [], next: null } satisfies VibeReleaseHistoryPage;
     }
     const storedBoard = yield* ensureBoard(input.projectId);
-    const [context, latestDeployed, activeDeploys] = yield* Effect.all([
-      projectContext(input.projectId, {
-        gitRepoPath: storedBoard.gitRepoPath ?? null,
-        deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
-      }),
-      store
-        .listLatestDeployedReleases(input.projectId)
-        .pipe(Effect.mapError(storeFailure("checking newer deployed releases"))),
-      store
-        .listProjectActiveDeploys(input.projectId)
-        .pipe(Effect.mapError(storeFailure("checking newer deployed releases"))),
-    ]);
+    const context = yield* projectContext(input.projectId, {
+      gitRepoPath: storedBoard.gitRepoPath ?? null,
+      deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
+    });
     const page = rows.slice(0, historyPageSize);
     const last = rows.length > historyPageSize ? page.at(-1) : undefined;
     return {
       releases: Option.isSome(context)
-        ? yield* enrichReleaseHistory(page, storedBoard, context.value, {
-            latestDeployed,
-            activeDeploys,
-          })
+        ? yield* enrichReleaseHistory(page, storedBoard, context.value)
         : page.map((release) => toVibeReleaseHistoryEntry(release)),
       next: last ? { createdAt: last.createdAt, releaseId: last.releaseId } : null,
     } satisfies VibeReleaseHistoryPage;
@@ -3679,31 +3726,17 @@ export const make = Effect.gen(function* () {
           });
         }
         if (Option.isSome(existing)) {
-          const [latestDeployed, activeDeploys] = yield* Effect.all([
-            store.listLatestDeployedReleases(projectId),
-            store.listProjectActiveDeploys(projectId),
-          ]).pipe(Effect.mapError(storeFailure("checking newer deployed releases")));
-          const original =
-            originalContext ??
-            (latestDeployed.some((entry) => !entry.workspaceRoot) ||
-            activeDeploys.some((entry) => !entry.workspaceRoot)
-              ? yield* requireProject(projectId, { gitRepoPath: null, deployWorkspacePath: null })
-              : context);
-          const scope = resolveDeployScope(board, context, original);
-          const latestByScope = buildLatestDeployedByBranch(latestDeployed, scope);
-          const scopedRelease = { ...release, workspaceRoot };
-          const superseding = findSupersedingDeployedReleaseFromMap(
-            scopedRelease,
-            latestByScope,
-            scope,
-          );
+          const deployState = yield* loadDeployScopeState(board, context, [release], {
+            originalContext,
+          });
+          const superseding = deployState.findSuperseding(release);
           if (superseding !== null) {
             const label = superseding.releaseVersion ?? superseding.releaseId.slice(0, 8);
             return yield* new VibeInvalidRequestError({
               detail: `Cannot deploy a release older than the latest deployed release (${label}).`,
             });
           }
-          const newerActive = findNewerActiveDeploy(scopedRelease, activeDeploys, scope);
+          const newerActive = deployState.findNewerActive(release);
           if (newerActive !== null) {
             const label = newerActive.releaseVersion ?? newerActive.releaseId.slice(0, 8);
             return yield* new VibeInvalidRequestError({
@@ -4193,7 +4226,7 @@ export const make = Effect.gen(function* () {
     releaseHistoryStream,
     deployAttempts,
     acknowledgeDeployFailure,
-    isReleaseSupersededByDeploy,
+    queuedDeployOrder,
     reportProgress,
     submitWork,
     submitReview,

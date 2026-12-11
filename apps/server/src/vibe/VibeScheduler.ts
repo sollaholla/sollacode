@@ -53,6 +53,7 @@ import type {
   VibeReviewRecord,
 } from "../persistence/Services/VibeStore.ts";
 import {
+  clearCancelledVibeDeploy,
   makeInitialReleaseRecord,
   nowIso,
   storeFailure,
@@ -3327,30 +3328,13 @@ export const make = Effect.gen(function* () {
         const contextOpt = yield* boards.projectContext(release.projectId);
         if (Option.isSome(contextOpt)) {
           const board = yield* boards.ensureBoard(release.projectId);
-          const superseded = yield* boards.isReleaseSupersededByDeploy(
-            release,
-            board,
-            contextOpt.value,
-          );
-          if (superseded) {
+          const order = yield* boards.queuedDeployOrder(release, board, contextOpt.value);
+          if (order === "superseded") {
             yield* patchRelease(release, (latest) =>
               (latest.deployStatus === "running" || latest.deployStatus === "queued") &&
-              !latest.deployExecution &&
+              (!latest.deployExecution || !latest.workspaceRoot) &&
               latest.deployThreadId === threadId
-                ? {
-                    ...latest,
-                    deployExecution: null,
-                    deployStatus: null,
-                    deployThreadId: null,
-                    deploySummary: null,
-                    deployError: null,
-                    deployStartedAt: null,
-                    deployCompletedAt: null,
-                    deployPromptMessageId: null,
-                    deployPromptDispatchedAt: null,
-                    deployPromptAttempts: NonNegativeInt.make(0),
-                    deployNudgedAt: null,
-                  }
+                ? clearCancelledVibeDeploy(latest)
                 : null,
             );
             return;
@@ -3358,7 +3342,7 @@ export const make = Effect.gen(function* () {
         }
         yield* patchRelease(release, (latest, now) =>
           (latest.deployStatus === "running" || latest.deployStatus === "queued") &&
-          !latest.deployExecution &&
+          (!latest.deployExecution || !latest.workspaceRoot) &&
           latest.deployThreadId === threadId
             ? {
                 ...latest,
@@ -3396,31 +3380,19 @@ export const make = Effect.gen(function* () {
         return detail === null;
       });
 
-      // Start a fresh agent only after rechecking superseding and approved directory/workflow paths.
+      // Start a fresh agent only after rechecking superseding, queue order, and approved paths.
       if (release.deployStatus === "queued" || release.deployThreadId === null) {
-        const superseded = yield* boards.isReleaseSupersededByDeploy(release, board, context);
-        if (superseded) {
+        const order = yield* boards.queuedDeployOrder(release, board, context);
+        if (order === "superseded") {
           yield* patchRelease(release, (latest) =>
             latest.deployStatus === release.deployStatus &&
             latest.deployThreadId === release.deployThreadId
-              ? {
-                  ...latest,
-                  deployExecution: null,
-                  deployStatus: null,
-                  deployThreadId: null,
-                  deploySummary: null,
-                  deployError: null,
-                  deployStartedAt: null,
-                  deployCompletedAt: null,
-                  deployPromptMessageId: null,
-                  deployPromptDispatchedAt: null,
-                  deployPromptAttempts: NonNegativeInt.make(0),
-                  deployNudgedAt: null,
-                }
+              ? clearCancelledVibeDeploy(latest)
               : null,
           );
           return;
         }
+        if (order === "deferred") return;
         if (runningDeployProjects.has(release.projectId) || board.status === "paused") return;
         if (!(yield* validateExecution)) return;
         const deployThreadId = ThreadId.make(
