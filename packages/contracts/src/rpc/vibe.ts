@@ -11,6 +11,7 @@ import {
   VibeBoardSnapshot,
   VibeBoardStreamItem,
   VibeBoardUpdateInput,
+  VibeCleanupStorageInput,
   VibeClearDoneInput,
   VibeClearDoneResult,
   VibeDeployAttemptsInput,
@@ -28,6 +29,7 @@ import {
   VibeItemMoveInput,
   VibeItemRef,
   VibeItemRetryInput,
+  VibeItemStartInput,
   VibeItemUpdateInput,
   VibeOverviewStreamItem,
   VibeReleaseAcknowledgeDeployFailureInput,
@@ -129,9 +131,9 @@ export const WsVibeItemAcceptRpc = Rpc.make(WS_METHODS.vibeItemAccept, {
   error: VibeRpcError,
 });
 
-/** Manually starts a queued item immediately (useful when auto-dequeue is disabled). */
+/** Manually starts a queued item immediately (optionally swapping out an active item). */
 export const WsVibeItemStartRpc = Rpc.make(WS_METHODS.vibeItemStart, {
-  payload: VibeItemRef,
+  payload: VibeItemStartInput,
   success: VibeItem,
   error: VibeRpcError,
 });
@@ -159,7 +161,7 @@ export const WsVibeClearDoneRpc = Rpc.make(WS_METHODS.vibeClearDone, {
 
 /** Cleans up kept and orphaned Vibe worktrees/branches for a project safely. */
 export const WsVibeCleanupStorageRpc = Rpc.make(WS_METHODS.vibeCleanupStorage, {
-  payload: VibeBoardRef,
+  payload: VibeCleanupStorageInput,
   success: VibeStorageCleanupResult,
   error: VibeRpcError,
 });

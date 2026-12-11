@@ -678,18 +678,23 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         tabPanel?.querySelector('[aria-label="Clear deploy alert for release v2.0.0"]'),
       ).toBeTruthy();
 
-      // Release approval toggle and Refresh diff are hidden on the Deploy tab.
+      // Release approval toggle is hidden on the Deploy tab, while header Refresh stays consistent.
       expect(
         document.body.querySelector("[role='group'][aria-label='Release approval mode']"),
       ).toBeNull();
-      expect(document.body.textContent).not.toContain("Manual release");
+      expect(document.body.querySelector("button[aria-label='Refresh Release']")).not.toBeNull();
       expect(document.body.textContent).not.toContain("Refresh diff");
 
-      // Toggling Auto deploy mode calls updateBoard.
-      const autoButton = Array.from(
-        document.body.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((el) => el.textContent?.trim() === "Auto");
-      expect(autoButton).toBeDefined();
+      // Toggling Auto-deploy mode calls updateBoard (Auto-deploy left, Manual deploy right).
+      const deployModeGroup = tabPanel!.querySelector<HTMLElement>(
+        "[role='group'][aria-label='Deploy trigger mode']",
+      );
+      expect(deployModeGroup).not.toBeNull();
+      const [autoButton, manualButton] = Array.from(
+        deployModeGroup!.querySelectorAll<HTMLButtonElement>("button"),
+      );
+      expect(autoButton?.textContent?.trim()).toBe("Auto-deploy");
+      expect(manualButton?.textContent?.trim()).toBe("Manual deploy");
       await act(async () => {
         autoButton!.click();
       });
@@ -1200,9 +1205,11 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(headerRocketBadge).not.toBeNull();
       expect(headerRocketBadge!.className.split(/\s+/)).toContain("shrink-0");
 
-      // 1b. Approval mode toggle exposes default-first ordering (Auto-merge left, Manual release right),
-      // group label, aria-pressed, inner truncate spans, and touch target heights.
-      const approvalGroup = dialogHeader!.querySelector<HTMLElement>(
+      // 1b. Release mode toggle lives inside Release settings with default-first ordering
+      // (Auto-merge left, Manual release right), group label, aria-pressed, inner truncate spans, and compact height.
+      const releasePanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(releasePanel).not.toBeNull();
+      const approvalGroup = releasePanel!.querySelector<HTMLElement>(
         "[role='group'][aria-label='Release approval mode']",
       );
       expect(approvalGroup).not.toBeNull();
@@ -1220,12 +1227,26 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(autoMergeBtn?.className).not.toContain("pointer-coarse:min-h-11");
       expect(manualReleaseBtn?.className).not.toContain("pointer-coarse:min-h-11");
 
-      // 1c. Deploy tab exposes accessible non-color-only mode indicator on mobile and desktop.
+      // 1c. Release and Deploy tabs both expose unified accessible non-color-only mode chips.
+      const releaseTabInitial = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
+      ).find((el) => el.textContent?.includes("Release"));
+      const releaseModeChip = releaseTabInitial?.querySelector<HTMLElement>(
+        "[data-slot='tab-mode-chip']",
+      );
+      expect(releaseModeChip?.getAttribute("data-mode")).toBe("manual");
+      expect(releaseModeChip?.textContent).toBe("Manual release");
+      expect(releaseModeChip?.querySelector("span")?.className).toContain("max-md:sr-only");
+
       const deployTabInitial = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
       ).find((el) => el.textContent?.includes("Deploy"));
-      expect(deployTabInitial?.querySelector(".sr-only")?.textContent).toContain("Auto deploy");
-      expect(deployTabInitial?.textContent).toContain("Auto");
+      const deployModeChip = deployTabInitial?.querySelector<HTMLElement>(
+        "[data-slot='tab-mode-chip']",
+      );
+      expect(deployModeChip?.getAttribute("data-mode")).toBe("auto");
+      expect(deployModeChip?.textContent).toBe("Auto-deploy");
+      expect(deployModeChip?.querySelector("span")?.className).toContain("max-md:sr-only");
 
       // 2. Footer stays horizontal on mobile rather than tall flex-col-reverse.
       const dialogFooter = document.body.querySelector<HTMLElement>("[data-slot='dialog-footer']");
@@ -1306,12 +1327,17 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(customBranchWrapperTokens).toContain("min-w-44");
       expect(customBranchWrapperTokens).toContain("sm:min-w-0");
       // Use and Cancel buttons are grouped together so Cancel does not orphan on narrow screens.
+      const branchFormContainer = customBranchInput!.closest(
+        "[data-slot='input-control']",
+      )!.parentElement!;
       const useBranchBtn = Array.from(
-        document.body.querySelectorAll<HTMLButtonElement>("button"),
+        branchFormContainer.querySelectorAll<HTMLButtonElement>("button"),
       ).find((el) => el.textContent?.trim() === "Use");
       const cancelBranchBtn = Array.from(
-        document.body.querySelectorAll<HTMLButtonElement>("button"),
+        branchFormContainer.querySelectorAll<HTMLButtonElement>("button"),
       ).find((el) => el.textContent?.trim() === "Cancel");
+      expect(useBranchBtn).toBeDefined();
+      expect(cancelBranchBtn).toBeDefined();
       expect(useBranchBtn?.parentElement).toBe(cancelBranchBtn?.parentElement);
       expect(useBranchBtn?.parentElement?.className.split(/\s+/)).toContain("shrink-0");
 
@@ -1323,7 +1349,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => {
         deployTab!.click();
       });
-      const deployTitleRow = dialogHeader!.querySelector<HTMLElement>(".row-start-1");
+      const deployTitleRow = dialogHeader!.querySelector<HTMLElement>(
+        "[data-slot='release-dialog-title-row']",
+      );
       expect(deployTitleRow?.className.split(/\s+/)).toContain("pr-8");
       expect(deployTitleRow?.className.split(/\s+/)).not.toContain("md:pr-0");
       const workflowInput = document.body.querySelector<HTMLInputElement>(
@@ -1622,7 +1650,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
 
       const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
       expect(panel).not.toBeNull();
-      const rows = Array.from(panel!.querySelectorAll<HTMLElement>("div.rounded-xl.border"));
+      const rows = Array.from(
+        panel!.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      );
       const rowFor = (version: string) => {
         const match = rows.find((row) => row.textContent?.includes(version));
         expect(match).toBeDefined();
@@ -1761,7 +1791,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
 
       const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
-      const rows = Array.from(panel.querySelectorAll<HTMLElement>("div.rounded-xl.border"));
+      const rows = Array.from(
+        panel.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      );
       const rowFor = (version: string) => {
         const match = rows.find((row) => row.textContent?.includes(version));
         expect(match).toBeDefined();
@@ -1911,7 +1943,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
 
       const deployPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
       const blockedRow = Array.from(
-        deployPanel.querySelectorAll<HTMLElement>("div.rounded-xl.border"),
+        deployPanel.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
       ).find((row) => row.textContent?.includes("v1.9.0"));
       expect(blockedRow).toBeDefined();
       expect(blockedRow!.textContent).not.toContain("Awaiting deploy");
@@ -1923,7 +1955,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       ).not.toContain("Deploy");
 
       const blockedFailedRow = Array.from(
-        deployPanel.querySelectorAll<HTMLElement>("div.rounded-xl.border"),
+        deployPanel.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
       ).find((row) => row.textContent?.includes("v1.8.0"));
       expect(blockedFailedRow).toBeDefined();
       const blockedFailedStatus = blockedFailedRow!.querySelector<HTMLElement>(
@@ -1939,7 +1971,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       ).not.toContain("Retry Deploy");
 
       const blockedSucceededRow = Array.from(
-        deployPanel.querySelectorAll<HTMLElement>("div.rounded-xl.border"),
+        deployPanel.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
       ).find((row) => row.textContent?.includes("v1.7.0"));
       expect(blockedSucceededRow).toBeDefined();
       expect(blockedSucceededRow!.textContent).toContain("Deployed");
@@ -2031,10 +2063,12 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       );
       expect(approveButton).toBeDefined();
 
-      // Stripped held Git release is labeled Released (not Workspace deploy), while standalone is Workspace deploy.
-      const rows = Array.from(panel.querySelectorAll<HTMLElement>(".rounded-xl"));
+      // Stripped held Git release is labeled Manual release (not Workspace deploy), while standalone is Workspace deploy.
+      const rows = Array.from(
+        panel.querySelectorAll<HTMLElement>("[data-slot='release-history-row']"),
+      );
       const heldRow = rows.find((row) => row.textContent?.includes("v1.4.0"))!;
-      expect(heldRow.textContent).toContain("Released");
+      expect(heldRow.textContent).toContain("Manual release");
       expect(heldRow.textContent).not.toContain("Workspace deploy");
       const workspaceRow = rows.find((row) => row.textContent?.includes("/Users/me/static-site"))!;
       expect(workspaceRow.textContent).toContain("Workspace deploy");
@@ -2361,9 +2395,12 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
 
       const autoButton = Array.from(
-        document.body.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((el) => el.textContent?.trim() === "Auto");
+        document.body.querySelectorAll<HTMLButtonElement>(
+          "[role='group'][aria-label='Deploy trigger mode'] button",
+        ),
+      )[0];
       expect(autoButton).toBeDefined();
+      expect(autoButton?.textContent?.trim()).toBe("Auto-deploy");
       expect(autoButton?.disabled).toBe(false);
       await act(async () => {
         autoButton!.click();
@@ -2377,7 +2414,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         },
       });
 
-      // When deploy workspace genuinely differs from Release repository, Auto is disabled with clear styling and tooltip.
+      // When deploy workspace genuinely differs from Release repository, Auto-deploy is disabled with clear styling and tooltip.
       fixture.noopCommand.mockClear();
       fixture.previewResult = AsyncResult.success({
         ...makePreview(""),
@@ -2410,12 +2447,165 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
 
       const disabledAuto = Array.from(
-        document.body.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((el) => el.textContent?.trim() === "Auto");
+        document.body.querySelectorAll<HTMLButtonElement>(
+          "[role='group'][aria-label='Deploy trigger mode'] button",
+        ),
+      )[0];
       expect(disabledAuto).toBeDefined();
+      expect(disabledAuto?.textContent?.trim()).toBe("Auto-deploy");
       expect(disabledAuto?.disabled).toBe(true);
       expect(disabledAuto?.className).toContain("disabled:opacity-45");
       expect(disabledAuto?.getAttribute("title")).toContain("matches the Release repository");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("unifies header controls, tab mode chips, settings hierarchy, and Auto/Manual terminology across Release, Deploy, and History tabs", async () => {
+    fixture.noopCommand.mockClear();
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview("Approved"),
+      releaseApproval: "auto",
+      deployMode: "auto",
+      deployPrompt: "Run deploy smoke checks.",
+      repositoryRoot: "/Users/me/acme",
+      workspaceRoot: "/Users/me/acme",
+      deployWorkspaceRoot: "/Users/me/other-deploy",
+    });
+
+    const pendingAutoDeployRelease: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-pending-auto" as VibeReleaseId,
+      releaseVersion: "v2.5.0",
+      status: "shipping",
+      autoApproved: true,
+      deployStatus: null,
+      deployError: null,
+      deploySummary: null,
+      deployThreadId: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      pendingAutoDeploy: true,
+    };
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="auto"
+              deployMode="auto"
+              deployPrompt="Run deploy smoke checks."
+              recentReleases={[pendingAutoDeployRelease]}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const dialogHeader = document.body.querySelector<HTMLElement>("[data-slot='dialog-header']")!;
+      const tabs = Array.from(dialogHeader.querySelectorAll<HTMLButtonElement>("[role='tab']"));
+      expect(tabs).toHaveLength(3);
+      const [releaseTab, deployTab, historyTab] = tabs;
+
+      // Tab labels and unified mode/count chips across all 3 tabs.
+      expect(releaseTab?.textContent).toContain("Release");
+      const releaseChip = releaseTab?.querySelector<HTMLElement>("[data-slot='tab-mode-chip']");
+      expect(releaseChip?.getAttribute("data-mode")).toBe("auto");
+      expect(releaseChip?.textContent).toBe("Auto-merge");
+      expect(releaseChip?.querySelector("svg")).not.toBeNull();
+      expect(releaseTab?.querySelector("[data-slot='tab-count-chip']")?.textContent).toContain("1");
+
+      const deployChip = deployTab?.querySelector<HTMLElement>("[data-slot='tab-mode-chip']");
+      expect(deployChip?.getAttribute("data-mode")).toBe("auto-inactive");
+      expect(deployChip?.textContent).toBe("Auto-deploy inactive");
+      expect(deployChip?.className).toContain("bg-amber-500/15");
+      expect(deployChip?.querySelector("svg")).not.toBeNull();
+
+      expect(historyTab?.textContent).toContain("History");
+      expect(historyTab?.querySelector("[data-slot='tab-count-chip']")?.textContent).toContain("1");
+
+      // Refresh stays anchored in DialogHeader across all 3 tabs, and mode toggles live inside tabpanel settings.
+      expect(dialogHeader.querySelector("button[aria-label='Refresh Release']")).not.toBeNull();
+      expect(dialogHeader.querySelector("[role='group']")).toBeNull();
+
+      const releaseSettings = document.body.querySelector<HTMLElement>(
+        "[role='tabpanel'] [data-slot='release-settings']",
+      );
+      expect(releaseSettings).not.toBeNull();
+      const releaseModeButtons = Array.from(
+        releaseSettings!.querySelectorAll<HTMLButtonElement>(
+          "[role='group'][aria-label='Release approval mode'] button",
+        ),
+      );
+      expect(releaseModeButtons.map((b) => b.textContent?.trim())).toEqual([
+        "Auto-merge",
+        "Manual release",
+      ]);
+      expect(releaseModeButtons[0]?.querySelector("svg")).not.toBeNull();
+      expect(releaseModeButtons[1]?.querySelector("svg")).not.toBeNull();
+
+      // Switch to Deploy tab: Refresh remains in header, primary action card sits above Deploy settings,
+      // and Deploy mode toggle matches Release ordering (Auto left, Manual right).
+      await act(async () => {
+        deployTab!.click();
+      });
+      expect(dialogHeader.querySelector("button[aria-label='Refresh Release']")).not.toBeNull();
+      const deployPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
+      const primaryAction = deployPanel.querySelector<HTMLElement>(
+        "[data-slot='deploy-primary-action']",
+      );
+      const deploySettings = deployPanel.querySelector<HTMLElement>(
+        "[data-slot='deploy-settings']",
+      );
+      expect(primaryAction).not.toBeNull();
+      expect(deploySettings).not.toBeNull();
+      expect(
+        Boolean(
+          primaryAction!.compareDocumentPosition(deploySettings!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        ),
+      ).toBe(true);
+
+      const deployModeButtons = Array.from(
+        deploySettings!.querySelectorAll<HTMLButtonElement>(
+          "[role='group'][aria-label='Deploy trigger mode'] button",
+        ),
+      );
+      expect(deployModeButtons.map((b) => b.textContent?.trim())).toEqual([
+        "Auto-deploy (inactive)",
+        "Manual deploy",
+      ]);
+      expect(deployModeButtons[0]?.querySelector("svg")).not.toBeNull();
+      expect(deployModeButtons[1]?.querySelector("svg")).not.toBeNull();
+      expect(deployModeButtons[0]?.getAttribute("aria-pressed")).toBe("false");
+      expect(deployModeButtons[0]?.disabled).toBe(true);
+      expect(deployModeButtons[0]?.className).toContain("bg-amber-500/15");
+      expect(document.body.querySelector("[data-slot='dialog-footer']")?.textContent).toContain(
+        "Auto-deploy inactive",
+      );
+
+      // Switch to History tab: Refresh remains in header, consistent Auto-merged / Auto-deploy pending / Cancel auto-deploy wording.
+      await act(async () => {
+        historyTab!.click();
+      });
+      expect(dialogHeader.querySelector("button[aria-label='Refresh Release']")).not.toBeNull();
+      const historyPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
+      expect(historyPanel.textContent).toContain("Release history");
+      expect(historyPanel.textContent).toContain("Auto-merged");
+      expect(historyPanel.textContent).toContain("Auto-deploy pending");
+      expect(historyPanel.textContent).toContain("Cancel auto-deploy");
     } finally {
       await act(async () => {
         root.unmount();

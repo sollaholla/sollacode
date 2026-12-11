@@ -15,6 +15,7 @@ import {
   type VibeItem,
   type VibeItemId,
   type VibeItemStatus,
+  type VibeReleaseApprovalMode,
   type VibeReleaseHistoryEntry,
   type VibeReview,
   type VibeTag,
@@ -469,6 +470,185 @@ export function vibeItemHasBlockedCheckoutCommit(item: Pick<VibeItem, "status" |
     (item.attention?.kind === "review-commit-blocked" ||
       item.attention?.kind === "release-commit-blocked")
   );
+}
+
+export type VibeItemAcceptEligibilityInput = Pick<
+  VibeItem,
+  "status" | "attention" | "deployRecovery" | "reviewRound" | "submittedSummary" | "worktreePath"
+>;
+
+/**
+ * Returns a plain-language reason why an item cannot currently be accepted as-is,
+ * or `null` when the item itself is eligible for the Accept action.
+ */
+export function getVibeItemAcceptIneligibilityReason(
+  item: VibeItemAcceptEligibilityInput,
+): string | null {
+  if (vibeItemAwaitsReviewerEditDecision(item)) {
+    return "Choose Resume anyway or Cancel on the paused item first.";
+  }
+  if (item.attention?.kind === "reviewer-edit-cancelled") {
+    return "Use Retry now to continue from this state.";
+  }
+  if (vibeItemHasBlockedCheckoutCommit(item)) {
+    return item.attention?.kind === "release-commit-blocked"
+      ? "Use Retry merge to continue from this state."
+      : "Use Retry now to continue from this state.";
+  }
+  if (item.deployRecovery?.manual || item.deployRecovery?.capacityHold) {
+    return "Retry the recovery item or handle the deployment from Release History before clearing the hold.";
+  }
+  if (item.status === "done") {
+    return "This item is already done.";
+  }
+  if (item.status === "merging") {
+    return "This item is already merging into its base branch.";
+  }
+  if (item.status === "ready-to-release") {
+    return "This item is already staged in Release. Approve & Ship it from Release instead.";
+  }
+  if (item.status === "queued") {
+    return "Queued items have not started yet. Start the item first.";
+  }
+  if (item.status === "needs-you") {
+    if (item.attention?.kind === "merge-blocked") {
+      return "This item already finished review and is blocked on merging. Use Retry merge instead.";
+    }
+    if (item.attention?.kind === "setup-failed" || item.attention?.kind === "low-disk") {
+      return "This item does not have a completed workspace yet. Resolve the error and retry instead.";
+    }
+    if (
+      item.attention?.kind === "dispatch-failed" &&
+      item.reviewRound === 0 &&
+      !item.submittedSummary &&
+      !item.worktreePath
+    ) {
+      return "This item has not started work yet. Use Retry now instead.";
+    }
+  }
+  return null;
+}
+
+/** True when the item itself is in a state where Accept as-is is meaningful and allowed. */
+export function canAcceptVibeItem(item: VibeItemAcceptEligibilityInput): boolean {
+  return getVibeItemAcceptIneligibilityReason(item) === null;
+}
+
+/** True when a board-level blocker or pending interrupt hold temporarily blocks accepting this item. */
+export function isVibeItemAcceptHeld(
+  item: Pick<VibeItem, "status" | "workspaceKind">,
+  activationHold: string | null | undefined,
+): boolean {
+  return (
+    Boolean(activationHold) && (item.status === "needs-you" || item.workspaceKind === "worktree")
+  );
+}
+
+export interface VibeAcceptOutcomeDescription {
+  readonly willStopActiveTurn: boolean;
+  readonly willResetWorktree: boolean;
+  readonly willAutoMerge: boolean;
+  readonly effectiveTargetBranch: string;
+  readonly snapshotSummary: string;
+  readonly destinationSummary: string;
+  readonly pipelineSafetySummary: string;
+  readonly buttonTooltip: string;
+}
+
+/**
+ * Summarizes the concrete, isolated effect of accepting an item or a specific graded
+ * review snapshot so every Accept entry point communicates identical, accurate behavior.
+ */
+export function describeVibeAcceptOutcome(input: {
+  readonly item: Pick<
+    VibeItem,
+    "status" | "workspaceKind" | "branch" | "baseBranch" | "deployRecovery"
+  >;
+  readonly targetReview?:
+    | Pick<VibeReview, "round" | "reviewedCommit" | "grades">
+    | null
+    | undefined;
+  readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
+  readonly targetBranch?: string | null | undefined;
+  readonly activeMergeCount?: number | undefined;
+  readonly activeDeployCount?: number | undefined;
+}): VibeAcceptOutcomeDescription {
+  const { item } = input;
+  const targetReview = input.targetReview ?? null;
+  const releaseApproval = input.releaseApproval ?? "auto";
+  const activeMergeCount = Math.max(0, input.activeMergeCount ?? 0);
+  const activeDeployCount = Math.max(0, input.activeDeployCount ?? 0);
+  const isWorktree = item.workspaceKind === "worktree";
+  const willStopActiveTurn = item.status === "working" || item.status === "reviewing";
+  const willResetWorktree = isWorktree && Boolean(targetReview?.reviewedCommit);
+  const willAutoMerge =
+    isWorktree && (releaseApproval === "auto" || item.deployRecovery !== undefined);
+  const effectiveTargetBranch =
+    normalizeOptionalTrimmed(input.targetBranch, item.baseBranch) ?? "base branch";
+  const branchLabel = item.branch ?? "this item's branch";
+  const activeRoleLabel = item.status === "reviewing" ? "Reviewer" : "Builder";
+
+  let snapshotSummary: string;
+  if (willResetWorktree && targetReview?.reviewedCommit) {
+    const shortSha = targetReview.reviewedCommit.slice(0, 8);
+    snapshotSummary = willStopActiveTurn
+      ? `Stops this item's active ${activeRoleLabel} turn and resets only ${branchLabel} to Round ${targetReview.round}'s reviewed commit (${shortSha}). Unreviewed edits on this item after Round ${targetReview.round} will be discarded.`
+      : `Resets only ${branchLabel} to Round ${targetReview.round}'s reviewed commit (${shortSha}). Any unreviewed edits on this item after Round ${targetReview.round} will be discarded.`;
+  } else if (isWorktree) {
+    snapshotSummary = willStopActiveTurn
+      ? `Stops this item's active ${activeRoleLabel} turn and keeps all current worktree changes on ${branchLabel}.`
+      : `Accepts the current worktree state on ${branchLabel} as-is.`;
+  } else {
+    snapshotSummary = willStopActiveTurn
+      ? `Stops this item's active ${activeRoleLabel} turn and marks the current workspace state Done.`
+      : "Accepts this item's current work and marks it Done.";
+  }
+
+  let destinationSummary: string;
+  if (!isWorktree) {
+    destinationSummary = "Moves this item straight to Done.";
+  } else if (willAutoMerge) {
+    destinationSummary =
+      activeMergeCount > 0
+        ? `Safely queues behind ${activeMergeCount === 1 ? "the active merge" : `${activeMergeCount} active merges`} to auto-merge into ${effectiveTargetBranch}.`
+        : `Queues for Auto-merge into ${effectiveTargetBranch}.`;
+  } else {
+    destinationSummary = `Stages on ${branchLabel} in Done (Ready to release) until you ship into ${effectiveTargetBranch} from Release.`;
+  }
+
+  let pipelineSafetySummary: string;
+  if (activeMergeCount > 0 && activeDeployCount > 0) {
+    pipelineSafetySummary = `Safe for the board: ${activeMergeCount === 1 ? "the active merge" : `${activeMergeCount} active merges`}, ${activeDeployCount === 1 ? "the active deployment" : `${activeDeployCount} active deployments`}, and other queued items will not be interrupted.`;
+  } else if (activeMergeCount > 0) {
+    pipelineSafetySummary = `Safe for the board: ${activeMergeCount === 1 ? "the in-flight merge" : `${activeMergeCount} in-flight merges`} and other queued items will not be interrupted.`;
+  } else if (activeDeployCount > 0) {
+    pipelineSafetySummary = `Safe for the board: ${activeDeployCount === 1 ? "the active deployment" : `${activeDeployCount} active deployments`} and other queued items will not be interrupted.`;
+  } else {
+    pipelineSafetySummary =
+      "Isolated to this item — active merges, deployments, and other queued items are unaffected.";
+  }
+
+  const lowest = targetReview ? lowestVibeGrade(targetReview.grades) : null;
+  const targetLabel = targetReview
+    ? `Round ${targetReview.round}${lowest ? ` (${lowest})` : ""}`
+    : "current work";
+  const nextStepShort = !isWorktree
+    ? "mark Done"
+    : willAutoMerge
+      ? `queue for Auto-merge into ${effectiveTargetBranch}`
+      : "stage in Release";
+  const buttonTooltip = `Review confirmation to accept ${targetLabel} and ${nextStepShort} without interrupting other merges or deploys.`;
+
+  return {
+    willStopActiveTurn,
+    willResetWorktree,
+    willAutoMerge,
+    effectiveTargetBranch,
+    snapshotSummary,
+    destinationSummary,
+    pipelineSafetySummary,
+    buttonTooltip,
+  };
 }
 
 /** Running work and checkout decisions or commit retries retain pickup capacity. */

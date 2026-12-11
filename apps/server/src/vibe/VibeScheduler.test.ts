@@ -8375,4 +8375,464 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         }),
       ),
   );
+
+  it.effect(
+    "cleanupStorage supports dryRun inspection and explicit forceRemoveItemIds while protecting active/merging worktrees and acceptItem rejects ineligible states",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-cleanup-inspect-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "base.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+
+        yield* boards.updateBoard({
+          projectId,
+          autoReleaseReview: false,
+          reuseChats: false,
+        });
+
+        // 1. Queued item cannot be accepted before starting.
+        const queuedItem = yield* boards.createItem({
+          projectId,
+          title: "Not started yet",
+          description: "Still queued.",
+        });
+        const queuedErr = yield* Effect.flip(boards.acceptItem({ itemId: queuedItem.itemId }));
+        assert.strictEqual(queuedErr._tag, "VibeInvalidRequestError");
+        assert.include(queuedErr.detail, "Queued items have not started yet");
+        yield* boards.deleteItem(queuedItem.itemId);
+
+        // 2. Finish one item and attach a kept dirty worktree on disk.
+        const doneItem = yield* startItem(world, "Shipped with dirty leftover");
+        assert.ok(doneItem.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(doneItem.worktreePath, "shipped.txt"), "ok\n");
+        const review = yield* handInAndOpenReview(world, doneItem.itemId);
+        yield* gradeAndSettle(world, review, [
+          { discipline: "Engineering", grade: "A", findings: "Clean." },
+        ]);
+        yield* scheduler.drain;
+
+        const keptPath = NodePath.join(
+          scratch,
+          "worktrees",
+          NodePath.basename(repo),
+          "vibe-kept-dirty",
+        );
+        NodeFS.mkdirSync(NodePath.dirname(keptPath), { recursive: true });
+        git(repo, "worktree", "add", "-b", "vibe/kept-dirty", keptPath, "main");
+        NodeFS.writeFileSync(NodePath.join(keptPath, "artifact.tmp"), "leftover\n");
+        const storedDone = Option.getOrThrow(yield* store.getItem(doneItem.itemId));
+        assert.strictEqual(storedDone.status, "done");
+        yield* store.saveItem({
+          ...storedDone,
+          worktreePath: keptPath,
+          branch: "vibe/kept-dirty",
+        });
+
+        // Also create an active working item whose worktree must never be touched.
+        const activeItem = yield* startItem(world, "Active in-flight item");
+        assert.ok(activeItem.worktreePath);
+
+        // dryRun inspects without removing anything and reports dirtyFiles.
+        const inspected = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(inspected.removedWorktrees, 0);
+        assert.strictEqual(inspected.cleanRemovableCount, 0);
+        assert.strictEqual(inspected.keptWorktrees, 1);
+        assert.lengthOf(inspected.keptDetails ?? [], 1);
+        assert.strictEqual(inspected.keptDetails?.[0]?.itemId, doneItem.itemId);
+        assert.strictEqual(inspected.keptDetails?.[0]?.reason, "uncommitted-changes");
+        assert.include(inspected.keptDetails?.[0]?.dirtyFiles ?? [], "artifact.tmp");
+        assert.isTrue(NodeFS.existsSync(keptPath));
+
+        // Explicit forceRemoveItemIds removes ONLY the confirmed Done item worktree and ignores active items.
+        const forced = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [doneItem.itemId, activeItem.itemId],
+        });
+        assert.strictEqual(forced.removedWorktrees, 1);
+        assert.strictEqual(forced.keptWorktrees, 0);
+        assert.isFalse(NodeFS.existsSync(keptPath));
+        assert.isTrue(NodeFS.existsSync(activeItem.worktreePath));
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getItem(doneItem.itemId)).worktreePath,
+          null,
+        );
+
+        // 3. merge-blocked and ready-to-release items cannot be accepted via acceptItem.
+        const activeStored = Option.getOrThrow(yield* store.getItem(activeItem.itemId));
+        yield* store.saveItem({
+          ...activeStored,
+          status: "needs-you",
+          attention: {
+            kind: "merge-blocked",
+            message: "Conflict on target checkout.",
+            at: "2026-12-10T10:30:00.000Z",
+          },
+        });
+        const mergeBlockedErr = yield* Effect.flip(
+          boards.acceptItem({ itemId: activeItem.itemId }),
+        );
+        assert.strictEqual(mergeBlockedErr._tag, "VibeInvalidRequestError");
+        assert.include(mergeBlockedErr.detail, "Retry merge");
+
+        yield* store.saveItem({
+          ...activeStored,
+          status: "ready-to-release",
+          attention: null,
+        });
+        const stagedErr = yield* Effect.flip(boards.acceptItem({ itemId: activeItem.itemId }));
+        assert.strictEqual(stagedErr._tag, "VibeInvalidRequestError");
+        assert.include(stagedErr.detail, "Release");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "moveItem with pauseAutoDequeue stops an active item without Auto launching the next queued item",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const active = yield* startItem(world, "Active item");
+        const topQueued = yield* boards.createItem({
+          projectId,
+          title: "Top queued item",
+          description: "",
+        });
+        const targetQueued = yield* boards.createItem({
+          projectId,
+          title: "Target item to start",
+          description: "",
+        });
+
+        assert.strictEqual((yield* boards.ensureBoard(projectId)).autoDequeue, true);
+
+        // Stop the active item with pauseAutoDequeue=true.
+        const stopped = yield* boards.moveItem({
+          itemId: active.itemId,
+          beforeItemId: null,
+          pauseAutoDequeue: true,
+        });
+        assert.strictEqual(stopped.status, "queued");
+        assert.ok(
+          world.commands.some(
+            (command) =>
+              command.type === "thread.turn.interrupt" &&
+              command.threadId === active.workerThreadId,
+          ),
+        );
+
+        // Board stays running (not paused), but autoDequeue switches to false so Auto does not race.
+        const board = yield* boards.ensureBoard(projectId);
+        assert.strictEqual(board.status, "running");
+        assert.strictEqual(board.autoDequeue, false);
+
+        // Scheduler drain must NOT auto-claim topQueued.
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(topQueued.itemId)).status, "queued");
+        assert.strictEqual((yield* getItem(active.itemId)).status, "queued");
+
+        // User can now start their chosen targetQueued item immediately without resuming the board.
+        const started = yield* boards.startItem(targetQueued.itemId);
+        assert.strictEqual(started.status, "working");
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(targetQueued.itemId)).status, "working");
+        assert.strictEqual((yield* getItem(topQueued.itemId)).status, "queued");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "cleanupStorage honors deploy holds and unmerged-commit guards identically in dryRun and auto-clean, and keeps orphaned dirty worktrees visible and discardable after clearDone",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-cleanup-parity-"));
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      NodeFS.mkdirSync(worktreesDir, { recursive: true });
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "base.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const bucketDir = NodePath.join(worktreesDir, NodePath.basename(repo));
+        NodeFS.mkdirSync(bucketDir, { recursive: true });
+
+        // 1. Deploy-held Done item with a clean worktree must be excluded from dryRun, snapshot count, auto-clean, and forceRemove.
+        const heldItem = yield* boards.createItem({
+          projectId,
+          title: "Deploy-held done item",
+          description: "Held for failed deploy.",
+        });
+        const heldWt = NodePath.join(bucketDir, "vibe-held-clean");
+        git(repo, "worktree", "add", "-b", "vibe/held-clean", heldWt, "main");
+        const heldStored = Option.getOrThrow(yield* store.getItem(heldItem.itemId));
+        yield* store.saveItem({
+          ...heldStored,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/held-clean",
+          baseBranch: "main",
+          worktreePath: heldWt,
+          mergedCommit: git(repo, "rev-parse", "main"),
+          completedAt: "2026-12-10T11:00:00.000Z",
+        });
+        const holdReleaseId = VibeReleaseId.make("release-hold-cleanup-test");
+        yield* store.insertRelease(
+          makeInitialReleaseRecord({
+            releaseId: holdReleaseId,
+            projectId,
+            baseBranch: "main",
+            workspaceRoot: repo,
+            releaseVersion: "v1.0.0",
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [heldItem.itemId],
+            itemTitles: [heldItem.title],
+            landedCommits: [git(repo, "rev-parse", "main")],
+            createdAt: "2026-12-10T11:00:00.000Z",
+            shippedAt: "2026-12-10T11:00:00.000Z",
+          }),
+        );
+        yield* store.saveDeployHold(holdReleaseId, heldItem.itemId);
+
+        // 2. Clean Done item with mergedCommit === null and an unmerged commit must NOT be removed by auto-clean.
+        const unmergedItem = yield* boards.createItem({
+          projectId,
+          title: "Done with unmerged branch",
+          description: "Unmerged local commit.",
+        });
+        const unmergedWt = NodePath.join(bucketDir, "vibe-unmerged-done");
+        git(repo, "worktree", "add", "-b", "vibe/unmerged-done", unmergedWt, "main");
+        NodeFS.writeFileSync(NodePath.join(unmergedWt, "unmerged.txt"), "ahead\n");
+        git(unmergedWt, "add", "--all");
+        git(unmergedWt, "commit", "--message", "unmerged commit");
+        const unmergedStored = Option.getOrThrow(yield* store.getItem(unmergedItem.itemId));
+        yield* store.saveItem({
+          ...unmergedStored,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/unmerged-done",
+          baseBranch: "main",
+          worktreePath: unmergedWt,
+          mergedCommit: null,
+          completedAt: "2026-12-10T11:02:00.000Z",
+        });
+
+        const dry1 = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(dry1.cleanRemovableCount, 0);
+        assert.strictEqual(dry1.keptWorktrees, 1);
+        assert.deepStrictEqual(
+          dry1.keptDetails?.map((d) => ({ itemId: d.itemId, reason: d.reason })),
+          [{ itemId: unmergedItem.itemId, reason: "unmerged-commits" }],
+        );
+
+        const auto1 = yield* boards.cleanupStorage({ projectId });
+        assert.strictEqual(auto1.removedWorktrees, 0);
+        assert.strictEqual(auto1.keptWorktrees, 1);
+        assert.isTrue(NodeFS.existsSync(heldWt));
+        assert.isTrue(NodeFS.existsSync(unmergedWt));
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getItem(unmergedItem.itemId)).worktreePath,
+          unmergedWt,
+        );
+
+        // Even explicit forceRemoveItemIds must skip deploy-held items.
+        const forceHeld = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [heldItem.itemId],
+        });
+        assert.strictEqual(forceHeld.removedWorktrees, 0);
+        assert.isTrue(NodeFS.existsSync(heldWt));
+
+        // 3. Clearing a Done item with a dirty worktree leaves it as a visible, inspectable, discardable orphan.
+        const dirtyItem = yield* boards.createItem({
+          projectId,
+          title: "Cleared dirty done item",
+          description: "Leaves dirty artifact.",
+        });
+        const dirtyWt = NodePath.join(bucketDir, "vibe-cleared-dirty");
+        git(repo, "worktree", "add", "-b", "vibe/cleared-dirty", dirtyWt, "main");
+        NodeFS.writeFileSync(NodePath.join(dirtyWt, "leftover.log"), "build output\n");
+        const dirtyStored = Option.getOrThrow(yield* store.getItem(dirtyItem.itemId));
+        yield* store.saveItem({
+          ...dirtyStored,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/cleared-dirty",
+          baseBranch: "main",
+          worktreePath: dirtyWt,
+          mergedCommit: git(repo, "rev-parse", "main"),
+          completedAt: "2026-12-10T11:03:00.000Z",
+        });
+
+        // Remove unmerged item first so we isolate the cleared dirty orphan clearly.
+        yield* boards.cleanupStorage({ projectId, forceRemoveItemIds: [unmergedItem.itemId] });
+        yield* boards.deleteItem(unmergedItem.itemId);
+
+        const cleared = yield* boards.clearDone({ projectId });
+        assert.strictEqual(cleared.deletedCount, 1);
+        assert.isTrue(NodeFS.existsSync(dirtyWt));
+
+        // Snapshot still surfaces the orphaned dirty worktree in keptWorktreeCount (excluding the deploy-held item).
+        const snapAfterClear = yield* boards.snapshot(projectId);
+        assert.strictEqual(snapAfterClear.keptWorktreeCount, 1);
+
+        // dryRun detects the orphaned dirty worktree on disk with its dirtyFiles.
+        const dryOrphan = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(dryOrphan.cleanRemovableCount, 0);
+        assert.strictEqual(dryOrphan.keptWorktrees, 1);
+        assert.lengthOf(dryOrphan.keptDetails ?? [], 1);
+        assert.strictEqual(dryOrphan.keptDetails?.[0]?.itemId, null);
+        assert.strictEqual(dryOrphan.keptDetails?.[0]?.worktreePath, dirtyWt);
+        assert.strictEqual(dryOrphan.keptDetails?.[0]?.reason, "uncommitted-changes");
+        assert.include(dryOrphan.keptDetails?.[0]?.dirtyFiles ?? [], "leftover.log");
+
+        // User explicitly discards the orphaned worktree via forceRemovePaths (deploy-held path is still rejected).
+        const discardedOrphan = yield* boards.cleanupStorage({
+          projectId,
+          forceRemovePaths: [dirtyWt, heldWt],
+        });
+        assert.strictEqual(discardedOrphan.removedWorktrees, 1);
+        assert.strictEqual(discardedOrphan.keptWorktrees, 0);
+        assert.isFalse(NodeFS.existsSync(dirtyWt));
+        assert.isTrue(NodeFS.existsSync(heldWt));
+        assert.strictEqual((yield* boards.snapshot(projectId)).keptWorktreeCount, 0);
+      }).pipe(
+        Effect.provide(
+          makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(testServerConfig)),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "startItem with replaceItemId atomically swaps an active item back to the front of the queue when slots are full with autoDequeue enabled",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1, autoDequeue: true });
+
+        const active = yield* startItem(world, "Running item");
+        const topQueued = yield* boards.createItem({
+          projectId,
+          title: "Top queued item",
+          description: "",
+        });
+        const target = yield* boards.createItem({
+          projectId,
+          title: "Urgent bottom item",
+          description: "",
+        });
+
+        // Direct startItem fails when all slots are busy.
+        const busyFailure = yield* Effect.flip(boards.startItem(target.itemId));
+        assert.strictEqual(busyFailure._tag, "VibeInvalidRequestError");
+
+        // Atomic swap stops active (returning it to front of queue) and starts target immediately.
+        const started = yield* boards.startItem(target.itemId, {
+          replaceItemId: active.itemId,
+        });
+        assert.strictEqual(started.status, "working");
+        assert.strictEqual((yield* getItem(active.itemId)).status, "queued");
+        assert.strictEqual((yield* getItem(topQueued.itemId)).status, "queued");
+        assert.isBelow(
+          (yield* getItem(active.itemId)).position,
+          (yield* getItem(topQueued.itemId)).position,
+        );
+        assert.ok(
+          world.commands.some(
+            (command) =>
+              command.type === "thread.turn.interrupt" &&
+              command.threadId === active.workerThreadId,
+          ),
+        );
+
+        // autoDequeue remains enabled, and scheduler drain dispatches target without reclaiming active.
+        assert.strictEqual((yield* boards.ensureBoard(projectId)).autoDequeue, true);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(target.itemId)).status, "working");
+        assert.ok((yield* getItem(target.itemId)).workerThreadId);
+        assert.strictEqual((yield* getItem(active.itemId)).status, "queued");
+
+        // Swapping out an in-review item interrupts its reviewer and bumps reviewRoundLimit without burning a round.
+        const review = yield* handInAndOpenReview(world, target.itemId);
+        const limitBeforeSwap = (yield* getItem(target.itemId)).reviewRoundLimit;
+        const swappedIn = yield* boards.startItem(topQueued.itemId, {
+          replaceItemId: target.itemId,
+        });
+        assert.strictEqual(swappedIn.status, "working");
+        const returnedReviewItem = yield* getItem(target.itemId);
+        assert.strictEqual(returnedReviewItem.status, "queued");
+        assert.strictEqual(returnedReviewItem.reviewRoundLimit, limitBeforeSwap + 1);
+        assert.ok(
+          world.commands.some(
+            (command) =>
+              command.type === "thread.turn.interrupt" &&
+              command.threadId === review.reviewerThreadId,
+          ),
+        );
+
+        // Rejects swapping a non-active item (already queued).
+        const invalidReplace = yield* Effect.flip(
+          boards.startItem(active.itemId, { replaceItemId: target.itemId }),
+        );
+        assert.strictEqual(invalidReplace._tag, "VibeInvalidRequestError");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

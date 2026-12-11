@@ -84,9 +84,18 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           "rpc.aggregate": "vibe-item",
         }),
       [WS_METHODS.vibeItemStart]: (input) =>
-        observeRpcEffect(WS_METHODS.vibeItemStart, thenWake(boards.startItem(input.itemId)), {
-          "rpc.aggregate": "vibe-item",
-        }),
+        observeRpcEffect(
+          WS_METHODS.vibeItemStart,
+          thenWake(
+            boards.startItem(
+              input.itemId,
+              input.replaceItemId !== undefined
+                ? { replaceItemId: input.replaceItemId }
+                : undefined,
+            ),
+          ),
+          { "rpc.aggregate": "vibe-item" },
+        ),
       [WS_METHODS.vibeItemImages]: (input) =>
         observeRpcEffect(WS_METHODS.vibeItemImages, boards.itemImages(input.itemId), {
           "rpc.aggregate": "vibe-item",
@@ -100,7 +109,7 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           "rpc.aggregate": "vibe-board",
         }),
       [WS_METHODS.vibeCleanupStorage]: (input) =>
-        observeRpcEffect(WS_METHODS.vibeCleanupStorage, boards.cleanupStorage(input.projectId), {
+        observeRpcEffect(WS_METHODS.vibeCleanupStorage, boards.cleanupStorage(input), {
           "rpc.aggregate": "vibe-board",
         }),
       [WS_METHODS.vibeAutoIntake]: (input) =>

@@ -822,8 +822,25 @@ export type VibeTagRenameInput = typeof VibeTagRenameInput.Type;
 export const VibeItemMoveInput = Schema.Struct({
   itemId: VibeItemId,
   beforeItemId: Schema.NullOr(VibeItemId),
+  /**
+   * When true while returning an active (`working` or `reviewing`) item to the queue,
+   * switches the board's `autoDequeue` to `false` (Manual) instead of letting Auto
+   * immediately start the next queued item or pausing the whole board.
+   */
+  pauseAutoDequeue: Schema.optional(Schema.Boolean),
 });
 export type VibeItemMoveInput = typeof VibeItemMoveInput.Type;
+
+/** Starts a queued item immediately, optionally swapping out an active item when slots are full. */
+export const VibeItemStartInput = Schema.Struct({
+  itemId: VibeItemId,
+  /**
+   * Optional active (`working` or `reviewing`) item on the same board to stop and return
+   * to the front of the queue atomically so this item can take its agent slot.
+   */
+  replaceItemId: Schema.optional(VibeItemId),
+});
+export type VibeItemStartInput = typeof VibeItemStartInput.Type;
 
 export const VibeItemImagesInput = Schema.Struct({
   itemId: VibeItemId,
@@ -863,11 +880,57 @@ export const VibeClearDoneResult = Schema.Struct({
 });
 export type VibeClearDoneResult = typeof VibeClearDoneResult.Type;
 
+export const VibeKeptWorktreeReason = Schema.Literals([
+  "uncommitted-changes",
+  "unmerged-commits",
+  "unregistered",
+  "remove-failed",
+]);
+export type VibeKeptWorktreeReason = typeof VibeKeptWorktreeReason.Type;
+
+export const VibeKeptWorktreeDetail = Schema.Struct({
+  itemId: Schema.NullOr(VibeItemId),
+  title: Schema.NullOr(Schema.String),
+  worktreePath: Schema.String,
+  branch: Schema.NullOr(Schema.String),
+  mergedCommit: Schema.NullOr(Schema.String),
+  reason: Schema.NullOr(VibeKeptWorktreeReason),
+  detail: Schema.String,
+  /** Whether this worktree is clean and safe for automatic removal right now. */
+  removableCleanly: Schema.Boolean,
+  /** Bounded sample of modified/untracked relative paths for quick inspection. */
+  dirtyFiles: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type VibeKeptWorktreeDetail = typeof VibeKeptWorktreeDetail.Type;
+
+export const VibeCleanupStorageInput = Schema.Struct({
+  projectId: ProjectId,
+  /** When true, inspects kept worktrees without mutating disk or database state. */
+  dryRun: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Explicit Done item IDs whose kept worktrees the user has confirmed discarding
+   * even if they contain uncommitted or unmerged changes. Active/in-flight or
+   * deploy-held items are never eligible.
+   */
+  forceRemoveItemIds: Schema.optionalKey(Schema.Array(VibeItemId)),
+  /**
+   * Explicit orphaned Vibe worktree paths (under the repository's managed worktrees
+   * directory) that the user has confirmed discarding. Active and deploy-held
+   * worktrees are never eligible.
+   */
+  forceRemovePaths: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+export type VibeCleanupStorageInput = typeof VibeCleanupStorageInput.Type;
+
 export const VibeStorageCleanupResult = Schema.Struct({
   removedWorktrees: NonNegativeInt,
   removedBranches: NonNegativeInt,
   keptWorktrees: NonNegativeInt,
   notes: Schema.Array(Schema.String),
+  /** Number of remaining kept Done worktrees that can be auto-removed safely. */
+  cleanRemovableCount: Schema.optionalKey(NonNegativeInt),
+  /** Structured inspection details for remaining kept Done worktrees. */
+  keptDetails: Schema.optionalKey(Schema.Array(VibeKeptWorktreeDetail)),
 });
 export type VibeStorageCleanupResult = typeof VibeStorageCleanupResult.Type;
 

@@ -17,9 +17,11 @@ import {
   commitVibeWorktreeLeftovers,
   detectVibeWorkspace,
   fastForwardTargetToWorktree,
+  forceRemoveVibeWorktreeDetailed,
   formatCheckedOutAdvanceError,
   inspectReviewerEdit,
   inspectVibeItemChanges,
+  inspectVibeWorktreeCleanupStatus,
   isCleanZeroDriftReviewedWorktree,
   itemWorkingDirectory,
   landVibeItem,
@@ -1028,6 +1030,87 @@ describe("cleanUpVibeItem", () => {
       expect(NodeFS.existsSync(oldCheckpoint)).toBe(false);
       expect(NodeFS.existsSync(freshIndex)).toBe(true);
     }),
+  );
+
+  it.effect(
+    "inspects clean, dirty, unmerged, and missing worktrees and force-removes confirmed dirty worktrees safely",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktreesRoot = NodePath.join(scratch, "managed-worktrees");
+        const repoBucket = NodePath.join(worktreesRoot, NodePath.basename(repo));
+        NodeFS.mkdirSync(repoBucket, { recursive: true });
+
+        const cleanWt = NodePath.join(repoBucket, "vibe-inspect-clean");
+        const dirtyWt = NodePath.join(repoBucket, "vibe-inspect-dirty");
+        const unmergedWt = NodePath.join(repoBucket, "vibe-inspect-unmerged");
+        const missingWt = NodePath.join(repoBucket, "vibe-inspect-missing");
+
+        git(repo, "worktree", "add", "-b", "vibe/inspect-clean", cleanWt, "main");
+        git(repo, "worktree", "add", "-b", "vibe/inspect-dirty", dirtyWt, "main");
+        NodeFS.mkdirSync(NodePath.join(dirtyWt, "dist"), { recursive: true });
+        write(dirtyWt, "dist/output.js", "artifact\n");
+        write(dirtyWt, "notes.tmp", "temp\n");
+        git(repo, "worktree", "add", "-b", "vibe/inspect-unmerged", unmergedWt, "main");
+        write(unmergedWt, "feature.txt", "ahead of main\n");
+        git(unmergedWt, "add", "--all");
+        git(unmergedWt, "commit", "--message", "unmerged work");
+
+        const cleanStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: cleanWt,
+          baseBranch: "main",
+        });
+        expect(cleanStatus.removableCleanly).toBe(true);
+        expect(cleanStatus.reason).toBeNull();
+
+        const dirtyStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: dirtyWt,
+          baseBranch: "main",
+        });
+        expect(dirtyStatus.removableCleanly).toBe(false);
+        expect(dirtyStatus.reason).toBe("uncommitted-changes");
+        expect(dirtyStatus.dirtyFiles).toEqual(expect.arrayContaining(["dist/", "notes.tmp"]));
+
+        const unmergedStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: unmergedWt,
+          baseBranch: "main",
+          requireMergedAncestor: true,
+        });
+        expect(unmergedStatus.removableCleanly).toBe(false);
+        expect(unmergedStatus.reason).toBe("unmerged-commits");
+
+        const missingStatus = yield* inspectVibeWorktreeCleanupStatus(runner, {
+          root: repo,
+          worktree: missingWt,
+          baseBranch: "main",
+        });
+        expect(missingStatus.removableCleanly).toBe(true);
+
+        // Force-removal refuses to touch the main repository checkout.
+        const refusedRoot = yield* forceRemoveVibeWorktreeDetailed(runner, {
+          root: repo,
+          worktree: repo,
+          branch: "main",
+          worktreesDir: worktreesRoot,
+        });
+        expect(refusedRoot.worktreeRemoved).toBe(false);
+        expect(NodeFS.existsSync(repo)).toBe(true);
+
+        // Explicit force-removal cleans up the confirmed dirty worktree and its vibe/* branch.
+        const forced = yield* forceRemoveVibeWorktreeDetailed(runner, {
+          root: repo,
+          worktree: dirtyWt,
+          branch: "vibe/inspect-dirty",
+          worktreesDir: worktreesRoot,
+        });
+        expect(forced.worktreeRemoved).toBe(true);
+        expect(forced.branchDeleted).toBe(true);
+        expect(NodeFS.existsSync(dirtyWt)).toBe(false);
+        expect(git(repo, "branch", "--list", "vibe/inspect-dirty")).toBe("");
+      }),
   );
 });
 
