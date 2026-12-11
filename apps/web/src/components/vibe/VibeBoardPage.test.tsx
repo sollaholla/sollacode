@@ -1793,11 +1793,17 @@ describe("VibeBoardPage", () => {
     const { render, unmount } = renderBoard(container);
     try {
       await render();
+      const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(holdBanner).not.toBeNull();
+      expect(holdBanner?.className).toContain("border-amber-500/35");
+      expect(holdBanner?.className).not.toContain("border-rose-500/35");
       const holdRegion = container.querySelector('[role="status"][aria-label="Queue hold"]');
       expect(holdRegion).not.toBeNull();
-      expect(holdRegion?.textContent).toContain("Paused feature (Builder)");
-      const chatLink = holdRegion?.querySelector("a");
+      expect(holdRegion?.querySelector("a")).toBeNull();
+      const chatLink = holdBanner?.querySelector("a");
       expect(chatLink?.textContent).toContain("Paused feature (Builder)");
+      expect(chatLink?.className).toContain("focus-visible:ring-2");
+      expect(chatLink?.className).toContain("focus-visible:ring-ring");
 
       const releaseButton = Array.from(
         container.querySelectorAll<HTMLButtonElement>("button"),
@@ -1813,7 +1819,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("renders a single unified hold banner when a priority merge blocker is active", async () => {
+  it("renders a single unified rose hold banner for working and merging priority merge blockers", async () => {
     const priorityBlocker: VibeItem = {
       ...makeItem("merge-blocker", "working"),
       title: "Fix release conflict",
@@ -1828,26 +1834,44 @@ describe("VibeBoardPage", () => {
     document.body.appendChild(container);
     const { render, unmount } = renderBoard(container);
     try {
-      await render();
+      for (const status of ["working", "merging"] as const) {
+        fixture.boardResult = AsyncResult.success(
+          makeSnapshot({ items: [{ ...priorityBlocker, status }, waitingItem] }),
+        );
+        await render();
 
-      const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
-      expect(holdRegions).toHaveLength(1);
-      const holdRegion = holdRegions[0]!;
-      expect(holdRegion.textContent).toContain("Priority merge blocker · Fix release conflict");
-      expect(holdRegion.textContent).toContain(
-        "Other board work is paused until the blocker is resolved.",
-      );
-      expect(container.textContent).not.toContain("Queue held for Fix release conflict");
-      expect(container.textContent).not.toContain("Inspect blocker");
+        const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+        expect(holdBanner).not.toBeNull();
+        expect(holdBanner?.className).toContain("border-rose-500/35");
+        expect(holdBanner?.className).toContain("bg-rose-500/10");
+        expect(holdBanner?.className).not.toContain("border-amber-500/35");
 
-      const blockerButtons = Array.from(
+        const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
+        expect(holdRegions).toHaveLength(1);
+        const holdRegion = holdRegions[0]!;
+        expect(holdRegion.textContent).toContain("Priority merge blocker · Fix release conflict");
+        expect(holdRegion.textContent).toContain(
+          "Other board work is paused until the blocker is resolved.",
+        );
+        const heading = holdRegion.querySelector(".font-semibold");
+        expect(heading?.className).toContain("line-clamp-2");
+        expect(heading?.className).toContain("wrap-anywhere");
+        expect(heading?.getAttribute("title")).toBeNull();
+        expect(container.textContent).not.toContain("Queue held for Fix release conflict");
+        expect(container.textContent).not.toContain("Inspect blocker");
+
+        const blockerButtons = Array.from(
+          container.querySelectorAll<HTMLButtonElement>("button"),
+        ).filter((button) => /Open blocker|Inspect blocker/.test(button.textContent ?? ""));
+        expect(blockerButtons).toHaveLength(1);
+        expect(blockerButtons[0]?.textContent?.trim()).toBe("Open blocker");
+      }
+
+      const openBlockerButton = Array.from(
         container.querySelectorAll<HTMLButtonElement>("button"),
-      ).filter((button) => /Open blocker|Inspect blocker/.test(button.textContent ?? ""));
-      expect(blockerButtons).toHaveLength(1);
-      expect(blockerButtons[0]?.textContent?.trim()).toBe("Open blocker");
-
+      ).find((button) => button.textContent?.trim() === "Open blocker");
       await act(async () => {
-        blockerButtons[0]!.click();
+        openBlockerButton!.click();
       });
       const detailDialog = container.querySelector('[role="dialog"][aria-label="Item details"]');
       expect(detailDialog?.textContent).toContain("Fix release conflict");
@@ -1884,20 +1908,32 @@ describe("VibeBoardPage", () => {
     try {
       await render();
 
+      const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(holdBanner?.className).toContain("border-rose-500/35");
+      expect(holdBanner?.className).not.toContain("border-amber-500/35");
+
       const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
       expect(holdRegions).toHaveLength(1);
       expect(holdRegions[0]?.textContent).toContain("Priority merge blocker · Resolve merge hold");
-      expect(holdRegions[0]?.textContent).toContain("Interrupted task (Builder)");
+      expect(holdRegions[0]?.querySelector("a")).toBeNull();
+      const chatLink = holdBanner?.querySelector("a");
+      expect(chatLink?.textContent).toContain("Interrupted task (Builder)");
+      expect(chatLink?.className).toContain("focus-visible:ring-2");
+      expect(chatLink?.className).toContain("focus-visible:ring-ring");
+
       expect(
         Array.from(container.querySelectorAll("button")).filter(
           (button) => button.textContent?.trim() === "Open blocker",
         ),
       ).toHaveLength(1);
-      expect(
-        Array.from(container.querySelectorAll("button")).filter(
-          (button) => button.textContent?.trim() === "Confirm stopped & release hold",
-        ),
-      ).toHaveLength(1);
+      const releaseButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).filter((button) => button.textContent?.trim() === "Confirm stopped & release hold");
+      expect(releaseButtons).toHaveLength(1);
+      await act(async () => {
+        releaseButtons[0]!.click();
+      });
+      expect(fixture.clearInterruptHold).toHaveBeenCalledTimes(1);
 
       // Pending interrupts without an active blocker item
       fixture.boardResult = AsyncResult.success({
@@ -1905,6 +1941,11 @@ describe("VibeBoardPage", () => {
         pendingInterrupts: true,
       });
       await render();
+
+      const interruptOnlyBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(interruptOnlyBanner?.className).toContain("border-amber-500/35");
+      expect(interruptOnlyBanner?.className).toContain("bg-amber-500/10");
+      expect(interruptOnlyBanner?.className).not.toContain("border-rose-500/35");
 
       const interruptOnlyRegions = container.querySelectorAll(
         '[role="status"][aria-label="Queue hold"]',
@@ -1925,7 +1966,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("keeps deploy-recovery blockers labeled as queue holds rather than priority merge blockers while active", async () => {
+  it("keeps deploy-recovery blockers labeled as amber queue holds rather than priority merge blockers while active", async () => {
     const recoveryBlocker: VibeItem = {
       ...makeItem("active-recovery", "working"),
       title: "Fix staging deploy",
@@ -1945,6 +1986,11 @@ describe("VibeBoardPage", () => {
     const { render, unmount } = renderBoard(container);
     try {
       await render();
+
+      const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(holdBanner?.className).toContain("border-amber-500/35");
+      expect(holdBanner?.className).toContain("bg-amber-500/10");
+      expect(holdBanner?.className).not.toContain("border-rose-500/35");
 
       const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
       expect(holdRegions).toHaveLength(1);

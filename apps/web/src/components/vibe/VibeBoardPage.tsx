@@ -2548,6 +2548,7 @@ export function VibeBoardPage({
 
         {blocker || pendingInterrupts ? (
           <div
+            data-testid="vibe-queue-hold-banner"
             className={cn(
               "flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-3 py-2 text-xs md:px-5",
               isPriorityMergeBlocker
@@ -2561,6 +2562,7 @@ export function VibeBoardPage({
               className="flex min-w-0 flex-[1_1_12rem] items-start gap-2"
             >
               <AlertTriangleIcon
+                aria-hidden="true"
                 className={cn(
                   "mt-0.5 size-4 shrink-0",
                   isPriorityMergeBlocker
@@ -2569,7 +2571,7 @@ export function VibeBoardPage({
                 )}
               />
               <div className="min-w-0 space-y-0.5">
-                <div className="truncate font-semibold" title={blocker?.title}>
+                <div className="line-clamp-2 font-semibold wrap-anywhere">
                   {blocker
                     ? isPriorityMergeBlocker
                       ? `Priority merge blocker · ${blocker.title}`
@@ -2585,56 +2587,58 @@ export function VibeBoardPage({
                 >
                   {queueHoldMessage}
                 </div>
-                {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {unconfirmedInterruptThreads.map(({ threadId, label }) => (
-                      <Link
-                        key={threadId}
-                        to="/$environmentId/$threadId"
-                        params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-md border bg-background/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent",
-                          isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
-                        )}
-                      >
-                        {label}
-                      </Link>
-                    ))}
-                  </div>
-                ) : null}
               </div>
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              {interruptStopUnconfirmed ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={clearingInterruptHold}
-                  className={cn(
-                    "shrink-0 bg-background/80 text-xs",
-                    isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
-                  )}
-                  onClick={() => void handleClearInterruptHold()}
-                >
-                  Confirm stopped & release hold
-                </Button>
-              ) : null}
-              {blocker ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  className={cn(
-                    "shrink-0 bg-background/80 text-xs",
-                    isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
-                  )}
-                  onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
-                >
-                  Open blocker
-                </Button>
-              ) : null}
-            </div>
+            {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
+              <div className="flex w-full flex-wrap items-center gap-1.5">
+                {unconfirmedInterruptThreads.map(({ threadId, label }) => (
+                  <Link
+                    key={threadId}
+                    to="/$environmentId/$threadId"
+                    params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md border bg-background/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                    )}
+                  >
+                    {label}
+                  </Link>
+                ))}
+              </div>
+            ) : null}
+            {interruptStopUnconfirmed || blocker ? (
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {interruptStopUnconfirmed ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={clearingInterruptHold}
+                    className={cn(
+                      "shrink-0 bg-background/80 text-xs",
+                      isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                    )}
+                    onClick={() => void handleClearInterruptHold()}
+                  >
+                    Confirm stopped & release hold
+                  </Button>
+                ) : null}
+                {blocker ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className={cn(
+                      "shrink-0 bg-background/80 text-xs",
+                      isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                    )}
+                    onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
+                  >
+                    Open blocker
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
 
