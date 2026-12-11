@@ -81,16 +81,18 @@ it runs best-effort release retention once for that check against `release/` (pr
 older than 24 hours beyond the newest five distinct versions per architecture/format when
 `automaticStorageCleanupEnabled` is not disabled, even if `release/mac/` does not exist yet) and
 re-probes disk headroom before failing closed. Set `T3CODE_MIN_RELEASE_DISK_BYTES` to override the
-threshold in bytes (or `0` to disable). Automated deploys can also set
-`T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1` to refuse dirty working trees,
-`T3CODE_FORBID_VERSION_DOWNGRADE=1` to refuse installing a checkout whose semver is older than the
-currently installed local macOS `/Applications/Solla Code.app` (same-version reinstalls remain
-allowed; unreadable/invalid `Info.plist` versions fail closed; remote Windows SSH peers are not
-checked by this guard), and `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (optional leading `v`
-accepted) when an explicit package version bump is expected (avoid passing a Vibe release-history
-badge when `package.json` was not bumped; the action always verifies internal version alignment
+threshold in bytes (or `0` to disable). The action always verifies internal version alignment
 across `apps/server/package.json`, `apps/desktop/package.json`, `apps/web/package.json`, and
-`packages/contracts/package.json`).
+`packages/contracts/package.json`. Automated deploys can also enable these opt-in preflight guards:
+
+- `T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1`: refuses dirty working trees.
+- `T3CODE_FORBID_VERSION_DOWNGRADE=1`: refuses installing a checkout whose semver is older than
+  the local macOS `/Applications/Solla Code.app`. Same-version reinstalls remain allowed, while
+  missing, unreadable, or invalid `Info.plist` or `package.json` versions fail closed. This guard
+  checks local macOS only, not remote Windows SSH peers.
+- `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (optional leading `v` accepted): requires the checkout
+  manifests to match an explicit package version bump. Avoid passing a Vibe release-history badge
+  when `package.json` was not bumped.
 
 ## Desktop `.dmg` packaging notes
 

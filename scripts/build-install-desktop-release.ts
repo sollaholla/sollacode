@@ -9,7 +9,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { compareStrictSemverVersions, parseStrictSemver } from "@t3tools/shared/semver";
+import { compareParsedStrictSemver, parseStrictSemver } from "@t3tools/shared/semver";
 
 import {
   installWindowsReleaseOverSshIfAvailable,
@@ -129,7 +129,8 @@ export function assertNotDowngradingInstalledApp(input: {
   readonly readInstalledVersion?: (appPath: string) => string | undefined;
 }): void {
   const checkoutVersion = input.checkoutVersion.trim();
-  if (!parseStrictSemver(checkoutVersion)) {
+  const parsedCheckout = parseStrictSemver(checkoutVersion);
+  if (!parsedCheckout) {
     throw new Error(
       `Invalid checkout version in package.json (${JSON.stringify(checkoutVersion)}) while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
     );
@@ -138,11 +139,15 @@ export function assertNotDowngradingInstalledApp(input: {
   const infoPlistPath = NodePath.join(input.appPath, "Contents", "Info.plist");
   const readInstalledVersion =
     input.readInstalledVersion ??
-    ((_appPath: string) => {
+    ((appPath: string) => {
       try {
         const raw = NodeChildProcess.execFileSync(
           "/usr/libexec/PlistBuddy",
-          ["-c", "Print :CFBundleShortVersionString", infoPlistPath],
+          [
+            "-c",
+            "Print :CFBundleShortVersionString",
+            NodePath.join(appPath, "Contents", "Info.plist"),
+          ],
           { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
         ).trim();
         return raw.length > 0 ? raw : undefined;
@@ -157,12 +162,13 @@ export function assertNotDowngradingInstalledApp(input: {
       `Could not determine installed Solla Code version from ${infoPlistPath} while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
     );
   }
-  if (!parseStrictSemver(installedVersion)) {
+  const parsedInstalled = parseStrictSemver(installedVersion);
+  if (!parsedInstalled) {
     throw new Error(
       `Invalid installed Solla Code version in ${infoPlistPath} (${JSON.stringify(installedVersion)}) while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
     );
   }
-  if (compareStrictSemverVersions(checkoutVersion, installedVersion) < 0) {
+  if (compareParsedStrictSemver(parsedCheckout, parsedInstalled) < 0) {
     throw new Error(
       `Refusing to downgrade installed Solla Code at ${input.appPath} from ${installedVersion} to ${checkoutVersion} (T3CODE_FORBID_VERSION_DOWNGRADE=1).`,
     );

@@ -469,75 +469,6 @@ describe("build-install-desktop-release", () => {
       /Invalid installed Solla Code version in .*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
     );
 
-    // Exercise the real default PlistBuddy reader on macOS against temporary Info.plist fixtures.
-    if (NodeFS.existsSync("/usr/libexec/PlistBuddy")) {
-      const plistRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-plist-test-"));
-      try {
-        const fakeApp = NodePath.join(plistRoot, "Solla Code.app");
-        const contentsDir = NodePath.join(fakeApp, "Contents");
-        const infoPlistPath = NodePath.join(contentsDir, "Info.plist");
-        NodeFS.mkdirSync(contentsDir, { recursive: true });
-
-        // Missing Info.plist fails closed with contextual error (no leaked PlistBuddy error).
-        expect(() =>
-          assertNotDowngradingInstalledApp({
-            appPath: fakeApp,
-            checkoutVersion: "0.1.1012",
-          }),
-        ).toThrow(
-          /Could not determine installed Solla Code version.*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
-        );
-
-        // Valid plist missing CFBundleShortVersionString fails closed.
-        NodeFS.writeFileSync(
-          infoPlistPath,
-          '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleName</key><string>Solla Code</string></dict></plist>\n',
-        );
-        expect(() =>
-          assertNotDowngradingInstalledApp({
-            appPath: fakeApp,
-            checkoutVersion: "0.1.1012",
-          }),
-        ).toThrow(
-          /Could not determine installed Solla Code version.*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
-        );
-
-        // Valid plist with CFBundleShortVersionString = 0.1.1014 allows 0.1.1014 and rejects 0.1.1012.
-        NodeFS.writeFileSync(
-          infoPlistPath,
-          '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.1.1014</string></dict></plist>\n',
-        );
-        expect(() =>
-          assertNotDowngradingInstalledApp({
-            appPath: fakeApp,
-            checkoutVersion: "0.1.1014",
-          }),
-        ).not.toThrow();
-        expect(() =>
-          assertNotDowngradingInstalledApp({
-            appPath: fakeApp,
-            checkoutVersion: "0.1.1012",
-          }),
-        ).toThrow(/Refusing to downgrade installed Solla Code.*from 0\.1\.1014 to 0\.1\.1012/);
-
-        // Valid plist with invalid semver fails closed identifying Info.plist.
-        NodeFS.writeFileSync(
-          infoPlistPath,
-          '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>not-a-semver</string></dict></plist>\n',
-        );
-        expect(() =>
-          assertNotDowngradingInstalledApp({
-            appPath: fakeApp,
-            checkoutVersion: "0.1.1012",
-          }),
-        ).toThrow(
-          /Invalid installed Solla Code version in .*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
-        );
-      } finally {
-        NodeFS.rmSync(plistRoot, { recursive: true, force: true });
-      }
-    }
-
     expect(() =>
       assertExpectedReleaseVersion({ actualVersion: "0.1.1013", expectedVersion: undefined }),
     ).not.toThrow();
@@ -564,6 +495,88 @@ describe("build-install-desktop-release", () => {
     expect(resolveStorageSettingsPath(" /custom/home ", "/Users/me")).toBe(
       "/custom/home/userdata/settings.json",
     );
+  });
+
+  it("reads Info.plist via PlistBuddy on macOS and fails closed on missing, corrupt, or invalid versions", () => {
+    if (!NodeFS.existsSync("/usr/libexec/PlistBuddy")) {
+      return;
+    }
+    const plistRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-plist-test-"));
+    try {
+      const fakeApp = NodePath.join(plistRoot, "Solla Code.app");
+      const contentsDir = NodePath.join(fakeApp, "Contents");
+      const infoPlistPath = NodePath.join(contentsDir, "Info.plist");
+      NodeFS.mkdirSync(contentsDir, { recursive: true });
+
+      // Missing Info.plist fails closed with contextual error (no leaked PlistBuddy error).
+      expect(() =>
+        assertNotDowngradingInstalledApp({
+          appPath: fakeApp,
+          checkoutVersion: "0.1.1012",
+        }),
+      ).toThrow(
+        /Could not determine installed Solla Code version.*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
+      );
+
+      // Corrupt XML Info.plist fails closed with contextual error.
+      NodeFS.writeFileSync(infoPlistPath, "<<< not valid xml plist >>>");
+      expect(() =>
+        assertNotDowngradingInstalledApp({
+          appPath: fakeApp,
+          checkoutVersion: "0.1.1012",
+        }),
+      ).toThrow(
+        /Could not determine installed Solla Code version.*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
+      );
+
+      // Valid plist missing CFBundleShortVersionString fails closed.
+      NodeFS.writeFileSync(
+        infoPlistPath,
+        '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleName</key><string>Solla Code</string></dict></plist>\n',
+      );
+      expect(() =>
+        assertNotDowngradingInstalledApp({
+          appPath: fakeApp,
+          checkoutVersion: "0.1.1012",
+        }),
+      ).toThrow(
+        /Could not determine installed Solla Code version.*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
+      );
+
+      // Valid plist with CFBundleShortVersionString = 0.1.1014 allows 0.1.1014 and rejects 0.1.1012.
+      NodeFS.writeFileSync(
+        infoPlistPath,
+        '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.1.1014</string></dict></plist>\n',
+      );
+      expect(() =>
+        assertNotDowngradingInstalledApp({
+          appPath: fakeApp,
+          checkoutVersion: "0.1.1014",
+        }),
+      ).not.toThrow();
+      expect(() =>
+        assertNotDowngradingInstalledApp({
+          appPath: fakeApp,
+          checkoutVersion: "0.1.1012",
+        }),
+      ).toThrow(/Refusing to downgrade installed Solla Code.*from 0\.1\.1014 to 0\.1\.1012/);
+
+      // Valid plist with invalid semver fails closed identifying Info.plist.
+      NodeFS.writeFileSync(
+        infoPlistPath,
+        '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>not-a-semver</string></dict></plist>\n',
+      );
+      expect(() =>
+        assertNotDowngradingInstalledApp({
+          appPath: fakeApp,
+          checkoutVersion: "0.1.1012",
+        }),
+      ).toThrow(
+        /Invalid installed Solla Code version in .*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
+      );
+    } finally {
+      NodeFS.rmSync(plistRoot, { recursive: true, force: true });
+    }
   });
 
   it("parses storage maintenance output defensively, flushes stderr on error, and runs real storage-maintenance CLI end-to-end", async () => {

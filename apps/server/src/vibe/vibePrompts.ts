@@ -343,10 +343,11 @@ export function vibeDeployAgentPrompt(input: {
   readonly customPrompt: string | null;
 }): string {
   const trimmedReleaseVersion = input.releaseVersion?.trim() ?? "";
-  const releaseLabel =
-    trimmedReleaseVersion.length > 0
-      ? `${trimmedReleaseVersion} (${input.releaseId})`
-      : input.releaseId;
+  const formattedReleaseVersion =
+    trimmedReleaseVersion.length > 0 ? JSON.stringify(trimmedReleaseVersion) : null;
+  const releaseLabel = formattedReleaseVersion
+    ? `${formattedReleaseVersion} (${input.releaseId})`
+    : input.releaseId;
   const trimmedPrompt = input.customPrompt?.trim() ?? "";
 
   return [
@@ -358,9 +359,7 @@ export function vibeDeployAgentPrompt(input: {
     "Release context:",
     `- Workspace: ${input.workspaceRoot}`,
     `- Release ID: ${input.releaseId}`,
-    ...(trimmedReleaseVersion.length > 0
-      ? [`- Release version: ${JSON.stringify(trimmedReleaseVersion)}`]
-      : []),
+    ...(formattedReleaseVersion ? [`- Release version: ${formattedReleaseVersion}`] : []),
     ...(input.targetBranch ? [`- Target branch: \`${input.targetBranch}\``] : []),
     ...(input.landedCommits.length > 0
       ? [`- Landed commits: ${input.landedCommits.map((sha) => `\`${sha}\``).join(", ")}`]
@@ -373,9 +372,9 @@ export function vibeDeployAgentPrompt(input: {
     input.targetBranch
       ? `- Target branch awareness: Vibe may have fast-forwarded \`${input.targetBranch}\` via \`git update-ref\` without checking it out in ${input.workspaceRoot}. Before running deploy steps, verify the active branch/ref in ${input.workspaceRoot} matches \`${input.targetBranch}\`${input.landedCommits.length > 0 ? ` (including ${input.landedCommits.at(-1)?.slice(0, 12)})` : ""} so you never deploy stale HEAD.`
       : `- Verify the workspace in ${input.workspaceRoot} before running deploy steps.`,
-    ...(trimmedReleaseVersion.length > 0
+    ...(formattedReleaseVersion
       ? [
-          `- Release version label: ${JSON.stringify(trimmedReleaseVersion)} is the Vibe release-history label recorded for this deployment. Because release-history labels may be assigned without modifying repository version manifests (such as \`package.json\`, \`Cargo.toml\`, or \`pyproject.toml\`), do not treat this label as an expected manifest version unless the landed commits or custom deploy instructions explicitly bumped or pinned repository manifests to it.`,
+          `- Release version label: ${formattedReleaseVersion} is the Vibe release-history label recorded for this deployment. Because release-history labels may be assigned without modifying repository version manifests (such as \`package.json\`, \`Cargo.toml\`, or \`pyproject.toml\`), do not treat this label as an expected manifest version unless the landed commits or custom deploy instructions explicitly bumped or pinned repository manifests to it.`,
         ]
       : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",

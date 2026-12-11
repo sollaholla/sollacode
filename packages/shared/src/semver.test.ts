@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  compareParsedStrictSemver,
   compareSemverVersions,
   compareStrictSemverVersions,
   normalizeSemverVersion,
@@ -129,7 +130,16 @@ describe("semver helpers", () => {
     expect(compareStrictSemverVersions("1.0.0-alpha.1", "1.0.0-alpha")).toBe(1);
     expect(compareStrictSemverVersions("0.1.1014-rc.2", "0.1.1014-rc.10")).toBe(-1);
 
-    // BigInt precision for > MAX_SAFE_INTEGER numeric prerelease IDs (e.g. 17-digit timestamps).
+    // Alphanumeric prerelease identifiers may start with zeroes; ASCII case ordering applies ('B' < 'a').
+    expect(parseStrictSemver("1.0.0-01a")?.prerelease).toEqual(["01a"]);
+    expect(compareStrictSemverVersions("1.0.0-1", "1.0.0-01a")).toBe(-1);
+    expect(compareStrictSemverVersions("1.0.0-B", "1.0.0-a")).toBe(-1);
+    expect(compareStrictSemverVersions("1.0.0-a", "1.0.0-B")).toBe(1);
+
+    // BigInt precision for > MAX_SAFE_INTEGER core segments and numeric prerelease IDs.
+    expect(compareStrictSemverVersions("9007199254740992.0.0", "9007199254740993.0.0")).toBe(-1);
+    expect(compareStrictSemverVersions("0.9007199254740993.0", "0.9007199254740992.0")).toBe(1);
+    expect(compareStrictSemverVersions("0.0.9007199254740992", "0.0.9007199254740993")).toBe(-1);
     expect(
       compareStrictSemverVersions("0.1.1014-20261211104049051", "0.1.1014-20261211104049052"),
     ).toBe(-1);
@@ -139,13 +149,16 @@ describe("semver helpers", () => {
     expect(
       compareStrictSemverVersions("0.1.1014-20261211104049051", "0.1.1014-20261211104049051"),
     ).toBe(0);
+    expect(
+      compareParsedStrictSemver(parseStrictSemver("1.2.3")!, parseStrictSemver("1.2.4")!),
+    ).toBe(-1);
 
-    // Fails closed on invalid left or right operand.
+    // Fails closed on invalid left or right operand with JSON-escaped diagnostics.
     expect(() => compareStrictSemverVersions("01.0.0", "1.0.0")).toThrow(
-      /Invalid semantic version/,
+      /Invalid semantic version: "01\.0\.0"/,
     );
     expect(() => compareStrictSemverVersions("1.0.0", "1.0.0+a..b")).toThrow(
-      /Invalid semantic version/,
+      /Invalid semantic version: "1\.0\.0\+a\.\.b"/,
     );
   });
 });
