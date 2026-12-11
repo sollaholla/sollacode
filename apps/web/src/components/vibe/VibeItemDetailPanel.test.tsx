@@ -175,7 +175,7 @@ function makeNote(
   };
 }
 
-function makeReview(): VibeReview {
+function makeReview(overrides: Partial<VibeReview> = {}): VibeReview {
   return {
     reviewId: "review-1" as VibeReviewId,
     itemId: ITEM_ID,
@@ -194,6 +194,7 @@ function makeReview(): VibeReview {
     ],
     createdAt: "2026-12-10T10:04:00.000Z",
     completedAt: "2026-12-10T10:05:00.000Z",
+    ...overrides,
   };
 }
 
@@ -269,6 +270,17 @@ function findActivitySection(container: HTMLElement): HTMLElement {
   const section = heading?.closest("section");
   if (!section) {
     throw new Error("Could not find Activity section");
+  }
+  return section;
+}
+
+function findReviewsSection(container: HTMLElement): HTMLElement {
+  const heading = Array.from(container.querySelectorAll("h3")).find((node) =>
+    node.textContent?.trim().startsWith("Reviews ("),
+  );
+  const section = heading?.closest("section");
+  if (!section) {
+    throw new Error("Could not find Reviews section");
   }
   return section;
 }
@@ -2249,6 +2261,245 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, tags: ["collision", "ui", "testing"] },
       });
+    } finally {
+      await unmount();
+    }
+  });
+});
+
+describe("VibeItemDetailPanel review cards", () => {
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  it("renders empty running and whitespace-only review cards without a toggle button, chevron, or blank body", async () => {
+    const runningReview = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      status: "running",
+      summary: null,
+      grades: [],
+      completedAt: null,
+    });
+    const whitespacePausedReview = makeReview({
+      reviewId: "review-1" as VibeReviewId,
+      round: 1,
+      status: "paused",
+      summary: "   \n\t  ",
+      grades: [],
+      completedAt: null,
+    });
+
+    const { container, unmount } = await renderPanel({
+      item: makeItem({ status: "reviewing", reviewRound: 2 }),
+      reviews: [whitespacePausedReview, runningReview],
+    });
+    try {
+      const reviewsSection = findReviewsSection(container);
+      const cards = Array.from(reviewsSection.querySelectorAll<HTMLElement>(":scope > div > div"));
+      expect(cards).toHaveLength(2);
+
+      // Newest review (Round 2 · running) has defaultExpanded=true, yet must not be expandable or render a blank body.
+      const round2Card = cards[0]!;
+      expect(round2Card.children).toHaveLength(1);
+      expect(round2Card.textContent).toContain("Round 2 · running");
+      expect(round2Card.querySelector("button")).toBeNull();
+      expect(round2Card.querySelector("[aria-expanded]")).toBeNull();
+      expect(round2Card.querySelector(".border-t")).toBeNull();
+      // Only the Review chat link's ExternalLinkIcon SVG is present; no chevron SVG in the header label.
+      const round2HeaderLabel = round2Card.firstElementChild?.firstElementChild as HTMLElement;
+      expect(round2HeaderLabel.tagName).toBe("DIV");
+      expect(round2HeaderLabel.querySelectorAll("svg")).toHaveLength(0);
+      expect(round2Card.querySelector("a")?.textContent).toContain("Review chat");
+
+      // Older review (Round 1 · paused) with whitespace-only summary keeps its status icon, has no chevron/toggle, and renders no body.
+      const round1Card = cards[1]!;
+      expect(round1Card.children).toHaveLength(1);
+      expect(round1Card.textContent).toContain("Round 1 · paused");
+      expect(round1Card.querySelector("button")).toBeNull();
+      expect(round1Card.querySelector("[aria-expanded]")).toBeNull();
+      expect(round1Card.querySelector(".border-t")).toBeNull();
+      const round1HeaderLabel = round1Card.firstElementChild?.firstElementChild as HTMLElement;
+      expect(round1HeaderLabel.tagName).toBe("DIV");
+      // Exactly one SVG for the paused AlertTriangleIcon (no chevron).
+      expect(round1HeaderLabel.querySelectorAll("svg")).toHaveLength(1);
+      expect(round1Card.querySelector("a")?.textContent).toContain("Review chat");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("transitions an empty running review into an expanded card once summary or grades arrive and respects user toggling", async () => {
+    const runningRound2 = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      status: "running",
+      summary: null,
+      grades: [],
+      completedAt: null,
+    });
+    const failedRound1 = makeReview({
+      reviewId: "review-1" as VibeReviewId,
+      round: 1,
+      status: "failed",
+      summary: "Needs stronger test coverage.",
+      grades: [
+        {
+          discipline: "Testing",
+          grade: "B",
+          findings: "Add coverage for empty review states.",
+        },
+      ],
+    });
+
+    const { container, rerender, unmount } = await renderPanel({
+      item: makeItem({ status: "reviewing", reviewRound: 2 }),
+      reviews: [failedRound1, runningRound2],
+    });
+    try {
+      const reviewsSection = findReviewsSection(container);
+      const getCards = () =>
+        Array.from(reviewsSection.querySelectorAll<HTMLElement>(":scope > div > div"));
+
+      // Initially Round 2 is non-expandable and Round 1 is collapsed (index=1 -> defaultExpanded=false).
+      const initialRound2 = getCards()[0]!;
+      expect(initialRound2.querySelector("button")).toBeNull();
+      expect(initialRound2.children).toHaveLength(1);
+
+      const initialRound1 = getCards()[1]!;
+      const round1Toggle = initialRound1.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      expect(round1Toggle).not.toBeNull();
+      expect(round1Toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(round1Toggle?.getAttribute("aria-controls")).toBeNull();
+      expect(initialRound1.textContent).not.toContain("Needs stronger test coverage.");
+
+      // User can expand and collapse populated Round 1.
+      await act(async () => {
+        round1Toggle!.click();
+      });
+      expect(round1Toggle?.getAttribute("aria-expanded")).toBe("true");
+      const round1ControlsId = round1Toggle?.getAttribute("aria-controls");
+      expect(round1ControlsId).toBeTruthy();
+      expect(
+        initialRound1.querySelector(`#${CSS.escape(round1ControlsId!)}`)?.textContent,
+      ).toContain("Needs stronger test coverage.");
+
+      await act(async () => {
+        round1Toggle!.click();
+      });
+      expect(round1Toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(initialRound1.textContent).not.toContain("Needs stronger test coverage.");
+
+      // Round 2 finishes and receives summary + grades on the same reviewId.
+      const completedRound2 = makeReview({
+        ...runningRound2,
+        status: "passed",
+        summary: "All review card states look clean.",
+        grades: [
+          {
+            discipline: "Frontend",
+            grade: "A",
+            findings: "Verified empty and populated states.",
+          },
+        ],
+        completedAt: "2026-12-10T10:12:00.000Z",
+      });
+      await rerender({
+        item: makeItem({ status: "done", reviewRound: 2 }),
+        reviews: [failedRound1, completedRound2],
+      });
+
+      // Round 2 now renders expanded (respecting defaultExpanded=true) with chevron, aria-expanded, and body.
+      const updatedRound2 = getCards()[0]!;
+      const round2Toggle = updatedRound2.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      expect(round2Toggle).not.toBeNull();
+      expect(round2Toggle?.getAttribute("aria-expanded")).toBe("true");
+      const round2ControlsId = round2Toggle?.getAttribute("aria-controls");
+      expect(round2ControlsId).toBeTruthy();
+      expect(updatedRound2.textContent).toContain("Round 2 · passed (min A / target A)");
+      expect(updatedRound2.textContent).toContain("All review card states look clean.");
+      expect(updatedRound2.textContent).toContain("Verified empty and populated states.");
+
+      // User can collapse and re-expand the newly populated Round 2 card.
+      await act(async () => {
+        round2Toggle!.click();
+      });
+      expect(round2Toggle?.getAttribute("aria-expanded")).toBe("false");
+      expect(round2Toggle?.getAttribute("aria-controls")).toBeNull();
+      expect(updatedRound2.textContent).not.toContain("All review card states look clean.");
+
+      await act(async () => {
+        round2Toggle!.click();
+      });
+      expect(round2Toggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(updatedRound2.textContent).toContain("All review card states look clean.");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("supports summary-only and grades-only reviews while omitting blank summary and findings boxes", async () => {
+    const gradesOnlyReview = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      status: "failed",
+      summary: "   \n  ",
+      grades: [
+        {
+          discipline: "UX",
+          grade: "B+",
+          findings: "   ",
+        },
+      ],
+    });
+    const summaryOnlyReview = makeReview({
+      reviewId: "review-1" as VibeReviewId,
+      round: 1,
+      status: "invalid",
+      summary: "Review exited before submitting structured grades.",
+      grades: [],
+    });
+
+    const { container, unmount } = await renderPanel({
+      item: makeItem({ status: "working", reviewRound: 2 }),
+      reviews: [summaryOnlyReview, gradesOnlyReview],
+    });
+    try {
+      const reviewsSection = findReviewsSection(container);
+      const cards = Array.from(reviewsSection.querySelectorAll<HTMLElement>(":scope > div > div"));
+      expect(cards).toHaveLength(2);
+
+      // Round 2 (grades-only, whitespace summary + whitespace findings): expanded, renders grade without blank summary/findings markdown containers.
+      const gradesOnlyCard = cards[0]!;
+      const gradesToggle = gradesOnlyCard.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      expect(gradesToggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(gradesOnlyCard.textContent).toContain("UX");
+      expect(gradesOnlyCard.textContent).toContain("B+");
+      expect(gradesOnlyCard.querySelectorAll(".chat-markdown")).toHaveLength(0);
+      expect(
+        Array.from(gradesOnlyCard.querySelectorAll("button")).some(
+          (btn) => btn.textContent?.trim() === "Accept",
+        ),
+      ).toBe(true);
+
+      // Round 1 (summary-only, no grades): expandable, collapsed initially, shows summary when toggled.
+      const summaryOnlyCard = cards[1]!;
+      const summaryToggle =
+        summaryOnlyCard.querySelector<HTMLButtonElement>("button[aria-expanded]");
+      expect(summaryToggle?.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => {
+        summaryToggle!.click();
+      });
+      expect(summaryToggle?.getAttribute("aria-expanded")).toBe("true");
+      expect(summaryOnlyCard.textContent).toContain(
+        "Review exited before submitting structured grades.",
+      );
+      expect(summaryOnlyCard.querySelectorAll(".chat-markdown")).toHaveLength(1);
     } finally {
       await unmount();
     }
