@@ -607,9 +607,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
   const isSwitching =
     props.activeSwitch?.instanceId === props.activeInstanceId &&
     activeSwitchStatuses.has(props.activeSwitch.status);
-  const isClaude =
-    providerCanSwitchAccount(activeProvider) &&
-    providerAccountActionSurface(activeProvider, "choose") === "claude";
+  const isClaude = providerAccountActionSurface(activeProvider, "choose") === "claude";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>

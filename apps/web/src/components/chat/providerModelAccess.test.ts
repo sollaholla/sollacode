@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { describeProviderModelAccess } from "./providerModelAccess.ts";
+import { describeProviderModelAccess, safeHttpsExternalUrl } from "./providerModelAccess.ts";
 import type { ServerProvider } from "@t3tools/contracts";
 
 function provider(overrides: Partial<ServerProvider> = {}): ServerProvider {
@@ -141,5 +141,30 @@ describe("describeProviderModelAccess", () => {
       describeProviderModelAccess(provider({ installed: false }), { canSwitchAccount: true })
         ?.title,
     ).toBe("Not installed");
+  });
+
+  it("validates external https URLs and rejects unsafe schemes, credentials, and remote loopback", () => {
+    expect(safeHttpsExternalUrl("https://auth.meta.com/device")).toBe(
+      "https://auth.meta.com/device",
+    );
+    expect(safeHttpsExternalUrl("javascript:alert(1)")).toBeNull();
+    expect(safeHttpsExternalUrl("data:text/html,<h1>x</h1>")).toBeNull();
+    expect(safeHttpsExternalUrl("http://example.com/plans")).toBeNull();
+    expect(safeHttpsExternalUrl("https://user:pass@example.com/plans")).toBeNull();
+    expect(safeHttpsExternalUrl("https://localhost:3000/cb", { rejectLoopback: true })).toBeNull();
+    expect(safeHttpsExternalUrl("https://127.0.0.1:3000/cb", { rejectLoopback: true })).toBeNull();
+    expect(safeHttpsExternalUrl("https://[::1]:3000/cb", { rejectLoopback: true })).toBeNull();
+
+    const unsafeNotice = describeProviderModelAccess(
+      provider({
+        modelAccess: {
+          state: "no-plan",
+          detail: "Add a plan.",
+          url: "javascript:alert(1)",
+        },
+      }),
+      { canSwitchAccount: true },
+    );
+    expect(unsafeNotice?.action).toBeNull();
   });
 });

@@ -81,6 +81,11 @@ process.stdin.on('data', (chunk) => {
     record({ method: message.method, params: message.params, hostArgs: process.argv.slice(2), hostPid: process.pid });
     if (message.method === 'initialized') { initialized = true; continue; }
     if (message.method === 'initialize') {
+      if (process.env.MUSE_TEST_FAIL_INIT_ONCE && !fs.existsSync(process.env.MUSE_TEST_FAIL_INIT_ONCE)) {
+        fs.writeFileSync(process.env.MUSE_TEST_FAIL_INIT_ONCE, 'failed-once');
+        send({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'transient init failure' } });
+        continue;
+      }
       if (!/^[a-z0-9_]+$/.test(message.params.clientInfo.name)) {
         send({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'clientInfo.name must be a machine identifier', data: { kind: 'invalidParams' } } });
         continue;
@@ -402,6 +407,7 @@ const setup = Effect.fn("MuseTest.setup")(function* (options?: {
   readonly slowReconcile?: boolean;
   readonly frozenOwner?: boolean;
   readonly storedRepair?: boolean;
+  readonly failInitOnce?: boolean;
 }) {
   const f = yield* Effect.acquireRelease(
     Effect.promise(() => fixture()),
@@ -414,6 +420,9 @@ const setup = Effect.fn("MuseTest.setup")(function* (options?: {
     environment: {
       ...f.environment,
       ...(options?.storedRepair ? { MUSE_TEST_STORED_REPAIR: "1" } : {}),
+      ...(options?.failInitOnce
+        ? { MUSE_TEST_FAIL_INIT_ONCE: NodePath.join(f.dir, "init-failed-once") }
+        : {}),
       ...(options?.frozenOwner ? { MUSE_TEST_FROZEN_OWNER: "1" } : {}),
       ...(options?.subscribeError ? { MUSE_TEST_SUBSCRIBE_ERROR: options.subscribeError } : {}),
       ...(options?.noSessionMcp ? { MUSE_TEST_NO_SESSION_MCP: "1" } : {}),
@@ -1754,6 +1763,23 @@ describe("MuseAdapter", () => {
         yield* Effect.sleep("25 millis");
       }
       expect(exited).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("cleans up connection state when initialize fails so subsequent connect succeeds", () =>
+    Effect.gen(function* () {
+      const f = yield* setup({ failInitOnce: true });
+      const first = yield* f.adapter.listModels!().pipe(Effect.result);
+      expect(first._tag).toBe("Failure");
+
+      // A fresh host must be spawned rather than short-circuiting on the failed connection.
+      const models = yield* f.adapter.listModels!();
+      expect(models.length).toBeGreaterThan(0);
+      const calls = yield* Effect.promise(() => readCalls(f.recordPath));
+      const initPids = new Set(
+        calls.filter((call) => call.method === "initialize").map((call) => call.hostPid),
+      );
+      expect(initPids.size).toBe(2);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

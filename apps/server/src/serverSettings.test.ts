@@ -1241,4 +1241,72 @@ it.layer(NodeServices.layer)("server settings", (it) => {
         });
       }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
+
+  it.effect(
+    "deletes providerApiKeyAccounts and underlying secrets when an instance is removed",
+    () =>
+      Effect.gen(function* () {
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const secretStore = yield* ServerSecretStore.ServerSecretStore;
+        const instanceId = ProviderInstanceId.make("deepcode_work");
+
+        yield* serverSettings.updateSettings({
+          providerInstanceChanges: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("deepcode"),
+              displayName: "Deep Code Work",
+            },
+          },
+        });
+        const withAccount = yield* serverSettings.updateSettings({
+          providerApiKeyAccountAction: {
+            action: "save",
+            instanceId,
+            id: "work-key",
+            name: "Work",
+            baseUrl: "https://api.example.com/v1",
+            apiKey: "sk-deepcode-secret-value",
+            activate: true,
+          },
+        });
+        const credentialId =
+          withAccount.providerApiKeyAccounts?.[instanceId]?.accounts[0]?.credentialId;
+        assert.isDefined(credentialId);
+        const secretKey = `provider-api-key-${instanceId}-${credentialId}`;
+        assert.isTrue(Option.isSome(yield* secretStore.get(secretKey)));
+
+        const afterRemove = yield* serverSettings.updateSettings({
+          providerInstanceChanges: {
+            [instanceId]: null,
+          },
+        });
+        assert.isUndefined(afterRemove.providerInstances[instanceId]);
+        assert.isUndefined(afterRemove.providerApiKeyAccounts?.[instanceId]);
+        assert.isTrue(Option.isNone(yield* secretStore.get(secretKey)));
+
+        // Recreating the same instanceId must not inherit old API keys.
+        yield* serverSettings.updateSettings({
+          providerInstanceChanges: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("deepcode"),
+              displayName: "Deep Code Work",
+            },
+          },
+        });
+        assert.isNull(yield* serverSettings.getProviderApiKey(instanceId));
+      }).pipe(
+        Effect.provide(
+          ServerSettingsModule.layer.pipe(
+            Layer.provideMerge(ServerSecretStore.layer),
+            Layer.provideMerge(
+              Layer.fresh(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-settings-remove-api-key-",
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+  );
 });

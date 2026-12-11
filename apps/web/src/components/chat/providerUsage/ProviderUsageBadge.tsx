@@ -139,7 +139,7 @@ export function ProviderUsageBadgeDetails(props: {
 
   const canSwitchThisProvider = providerCanSwitchAccount(provider);
   const renderAccounts =
-    canSwitchThisProvider && providerAccountActionSurface(provider, "choose") === "claude"
+    providerAccountActionSurface(provider, "choose") === "claude"
       ? props.renderAccounts
       : undefined;
   if (renderAccounts && accountsOpen) {

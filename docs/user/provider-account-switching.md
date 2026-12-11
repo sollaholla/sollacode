@@ -17,7 +17,7 @@ Claude Code and Antigravity may ask you to copy an authentication code from the 
 overlay shows a paste field and sends the code directly to the waiting provider process. The
 code is not saved in account-switch state. You can cancel while authentication is pending.
 If that login has already ended or the host restarted, the stale panel clears without requiring a
-page refresh. **Close** hides the panel while sign-in continues on the host; it does not cancel login.
+page refresh. **Hide** hides the panel while sign-in continues on the host; **Cancel sign-in** cancels the login.
 
 On a phone or another computer, a login that asks for a code (Claude Code, or Antigravity on an SSH
 host) finishes

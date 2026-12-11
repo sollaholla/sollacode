@@ -2,6 +2,7 @@ import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Ndjson from "effect/unstable/encoding/Ndjson";
@@ -56,7 +57,7 @@ export function makeMuseHostConnection(runtime: MuseHostRuntime, viewSync: MuseV
 
   let connectionScope: Scope.Closeable | null = null;
 
-  const disconnect = Effect.fn("MuseAdapter.disconnect")(function* () {
+  const disconnectUnlocked = Effect.fn("MuseAdapter.disconnect")(function* () {
     const detail = "The Muse session host was recycled.";
     for (const [id, deferred] of pending) {
       pending.delete(id);
@@ -77,10 +78,16 @@ export function makeMuseHostConnection(runtime: MuseHostRuntime, viewSync: MuseV
     if (activeScope) {
       yield* Scope.close(activeScope, Exit.void).pipe(Effect.ignore);
     }
+    // Drain any stale frames left in the outbox so a subsequent connect() never
+    // delivers them to the new Muse process.
+    yield* Queue.clear(outbox).pipe(Effect.ignore);
   });
+
+  const disconnect = () => disconnectUnlocked().pipe(connectionMutex.withPermit);
 
   const connect = Effect.fn("MuseAdapter.connect")(function* () {
     if (getConnection()) return;
+    yield* Queue.clear(outbox).pipe(Effect.ignore);
     const args = museServeArgs({ trustWorkspace: config.trustWorkspace ?? false });
     if (config.disableSandbox) args.push("--disable-sandbox");
     const command = yield* resolveSpawnCommand(config.binaryPath, args, {
@@ -116,136 +123,145 @@ export function makeMuseHostConnection(runtime: MuseHostRuntime, viewSync: MuseV
     connectionScope = connScope;
     setConnection(handle);
 
-    yield* Stream.fromQueue(outbox).pipe(
-      Stream.encodeText,
-      Stream.run(handle.stdin),
-      Effect.ignore,
-      Effect.forkIn(connScope),
-    );
-
-    // Nothing answers once the read loop is gone -- the host exited, or this
-    // scope is closing and interrupted the loop ahead of the finalizers that
-    // still want to talk to the host. Every request and steer waiting on an
-    // answer would otherwise sit out the full request timeout.
-    const abandonWaiters = Effect.gen(function* () {
-      // A protocol reader can fail while its process is still alive. Stop
-      // that exact owned process before publishing the recoverable failure.
-      if (getConnection() !== handle) return;
-      setConnection(null);
-      const stopped = yield* closeOwnedHandle(handle);
-      const detail = stopped
-        ? "The Muse session host is no longer answering."
-        : "[muse-progress-timeout] The Muse protocol stream failed and its host exit could not be confirmed. Check the host before resuming.";
-      for (const [id, deferred] of pending) {
-        pending.delete(id);
-        Deferred.doneUnsafe(deferred, Effect.fail(error("read", detail)));
-      }
-      for (const context of sessions.values()) {
-        const turnId = context.activeTurnId;
-        context.activeTurnId = null;
-        failAllPendingSteers(context, detail);
-        context.session = {
-          ...context.session,
-          status: "closed",
-          activeTurnId: undefined,
-          updatedAt: now(),
-          lastError: detail,
-        };
-        emit({
-          ...base(context.session.threadId, turnId ?? undefined),
-          type: "runtime.error",
-          payload: { message: detail },
-        });
-        if (turnId)
-          emit({
-            ...base(context.session.threadId, turnId),
-            type: "turn.completed",
-            payload: { state: "failed", errorMessage: detail },
-          });
-        emit({
-          ...base(context.session.threadId),
-          type: "session.exited",
-          payload: { reason: detail, recoverable: true, exitKind: "error" },
-        });
-      }
-    });
-    yield* handle.stdout.pipe(
-      Stream.pipeThroughChannel(Ndjson.decode({ ignoreEmptyLines: true })),
-      Stream.runForEach((value) =>
-        Effect.suspend(() => {
-          const message = parseMuseMessage(value);
-          if (!message) return Effect.void;
-          if (message.kind === "notification") {
-            return onNotification(message.method, message.params);
-          }
-          if (message.kind === "request") {
-            const notificationMethod =
-              message.method === "approval/request"
-                ? "approval/requested"
-                : message.method === "userInput/request"
-                  ? "userInput/requested"
-                  : undefined;
-            if (!notificationMethod) {
-              return write(
-                encodeMuseFrame({
-                  jsonrpc: "2.0",
-                  id: message.id,
-                  error: {
-                    code: -32601,
-                    message: `method not found: ${message.method}`,
-                    data: { kind: "methodNotFound" },
-                  },
-                }),
-              );
-            }
-            return onNotification(notificationMethod, message.params).pipe(
-              Effect.andThen(
-                write(encodeMuseFrame({ jsonrpc: "2.0", id: message.id, result: {} })),
-              ),
-            );
-          }
-          if (message.kind === "result") {
-            const deferred = pending.get(message.id);
-            if (deferred) Deferred.doneUnsafe(deferred, Effect.succeed(message.result));
-            return Effect.void;
-          }
-          if (message.kind === "error") {
-            const deferred = pending.get(message.id);
-            if (deferred) {
-              Deferred.doneUnsafe(
-                deferred,
-                Effect.fail(error(`muse:${message.errorKind ?? "error"}`, message.message)),
-              );
-            }
-          }
-          return Effect.void;
-        }),
-      ),
-      Effect.ignore,
-      Effect.ensuring(abandonWaiters),
-      Effect.forkIn(connScope),
-    );
-    yield* handle.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkIn(connScope));
-
-    const initialize = yield* request("initialize", {
-      // MSP requires a machine identifier here; the hyphenated product name is
-      // rejected outright.
-      clientInfo: { name: MUSE_CLIENT_NAME, version: "1" },
-      capabilities: { userInputDialogs: false, requestedCapabilities: ["sessionMcp"] },
-    });
-    setSessionMcpAvailable(
-      Array.isArray(asRecord(initialize)["grantedCapabilities"]) &&
-        (asRecord(initialize)["grantedCapabilities"] as unknown[]).includes("sessionMcp"),
-    );
-    const fingerprint = stringField(asRecord(asRecord(initialize)["schema"])["fingerprint"]);
-    if (fingerprint && fingerprint !== MUSE_VERIFIED_SCHEMA_FINGERPRINT) {
-      yield* Effect.logWarning(
-        `Muse reports MSP schema fingerprint ${fingerprint}, not the ${MUSE_VERIFIED_SCHEMA_FINGERPRINT} this build was written against. Re-run \`muse schema generate-ts\` and diff if events look wrong.`,
+    yield* Effect.gen(function* () {
+      yield* Stream.fromQueue(outbox).pipe(
+        Stream.encodeText,
+        Stream.run(handle.stdin),
+        Effect.ignore,
+        Effect.forkIn(connScope),
       );
-    }
-    // The handshake is two-step: without this notification every later call
-    // fails `notInitialized`.
-    yield* notify("initialized", {});
+
+      // Nothing answers once the read loop is gone -- the host exited, or this
+      // scope is closing and interrupted the loop ahead of the finalizers that
+      // still want to talk to the host. Every request and steer waiting on an
+      // answer would otherwise sit out the full request timeout.
+      const abandonWaiters = Effect.gen(function* () {
+        // A protocol reader can fail while its process is still alive. Stop
+        // that exact owned process before publishing the recoverable failure.
+        if (getConnection() !== handle) return;
+        setConnection(null);
+        const stopped = yield* closeOwnedHandle(handle);
+        const detail = stopped
+          ? "The Muse session host is no longer answering."
+          : "[muse-progress-timeout] The Muse protocol stream failed and its host exit could not be confirmed. Check the host before resuming.";
+        for (const [id, deferred] of pending) {
+          pending.delete(id);
+          Deferred.doneUnsafe(deferred, Effect.fail(error("read", detail)));
+        }
+        for (const context of sessions.values()) {
+          const turnId = context.activeTurnId;
+          context.activeTurnId = null;
+          failAllPendingSteers(context, detail);
+          context.session = {
+            ...context.session,
+            status: "closed",
+            activeTurnId: undefined,
+            updatedAt: now(),
+            lastError: detail,
+          };
+          emit({
+            ...base(context.session.threadId, turnId ?? undefined),
+            type: "runtime.error",
+            payload: { message: detail },
+          });
+          if (turnId)
+            emit({
+              ...base(context.session.threadId, turnId),
+              type: "turn.completed",
+              payload: { state: "failed", errorMessage: detail },
+            });
+          emit({
+            ...base(context.session.threadId),
+            type: "session.exited",
+            payload: { reason: detail, recoverable: true, exitKind: "error" },
+          });
+        }
+      });
+      yield* handle.stdout.pipe(
+        Stream.pipeThroughChannel(Ndjson.decode({ ignoreEmptyLines: true })),
+        Stream.runForEach((value) =>
+          Effect.suspend(() => {
+            const message = parseMuseMessage(value);
+            if (!message) return Effect.void;
+            if (message.kind === "notification") {
+              return onNotification(message.method, message.params);
+            }
+            if (message.kind === "request") {
+              const notificationMethod =
+                message.method === "approval/request"
+                  ? "approval/requested"
+                  : message.method === "userInput/request"
+                    ? "userInput/requested"
+                    : undefined;
+              if (!notificationMethod) {
+                return write(
+                  encodeMuseFrame({
+                    jsonrpc: "2.0",
+                    id: message.id,
+                    error: {
+                      code: -32601,
+                      message: `method not found: ${message.method}`,
+                      data: { kind: "methodNotFound" },
+                    },
+                  }),
+                );
+              }
+              return onNotification(notificationMethod, message.params).pipe(
+                Effect.andThen(
+                  write(encodeMuseFrame({ jsonrpc: "2.0", id: message.id, result: {} })),
+                ),
+              );
+            }
+            if (message.kind === "result") {
+              const deferred = pending.get(message.id);
+              if (deferred) Deferred.doneUnsafe(deferred, Effect.succeed(message.result));
+              return Effect.void;
+            }
+            if (message.kind === "error") {
+              const deferred = pending.get(message.id);
+              if (deferred) {
+                Deferred.doneUnsafe(
+                  deferred,
+                  Effect.fail(error(`muse:${message.errorKind ?? "error"}`, message.message)),
+                );
+              }
+            }
+            return Effect.void;
+          }),
+        ),
+        Effect.ignore,
+        Effect.ensuring(abandonWaiters),
+        Effect.forkIn(connScope),
+      );
+      yield* handle.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkIn(connScope));
+
+      const initialize = yield* request("initialize", {
+        // MSP requires a machine identifier here; the hyphenated product name is
+        // rejected outright.
+        clientInfo: { name: MUSE_CLIENT_NAME, version: "1" },
+        capabilities: { userInputDialogs: false, requestedCapabilities: ["sessionMcp"] },
+      });
+      setSessionMcpAvailable(
+        Array.isArray(asRecord(initialize)["grantedCapabilities"]) &&
+          (asRecord(initialize)["grantedCapabilities"] as unknown[]).includes("sessionMcp"),
+      );
+      const fingerprint = stringField(asRecord(asRecord(initialize)["schema"])["fingerprint"]);
+      if (fingerprint && fingerprint !== MUSE_VERIFIED_SCHEMA_FINGERPRINT) {
+        yield* Effect.logWarning(
+          `Muse reports MSP schema fingerprint ${fingerprint}, not the ${MUSE_VERIFIED_SCHEMA_FINGERPRINT} this build was written against. Re-run \`muse schema generate-ts\` and diff if events look wrong.`,
+        );
+      }
+      // The handshake is two-step: without this notification every later call
+      // fails `notInitialized`.
+      yield* notify("initialized", {});
+    }).pipe(
+      // If handshake/initialization fails or is interrupted, tear down the
+      // child scope, subprocess, I/O fibers, and connection state immediately
+      // so subsequent connect() calls spawn a fresh host.
+      Effect.onExit((exit) =>
+        Exit.isFailure(exit) ? disconnectUnlocked().pipe(Effect.ignore) : Effect.void,
+      ),
+    );
   }, connectionMutex.withPermit);
 
   /**

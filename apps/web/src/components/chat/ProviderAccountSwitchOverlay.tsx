@@ -10,7 +10,7 @@ import {
   LoaderCircleIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { memo, useId, useState } from "react";
+import { memo, useEffect, useId, useState } from "react";
 
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -111,6 +111,9 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
 
   const codeHintId = useId();
   const [authCodeInput, setAuthCodeInput] = useState("");
+  useEffect(() => {
+    setAuthCodeInput("");
+  }, [props.state.id]);
   const statusText = opensHere
     ? props.state.status === "waiting_for_code"
       ? "Open the sign-in page here, sign in, then paste the code it shows."

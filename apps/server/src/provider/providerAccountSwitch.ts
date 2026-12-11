@@ -904,6 +904,9 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     const shouldRefreshAfterCancel = flow.state.intent === "reauthenticate";
     // Keep the scope lock held until the subprocess/PTY finishes terminating.
     if (flow.interrupt) yield* flow.interrupt;
+    // Re-check status: the flow may have reached a terminal state (succeeded or
+    // failed) concurrently before interruption took effect.
+    if (!activeStatuses.has(flow.state.status)) return flow.state;
     const updatedAt = yield* nowIsoEffect;
     flow.state = {
       ...flow.state,

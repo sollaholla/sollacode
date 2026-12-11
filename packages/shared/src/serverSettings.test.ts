@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import { describe, expect, it } from "vite-plus/test";
+import { deepMerge } from "./Struct.ts";
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
 import { createModelSelection } from "./model.ts";
 import {
@@ -657,5 +658,17 @@ describe("serverSettings helpers", () => {
     });
 
     expect(resolved.pauseWhenOnBattery).toBe(false);
+  });
+
+  it("guards deepMerge against prototype-pollution keys", () => {
+    const patch = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"safe":"ok"}',
+    ) as Record<string, unknown>;
+    const merged = deepMerge({ safe: "initial" } as Record<string, unknown>, patch);
+    expect(merged["safe"]).toBe("ok");
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    expect(Object.hasOwn(merged, "__proto__")).toBe(false);
+    expect(Object.hasOwn(merged, "constructor")).toBe(false);
+    expect(Object.hasOwn(merged, "prototype")).toBe(false);
   });
 });
