@@ -1551,8 +1551,57 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       expect(acceptButton).toBeDefined();
       expect(acceptButton!.disabled).toBe(true);
       expect(heldNeedsYou.container.textContent).toContain("Resolve the priority blocker");
+      const shortErrorToggle = Array.from(
+        heldNeedsYou.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Show full error"));
+      expect(shortErrorToggle).toBeUndefined();
     } finally {
       await heldNeedsYou.unmount();
+    }
+
+    const longAttentionMessage = [
+      "Could not fast-forward main because local changes in the base checkout overlap:",
+      "- apps/server/src/vibe/VibeScheduler.ts",
+      "- apps/server/src/vibe/vibeGit.ts",
+      "- apps/web/src/components/vibe/VibeItemDetailPanel.tsx",
+      "Please commit or stash those edits before retrying.",
+    ].join("\n");
+    const longAttentionPanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "merge-blocked",
+          message: longAttentionMessage,
+          at: "2026-12-10T10:25:00.000Z",
+        },
+      }),
+    });
+    try {
+      const toggleButton = Array.from(
+        longAttentionPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.trim() === "Show full error");
+      expect(toggleButton).toBeDefined();
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
+      const clampedBody = toggleButton?.previousElementSibling;
+      expect(clampedBody?.className).toContain("line-clamp-3");
+      expect(clampedBody?.className).toContain("whitespace-pre-wrap");
+
+      await act(async () => {
+        toggleButton!.click();
+      });
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("true");
+      expect(toggleButton?.textContent?.trim()).toBe("Show less");
+      expect(clampedBody?.className).not.toContain("line-clamp-3");
+      expect(clampedBody?.className).toContain("overflow-y-auto");
+
+      await act(async () => {
+        toggleButton!.click();
+      });
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
+      expect(toggleButton?.textContent?.trim()).toBe("Show full error");
+      expect(clampedBody?.className).toContain("line-clamp-3");
+    } finally {
+      await longAttentionPanel.unmount();
     }
   });
 });

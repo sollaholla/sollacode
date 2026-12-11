@@ -171,6 +171,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
+import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
@@ -3137,7 +3138,9 @@ export function VibeBoardPage({
             <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-2">
               <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="wrap-anywhere font-medium">{leadAttention.attention.message}</span>
+                <span className="line-clamp-2 wrap-anywhere font-medium leading-snug">
+                  <RedactedInlineText text={leadAttention.attention.message} />
+                </span>
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                   {columns.needsYou.length > 1 ? (
                     <span className="shrink-0">{columns.needsYou.length} items need attention</span>
@@ -4182,8 +4185,8 @@ export function VibeBoardPage({
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-4">
             {createError ? (
-              <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                {createError}
+              <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs leading-snug text-destructive">
+                <VibeCollapsibleText text={createError} expandLabel="Show full error" />
               </div>
             ) : null}
 

@@ -14,6 +14,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
   cleanUpVibeItem,
   detectVibeWorkspace,
+  fastForwardTargetToWorktree,
   inspectVibeItemChanges,
   itemWorkingDirectory,
   landVibeItem,
@@ -229,6 +230,114 @@ describe("landVibeItem", () => {
       expect(result.kind).toBe("blocked");
       expect(read(repo, "app.txt")).toBe("person's unsaved edit\nline two\n");
       expect(git(repo, "rev-parse", "main")).toBe(baseHead);
+    }),
+  );
+
+  it.effect(
+    "reports target-moved when a checked-out target branch diverges before fast-forward",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        write(worktree, "feature.txt", "feature\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "feature");
+
+        // Advance checked-out main after the worktree branched.
+        write(repo, "other.txt", "main moved\n");
+        git(repo, "add", "--all");
+        git(repo, "commit", "--message", "advance main");
+
+        const result = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree,
+          targetBranch: "main",
+        });
+
+        expect(result.kind).toBe("target-moved");
+        if (result.kind === "target-moved") {
+          expect(result.detail).not.toContain("hint:");
+        }
+      }),
+  );
+
+  it.effect(
+    "reports target-moved when an unchecked-out target branch diverges before fast-forward",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        git(repo, "switch", "--create", "elsewhere");
+        const worktree = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/item-diverge",
+        });
+        write(worktree, "feature.txt", "feature\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "feature");
+
+        // Advance main while another branch is checked out in repo.
+        const otherWorktree = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/other-advance",
+        });
+        write(otherWorktree, "other.txt", "other\n");
+        git(otherWorktree, "add", "--all");
+        git(otherWorktree, "commit", "--message", "other");
+        const otherHead = git(otherWorktree, "rev-parse", "HEAD");
+        git(repo, "update-ref", "refs/heads/main", otherHead);
+
+        const result = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree,
+          targetBranch: "main",
+        });
+
+        expect(result.kind).toBe("target-moved");
+      }),
+  );
+
+  it.effect("strips git hint noise from blocked merge errors", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "feature.txt", "feature\n");
+      git(worktree, "add", "--all");
+      git(worktree, "commit", "--message", "feature");
+
+      const hintyRunner: VibeGitRunner = {
+        run: (cwd, args) =>
+          Effect.sync(() => {
+            if (args.includes("merge") && args.includes("--ff-only")) {
+              return {
+                exitCode: 128,
+                stdout: "",
+                stderr: [
+                  "hint: Diverging branches can't be fast-forwarded, you need to either:",
+                  "hint: ",
+                  "hint: \tgit merge --no-ff",
+                  'hint: Disable this message with "git config set advice.diverging false"',
+                  "fatal: Not possible to fast-forward, aborting.",
+                ].join("\n"),
+              };
+            }
+            return runGit(cwd, args);
+          }),
+        createWorktree: runner.createWorktree,
+      };
+
+      const result = yield* fastForwardTargetToWorktree(hintyRunner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+      });
+
+      expect(result.kind).toBe("blocked");
+      if (result.kind === "blocked") {
+        expect(result.detail).not.toContain("hint:");
+        expect(result.detail).toContain("fatal: Not possible to fast-forward, aborting.");
+      }
     }),
   );
 

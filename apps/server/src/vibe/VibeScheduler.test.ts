@@ -3247,6 +3247,179 @@ describe("VibeScheduler in a git project", () => {
   );
 
   it.effect(
+    "autonomously re-merges and lands when checked-out main advances cleanly during Release Agent audit",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-ff-clean-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+
+        const item = yield* startItem(world, "Auto-merge diverged clean");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "feature.txt"), "from-item\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.strictEqual(auditing.status, "merging");
+        assert.ok(auditing.releaseThreadId);
+
+        // Checked-out main advances on an unrelated file while the Release Agent audits.
+        NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "from-main\n");
+        runGit(repo, ["add", "--all"]);
+        runGit(repo, ["commit", "--message", "advance main during audit"]);
+
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId!,
+          verdict: "approve",
+          summary: "Audited cleanly.",
+        });
+        yield* scheduler.drain;
+
+        const landed = yield* getItem(item.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.strictEqual(landed.attention, null);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "feature.txt"), "utf8"),
+          "from-item\n",
+        );
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "other.txt"), "utf8"),
+          "from-main\n",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "autonomously routes conflicts to the Builder when checked-out main diverges with conflicting edits after Release Agent approval",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "vibe-release-ff-conflict-"),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+
+        const item = yield* startItem(world, "Auto-resolve diverged conflict");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "item-version\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.strictEqual(auditing.status, "merging");
+        assert.ok(auditing.releaseThreadId);
+
+        // Checked-out main modifies the same file before fast-forward runs.
+        NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "main-version\n");
+        runGit(repo, ["add", "--all"]);
+        runGit(repo, ["commit", "--message", "conflicting main edit"]);
+
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId!,
+          verdict: "approve",
+          summary: "Audited cleanly before main moved.",
+        });
+        yield* scheduler.drain;
+
+        const routed = yield* getItem(item.itemId);
+        assert.strictEqual(routed.status, "working");
+        assert.strictEqual(routed.attention, null);
+        assert.ok(routed.releaseApprovedAt, "release approval persists for automatic re-merge");
+        assert.strictEqual(routed.releaseDecision, null);
+        const prompt = lastTurnStart(world);
+        assert.strictEqual(prompt.threadId, routed.workerThreadId);
+        assert.include(prompt.message.text, "app.txt");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "refreshes releaseWorkspaceFingerprint after auto-merging diverged main so a subsequent retry never trips reviewer-edited",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-ff-retry-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+
+        const item = yield* startItem(world, "Retry after dirty main cleared");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "item-change\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.ok(auditing.releaseThreadId);
+
+        // Checked-out main both advances on another file AND holds an uncommitted edit on app.txt.
+        NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "from-main\n");
+        runGit(repo, ["add", "other.txt"]);
+        runGit(repo, ["commit", "--message", "advance main"]);
+        NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "local-unsaved\n");
+
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId!,
+          verdict: "approve",
+          summary: "Audited cleanly.",
+        });
+        yield* scheduler.drain;
+
+        // Auto-merge updated the item worktree, then safely blocked on local dirty edit in main.
+        const blocked = yield* getItem(item.itemId);
+        assert.strictEqual(blocked.status, "needs-you");
+        assert.strictEqual(blocked.attention?.kind, "merge-blocked");
+        assert.notInclude(blocked.attention?.message ?? "", "hint:");
+
+        // User restores the local edit and retries merge -> lands cleanly without reviewer-edited error.
+        runGit(repo, ["checkout", "--", "app.txt"]);
+        yield* boards.retryItem(item.itemId, "front");
+        yield* scheduler.drain;
+
+        const landed = yield* getItem(item.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"),
+          "item-change\n",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "recovers cleanly when canonical Reviewer, Advisor, or idle Builder chats are archived",
     () => {
       const world = newWorld();

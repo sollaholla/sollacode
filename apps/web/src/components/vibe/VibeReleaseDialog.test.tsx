@@ -1588,4 +1588,70 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("collapses long multi-line deploy errors by default and expands them inside a bounded scroll area", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const longDeployError = [
+      "Local install preflight failed without modifying the checkout:",
+      "1. Dirty working tree (5 modified tracked files on branch main):",
+      "- apps/desktop/package.json",
+      "- apps/server/package.json",
+      "- apps/server/src/vibe/VibeScheduler.ts",
+      "- apps/web/src/components/vibe/VibeReleaseHistory.tsx",
+      "- packages/contracts/package.json",
+      "Action required: Commit or move uncommitted changes out of /Users/me/acme and retry.",
+    ].join("\n");
+    const longFailureEntry: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-long-failure" as VibeReleaseId,
+      deployError: longDeployError,
+      deploySummary: "Preflight blocked local install due to dirty working tree.",
+    };
+    fixture.previewResult = AsyncResult.success(makePreview(""));
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="deploy"
+              recentReleases={[longFailureEntry]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              deployPrompt="Run deploy"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
+      const toggleButton = Array.from(panel.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === "Show full error",
+      );
+      expect(toggleButton).toBeDefined();
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
+      const errorBody = toggleButton?.previousElementSibling;
+      expect(errorBody?.className).toContain("line-clamp-3");
+      expect(errorBody?.className).toContain("whitespace-pre-wrap");
+
+      await act(async () => {
+        toggleButton!.click();
+      });
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("true");
+      expect(toggleButton?.textContent?.trim()).toBe("Show less");
+      expect(errorBody?.className).not.toContain("line-clamp-3");
+      expect(errorBody?.className).toContain("max-h-60");
+      expect(errorBody?.className).toContain("overflow-y-auto");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

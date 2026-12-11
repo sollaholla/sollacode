@@ -102,6 +102,8 @@ export const VIBE_PROMPT_START_STALL_MS = 120_000;
 export const VIBE_MAX_PROMPT_RETRIES = 2;
 /** Automatic restarts of a Release Agent audit if its chat is archived or deleted mid-audit. */
 export const VIBE_MAX_RELEASE_THREAD_RECOVERIES = 2;
+/** Automatic re-merge retries when targetBranch advances while landing an approved item. */
+export const VIBE_MAX_FAST_FORWARD_ATTEMPTS = 3;
 /** A worker that stopped without handing in is given this long to be continued by Agent mode. */
 export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
 /** An errored turn is given this long for the provider's own retries before the item needs the person. */
@@ -2682,6 +2684,45 @@ export const make = Effect.gen(function* () {
           }
         });
 
+      const routeMergeConflictToBuilder = Effect.fn("VibeScheduler.routeMergeConflictToBuilder")(
+        function* (targetItem: VibeItemRecord, files: ReadonlyArray<string>, noteText: string) {
+          const prompt = vibeWorkerMergeConflictPrompt({
+            item: {
+              ...itemBrief(targetItem, board, context),
+              workspace: {
+                ...itemBrief(targetItem, board, context).workspace,
+                baseBranch: targetBranch,
+              },
+            },
+            files,
+          });
+          yield* patchItem(targetItem, (latest, now) =>
+            latest.status === "merging"
+              ? {
+                  ...latest,
+                  status: "working",
+                  activeReviewId: null,
+                  releaseDecision: null,
+                  releaseThreadId: null,
+                  releasePromptMessageId: null,
+                  releasePromptDispatchedAt: null,
+                  releasePromptAttempts: 0,
+                  releaseWorkspaceFingerprint: null,
+                  releaseNudgedAt: null,
+                  releaseConflictFiles: [],
+                  promptText: prompt,
+                  promptMessageId: null,
+                  promptDispatchedAt: null,
+                  promptAttempts: 0,
+                  submittedAt: null,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          yield* note(targetItem, noteText);
+        },
+      );
+
       // Fast direct-merge path when the user disables the Release Agent review.
       if (board.autoReleaseReview === false) {
         const landed = yield* landVibeItem(boards.git, {
@@ -2705,34 +2746,14 @@ export const make = Effect.gen(function* () {
           case "landed":
             return yield* finalizeLanded(result.commit);
           case "conflict": {
-            const prompt = vibeWorkerMergeConflictPrompt({
-              item: {
-                ...itemBrief(item, board, context),
-                workspace: {
-                  ...itemBrief(item, board, context).workspace,
-                  baseBranch: targetBranch,
-                },
-              },
-              files: result.files,
-            });
-            yield* patchItem(item, (latest, now) =>
-              latest.status === "merging"
-                ? {
-                    ...latest,
-                    status: "working",
-                    activeReviewId: null,
-                    promptText: prompt,
-                    promptMessageId: null,
-                    updatedAt: now,
-                  }
-                : null,
-            );
-            yield* note(
+            yield* routeMergeConflictToBuilder(
               item,
+              result.files,
               `Merge conflict with ${targetBranch} in ${result.files.length} file${result.files.length === 1 ? "" : "s"}; the Builder is automatically resolving it and re-verifying before finishing the release.`,
             );
             return;
           }
+          case "target-moved":
           case "blocked":
             yield* needsYou(item, "merge-blocked", result.detail);
             return;
@@ -2742,17 +2763,18 @@ export const make = Effect.gen(function* () {
       // Release Agent audit path (default):
       // Phase 1: Approved by Release Agent -> verify read-only fingerprint & fast-forward target branch.
       if (item.releaseDecision === "approved") {
-        if (item.releaseWorkspaceFingerprint !== null) {
+        let activeItem = item;
+        if (activeItem.releaseWorkspaceFingerprint !== null) {
           const currentFingerprint = yield* workspaceFingerprint(
             boards.git,
-            workingDirectory(item, context),
+            workingDirectory(activeItem, context),
           ).pipe(Effect.orElseSucceed(() => null));
           if (
             currentFingerprint !== null &&
-            currentFingerprint !== item.releaseWorkspaceFingerprint
+            currentFingerprint !== activeItem.releaseWorkspaceFingerprint
           ) {
             yield* needsYou(
-              item,
+              activeItem,
               "reviewer-edited",
               "The Release Agent modified files in the worktree during audit; merge aborted for safety.",
             );
@@ -2765,57 +2787,81 @@ export const make = Effect.gen(function* () {
           targetBranch,
         }).pipe(Effect.result);
 
-        // If another item landed on targetBranch while this Release Agent was auditing,
-        // re-merge targetBranch into the worktree: if still clean, land right away; if
-        // conflicted, re-run the Release Agent against the new conflict.
-        if (
+        // If targetBranch moved while this Release Agent was auditing (or before a
+        // retry), automatically merge the latest targetBranch into the worktree:
+        // - If still clean, refresh the stored fingerprint and fast-forward right away.
+        // - If conflicted, hand straight to the Builder to resolve and re-verify.
+        let notedTargetMoved = false;
+        for (
+          let attempt = 0;
+          attempt < VIBE_MAX_FAST_FORWARD_ATTEMPTS &&
           landed._tag === "Success" &&
-          landed.success.kind === "blocked" &&
-          landed.success.detail.includes("moved while")
+          landed.success.kind === "target-moved";
+          attempt += 1
         ) {
           const rePrepared = yield* prepareVibeMergeInWorktree(boards.git, {
             root: repositoryRoot,
             worktree: worktreePath,
             targetBranch,
             fallbackBaseBranch,
-            requireExistingTarget: item.deployRecovery !== undefined,
-            title: item.title,
+            requireExistingTarget: activeItem.deployRecovery !== undefined,
+            title: activeItem.title,
           }).pipe(Effect.result);
-          if (rePrepared._tag === "Success" && rePrepared.success.kind === "clean") {
-            landed = yield* fastForwardTargetToWorktree(boards.git, {
-              root: repositoryRoot,
-              worktree: worktreePath,
-              targetBranch,
-            }).pipe(Effect.result);
-          } else if (rePrepared._tag === "Success" && rePrepared.success.kind === "conflict") {
-            const conflictFiles = [...rePrepared.success.files];
-            yield* patchItem(item, (latest, now) =>
-              latest.status === "merging"
-                ? {
-                    ...latest,
-                    releaseDecision: null,
-                    releaseThreadId: null,
-                    releasePromptMessageId: null,
-                    releasePromptDispatchedAt: null,
-                    releasePromptAttempts: 0,
-                    releaseWorkspaceFingerprint: null,
-                    releaseNudgedAt: null,
-                    releaseConflictFiles: conflictFiles,
-                    updatedAt: now,
-                  }
-                : null,
-            );
-            yield* note(
-              item,
-              `${targetBranch} moved and introduced conflicts in ${conflictFiles.length} file${conflictFiles.length === 1 ? "" : "s"}; re-running Release Agent audit.`,
+          if (rePrepared._tag === "Failure") {
+            yield* needsYou(
+              activeItem,
+              "merge-blocked",
+              `Git failed while updating the item branch from ${targetBranch}: ${rePrepared.failure.detail}`,
             );
             return;
           }
+          if (rePrepared.success.kind === "blocked") {
+            yield* needsYou(activeItem, "merge-blocked", rePrepared.success.detail);
+            return;
+          }
+          if (rePrepared.success.kind === "conflict") {
+            const conflictFiles = [...rePrepared.success.files];
+            yield* routeMergeConflictToBuilder(
+              activeItem,
+              conflictFiles,
+              `${targetBranch} moved and introduced conflicts in ${conflictFiles.length} file${conflictFiles.length === 1 ? "" : "s"}; the Builder is automatically resolving them and re-verifying before finishing the release.`,
+            );
+            yield* boards.wake;
+            return;
+          }
+          const updatedFingerprint = yield* workspaceFingerprint(
+            boards.git,
+            workingDirectory(activeItem, context),
+          ).pipe(Effect.orElseSucceed(() => null));
+          const updatedItem = yield* patchItem(activeItem, (latest, now) =>
+            latest.status === "merging"
+              ? {
+                  ...latest,
+                  releaseWorkspaceFingerprint: updatedFingerprint,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (updatedItem !== null) {
+            activeItem = updatedItem;
+          }
+          if (!notedTargetMoved) {
+            notedTargetMoved = true;
+            yield* note(
+              activeItem,
+              `${targetBranch} moved while landing; merged the latest ${targetBranch} into the item branch cleanly.`,
+            );
+          }
+          landed = yield* fastForwardTargetToWorktree(boards.git, {
+            root: repositoryRoot,
+            worktree: worktreePath,
+            targetBranch,
+          }).pipe(Effect.result);
         }
 
         if (landed._tag === "Failure") {
           yield* needsYou(
-            item,
+            activeItem,
             "merge-blocked",
             `Git failed while merging into ${targetBranch}: ${landed.failure.detail}`,
           );
@@ -2825,11 +2871,11 @@ export const make = Effect.gen(function* () {
           return yield* finalizeLanded(landed.success.commit);
         }
         yield* needsYou(
-          item,
+          activeItem,
           "merge-blocked",
-          landed.success.kind === "blocked"
-            ? landed.success.detail
-            : `Conflicts remain in ${landed.success.files.join(", ")}.`,
+          landed.success.kind === "conflict"
+            ? `Conflicts remain in ${landed.success.files.join(", ")}.`
+            : landed.success.detail,
         );
         return;
       }
