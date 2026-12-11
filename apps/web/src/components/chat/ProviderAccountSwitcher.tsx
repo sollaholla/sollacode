@@ -13,7 +13,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
@@ -60,11 +60,18 @@ function providerAccountIdentity(provider: ServerProvider): {
   readonly sensitive: string | null;
   readonly fallback: string;
 } {
+  const authenticated = provider.auth.status === "authenticated";
   return {
-    sensitive: provider.auth.email?.trim() || provider.auth.label?.trim() || null,
+    sensitive: authenticated
+      ? provider.auth.email?.trim() || provider.auth.label?.trim() || null
+      : null,
     fallback:
-      provider.auth.type?.trim() ||
-      (provider.auth.status === "unauthenticated" ? "Not signed in" : "Account unavailable"),
+      (authenticated ? provider.auth.type?.trim() : null) ||
+      (providerNeedsAccountRepair(provider)
+        ? "Sign-in needs repair"
+        : provider.auth.status === "unauthenticated"
+          ? "Not signed in"
+          : "Account unavailable"),
   };
 }
 
@@ -102,8 +109,10 @@ export function orderClaudeAccounts(
 
 /** The plan Claude reports ("Claude Max"), never the email. */
 function accountPlan(provider: ServerProvider): string | null {
+  if (provider.auth.status !== "authenticated") return null;
   const label = provider.auth.label?.trim();
-  if (!label || label === provider.auth.email?.trim()) return null;
+  const email = provider.auth.email?.trim();
+  if (!label || (email && label.toLowerCase() === email.toLowerCase())) return null;
   return label;
 }
 
@@ -156,11 +165,13 @@ function ClaudeAccountRow(props: {
     .replace(/\s+subscription$/iu, "");
   const status = props.signingIn
     ? "Signing in…"
-    : signedOut
-      ? "Signed out"
-      : signedIn
-        ? "Signed in"
-        : "Checking sign-in…";
+    : providerNeedsAccountRepair(provider)
+      ? "Sign-in needs repair"
+      : signedOut
+        ? "Signed out"
+        : signedIn
+          ? "Signed in"
+          : "Checking sign-in…";
 
   return (
     <li
@@ -287,6 +298,14 @@ function ClaudeAccountRow(props: {
           aria-label={`Confirm removing ${name}`}
           aria-describedby={confirmWarningId}
           className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs"
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              restoreRemoveFocusRef.current = true;
+              props.onCancelRemove?.();
+            }
+          }}
         >
           <p id={confirmWarningId} className="text-foreground">
             Remove {name} from this environment’s provider list? Chats and Vibe roles that use it
@@ -297,7 +316,6 @@ function ClaudeAccountRow(props: {
               ref={cancelRemoveButtonRef}
               size="xs"
               variant="outline"
-              aria-describedby={confirmWarningId}
               disabled={props.removing}
               onClick={() => {
                 restoreRemoveFocusRef.current = true;
@@ -309,7 +327,6 @@ function ClaudeAccountRow(props: {
             <Button
               size="xs"
               variant="destructive"
-              aria-describedby={confirmWarningId}
               disabled={props.removing}
               onClick={() => {
                 restoreRemoveFocusRef.current = true;
@@ -342,13 +359,17 @@ export type ClaudeAccountsPanelProps = Omit<ProviderAccountSwitcherProps, "activ
  */
 export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
   const persistedByAccountKey = useProviderUsageStore((state) => state.byAccountKey);
-  const accounts = orderClaudeAccounts(props.providers);
-  const summaries = deriveProviderUsageSummaries(
-    accounts,
-    [],
-    persistedByAccountKey,
-    Date.now(),
-    props.environmentId,
+  const accounts = useMemo(() => orderClaudeAccounts(props.providers), [props.providers]);
+  const summaries = useMemo(
+    () =>
+      deriveProviderUsageSummaries(
+        accounts,
+        [],
+        persistedByAccountKey,
+        Date.now(),
+        props.environmentId,
+      ),
+    [accounts, persistedByAccountKey, props.environmentId],
   );
   const signingInId =
     props.activeSwitch && activeSwitchStatuses.has(props.activeSwitch.status)
@@ -432,6 +453,8 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
     setRemovingId(instanceId);
     try {
       await props.onRemoveAccount(instanceId);
+    } catch {
+      removedInstanceIdRef.current = null;
     } finally {
       removeInFlight.current = false;
       if (mounted.current) {
@@ -584,7 +607,9 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
   const isSwitching =
     props.activeSwitch?.instanceId === props.activeInstanceId &&
     activeSwitchStatuses.has(props.activeSwitch.status);
-  const isClaude = providerAccountActionSurface(activeProvider, "choose") === "claude";
+  const isClaude =
+    providerCanSwitchAccount(activeProvider) &&
+    providerAccountActionSurface(activeProvider, "choose") === "claude";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>

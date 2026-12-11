@@ -69,7 +69,6 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
     sessions,
     threadsBySessionId,
     getConnection,
-    setConnection,
     isSessionMcpAvailable,
     now,
     commandId,
@@ -87,7 +86,8 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
   const hostConnection = makeMuseHostConnection(runtime, viewSync);
 
   const { subscribeView, reconcileView, settleLostTerminal, monitorTurn } = viewSync;
-  const { connect, listModels, ensureCatalog, backfillSpend, readStoredPage } = hostConnection;
+  const { connect, disconnect, listModels, ensureCatalog, backfillSpend, readStoredPage } =
+    hostConnection;
 
   // ── Adapter surface ─────────────────────────────────────────────────────
 
@@ -554,30 +554,14 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
     const latestSessions = [...sessions.values()].map((context) => context.session);
     sessions.clear();
     threadsBySessionId.clear();
-    const handle = getConnection();
-    setConnection(null);
-    if (handle)
-      yield* handle.kill().pipe(
-        Effect.andThen(handle.exitCode),
-        Effect.timeout("2 seconds"),
-        Effect.catch(() => handle.kill({ killSignal: "SIGKILL" })),
-        Effect.ignore,
-      );
+    yield* disconnect();
     return latestSessions;
   });
 
   const stopAll = Effect.fn("MuseAdapter.stopHost")(function* () {
     if (recycled) return;
     yield* Effect.forEach([...sessions.keys()], stopSession, { discard: true });
-    const handle = getConnection();
-    setConnection(null);
-    if (handle)
-      yield* handle.kill().pipe(
-        Effect.andThen(handle.exitCode),
-        Effect.timeout("2 seconds"),
-        Effect.catch(() => handle.kill({ killSignal: "SIGKILL" })),
-        Effect.ignore,
-      );
+    yield* disconnect();
   });
   yield* Effect.addFinalizer(() => stopAll().pipe(Effect.ignore));
 
@@ -727,22 +711,24 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
         }
       }
     }
-    const resumeCursor = input.resumeCursor ?? existing?.session.resumeCursor;
     // Transition live entries to dormant before respawning (and keep dormant
-    // entries intact) so transient respawn failures never lose resumeCursor.
+    // entries intact) so transient respawn failures never lose resumeCursor,
+    // and read the freshest resumeCursor after closeForRecycle().
+    let latestExistingSession = existing?.session;
     if (existing?.kind === "live") {
       const latestSessions = yield* existing.adapter
         .closeForRecycle()
         .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProviderSession>));
-      const latestSession =
+      latestExistingSession =
         latestSessions.find((session) => session.threadId === input.threadId) ?? existing.session;
       hosts.set(input.threadId, {
         kind: "dormant",
-        session: latestSession,
+        session: latestExistingSession,
         startInput: existing.startInput,
       });
       yield* Scope.close(existing.scope, Exit.void).pipe(Effect.ignore);
     }
+    const resumeCursor = input.resumeCursor ?? latestExistingSession?.resumeCursor;
     const hostScope = yield* Scope.make();
     const host = yield* makeMuseHostAdapter({
       ...config,
@@ -924,6 +910,12 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       return host?.kind === "live"
         ? host.adapter.respondToRequest(threadId, requestId, decision)
         : Effect.fail(missing("respondToRequest"));
+    },
+    respondToUserInput: (threadId, requestId, answers) => {
+      const host = hosts.get(threadId);
+      return host?.kind === "live"
+        ? host.adapter.respondToUserInput(threadId, requestId, answers)
+        : Effect.fail(missing("respondToUserInput"));
     },
     stopSession: (threadId) => stopSession(threadId).pipe(sessionMutex.withPermit),
     stopAll: () => stopAll().pipe(sessionMutex.withPermit),

@@ -162,7 +162,10 @@ function restoreRedactedProviderInstancePasswords(
         !Array.isArray(previousConfig) &&
         typeof (previousConfig as Record<string, unknown>).serverPassword === "string"
           ? ((previousConfig as Record<string, unknown>).serverPassword as string)
-          : "";
+          : instanceId === "opencode" &&
+              typeof current.providers.opencode.serverPassword === "string"
+            ? current.providers.opencode.serverPassword
+            : "";
       if (previousPassword.length > 0) {
         restConfig.serverPassword = previousPassword;
       } else {
@@ -911,10 +914,40 @@ const make = Effect.gen(function* () {
     current: ServerSettings,
     patch: ServerSettingsPatch,
   ) {
-    const patched = restoreRedactedProviderInstancePasswords(
+    let patched = restoreRedactedProviderInstancePasswords(
       current,
       applyServerSettingsPatch(current, patch),
     );
+    const removedApiKeySecretNames: string[] = [];
+    if (patch.providerInstanceChanges) {
+      const removedIds = Object.entries(patch.providerInstanceChanges)
+        .filter(([, value]) => value === null)
+        .map(([id]) => id);
+      if (removedIds.length > 0 && patched.providerApiKeyAccounts) {
+        const remainingAccounts = { ...patched.providerApiKeyAccounts } as Record<
+          string,
+          NonNullable<ServerSettings["providerApiKeyAccounts"]>[ProviderInstanceId]
+        >;
+        let pruned = false;
+        for (const removedId of removedIds) {
+          if (!Object.hasOwn(remainingAccounts, removedId)) continue;
+          const entry = remainingAccounts[removedId];
+          for (const account of entry?.accounts ?? []) {
+            removedApiKeySecretNames.push(`provider-api-key:${removedId}:${account.id}`);
+          }
+          delete remainingAccounts[removedId];
+          pruned = true;
+        }
+        if (pruned) {
+          patched = {
+            ...patched,
+            providerApiKeyAccounts: remainingAccounts as NonNullable<
+              ServerSettings["providerApiKeyAccounts"]
+            >,
+          };
+        }
+      }
+    }
     const nextPersisted = yield* persistProviderEnvironmentSecrets(current, patched);
     const withOrchestratorSecret = yield* persistOrchestratorApiKeys(current, nextPersisted, patch);
     const prepared = yield* providerApiKeys.prepare(
@@ -927,6 +960,13 @@ const make = Effect.gen(function* () {
     yield* writeSettingsAtomically(next).pipe(Effect.tapError(() => prepared.rollback));
     yield* Cache.set(settingsCache, cacheKey, next);
     yield* prepared.commit;
+    if (removedApiKeySecretNames.length > 0) {
+      yield* Effect.forEach(
+        removedApiKeySecretNames,
+        (name) => secretStore.remove(name).pipe(Effect.ignore),
+        { discard: true },
+      );
+    }
     yield* emitChange(next);
     return next;
   });

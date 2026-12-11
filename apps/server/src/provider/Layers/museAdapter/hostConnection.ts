@@ -1,6 +1,7 @@
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Ndjson from "effect/unstable/encoding/Ndjson";
@@ -53,6 +54,31 @@ export function makeMuseHostConnection(runtime: MuseHostRuntime, viewSync: MuseV
 
   // ── Connection ──────────────────────────────────────────────────────────
 
+  let connectionScope: Scope.Closeable | null = null;
+
+  const disconnect = Effect.fn("MuseAdapter.disconnect")(function* () {
+    const detail = "The Muse session host was recycled.";
+    for (const [id, deferred] of pending) {
+      pending.delete(id);
+      Deferred.doneUnsafe(deferred, Effect.fail(error("read", detail)));
+    }
+    const handle = getConnection();
+    const activeScope = connectionScope;
+    connectionScope = null;
+    setConnection(null);
+    if (handle) {
+      yield* handle.kill().pipe(
+        Effect.andThen(handle.exitCode),
+        Effect.timeout("2 seconds"),
+        Effect.catch(() => handle.kill({ killSignal: "SIGKILL" })),
+        Effect.ignore,
+      );
+    }
+    if (activeScope) {
+      yield* Scope.close(activeScope, Exit.void).pipe(Effect.ignore);
+    }
+  });
+
   const connect = Effect.fn("MuseAdapter.connect")(function* () {
     if (getConnection()) return;
     const args = museServeArgs({ trustWorkspace: config.trustWorkspace ?? false });
@@ -64,6 +90,7 @@ export function makeMuseHostConnection(runtime: MuseHostRuntime, viewSync: MuseV
         error("connect", `Could not resolve the Muse binary: ${String(cause)}`),
       ),
     );
+    const connScope = yield* Scope.fork(scope);
     const handle = yield* spawner
       .spawn(
         ChildProcess.make(command.command, command.args, {
@@ -78,20 +105,22 @@ export function makeMuseHostConnection(runtime: MuseHostRuntime, viewSync: MuseV
         }),
       )
       .pipe(
-        // The host outlives every turn on this instance, so it is owned by the
-        // adapter's scope rather than a per-turn one.
-        Effect.provideService(Scope.Scope, scope),
+        // Own the subprocess and its I/O fibers in a per-connection child scope
+        // so recycling tears them down cleanly without leaking onto adapter scope.
+        Effect.provideService(Scope.Scope, connScope),
+        Effect.onError(() => Scope.close(connScope, Exit.void).pipe(Effect.ignore)),
         Effect.mapError((cause) =>
           error("connect", `Could not start the Muse session host: ${String(cause)}`),
         ),
       );
+    connectionScope = connScope;
     setConnection(handle);
 
     yield* Stream.fromQueue(outbox).pipe(
       Stream.encodeText,
       Stream.run(handle.stdin),
       Effect.ignore,
-      Effect.forkIn(scope),
+      Effect.forkIn(connScope),
     );
 
     // Nothing answers once the read loop is gone -- the host exited, or this
@@ -194,9 +223,9 @@ export function makeMuseHostConnection(runtime: MuseHostRuntime, viewSync: MuseV
       ),
       Effect.ignore,
       Effect.ensuring(abandonWaiters),
-      Effect.forkIn(scope),
+      Effect.forkIn(connScope),
     );
-    yield* handle.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkIn(scope));
+    yield* handle.stderr.pipe(Stream.runDrain, Effect.ignore, Effect.forkIn(connScope));
 
     const initialize = yield* request("initialize", {
       // MSP requires a machine identifier here; the hyphenated product name is
@@ -298,6 +327,7 @@ export function makeMuseHostConnection(runtime: MuseHostRuntime, viewSync: MuseV
 
   return {
     connect,
+    disconnect,
     listModels,
     ensureCatalog,
     backfillSpend,

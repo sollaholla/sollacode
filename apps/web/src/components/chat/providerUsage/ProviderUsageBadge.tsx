@@ -89,9 +89,18 @@ export function ProviderUsageBadgeDetails(props: {
   // 2026-09-12). A control that can only fail is not a control.
   const canRefresh =
     onRefreshProvider !== undefined && isProviderUsageRefreshEligible(summary.provider);
+  const staleCheckTimerRef = useRef<number | null>(null);
+  const clearStaleCheckTimer = () => {
+    if (staleCheckTimerRef.current !== null) {
+      window.clearTimeout(staleCheckTimerRef.current);
+      staleCheckTimerRef.current = null;
+    }
+  };
   useEffect(() => {
+    clearStaleCheckTimer();
     setRefreshError(null);
   }, [summary.reportedAt]);
+  useEffect(() => () => clearStaleCheckTimer(), []);
   // Read at await-resolution time, not render time: the closure above captures
   // the summary from the render that created it, which is by definition the
   // pre-refresh one.
@@ -99,18 +108,24 @@ export function ProviderUsageBadgeDetails(props: {
   const refreshUsage = async () => {
     if (!onRefreshProvider || !canRefresh || refreshInFlightRef.current) return;
     refreshInFlightRef.current = true;
+    clearStaleCheckTimer();
     setIsRefreshing(true);
     setRefreshError(null);
     // A refresh whose probe fails resolves successfully and re-publishes the
     // SAME reading with its old timestamp, so the button spun, the card did
-    // not move, and nothing said why. Compare the timestamp we started from.
+    // not move, and nothing said why. Compare after React commits the store update.
     const reportedAtBefore = summary.reportedAt;
     try {
       await onRefreshProvider(provider);
-      if (summaryReportedAtRef.current === reportedAtBefore && reportedAtBefore !== null) {
-        setRefreshError(
-          "The provider returned the same reading, so its usage is still as old as the timestamp above. Its CLI may not be reporting usage right now.",
-        );
+      if (reportedAtBefore !== null) {
+        staleCheckTimerRef.current = window.setTimeout(() => {
+          staleCheckTimerRef.current = null;
+          if (summaryReportedAtRef.current === reportedAtBefore) {
+            setRefreshError(
+              "The provider returned the same reading, so its usage is still as old as the timestamp above. Its CLI may not be reporting usage right now.",
+            );
+          }
+        }, 150);
       }
     } catch {
       setRefreshError(
@@ -293,7 +308,7 @@ export function ProviderUsageBadge({
         closeDelay={150}
         aria-label={`Show ${usageDetailsLabel}; ${compactUsageLabel}: ${compactStatusWithPace}`}
         data-provider-usage-compact-driver={provider.driver}
-        className="flex min-h-6 shrink-0 items-center gap-1 rounded-full px-0.5 outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-1"
+        className="relative flex min-h-6 shrink-0 items-center gap-1 rounded-full px-0.5 outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-1"
       >
         <ProviderInstanceIcon
           driverKind={provider.driver}
@@ -317,11 +332,7 @@ export function ProviderUsageBadge({
         </span>
         {compactUsedPercent !== null && compactRoundedUsedPercent !== null ? (
           <span
-            role="progressbar"
-            aria-label={`${compactUsageLabel} used`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(compactUsedPercent)}
+            aria-hidden="true"
             // Narrowed rather than hidden below sm: the bar carries the pace
             // overlay, which the percentage alone does not say.
             className="relative h-1 w-5 overflow-hidden rounded-full bg-foreground/10 sm:w-8"

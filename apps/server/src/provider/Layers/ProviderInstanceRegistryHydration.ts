@@ -130,6 +130,18 @@ const SettingsWatcherLive = Layer.effectDiscard(
       ),
       Effect.forkScoped,
     );
+    // Reconcile once after subscribing so any mutation between initial getSettings
+    // and stream subscription is never missed.
+    const latest = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    if (latest !== undefined) {
+      yield* mutator
+        .reconcile(deriveProviderInstanceConfigMap(latest))
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("ProviderInstanceRegistry post-subscribe reconcile failed", cause),
+          ),
+        );
+    }
   }),
 );
 

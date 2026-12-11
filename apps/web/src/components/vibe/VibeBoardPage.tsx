@@ -119,7 +119,10 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
-import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
+import {
+  providerNeedsAccountRepair,
+  type RequestProviderAccountAction,
+} from "../chat/providerAccountActions";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
 import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -348,11 +351,13 @@ function RoleModelCard({
   const showPlaceholder = !isCustom && Boolean(placeholderLabel);
   const providerProblem =
     !showPlaceholder && activeProvider
-      ? activeProvider.auth.status === "unauthenticated"
-        ? "Sign in required"
-        : activeProvider.status === "error"
-          ? "Provider error"
-          : null
+      ? providerNeedsAccountRepair(activeProvider)
+        ? "Sign-in needs repair"
+        : activeProvider.auth.status === "unauthenticated"
+          ? "Sign in required"
+          : activeProvider.status === "error"
+            ? "Provider error"
+            : null
       : null;
 
   return (

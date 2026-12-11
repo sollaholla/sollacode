@@ -256,7 +256,7 @@ export function antigravityAuthScreen(output: string) {
   const text = output
     // Native terminal output contains ANSI escape/control sequences.
     // eslint-disable-next-line no-control-regex
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
     // Discard an unfinished OSC frame so its partial href cannot become a plain-text URL.
     // eslint-disable-next-line no-control-regex
     .replace(/\x1b\][^\x07\x1b]*(?:\x1b)?$/, "")
@@ -270,12 +270,23 @@ export function antigravityAuthScreen(output: string) {
     (match) => match[0],
   );
   const url =
-    [...hyperlinks, ...plainUrls].find(
-      (candidate) =>
-        candidate.startsWith("https://") &&
-        /oauth|authorize|auth\//i.test(candidate) &&
-        URL.canParse(candidate),
-    ) ?? null;
+    [...hyperlinks, ...plainUrls].find((candidate) => {
+      if (!candidate.startsWith("https://") || !/oauth|authorize|auth\//i.test(candidate)) {
+        return false;
+      }
+      try {
+        const parsed = new URL(candidate);
+        const host = parsed.hostname.toLowerCase();
+        return (
+          parsed.protocol === "https:" &&
+          !parsed.username &&
+          !parsed.password &&
+          (host === "accounts.google.com" || host.endsWith(".google.com"))
+        );
+      } catch {
+        return false;
+      }
+    }) ?? null;
   return {
     url,
     waitingForCode:
@@ -518,10 +529,10 @@ export function makeAntigravityAccountAuth(config: {
       }
       return Effect.try({
         try: () => {
-          submitted = true;
           // Never retain or publish the code or the PTY's echoed output.
           output = "";
           child.write(`${code}\r`);
+          submitted = true;
         },
         catch: () => authError("Could not send the authentication code to Antigravity."),
       });
@@ -598,11 +609,10 @@ export function makeAntigravityAccountAuth(config: {
   });
   return {
     switchAccount: Effect.fn("AntigravityAccountAuth.switchAccount")(function* (input) {
-      // Clear abandoned Solla sign-in processes before starting a fresh OAuth
-      // flow. Only reap live parent auth processes on confirmed replacements so
-      // an unconfirmed sign-in request cannot terminate an active host switch.
+      // Clear abandoned orphan Solla sign-in processes before starting OAuth.
+      // Never kill live parent auth processes belonging to other instances.
       yield* reapStaleSollaAgyAuthProcesses({
-        includeLiveParentAuthProcesses: input.allowLogout,
+        includeLiveParentAuthProcesses: false,
       }).pipe(Effect.ignore);
       const status = yield* Effect.scoped(attempt(input, input.allowLogout));
       if (status !== null) return status;

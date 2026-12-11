@@ -1,5 +1,6 @@
 "use client";
 
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { isProviderDriverKind } from "@t3tools/shared/providerDriver";
 import { ChevronDownIcon, ExternalLinkIcon, Trash2Icon } from "lucide-react";
 import * as Arr from "effect/Array";
@@ -787,7 +788,8 @@ export function ProviderInstanceCard({
               <AlertDialogTitle>Remove {displayName}?</AlertDialogTitle>
               <AlertDialogDescription>
                 This removes the {displayName} account from Solla Code settings. The {cliName} CLI
-                on {hostLabel ?? "this computer"} and your other {cliName} accounts are kept.
+                on {hostLabel ? notificationDisplayText(hostLabel) : "this computer"} and your other{" "}
+                {cliName} accounts are kept.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

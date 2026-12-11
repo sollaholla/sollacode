@@ -36,6 +36,36 @@ export type ProviderModelAccessNotice = {
  * type it somewhere else - so those count too, and the notice offers the same
  * Switch account action for both.
  */
+export function safeHttpsExternalUrl(
+  raw: string | null | undefined,
+  options?: { readonly rejectLoopback?: boolean },
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+      return null;
+    }
+    if (options?.rejectLoopback) {
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === "localhost" ||
+        host.endsWith(".localhost") ||
+        host === "127.0.0.1" ||
+        host === "::1" ||
+        host === "[::1]" ||
+        host === "0.0.0.0"
+      ) {
+        return null;
+      }
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 export function describeProviderModelAccess(
   provider: ServerProvider | undefined,
   options: { readonly canSwitchAccount: boolean; readonly environmentLabel?: string },
@@ -80,10 +110,11 @@ export function describeProviderModelAccess(
   }
   const access = provider.modelAccess;
   if (access?.state === "no-plan") {
+    const safeUrl = safeHttpsExternalUrl(access.url);
     return {
       title: "No plan on this account",
       detail: access.detail,
-      action: access.url ? { kind: "link", label: "View plans", href: access.url } : null,
+      action: safeUrl ? { kind: "link", label: "View plans", href: safeUrl } : null,
     };
   }
   if (access?.state === "signed-out" || provider.auth.status === "unauthenticated") {

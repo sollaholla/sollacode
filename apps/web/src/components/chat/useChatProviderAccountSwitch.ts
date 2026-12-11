@@ -17,6 +17,7 @@ import {
 } from "react";
 
 import { isLoopbackHostname } from "~/environments/primary/target";
+import { safeHttpsExternalUrl } from "./providerModelAccess";
 import { useProviderSignInRequestStore } from "../../providerSignInRequestStore";
 import { serverEnvironment } from "../../state/server";
 import { usePreparedConnection } from "../../state/session";
@@ -209,7 +210,11 @@ export function useChatProviderAccountSwitch(
       ) {
         pendingLogin.switchId = result.value.id;
       }
-      setProviderAccountSwitch(result.value);
+      setProviderAccountSwitch((current) =>
+        result.value && current?.id === result.value.id
+          ? reconcileProviderAccountSwitch(current, result.value.id, result.value)
+          : result.value,
+      );
     },
     [environmentId, newClaudeAccountLoginRef, startProviderAccountSwitch],
   );
@@ -252,11 +257,17 @@ export function useChatProviderAccountSwitch(
     (instanceId: ProviderInstanceId) => routeProviderAccountAction(instanceId, "sign-in"),
     [routeProviderAccountAction],
   );
+  const confirmingRef = useRef(false);
   const confirmProviderAccountSwitch = useCallback(() => {
-    if (pendingProviderAccountAction?.surface !== "confirmation") return Promise.resolve();
+    if (confirmingRef.current || pendingProviderAccountAction?.surface !== "confirmation") {
+      return Promise.resolve();
+    }
+    confirmingRef.current = true;
     const { instanceId } = pendingProviderAccountAction;
     setPendingProviderAccountAction(null);
-    return startProviderAuthentication(instanceId, "reauthenticate");
+    return startProviderAuthentication(instanceId, "reauthenticate").finally(() => {
+      confirmingRef.current = false;
+    });
   }, [pendingProviderAccountAction, startProviderAuthentication]);
 
   const clearPendingProviderAccountSwitch = useCallback(() => {
@@ -325,84 +336,110 @@ export function useChatProviderAccountSwitch(
 
   const showProviderAccountSwitch = useCallback(() => setProviderAccountSwitchHidden(false), []);
 
+  const cancellingRef = useRef(false);
   const cancelActiveProviderAccountSwitch = useCallback(async () => {
-    if (!providerAccountSwitch || !isProviderAccountSwitchActive(providerAccountSwitch)) return;
-    const generation = environmentGenerationRef.current;
-    setProviderAccountSwitchCancelling(true);
-    const result = await cancelProviderAccountSwitch({
-      environmentId,
-      input: {
-        instanceId: providerAccountSwitch.instanceId,
-        switchId: providerAccountSwitch.id,
-      },
-    });
-    if (!mountedRef.current || environmentGenerationRef.current !== generation) {
+    if (
+      cancellingRef.current ||
+      !providerAccountSwitch ||
+      !isProviderAccountSwitchActive(providerAccountSwitch)
+    ) {
       return;
     }
-    if (result._tag === "Failure") {
-      const refreshed = await getProviderAccountSwitch({
+    cancellingRef.current = true;
+    const targetSwitchId = providerAccountSwitch.id;
+    const targetInstanceId = providerAccountSwitch.instanceId;
+    const generation = environmentGenerationRef.current;
+    setProviderAccountSwitchCancelling(true);
+    try {
+      const result = await cancelProviderAccountSwitch({
         environmentId,
         input: {
-          instanceId: providerAccountSwitch.instanceId,
-          switchId: providerAccountSwitch.id,
+          instanceId: targetInstanceId,
+          switchId: targetSwitchId,
         },
       });
       if (!mountedRef.current || environmentGenerationRef.current !== generation) {
         return;
       }
-      setProviderAccountSwitchCancelling(false);
-      if (refreshed._tag !== "Failure") {
-        setProviderAccountSwitch((current) =>
-          reconcileProviderAccountSwitch(current, providerAccountSwitch.id, refreshed.value),
-        );
-        if (refreshed.value === null || !isProviderAccountSwitchActive(refreshed.value)) return;
-      }
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: "Could not cancel account switch",
-        description: chatActionErrorMessage(error),
-      });
-      return;
-    }
-    setProviderAccountSwitchCancelling(false);
-    setProviderAccountSwitch((current) =>
-      reconcileProviderAccountSwitch(current, providerAccountSwitch.id, result.value),
-    );
-  }, [cancelProviderAccountSwitch, environmentId, getProviderAccountSwitch, providerAccountSwitch]);
-
-  const submitActiveProviderAuthenticationCode = useCallback(
-    async (code: string): Promise<boolean> => {
-      if (!providerAccountSwitch || providerAccountSwitch.status !== "waiting_for_code") {
-        return false;
-      }
-      const generation = environmentGenerationRef.current;
-      setProviderAccountSwitchSubmittingCode(true);
-      const result = await submitProviderAccountSwitchCode({
-        environmentId,
-        input: {
-          instanceId: providerAccountSwitch.instanceId,
-          switchId: providerAccountSwitch.id,
-          code,
-        },
-      });
-      if (!mountedRef.current || environmentGenerationRef.current !== generation) {
-        return false;
-      }
-      setProviderAccountSwitchSubmittingCode(false);
       if (result._tag === "Failure") {
+        const refreshed = await getProviderAccountSwitch({
+          environmentId,
+          input: {
+            instanceId: targetInstanceId,
+            switchId: targetSwitchId,
+          },
+        });
+        if (!mountedRef.current || environmentGenerationRef.current !== generation) {
+          return;
+        }
+        setProviderAccountSwitchCancelling(false);
+        if (refreshed._tag !== "Failure") {
+          setProviderAccountSwitch((current) =>
+            reconcileProviderAccountSwitch(current, targetSwitchId, refreshed.value),
+          );
+          if (refreshed.value === null || !isProviderAccountSwitchActive(refreshed.value)) return;
+        }
         const error = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
-          title: "Could not submit authentication code",
+          title: "Could not cancel account switch",
           description: chatActionErrorMessage(error),
         });
+        return;
+      }
+      setProviderAccountSwitchCancelling(false);
+      setProviderAccountSwitch((current) =>
+        reconcileProviderAccountSwitch(current, targetSwitchId, result.value),
+      );
+    } finally {
+      cancellingRef.current = false;
+    }
+  }, [cancelProviderAccountSwitch, environmentId, getProviderAccountSwitch, providerAccountSwitch]);
+
+  const submittingCodeRef = useRef(false);
+  const submitActiveProviderAuthenticationCode = useCallback(
+    async (code: string): Promise<boolean> => {
+      if (
+        submittingCodeRef.current ||
+        !providerAccountSwitch ||
+        providerAccountSwitch.status !== "waiting_for_code"
+      ) {
         return false;
       }
-      setProviderAccountSwitch((current) =>
-        reconcileProviderAccountSwitch(current, providerAccountSwitch.id, result.value),
-      );
-      return true;
+      submittingCodeRef.current = true;
+      const targetSwitchId = providerAccountSwitch.id;
+      const targetInstanceId = providerAccountSwitch.instanceId;
+      const generation = environmentGenerationRef.current;
+      setProviderAccountSwitchSubmittingCode(true);
+      try {
+        const result = await submitProviderAccountSwitchCode({
+          environmentId,
+          input: {
+            instanceId: targetInstanceId,
+            switchId: targetSwitchId,
+            code,
+          },
+        });
+        if (!mountedRef.current || environmentGenerationRef.current !== generation) {
+          return false;
+        }
+        setProviderAccountSwitchSubmittingCode(false);
+        if (result._tag === "Failure") {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: "Could not submit authentication code",
+            description: chatActionErrorMessage(error),
+          });
+          return false;
+        }
+        setProviderAccountSwitch((current) =>
+          reconcileProviderAccountSwitch(current, targetSwitchId, result.value),
+        );
+        return true;
+      } finally {
+        submittingCodeRef.current = false;
+      }
     },
     [environmentId, providerAccountSwitch, submitProviderAccountSwitchCode],
   );
@@ -442,9 +479,9 @@ export function useChatProviderAccountSwitch(
   }, [preparedConnectionForAuth]);
 
   const openProviderAuthenticationLinkHere = useCallback(() => {
-    const authUrl = providerAccountSwitch?.authUrl;
-    if (!authUrl?.startsWith("https://")) return;
-    window.open(authUrl, "_blank", "noopener,noreferrer");
+    const safeUrl = safeHttpsExternalUrl(providerAccountSwitch?.authUrl, { rejectLoopback: true });
+    if (!safeUrl) return;
+    window.open(safeUrl, "_blank", "noopener,noreferrer");
   }, [providerAccountSwitch?.authUrl]);
 
   const activeProviderAccountSwitchId =
@@ -460,13 +497,27 @@ export function useChatProviderAccountSwitch(
     if (!activeProviderAccountSwitchId || !activeProviderAccountSwitchInstanceId) return;
     let disposed = false;
     let polling = false;
+    let consecutiveFailures = 0;
     let timeout: number | null = null;
+    const clearScheduled = () => {
+      if (timeout !== null) {
+        window.clearTimeout(timeout);
+        timeout = null;
+      }
+    };
     const schedule = () => {
+      clearScheduled();
       if (disposed || document.visibilityState !== "visible") return;
-      timeout = window.setTimeout(() => void poll(), 750);
+      const delayMs =
+        consecutiveFailures === 0 ? 750 : Math.min(750 * 2 ** consecutiveFailures, 15_000);
+      timeout = window.setTimeout(() => {
+        timeout = null;
+        void poll();
+      }, delayMs);
     };
     const poll = async () => {
       if (polling || disposed || document.visibilityState !== "visible") return;
+      clearScheduled();
       polling = true;
       const result = await getProviderAccountSwitch({
         environmentId,
@@ -476,26 +527,32 @@ export function useChatProviderAccountSwitch(
         },
       });
       polling = false;
-      if (!disposed && result._tag !== "Failure") {
-        setProviderAccountSwitch((current) =>
-          reconcileProviderAccountSwitch(current, activeProviderAccountSwitchId, result.value),
-        );
+      if (!disposed) {
+        if (result._tag === "Failure") {
+          consecutiveFailures += 1;
+        } else {
+          consecutiveFailures = 0;
+          setProviderAccountSwitch((current) =>
+            reconcileProviderAccountSwitch(current, activeProviderAccountSwitchId, result.value),
+          );
+        }
       }
       schedule();
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
+        consecutiveFailures = 0;
+        clearScheduled();
         void poll();
-      } else if (timeout !== null) {
-        window.clearTimeout(timeout);
-        timeout = null;
+      } else {
+        clearScheduled();
       }
     };
     void poll();
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       disposed = true;
-      if (timeout !== null) window.clearTimeout(timeout);
+      clearScheduled();
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [
@@ -604,7 +661,11 @@ export function useChatProviderAccountSwitch(
           ) {
             continue;
           }
-          setProviderAccountSwitch(result.value);
+          setProviderAccountSwitch((current) =>
+            result.value && current?.id === result.value.id
+              ? reconcileProviderAccountSwitch(current, result.value.id, result.value)
+              : result.value,
+          );
           return;
         }
         if (sawAuthError) {

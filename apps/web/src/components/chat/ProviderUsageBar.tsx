@@ -142,12 +142,20 @@ export function ProviderUsageBar(props: {
       recordUsage(report);
     }
   }, [recordUsage, reports]);
-  const summaries = deriveProviderUsageSummaries(
-    providersForUsageStrip(props.providers, props.selectedModelSelection ?? null),
-    props.activities,
-    persistedByAccountKey,
-    Date.now(),
-    props.environmentId,
+  const stripProviders = useMemo(
+    () => providersForUsageStrip(props.providers, props.selectedModelSelection ?? null),
+    [props.providers, props.selectedModelSelection],
+  );
+  const summaries = useMemo(
+    () =>
+      deriveProviderUsageSummaries(
+        stripProviders,
+        props.activities,
+        persistedByAccountKey,
+        Date.now(),
+        props.environmentId,
+      ),
+    [persistedByAccountKey, props.activities, props.environmentId, stripProviders],
   );
   const compactEntries = summaries.flatMap((summary) => {
     const compactMetric = compactProviderUsageMetric(summary, props.selectedModelSelection ?? null);

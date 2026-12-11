@@ -30,6 +30,8 @@ const authError = (message: string) => new MuseAccountAuthError({ message });
  * Validate credential presence and read its display identity. Bearer material
  * stays in this module and never appears in errors or logs.
  */
+const decodeUnknownJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+
 const decodeMuseAuthFile = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -64,16 +66,33 @@ const parseMuseCredential = Effect.fn("parseMuseCredential")(function* (
   if (raw.trim().length === 0) {
     return { credential: "empty", loggedIn: false, accountLabel: null };
   }
+  const rawObject = yield* decodeUnknownJson(raw).pipe(Effect.orElseSucceed(() => null));
+  if (typeof rawObject !== "object" || rawObject === null || Array.isArray(rawObject)) {
+    return { credential: "invalid", loggedIn: false, accountLabel: null };
+  }
+  const topKeys = Object.keys(rawObject as Record<string, unknown>);
+  if (topKeys.length === 0) {
+    return { credential: "empty", loggedIn: false, accountLabel: null };
+  }
   const parsed = yield* decodeMuseAuthFile(raw).pipe(Effect.orElseSucceed(() => null));
   if (parsed === null) {
     return { credential: "invalid", loggedIn: false, accountLabel: null };
   }
+  const rawProviders = (rawObject as Record<string, unknown>)["providers"];
   const meta = parsed.providers?.meta;
-  // Native logout can leave the file behind as `{}` or with an empty providers map.
-  if (parsed.providers === undefined && Object.keys(parsed).length === 0) {
-    return { credential: "empty", loggedIn: false, accountLabel: null };
-  }
-  if (parsed.providers !== undefined && meta === undefined) {
+  // Native logout leaves `{ schema_version?, providers: {} }`. Only treat the
+  // file as cleanly empty when no unknown top-level keys or other providers
+  // exist; otherwise require explicit repair confirmation.
+  const onlyKnownEmptyTopKeys = topKeys.every(
+    (key) => key === "providers" || key === "schema_version",
+  );
+  if (
+    onlyKnownEmptyTopKeys &&
+    typeof rawProviders === "object" &&
+    rawProviders !== null &&
+    !Array.isArray(rawProviders) &&
+    Object.keys(rawProviders as Record<string, unknown>).length === 0
+  ) {
     return { credential: "empty", loggedIn: false, accountLabel: null };
   }
   if (!meta?.access_token?.trim() && !meta?.api_key?.trim()) {
@@ -153,25 +172,21 @@ function readRegularFileNoFollow(filePath: string) {
           err.code = "EFBIG";
           throw err;
         }
-        const readCap = Math.min(Math.max(info.size, 0) + 1, MAX_MUSE_AUTH_FILE_BYTES + 1);
-        const maxBuffer = Buffer.allocUnsafe(readCap);
-        let offset = 0;
-        while (offset < maxBuffer.length) {
-          const { bytesRead } = await handle.read(
-            maxBuffer,
-            offset,
-            maxBuffer.length - offset,
-            null,
-          );
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const chunkBuffer = Buffer.allocUnsafe(16 * 1024);
+        while (true) {
+          const { bytesRead } = await handle.read(chunkBuffer, 0, chunkBuffer.length, null);
           if (bytesRead === 0) break;
-          offset += bytesRead;
-          if (offset > MAX_MUSE_AUTH_FILE_BYTES) {
+          totalBytes += bytesRead;
+          if (totalBytes > MAX_MUSE_AUTH_FILE_BYTES) {
             const err = new Error("Muse credential file is too large") as NodeJS.ErrnoException;
             err.code = "EFBIG";
             throw err;
           }
+          chunks.push(Buffer.from(chunkBuffer.subarray(0, bytesRead)));
         }
-        const content = maxBuffer.subarray(0, offset).toString("utf8");
+        const content = Buffer.concat(chunks, totalBytes).toString("utf8");
         return { content, info };
       } finally {
         await handle.close();
@@ -379,6 +394,15 @@ export function makeMuseAccountAuth(config: {
       }
 
       const configDir = path.dirname(credentialPath);
+      const dirStat = yield* lstatFile(configDir).pipe(Effect.result);
+      if (
+        dirStat._tag === "Success" &&
+        (dirStat.success.isSymbolicLink() || !dirStat.success.isDirectory())
+      ) {
+        return yield* authError(
+          "Muse credential directory is not a regular directory; refusing to replace it.",
+        );
+      }
       const temporaryConfigHome = yield* Effect.gen(function* () {
         yield* fs.makeDirectory(configDir, { recursive: true, mode: 0o700 });
         const tempDir = yield* fs.makeTempDirectoryScoped({
@@ -460,18 +484,35 @@ export function makeMuseAccountAuth(config: {
       );
 
       // Surface the page as soon as it is printed, or return immediately if the
-      // login process exits early without printing a URL.
-      yield* Effect.raceFirst(
-        Deferred.await(urlSeen),
-        child.exitCode.pipe(Effect.asVoid, Effect.ignore),
-      ).pipe(Effect.timeout("30 seconds"), Effect.ignore);
+      // login process exits early without printing a URL. Fail promptly if the
+      // login CLI hangs for 30s without printing a URL or exiting.
+      const urlOrExit = yield* Effect.raceFirst(
+        Deferred.await(urlSeen).pipe(Effect.as("url" as const)),
+        child.exitCode.pipe(
+          Effect.as("exited" as const),
+          Effect.orElseSucceed(() => "exited" as const),
+        ),
+      ).pipe(
+        Effect.timeout("30 seconds"),
+        Effect.catchTag("TimeoutError", () => Effect.succeed("timeout" as const)),
+      );
+      if (urlOrExit === "timeout") {
+        return yield* authError("Muse did not provide a sign-in link in time. Try again.");
+      }
 
       // The wall clock for a human to open a page and approve a code. Shorter
       // than this and a phone unlock loses the sign-in.
       const exitCode = yield* child.exitCode.pipe(
         Effect.timeout("10 minutes"),
-        Effect.mapError(() =>
-          authError("Muse sign-in timed out before the page was approved. Try again."),
+        Effect.catchTag("TimeoutError", () =>
+          Effect.fail(authError("Muse sign-in timed out before the page was approved. Try again.")),
+        ),
+        Effect.mapError((cause) =>
+          cause instanceof MuseAccountAuthError
+            ? cause
+            : authError(
+                "Muse sign-in did not complete. Approve the page in your browser, then try again.",
+              ),
         ),
       );
 

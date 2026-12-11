@@ -223,7 +223,9 @@ export function applyProviderInstanceSettings(
       : entry.isDefault
         ? (legacyProviders[entry.driverKind]?.enabled ?? entry.enabled)
         : false;
-    return enabled === entry.enabled ? entry : { ...entry, enabled };
+    return enabled === entry.enabled && enabled === entry.snapshot.enabled
+      ? entry
+      : { ...entry, enabled, snapshot: { ...entry.snapshot, enabled } };
   });
 }
 

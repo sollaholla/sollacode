@@ -40,6 +40,7 @@ vi.mock("@effect/atom-react", async (importOriginal) => ({
 }));
 vi.mock("../../state/environments", () => ({
   usePrimaryEnvironment: () => fixture.environment,
+  usePrimaryEnvironmentId: () => fixture.environment.environmentId,
 }));
 vi.mock("../../state/entities", () => ({ useListedProjects: () => [] }));
 vi.mock("../../hooks/useHandleNewThread", () => ({ useNewThreadHandler: () => vi.fn() }));
@@ -269,7 +270,7 @@ it("keeps an active native sign-in reachable as Finish signing in after closing 
   await click("Switch user");
   await click("Sign out and continue");
   expect(document.body.textContent).toContain("Sign in to Codex");
-  await click("Close");
+  await click("Hide");
   expect(document.body.textContent).toContain("Finish signing in");
   await click("Finish signing in");
   expect(document.body.textContent).toContain("Sign in to Codex");

@@ -267,9 +267,11 @@ function SettingsClaudeAccountsCard(props: {
           onClick={() =>
             hasHiddenActiveFlow
               ? controller.showSignIn()
-              : signedIn
-                ? controller.openChooser(provider.instanceId)
-                : controller.startSignIn(provider.instanceId)
+              : needsRepair
+                ? controller.startSignIn(provider.instanceId)
+                : signedIn
+                  ? controller.openChooser(provider.instanceId)
+                  : controller.startSignIn(provider.instanceId)
           }
         >
           <LogInIcon className="size-3.5" />

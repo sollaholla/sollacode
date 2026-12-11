@@ -11,7 +11,7 @@ import {
   type RequestProviderAccountAction,
 } from "./providerAccountActions";
 import { Button } from "../ui/button";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { ProviderApiKeyAccountDialog } from "../settings/ProviderApiKeyAccounts";
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { ProviderAccountSwitchConfirmation } from "./ProviderAccountSwitchConfirmation";
@@ -28,9 +28,15 @@ export function ProviderAccountActionDialog(props: {
   readonly renderClaudeAccounts: (provider: ServerProvider, close: () => void) => ReactNode;
 }) {
   const { pending, onClose } = props;
-  if (!pending) return null;
-  const provider = props.providers.find((entry) => entry.instanceId === pending.instanceId);
-  if (!provider) return null;
+  const provider = pending
+    ? props.providers.find((entry) => entry.instanceId === pending.instanceId)
+    : undefined;
+  useEffect(() => {
+    if (pending && !provider) {
+      onClose();
+    }
+  }, [onClose, pending, provider]);
+  if (!pending || !provider) return null;
   const host = props.environmentLabel
     ? notificationDisplayText(props.environmentLabel)
     : "this environment";
@@ -40,12 +46,14 @@ export function ProviderAccountActionDialog(props: {
     case "claude":
       return (
         <Dialog open onOpenChange={(open) => !open && onClose()}>
-          <DialogPopup className="max-h-[90dvh] max-w-sm overflow-y-auto">
+          <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-sm overflow-hidden">
             <DialogHeader className="sr-only">
               <DialogTitle>Switch Claude account</DialogTitle>
               <DialogDescription>Choose an account on {host}.</DialogDescription>
             </DialogHeader>
-            <div className="p-5">{props.renderClaudeAccounts(provider, onClose)}</div>
+            <div className="max-h-[90dvh] overflow-y-auto p-5">
+              {props.renderClaudeAccounts(provider, onClose)}
+            </div>
           </DialogPopup>
         </Dialog>
       );

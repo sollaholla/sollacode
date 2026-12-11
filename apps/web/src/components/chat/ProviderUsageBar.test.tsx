@@ -2443,11 +2443,9 @@ describe("provider usage summaries", () => {
     expect(markup).not.toContain(">Weekly<");
     expect(markup).toContain(">91%<");
     expect(markup).toContain(">38%<");
-    expect(markup.match(/role="progressbar"/g)).toHaveLength(2);
-    expect(markup).toContain('aria-label="Claude Fable used"');
-    expect(markup).toContain('aria-label="Codex Weekly used"');
-    expect(markup).toContain('aria-valuenow="91"');
-    expect(markup).toContain('aria-valuenow="38"');
+    expect(markup).not.toContain('role="progressbar"');
+    expect(markup).toContain("width:91%");
+    expect(markup).toContain("width:38%");
     expect(markup).not.toContain(">Claude<");
     expect(markup).not.toContain(">Codex<");
     expect(markup).not.toContain(">Credits<");

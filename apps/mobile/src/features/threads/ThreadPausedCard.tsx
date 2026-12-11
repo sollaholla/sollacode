@@ -2,6 +2,7 @@ import {
   classifyThreadPause,
   describeThreadPause,
 } from "@t3tools/client-runtime/state/thread-activity";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import type { ThreadPauseDraftView } from "@t3tools/client-runtime/state/thread-pause-choices";
 import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -293,7 +294,9 @@ export function ThreadPausedCard(props: {
       {detailsOpen ? (
         <View className="gap-2 rounded-lg border border-border/70 bg-screen p-2.5">
           <Text selectable className="text-xs leading-relaxed text-foreground-muted">
-            {props.lastError || "No provider error details were reported."}
+            {props.lastError
+              ? notificationDisplayText(props.lastError)
+              : "No provider error details were reported."}
           </Text>
           {props.onResetSession ? (
             <Pressable

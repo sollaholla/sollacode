@@ -84,7 +84,9 @@ export function ProviderUsageDetails({
       pendingResetAttempt.idempotencyKey,
     ).then(
       (outcome) => {
-        onDismissResetCredit?.(pendingResetAttempt.credit);
+        if (outcome !== "nothingToReset") {
+          onDismissResetCredit?.(pendingResetAttempt.credit);
+        }
         setResetRequestState(usageResetOutcomeResult(outcome));
         setPendingResetAttempt(null);
       },
@@ -320,7 +322,10 @@ export function ProviderUsageDetails({
                     </div>
                   </div>
                   {onUseReset ? (
-                    pendingResetAttempt?.credit === credit ? (
+                    pendingResetAttempt &&
+                    (pendingResetAttempt.credit.id !== null
+                      ? pendingResetAttempt.credit.id === credit.id
+                      : pendingResetAttempt.credit.title === credit.title) ? (
                       <div className="flex shrink-0 items-center gap-1">
                         <Button
                           type="button"

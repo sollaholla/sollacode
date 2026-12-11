@@ -15,6 +15,7 @@ import {
   useUpdateEnvironmentSettings,
 } from "../../hooks/useSettings";
 import { serverEnvironment } from "~/state/server";
+import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { PendingClaudeAccountLogin } from "./useChatProviderAccountSwitch";
 
@@ -141,6 +142,7 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
     return () => window.clearTimeout(timeoutId);
   }, [pendingAdd]);
 
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const removeClaudeAccount = useCallback(
     async (instanceId: ProviderInstanceId, options?: { readonly reportFailure?: boolean }) => {
       if (instanceId === "claudeAgent") return false;
@@ -148,7 +150,7 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
         { providerInstanceChanges: { [instanceId]: null } },
         options,
       );
-      if (saved) {
+      if (saved && primaryEnvironmentId === environmentId) {
         const current = getClientSettings();
         const nextPreferences = current.providerModelPreferences
           ? Object.fromEntries(
@@ -164,7 +166,7 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
       }
       return saved;
     },
-    [updateEnvironmentSettings],
+    [environmentId, primaryEnvironmentId, updateEnvironmentSettings],
   );
 
   // Capture the terminal receipt before the independently timed overlay can close.

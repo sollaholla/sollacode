@@ -319,8 +319,8 @@ function ProviderSignInStep({
         Sign in to your providers
       </h1>
       <p className="mt-4 max-w-lg text-sm leading-relaxed text-muted-foreground">
-        Each provider uses its own account on {environmentLabel}. No separate Solla Code account is
-        needed.
+        Each provider uses its own account on {notificationDisplayText(environmentLabel)}. No
+        separate Solla Code account is needed.
       </p>
       <ul
         aria-label="Provider sign-in"
@@ -415,7 +415,7 @@ function ProviderSignInRow({
     case "checking":
       detail = (
         <span className="inline-flex items-center gap-1.5">
-          <Spinner className="size-3" /> Checking {environmentLabel}…
+          <Spinner className="size-3" /> Checking {safeHostLabel}…
         </span>
       );
       break;
@@ -486,7 +486,7 @@ function ProviderSignInRow({
           <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
             {need.command}
           </code>{" "}
-          in a terminal on {environmentLabel}.
+          in a terminal on {safeHostLabel}.
         </>
       );
       actions = (

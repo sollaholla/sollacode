@@ -38,6 +38,7 @@ import {
   deriveProviderUsageSummaries,
   ProviderUsageAccountMeters,
 } from "./ProviderUsageBar";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { useProviderUsageStore } from "../../providerUsageStore";
 
 type ModelPickerItem = {
@@ -655,16 +656,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     selectedInstanceId === "favorites" || isSearching
       ? undefined
       : entryByInstanceId.get(selectedInstanceId);
-  const selectedUsage =
-    selectedUsageEntry === undefined
-      ? undefined
-      : deriveProviderUsageSummaries(
-          [selectedUsageEntry.snapshot],
-          [],
-          persistedUsageByAccountKey,
-          Date.now(),
-          props.environmentId,
-        ).find((summary) => accountMeterWindows(summary).length > 0);
+  const selectedUsage = useMemo(
+    () =>
+      selectedUsageEntry === undefined
+        ? undefined
+        : deriveProviderUsageSummaries(
+            [selectedUsageEntry.snapshot],
+            [],
+            persistedUsageByAccountKey,
+            Date.now(),
+            props.environmentId,
+          ).find((summary) => accountMeterWindows(summary).length > 0),
+    [persistedUsageByAccountKey, props.environmentId, selectedUsageEntry],
+  );
 
   return (
     <TooltipProvider delay={0}>
@@ -726,7 +730,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                       props.onRequestClose?.();
                       return;
                     }
-                    if (e.key === "Enter" && highlightedModelKeyRef.current) {
+                    if (e.key === "Enter" && !emptyPaneNotice && highlightedModelKeyRef.current) {
                       (
                         e as typeof e & { preventBaseUIHandler?: () => void }
                       ).preventBaseUIHandler?.();
@@ -785,17 +789,18 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               >
                 <p className="font-medium text-foreground text-sm">{emptyPaneNotice.title}</p>
                 <p className="mx-auto mt-1 max-w-64 text-balance text-muted-foreground text-xs leading-relaxed">
-                  {emptyPaneNotice.detail}
+                  <RedactedInlineText text={emptyPaneNotice.detail} />
                 </p>
                 {emptyPaneNotice.action?.kind === "link" ? (
                   <a
                     href={emptyPaneNotice.action.href}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="mt-3 inline-flex items-center gap-1 rounded-sm font-medium text-primary text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {emptyPaneNotice.action.label}
-                    <ExternalLinkIcon className="size-3" />
+                    <span className="sr-only"> (opens in a new tab)</span>
+                    <ExternalLinkIcon className="size-3" aria-hidden="true" />
                   </a>
                 ) : null}
                 {emptyPaneNotice.action?.kind === "switch-account" &&
@@ -821,7 +826,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             >
               <LegendList<string>
                 ref={modelListRef}
-                data={filteredModelKeys}
+                data={emptyPaneNotice ? [] : filteredModelKeys}
                 extraData={listRenderInputs}
                 keyExtractor={(modelKey) => modelKey}
                 renderItem={({ item: modelKey, index }) => {
@@ -865,11 +870,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 )}
               />
             </ComboboxListVirtualized>
-            <ComboboxEmpty className="pointer-events-none absolute inset-x-0 top-0 not-empty:px-6 not-empty:pt-8 empty:h-0 text-muted-foreground leading-snug">
-              {selectedInstanceId === "favorites" && !isSearching
-                ? "No favorites yet. Star a model to keep it here."
-                : "No models found"}
-            </ComboboxEmpty>
+            {!emptyPaneNotice ? (
+              <ComboboxEmpty className="pointer-events-none absolute inset-x-0 top-0 not-empty:px-6 not-empty:pt-8 empty:h-0 text-muted-foreground leading-snug">
+                {selectedInstanceId === "favorites" && !isSearching
+                  ? "No favorites yet. Star a model to keep it here."
+                  : "No models found"}
+              </ComboboxEmpty>
+            ) : null}
           </div>
 
           {props.onManageModelRestrictions ? (

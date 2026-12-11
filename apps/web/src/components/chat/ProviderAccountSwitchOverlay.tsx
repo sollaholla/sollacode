@@ -10,7 +10,7 @@ import {
   LoaderCircleIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { memo, useId } from "react";
+import { memo, useId, useState } from "react";
 
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -19,12 +19,15 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 import { isProviderAccountSwitchActive } from "./providerAccountSwitchState";
+import { safeHttpsExternalUrl } from "./providerModelAccess";
 
 export function providerAccountSwitchOpensHere(
   state: ProviderAccountSwitchState | null | undefined,
   canOpenHere: boolean,
 ): boolean {
-  if (!canOpenHere || !state || !state.authUrl?.startsWith("https://")) return false;
+  if (!canOpenHere || !state || !safeHttpsExternalUrl(state.authUrl, { rejectLoopback: true })) {
+    return false;
+  }
   return (
     state.status === "waiting_for_code" ||
     (state.driver === "muse" && state.status === "waiting_for_authentication")
@@ -107,6 +110,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
     props.state.driver;
 
   const codeHintId = useId();
+  const [authCodeInput, setAuthCodeInput] = useState("");
   const statusText = opensHere
     ? props.state.status === "waiting_for_code"
       ? "Open the sign-in page here, sign in, then paste the code it shows."
@@ -147,11 +151,14 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
           ) : null}
         </div>
         <div className="min-w-0 flex-1">
-          {/* Several Claude logins share one overlay; name the one signing in. */}
-          <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-            {providerName}
-            {props.environmentLabel ? ` · ${notificationDisplayText(props.environmentLabel)}` : ""}
-          </p>
+          {props.embedded ? (
+            <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+              {providerName}
+              {props.environmentLabel
+                ? ` · ${notificationDisplayText(props.environmentLabel)}`
+                : ""}
+            </p>
+          ) : null}
           <div role="status" aria-live="polite">
             {props.state.status !== "failed" ? (
               <>
@@ -197,17 +204,18 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             className="mt-3 space-y-2"
             onSubmit={(event) => {
               event.preventDefault();
-              const form = event.currentTarget;
-              const code = new FormData(form).get("authenticationCode");
-              if (typeof code !== "string" || code.trim().length === 0) return;
-              void props.onSubmitAuthCode(code).then((submitted) => {
-                if (submitted) form.reset();
+              const trimmed = authCodeInput.trim();
+              if (trimmed.length === 0) return;
+              void props.onSubmitAuthCode(trimmed).then((submitted) => {
+                if (submitted) setAuthCodeInput("");
               });
             }}
           >
             <Input
               nativeInput
               name="authenticationCode"
+              value={authCodeInput}
+              onChange={(event) => setAuthCodeInput(event.target.value)}
               aria-label={`${providerName} authentication code`}
               autoComplete="one-time-code"
               // A phone keyboard would cover the step that comes first.
@@ -223,7 +231,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             <Button
               type="submit"
               className="h-10 w-full text-sm sm:h-9"
-              disabled={props.submittingCode}
+              disabled={props.submittingCode || authCodeInput.trim().length === 0}
             >
               {props.submittingCode ? "Submitting…" : "Continue sign-in"}
             </Button>
@@ -269,10 +277,10 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             <Button
               type="button"
               variant="ghost"
-              title="Close this panel while sign-in continues on the host"
+              title="Hide this panel while sign-in continues on the host"
               onClick={props.onDismiss}
             >
-              Close
+              Hide
             </Button>
             <Button
               type="button"
@@ -280,7 +288,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
               disabled={props.cancelling}
               onClick={props.onCancel}
             >
-              {props.cancelling ? "Cancelling…" : "Cancel"}
+              {props.cancelling ? "Cancelling…" : "Cancel sign-in"}
             </Button>
           </>
         ) : props.state.status === "failed" ? (
@@ -314,7 +322,11 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
     >
       <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Sign in to {providerName}</DialogTitle>
+          <DialogTitle>
+            {active
+              ? `Sign in to ${providerName}`
+              : `${providerName} — ${statusTitle(props.state)}`}
+          </DialogTitle>
           <DialogDescription>
             {providerAccountSwitchDialogSubtitle({
               environmentLabel: props.environmentLabel,
@@ -323,7 +335,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             })}
           </DialogDescription>
         </DialogHeader>
-        <div className="px-5 pb-5">{body}</div>
+        <div className="px-6 pb-6">{body}</div>
       </DialogPopup>
     </Dialog>
   );
