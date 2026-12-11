@@ -2643,6 +2643,182 @@ describe("VibeItemDetailPanel review cards", () => {
   });
 });
 
+describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () => {
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    fixture.narrow = false;
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  function expectUnifiedCompactButtonControl(element: HTMLElement) {
+    expect(element.getAttribute("data-slot")).toBe("button");
+    const tokens = element.className.split(/\s+/u);
+    expect(tokens).toEqual(
+      expect.arrayContaining([
+        "h-7",
+        "sm:h-6",
+        "rounded-md",
+        "text-xs",
+        "sm:text-xs",
+        "px-2.5",
+        "gap-1.5",
+      ]),
+    );
+    expect(element.className).not.toMatch(/\b(min-h-11|h-11|min-w-11|size-11)\b/u);
+    expect(element.className).not.toContain("dark:bg-input/32");
+    expect(element.className).not.toContain("rounded-lg");
+    for (const svg of element.querySelectorAll("svg")) {
+      expect(svg.getAttribute("aria-hidden")).toBe("true");
+    }
+  }
+
+  it("unifies action buttons and chat links on shared Button primitives with clear hierarchy and separated git metadata", async () => {
+    const review = makeReview({
+      reviewId: "review-3" as VibeReviewId,
+      round: 3,
+      status: "failed",
+      grades: [{ discipline: "Frontend", grade: "A-", findings: "Polish alignment." }],
+    });
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "reviewing",
+        reviewRound: 4,
+        workerThreadId: "thread-builder-1" as ThreadId,
+        advisorThreadId: "thread-advisor-1" as ThreadId,
+        branch: "vibe/allow-selecting-a-git-repository-path-673a1b",
+      }),
+      reviews: [review],
+    });
+    try {
+      const actionsGroup = container.querySelector<HTMLElement>(
+        '[role="group"][aria-label="Item actions"]',
+      );
+      const chatsGroup = container.querySelector<HTMLElement>(
+        '[role="group"][aria-label="Agent chats"]',
+      );
+      const gitGroup = container.querySelector<HTMLElement>(
+        '[role="group"][aria-label="Git metadata"]',
+      );
+      expect(actionsGroup).not.toBeNull();
+      expect(chatsGroup).not.toBeNull();
+      expect(gitGroup).not.toBeNull();
+
+      const actionButtons = Array.from(actionsGroup!.querySelectorAll<HTMLElement>("button"));
+      expect(actionButtons.map((el) => el.textContent?.trim())).toEqual([
+        "Accept Round 3 (A-)",
+        "Return to queue",
+      ]);
+      const [acceptButton, returnButton] = actionButtons as [HTMLButtonElement, HTMLButtonElement];
+      expectUnifiedCompactButtonControl(acceptButton);
+      expectUnifiedCompactButtonControl(returnButton);
+
+      // Positive primary action uses subtle semantic emerald styling; secondary action uses calm neutral surface.
+      expect(acceptButton.className).toContain("bg-emerald-500/10");
+      expect(acceptButton.className).toContain("dark:bg-emerald-400/12");
+      expect(returnButton.className).toContain("bg-secondary");
+      expect(returnButton.className).not.toContain("bg-emerald");
+
+      const chatLinks = Array.from(chatsGroup!.querySelectorAll<HTMLAnchorElement>("a"));
+      expect(chatLinks.map((el) => el.textContent?.trim())).toEqual([
+        "Builder chat",
+        "Advisor chat",
+      ]);
+      for (const link of chatLinks) {
+        expectUnifiedCompactButtonControl(link);
+        expect(link.getAttribute("type")).toBeNull();
+        expect(link.className).toContain("bg-secondary");
+        expect(link.className).not.toContain("bg-violet-500/10");
+      }
+
+      // Git branch metadata is kept separate from clickable controls and does not use button chrome.
+      expect(gitGroup!.querySelector('[data-slot="button"]')).toBeNull();
+      expect(gitGroup!.querySelector("button, a")).toBeNull();
+      expect(gitGroup!.textContent).toContain("vibe/allow-selecting-a-git-repository-path-673a1b");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("renders Start now with refined sky styling for queued items and omits empty chat and metadata groups", async () => {
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "queued",
+        workerThreadId: null,
+        advisorThreadId: null,
+        branch: null,
+        mergedCommit: null,
+        reviewRound: 0,
+      }),
+    });
+    try {
+      const actionsGroup = container.querySelector<HTMLElement>(
+        '[role="group"][aria-label="Item actions"]',
+      );
+      expect(actionsGroup).not.toBeNull();
+      expect(container.querySelector('[role="group"][aria-label="Agent chats"]')).toBeNull();
+      expect(container.querySelector('[role="group"][aria-label="Git metadata"]')).toBeNull();
+
+      const startButton = actionsGroup!.querySelector<HTMLButtonElement>("button");
+      expect(startButton?.textContent?.trim()).toBe("Start now");
+      expectUnifiedCompactButtonControl(startButton!);
+      expect(startButton!.className).toContain("bg-sky-500/10");
+      expect(startButton!.className).toContain("dark:bg-sky-400/12");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("separates merged commit metadata on done items and unifies Open Deploy chat on the shared Button primitive", async () => {
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "done",
+        workerThreadId: "thread-builder-done" as ThreadId,
+        branch: "vibe/compact-controls",
+        mergedCommit: "abcdef1234567890",
+        completedAt: "2026-12-11T12:00:00.000Z",
+        deployRecovery: {
+          releaseId: "release-v1.6.0" as never,
+          targetBranch: "main",
+          deployThreadId: "thread-deploy-1" as ThreadId,
+          failedAt: "2026-12-11T12:05:00.000Z",
+          reason: "Deploy verification failed.",
+          manual: false,
+        },
+      }),
+      onOpenDeployHistory: () => {},
+    });
+    try {
+      expect(container.querySelector('[role="group"][aria-label="Item actions"]')).toBeNull();
+      const chatsGroup = container.querySelector<HTMLElement>(
+        '[role="group"][aria-label="Agent chats"]',
+      );
+      const gitGroup = container.querySelector<HTMLElement>(
+        '[role="group"][aria-label="Git metadata"]',
+      );
+      expect(chatsGroup?.textContent).toContain("Builder chat");
+      expect(gitGroup?.textContent).toContain("vibe/compact-controls");
+      expect(gitGroup?.textContent).toContain("Merged abcdef1");
+      expect(gitGroup?.querySelector('[data-slot="button"]')).toBeNull();
+
+      const recoverySection = container.querySelector<HTMLElement>(
+        'section[aria-label="Deploy recovery"]',
+      );
+      const historyButton = recoverySection?.querySelector<HTMLButtonElement>("button");
+      const deployChatLink = recoverySection?.querySelector<HTMLAnchorElement>("a");
+      expect(historyButton?.textContent?.trim()).toBe("Open Release History");
+      expect(deployChatLink?.textContent?.trim()).toBe("Open Deploy chat");
+      expectUnifiedCompactButtonControl(historyButton!);
+      expectUnifiedCompactButtonControl(deployChatLink!);
+    } finally {
+      await unmount();
+    }
+  });
+});
+
 describe("stripMarkdownPreview", () => {
   it("strips headings, emphasis, code fences, inline code, links, and details tags for Kanban card previews", () => {
     const raw = [

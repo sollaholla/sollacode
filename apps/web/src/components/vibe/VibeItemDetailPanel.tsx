@@ -392,6 +392,21 @@ function VibeScreenshotTile({
   );
 }
 
+const detailActionButtonBaseClass =
+  "gap-1.5 px-2.5 text-xs sm:text-xs transition-[color,background-color,border-color,box-shadow]";
+const detailActionPrimarySkyClass = cn(
+  detailActionButtonBaseClass,
+  "border-sky-600/25 bg-sky-500/10 text-sky-700 [:hover,[data-pressed]]:border-sky-600/40 [:hover,[data-pressed]]:bg-sky-500/18 [:active,[data-pressed]]:bg-sky-500/22 dark:border-sky-400/30 dark:bg-sky-400/12 dark:text-sky-300 dark:[:hover,[data-pressed]]:border-sky-400/45 dark:[:hover,[data-pressed]]:bg-sky-400/20 dark:[:active,[data-pressed]]:bg-sky-400/25",
+);
+const detailActionPrimaryEmeraldClass = cn(
+  detailActionButtonBaseClass,
+  "border-emerald-600/25 bg-emerald-500/10 text-emerald-700 [:hover,[data-pressed]]:border-emerald-600/40 [:hover,[data-pressed]]:bg-emerald-500/18 [:active,[data-pressed]]:bg-emerald-500/22 dark:border-emerald-400/30 dark:bg-emerald-400/12 dark:text-emerald-300 dark:[:hover,[data-pressed]]:border-emerald-400/45 dark:[:hover,[data-pressed]]:bg-emerald-400/20 dark:[:active,[data-pressed]]:bg-emerald-400/25",
+);
+const detailActionNeutralClass = cn(
+  detailActionButtonBaseClass,
+  "border-border/80 bg-secondary text-foreground [:hover,[data-pressed]]:border-border [:hover,[data-pressed]]:bg-accent [:active,[data-pressed]]:bg-accent/80 dark:border-border/65 dark:[:hover,[data-pressed]]:border-border",
+);
+
 function VibeReviewCard({
   environmentId,
   markdownCwd,
@@ -479,8 +494,8 @@ function VibeReviewCard({
             <Button
               type="button"
               size="xs"
-              variant="outline"
-              className="h-6 border-emerald-500/40 bg-emerald-500/10 px-2 text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+              variant="secondary"
+              className={cn(detailActionPrimaryEmeraldClass, "h-6 px-2 text-[11px] sm:text-[11px]")}
               onClick={() => onAcceptReview(review)}
             >
               <CheckCircle2Icon className="size-3" aria-hidden="true" />
@@ -1391,6 +1406,9 @@ export function VibeItemDetailPanel({
     if (preview) openExpandedImage(preview);
   }
 
+  const hasItemActions = canStartNow || canAcceptAsIs || canReturnToQueue;
+  const hasChatLinks = Boolean(item.workerThreadId || item.advisorThreadId);
+  const hasGitMetadata = Boolean(item.branch || item.mergedCommit);
   const Surface = isMobile ? DialogContent : "aside";
   const content = (
     <ExpandedImagePreviewProvider
@@ -1808,92 +1826,142 @@ export function VibeItemDetailPanel({
           ) : null}
 
           {/* Workspace / chat links & Start / Return to queue / Accept as-is */}
-          {item.workerThreadId ||
-          item.advisorThreadId ||
-          item.branch ||
-          item.mergedCommit ||
-          canStartNow ||
-          canReturnToQueue ||
-          canAcceptAsIs ? (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              {canStartNow ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={saving || Boolean(activationHold)}
-                  className="border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-                  onClick={() => void handleStartNow()}
+          {hasItemActions || hasChatLinks || hasGitMetadata ? (
+            <div className="flex min-w-0 flex-col gap-2.5">
+              {hasItemActions || hasChatLinks ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                  {hasItemActions ? (
+                    <div
+                      role="group"
+                      aria-label="Item actions"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      {canStartNow ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          disabled={saving || Boolean(activationHold)}
+                          className={detailActionPrimarySkyClass}
+                          onClick={() => void handleStartNow()}
+                        >
+                          <PlayIcon className="size-3" aria-hidden="true" />
+                          Start now
+                        </Button>
+                      ) : null}
+                      {canAcceptAsIs ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          disabled={saving || acceptHeld}
+                          className={detailActionPrimaryEmeraldClass}
+                          onClick={() => setPendingAcceptReview("latest")}
+                        >
+                          <CheckCircle2Icon className="size-3" aria-hidden="true" />
+                          {latestGradedReview
+                            ? `Accept Round ${latestGradedReview.round} (${lowestVibeGrade(latestGradedReview.grades) ?? "graded"})`
+                            : "Accept as Done"}
+                        </Button>
+                      ) : null}
+                      {canReturnToQueue ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="secondary"
+                          disabled={saving}
+                          className={detailActionNeutralClass}
+                          onClick={() => void handleReturnToQueue()}
+                        >
+                          <ArrowLeftToLineIcon
+                            className="size-3 text-muted-foreground"
+                            aria-hidden="true"
+                          />
+                          Return to queue
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {hasChatLinks ? (
+                    <div
+                      role="group"
+                      aria-label="Agent chats"
+                      className="flex flex-wrap items-center gap-1.5"
+                    >
+                      {item.workerThreadId ? (
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          className={detailActionNeutralClass}
+                          render={
+                            <Link
+                              to="/$environmentId/$threadId"
+                              params={buildThreadRouteParams(
+                                scopeThreadRef(environmentId, item.workerThreadId),
+                              )}
+                            />
+                          }
+                        >
+                          <HammerIcon
+                            className="size-3 text-sky-600 dark:text-sky-400"
+                            aria-hidden="true"
+                          />
+                          Builder chat
+                          <ExternalLinkIcon
+                            className="size-3 text-muted-foreground opacity-70"
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      ) : null}
+                      {item.advisorThreadId ? (
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          className={detailActionNeutralClass}
+                          render={
+                            <Link
+                              to="/$environmentId/$threadId"
+                              params={buildThreadRouteParams(
+                                scopeThreadRef(environmentId, item.advisorThreadId),
+                              )}
+                            />
+                          }
+                        >
+                          <CompassIcon
+                            className="size-3 text-violet-600 dark:text-violet-400"
+                            aria-hidden="true"
+                          />
+                          Advisor chat
+                          <ExternalLinkIcon
+                            className="size-3 text-muted-foreground opacity-70"
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              {hasGitMetadata ? (
+                <div
+                  role="group"
+                  aria-label="Git metadata"
+                  className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5"
                 >
-                  <PlayIcon className="size-3" />
-                  Start now
-                </Button>
-              ) : null}
-              {canAcceptAsIs ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={saving || acceptHeld}
-                  className="border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                  onClick={() => setPendingAcceptReview("latest")}
-                >
-                  <CheckCircle2Icon className="size-3" />
-                  {latestGradedReview
-                    ? `Accept Round ${latestGradedReview.round} (${lowestVibeGrade(latestGradedReview.grades) ?? "graded"})`
-                    : "Accept as Done"}
-                </Button>
-              ) : null}
-              {canReturnToQueue ? (
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={saving}
-                  onClick={() => void handleReturnToQueue()}
-                >
-                  <ArrowLeftToLineIcon className="size-3" />
-                  Return to queue
-                </Button>
-              ) : null}
-              {item.workerThreadId ? (
-                <Link
-                  to="/$environmentId/$threadId"
-                  params={buildThreadRouteParams(
-                    scopeThreadRef(environmentId, item.workerThreadId),
-                  )}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
-                >
-                  <HammerIcon className="size-3 text-sky-500" />
-                  Builder chat
-                  <ExternalLinkIcon className="size-3 text-muted-foreground" />
-                </Link>
-              ) : null}
-              {item.advisorThreadId ? (
-                <Link
-                  to="/$environmentId/$threadId"
-                  params={buildThreadRouteParams(
-                    scopeThreadRef(environmentId, item.advisorThreadId),
-                  )}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 font-medium text-violet-700 transition-colors hover:bg-violet-500/15 dark:text-violet-300"
-                >
-                  <CompassIcon className="size-3" />
-                  Advisor chat
-                  <ExternalLinkIcon className="size-3 opacity-80" />
-                </Link>
-              ) : null}
-              {item.branch ? (
-                <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-lg bg-muted/80 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
-                  <GitBranchIcon className="size-3 shrink-0" />
-                  <span className="min-w-0 truncate" title={item.branch}>
-                    {item.branch}
-                  </span>
-                </span>
-              ) : null}
-              {item.mergedCommit ? (
-                <span className="max-w-full truncate rounded-lg bg-emerald-500/12 px-2.5 py-1.5 font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                  Merged {item.mergedCommit.slice(0, 7)}
-                </span>
+                  {item.branch ? (
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded bg-muted/60 px-2 py-0.5 font-mono text-[11px] leading-4 text-muted-foreground">
+                      <GitBranchIcon className="size-3 shrink-0 opacity-75" aria-hidden="true" />
+                      <span className="min-w-0 truncate" title={item.branch}>
+                        {item.branch}
+                      </span>
+                    </span>
+                  ) : null}
+                  {item.mergedCommit ? (
+                    <span className="inline-flex max-w-full items-center truncate rounded bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] leading-4 font-medium text-emerald-700 dark:text-emerald-300">
+                      Merged {item.mergedCommit.slice(0, 7)}
+                    </span>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           ) : null}
@@ -1906,13 +1974,14 @@ export function VibeItemDetailPanel({
               {recoveryReason && !item.deployRecovery.capacityHold ? (
                 <p className="text-xs leading-relaxed">{recoveryReason}</p>
               ) : null}
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {onOpenDeployHistory ? (
                   <Button
                     ref={deployHistoryButtonRef}
                     type="button"
                     size="xs"
-                    variant="outline"
+                    variant="secondary"
+                    className={detailActionNeutralClass}
                     onClick={() => onOpenDeployHistory(() => deployHistoryButtonRef.current)}
                   >
                     {item.deployRecovery.capacityHold
@@ -1921,16 +1990,25 @@ export function VibeItemDetailPanel({
                   </Button>
                 ) : null}
                 {item.deployRecovery.deployThreadId && !item.deployRecovery.capacityHold ? (
-                  <Link
-                    to="/$environmentId/$threadId"
-                    params={buildThreadRouteParams(
-                      scopeThreadRef(environmentId, item.deployRecovery.deployThreadId),
-                    )}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted"
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    className={detailActionNeutralClass}
+                    render={
+                      <Link
+                        to="/$environmentId/$threadId"
+                        params={buildThreadRouteParams(
+                          scopeThreadRef(environmentId, item.deployRecovery.deployThreadId),
+                        )}
+                      />
+                    }
                   >
-                    <ExternalLinkIcon className="size-3" aria-hidden="true" />
+                    <ExternalLinkIcon
+                      className="size-3 text-muted-foreground opacity-70"
+                      aria-hidden="true"
+                    />
                     Open Deploy chat
-                  </Link>
+                  </Button>
                 ) : null}
               </div>
             </section>
