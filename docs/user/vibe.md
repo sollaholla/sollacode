@@ -8,9 +8,17 @@ Tap **Filter** to narrow the board by type, priority, or custom tag. The pencil 
 
 The sliders button in the board toolbar opens **Models and board settings**. Its label shows the concurrent-agent limit and target grade, and its badge counts roles with unapplied changes.
 
+## Review rounds & automatic releases
+
+Each item runs up to its board's **Max review rounds** limit (configurable in board settings on desktop and mobile; updating it also applies to untouched queued items) before pausing in **Needs you** (`review-cap`). From there you can accept a reviewed snapshot as-is, adjust the item or Builder model, or retry to grant another set of rounds. On reused reviewer chats, Round 2+ keeps the initial discipline list locked and focuses on verifying prior blocking/major findings and the revision diff.
+
+Boards default to **Auto-merge** (`releaseApproval: "auto"`), so passed worktree items enter the Release workflow automatically (switch a board to **Manual release** anytime to hold passed items on their worktrees until you approve and ship them). Under **Auto-merge**, if the target branch has not moved since the exact commit that just passed review on the same base branch, Vibe fast-forwards directly without running an extra Release Agent audit pass (and leaves the release-history version badge unset). Whenever the target branch has moved, the item targets a different branch, or you ship a release manually, the full Release Agent audit still runs.
+
 ## Failed deployments
 
-When a deploy fails, Vibe interrupts Builders, Advisors, and Reviewers on the same board and moves their items back to **Queue**. Work already merging can finish. The board names the blocker and holds new starts and automatic resumptions while the interrupted chats stop and the blocker is resolved. If a provider stop cannot be confirmed, the hold banner links the affected chat(s) and offers **Confirm stopped & release hold** once you have verified they stopped. Check **Activity** on a paused item for the reason.
+When a code or rollout deploy fails (`build`, `tests`, `artifact`, `rollout`, `verification`, or `other`), Vibe interrupts Builders, Advisors, and Reviewers on the same board and moves their items back to **Queue**. Work already merging can finish. The board names the blocker and holds new starts and automatic resumptions while the interrupted chats stop and the blocker is resolved. If a provider stop cannot be confirmed, the hold banner links the affected chat(s) and offers **Confirm stopped & release hold** once you have verified they stopped. Check **Activity** on a paused item for the reason.
+
+When a deploy fails due to host configuration or authentication (`configuration` or `authentication`, such as low disk space, a dirty checkout, missing local dependencies, or expired credentials), Vibe creates a **Needs you** card pointing to **Release History** without interrupting or blocking unrelated active items on the board. Fixing the host issue and running **Retry Deploy** clears the card automatically on success.
 
 The recovery item targets the branch used by the failed deploy. With automatic dequeue on, Vibe starts it when the board is running and a slot is free. With manual dequeue on, select **Open blocker**, then **Start now**. Once the repair lands, the held items can resume under the board's usual dequeue setting.
 

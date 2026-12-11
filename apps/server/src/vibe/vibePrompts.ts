@@ -1,13 +1,19 @@
 import type { VibeDisciplineGrade, VibeGrade } from "@t3tools/contracts";
-import {
-  PERFECT_REVIEW_DISCIPLINES_GUIDANCE,
-  PERFECT_REVIEWER_PERSONA,
-} from "@t3tools/shared/perfect";
+import { PERFECT_REVIEW_DISCIPLINES_GUIDANCE } from "@t3tools/shared/perfect";
 
 /**
- * Prompts the Vibe loop sends. Each one stands on its own: the worker may be a
- * fresh chat after a restart, and the reviewer must never learn anything about
- * earlier rounds.
+ * Calibrated Vibe reviewer persona: demanding staff-level specialist who hunts
+ * real correctness, security, architecture, performance, accessibility, and UX
+ * defects without adversarial nitpicking or moving goalposts.
+ */
+export const VIBE_REVIEWER_PERSONA =
+  "a pragmatic staff-level expert with 10+ years of industry experience. They hold a high bar for correctness, maintainability, security, performance, accessibility, and UX polish, distinguish blocking defects from minor polish, and judge the work fairly against the item's acceptance criteria and codebase conventions.";
+
+/**
+ * Prompts the Vibe loop sends. Worker and fresh-reviewer prompts stand on their
+ * own (the worker may be a fresh chat after a restart, and fresh reviewers start
+ * unbiased); warm reused reviewer follow-up prompts lock Round 1 disciplines and
+ * scope re-review to the revision delta.
  */
 
 export interface VibeWorkspaceBrief {
@@ -68,6 +74,14 @@ export function vibeWorkerStartPrompt(
     "Visually verify everything that can be visually verified, and prove behavior with tests.",
     "For UI work: keep compact buttons, chips, pills, badges, and inline controls visually proportional on mobile and desktop—never inflate visible surfaces to 44px (`min-h-11`/`h-11`/`min-w-11`/`size-11`) to satisfy touch-target heuristics; use non-bloating hit-area techniques when needed.",
     "",
+    "Pre-submit self-audit (complete before calling `vibe_submit_work`):",
+    "- Confirm every acceptance criterion and obvious edge case (empty/null states, error paths, concurrency/locks, and cross-surface parity across contracts/server/web/mobile/docs where applicable).",
+    "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an empty diff or unverified fix.",
+    "- For UI changes, check light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics.",
+    item.workspace.kind === "worktree" && item.workspace.baseBranch
+      ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` critically once for regressions or missed cleanup before handing in.`
+      : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
+    "",
     ...TOOLS_FOR_WORKER,
     "",
     "Work autonomously until the item is complete.",
@@ -87,13 +101,24 @@ export function vibeWorkerRevisionPrompt(input: {
   readonly grades: ReadonlyArray<VibeDisciplineGrade>;
   readonly summary: string | null;
   readonly advisorGuidance?: string | null;
+  readonly stalled?: {
+    readonly round: number;
+    readonly previousGrade: VibeGrade;
+    readonly latestGrade: VibeGrade;
+  } | null;
 }): string {
   return [
-    `An independent reviewer graded "${input.item.title}" below the target of ${input.item.targetGrade}. Fix every finding, not just the ones that cost the most.`,
+    `An independent reviewer graded "${input.item.title}" below the target of ${input.item.targetGrade}. Fix every [Blocker] and [Major] finding cleanly (and any easy [Nit] wins that do not add churn).`,
     "",
     ...findingsBlock(input.grades),
     ...(input.summary && input.summary.trim().length > 0
       ? ["Reviewer's summary:", input.summary.trim(), ""]
+      : []),
+    ...(input.stalled
+      ? [
+          `Stall warning (round ${input.stalled.round}): your lowest grade did not improve (${input.stalled.previousGrade} -> ${input.stalled.latestGrade}). Stop piling on narrow patches — step back, inspect your full diff against ${input.item.workspace.baseBranch ? `\`${input.item.workspace.baseBranch}\`` : "the base"}, identify the underlying root cause, and fix it cleanly without regressing disciplines that already passed.`,
+          "",
+        ]
       : []),
     ...advisorGuidanceBlock(input.advisorGuidance),
     "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
@@ -197,8 +222,9 @@ export function vibeAdvisorStuckPrompt(input: {
 }
 
 /**
- * The independent reviewer's prompt. It names the item and the worker's own
- * account, never earlier grades or rounds, so each review starts unbiased.
+ * The initial (or fresh-mode) independent reviewer prompt. It names the item
+ * and the worker's own account without earlier grades or rounds so each fresh
+ * review starts unbiased.
  */
 export function vibeReviewerPrompt(input: {
   readonly item: VibeItemBrief;
@@ -214,10 +240,15 @@ export function vibeReviewerPrompt(input: {
       ? ["", "The agent who did the work says:", input.workerSummary.trim()]
       : []),
     "",
-    `Choose the disciplines to grade yourself. ${PERFECT_REVIEW_DISCIPLINES_GUIDANCE}`,
-    `Review each discipline as ${PERFECT_REVIEWER_PERSONA}`,
+    `Choose the disciplines to grade yourself (typically 2–4 core disciplines). ${PERFECT_REVIEW_DISCIPLINES_GUIDANCE}`,
+    `Review each discipline as ${VIBE_REVIEWER_PERSONA}`,
     "",
-    "Grade every discipline from A+ down to F. Visually verify everything that can be visually verified and inspect or run the tests. You need no proof to raise a flaw, but name exactly where it is.",
+    `Target grade: ${input.item.targetGrade} or better across every graded discipline.`,
+    "Severity rubric — tag each concrete finding as `[Blocker]`, `[Major]`, or `[Nit]`:",
+    "- `[Blocker]` / `[Major]`: broken acceptance criteria, logic/runtime bugs, security or data-loss flaws, race conditions, regressions, failing tests, broken responsive layouts, or inaccessible core flows. Any unresolved `[Blocker]` or `[Major]` MUST keep that discipline below the target grade.",
+    `- \`[Nit]\`: minor wording preferences, stylistic alternatives, optional extra abstractions, or speculative edge cases when acceptance criteria and verification are solid. Pure \`[Nit]\` items MUST NOT fail a discipline below ${input.item.targetGrade} — note them briefly as optional polish and still award ${input.item.targetGrade} or better.`,
+    "",
+    "Grade every discipline from A+ down to F. Visually verify everything that can be visually verified and inspect or run the tests. Name the exact file, line, and reproduction or code path for every finding.",
     "For UI reviews: flag visually bloated 44px chrome on compact buttons, chips, pills, or inline controls as a UI/UX defect, and never ask builders to inflate visible compact surfaces to 44px to satisfy touch-target heuristics.",
     "",
     "Read only. Do not edit, create, delete or commit any file in the project; building and running tests is fine. A review that changes the project's files is thrown away.",
@@ -226,12 +257,36 @@ export function vibeReviewerPrompt(input: {
   ].join("\n");
 }
 
-/** Follow-up prompt for a reused Reviewer side chat on round 2+, keeping prompt cache warm. */
+const SAFE_GIT_COMMIT_SHA = /^[0-9a-f]{7,64}$/iu;
+
+const sanitizeCommitRef = (ref: string | null | undefined): string | null => {
+  const trimmed = ref?.trim() ?? "";
+  return SAFE_GIT_COMMIT_SHA.test(trimmed) ? trimmed : null;
+};
+
+const sanitizeDisciplineLabel = (label: string): string =>
+  label
+    .replace(/[\r\n\t`]+/gu, " ")
+    .replace(/\p{Cc}/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 80);
+
+/** Follow-up prompt for a reused Reviewer side chat on round 2+, keeping prompt cache warm and scope locked. */
 export function vibeReviewerFollowUpPrompt(input: {
   readonly item: VibeItemBrief;
   readonly round: number;
   readonly workerSummary: string | null;
+  readonly lockedDisciplines?: ReadonlyArray<string>;
+  readonly previousReviewedCommit?: string | null;
+  readonly priorPassedCommit?: string | null;
 }): string {
+  const locked = (input.lockedDisciplines ?? [])
+    .map(sanitizeDisciplineLabel)
+    .filter((entry) => entry.length > 0);
+  const safePriorPassed = sanitizeCommitRef(input.priorPassedCommit);
+  const safePreviousReviewed = sanitizeCommitRef(input.previousReviewedCommit);
+  const diffRef = safePriorPassed ?? safePreviousReviewed;
   return [
     `Round ${input.round} re-review for "${input.item.title}" (target grade: ${input.item.targetGrade}).`,
     "",
@@ -240,7 +295,21 @@ export function vibeReviewerFollowUpPrompt(input: {
       ? ["", "The Builder says:", input.workerSummary.trim()]
       : []),
     "",
-    "Re-inspect the updated diff, re-run verification/tests and visual checks where applicable, and verify both your prior findings and any new regressions.",
+    ...(safePriorPassed
+      ? [
+          `This item already passed an earlier review at commit \`${safePriorPassed}\` and returned only for merge-conflict or release fixes. Focus your audit on \`git diff ${safePriorPassed}..HEAD\` and verify the merge/release fix cleanly without re-opening unrelated already-passing code.`,
+        ]
+      : [
+          diffRef
+            ? `Inspect the revision delta (\`git diff ${diffRef}..HEAD\`), re-run targeted verification/tests and visual checks where applicable, and verify ONLY: (1) whether each prior \`[Blocker]\`/\`[Major]\` finding is genuinely fixed, and (2) whether this revision introduced any new \`[Blocker]\`/\`[Major]\` regression.`
+            : "Inspect the revision delta, re-run targeted verification/tests and visual checks where applicable, and verify ONLY: (1) whether each prior `[Blocker]`/`[Major]` finding is genuinely fixed, and (2) whether this revision introduced any new `[Blocker]`/`[Major]` regression.",
+        ]),
+    "Do not move goalposts, invent speculative new requirements, or fail a discipline over `[Nit]`-only polish once all `[Blocker]` and `[Major]` issues are resolved.",
+    ...(locked.length > 0
+      ? [
+          `Keep the locked discipline list from Round 1 (${locked.map((entry) => JSON.stringify(entry)).join(", ")}). Do not add brand-new disciplines unless the revision introduced a completely new subsystem.`,
+        ]
+      : []),
     "Read only. Do not edit, create, delete, or commit any file in the project.",
     "",
     "When done, call the t3-code MCP tool `vibe_submit_review` exactly once with updated grades and concrete findings for every discipline you reviewed, plus a short summary. Then end with AGENT_STOP on its own line.",
