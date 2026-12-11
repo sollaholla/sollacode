@@ -37,6 +37,15 @@ const DEFAULT_MAC_APP_PATH = `/Applications/${PRODUCT_NAME}.app`;
 const DEFAULT_DESKTOP_HEALTH_URL = "http://127.0.0.1:3773/";
 const BYTES_PER_GIB = 1024 * 1024 * 1024;
 export const DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES = 5 * BYTES_PER_GIB;
+export const LOW_DISK_KEEP_RELEASES_TIERS = [5, 2, 1] as const;
+
+function assertValidKeepReleases(keepReleases: number): void {
+  if (!Number.isSafeInteger(keepReleases) || keepReleases < 1) {
+    throw new RangeError(
+      `Invalid keepReleases (${String(keepReleases)}): must be a positive safe integer.`,
+    );
+  }
+}
 
 function formatGiB(bytes: number): string {
   return `${(bytes / BYTES_PER_GIB).toFixed(2)} GiB`;
@@ -268,9 +277,15 @@ export async function assertSufficientReleaseDiskHeadroom(input: {
   readonly targets: ReadonlyArray<DiskHeadroomTarget>;
   readonly minBytes: number;
   readonly readAvailableBytes?: (targetPath: string) => Promise<number>;
-  readonly reclaimSpace?: () => Promise<number>;
+  readonly reclaimSpace?: (keepReleases?: number) => Promise<number>;
+  readonly reclaimKeepReleasesTiers?: ReadonlyArray<number>;
   readonly onReclaimError?: (error: unknown) => void;
 }): Promise<{ readonly reclaimedBytes: number }> {
+  if (input.reclaimKeepReleasesTiers !== undefined) {
+    for (const tier of input.reclaimKeepReleasesTiers) {
+      assertValidKeepReleases(tier);
+    }
+  }
   const checkAll = async () => {
     const seenPaths = new Set<string>();
     for (const target of input.targets) {
@@ -299,23 +314,44 @@ export async function assertSufficientReleaseDiskHeadroom(input: {
     ) {
       throw initialError;
     }
-    let reclaimedBytes = 0;
-    try {
-      reclaimedBytes = await input.reclaimSpace();
-    } catch (reclaimError) {
-      // Surface cleanup diagnostics, then unconditionally re-probe headroom in case partial
-      // deletions already freed enough space before the error/timeout occurred.
-      const onReclaimError =
-        input.onReclaimError ??
-        ((error: unknown) => {
-          process.stderr.write(
-            `Pre-build release cleanup failed before completing: ${error instanceof Error ? error.message : String(error)}\n`,
-          );
-        });
-      onReclaimError(reclaimError);
+    const tiers: ReadonlyArray<number | undefined> =
+      input.reclaimKeepReleasesTiers !== undefined ? input.reclaimKeepReleasesTiers : [undefined];
+    let totalReclaimedBytes = 0;
+    let lastError: unknown = initialError;
+    for (const keepReleases of tiers) {
+      let reclaimFailed = false;
+      try {
+        const reclaimed = await input.reclaimSpace(keepReleases);
+        if (Number.isFinite(reclaimed) && reclaimed > 0) {
+          totalReclaimedBytes += reclaimed;
+        }
+      } catch (reclaimError) {
+        reclaimFailed = true;
+        // Surface cleanup diagnostics, then unconditionally re-probe headroom in case partial
+        // deletions already freed enough space before the error/timeout occurred.
+        const onReclaimError =
+          input.onReclaimError ??
+          ((error: unknown) => {
+            process.stderr.write(
+              `Pre-build release cleanup failed before completing: ${error instanceof Error ? error.message : String(error)}\n`,
+            );
+          });
+        onReclaimError(reclaimError);
+      }
+      try {
+        await checkAll();
+        return { reclaimedBytes: totalReclaimedBytes };
+      } catch (nextError) {
+        if (!(nextError instanceof InsufficientDiskHeadroomError)) {
+          throw nextError;
+        }
+        lastError = nextError;
+        if (reclaimFailed) {
+          break;
+        }
+      }
     }
-    await checkAll();
-    return { reclaimedBytes };
+    throw lastError;
   }
 }
 
@@ -367,6 +403,7 @@ export async function reclaimReleaseArtifacts(input: {
   readonly artifactPath: string;
   readonly settingsPath: string;
   readonly env: NodeJS.ProcessEnv;
+  readonly keepReleases?: number;
   readonly execMaintenance?: (
     maintenanceScriptPath: string,
     args: ReadonlyArray<string>,
@@ -374,6 +411,9 @@ export async function reclaimReleaseArtifacts(input: {
   readonly logStdout?: (message: string) => void;
   readonly logStderr?: (message: string) => void;
 }): Promise<number> {
+  if (input.keepReleases !== undefined) {
+    assertValidKeepReleases(input.keepReleases);
+  }
   const releaseRoot = NodePath.join(input.repoRoot, "release");
   const maintenanceScriptPath = NodePath.join(
     input.repoRoot,
@@ -392,6 +432,7 @@ export async function reclaimReleaseArtifacts(input: {
     input.artifactPath,
     "--settings",
     input.settingsPath,
+    ...(input.keepReleases !== undefined ? ["--keep-releases", String(input.keepReleases)] : []),
   ];
   const execMaintenance =
     input.execMaintenance ??
@@ -415,8 +456,10 @@ export async function reclaimReleaseArtifacts(input: {
   }
   const { removedCount, reclaimedBytes } = parseStorageMaintenanceOutput(stdout);
   if (reclaimedBytes > 0) {
+    const keepSuffix =
+      input.keepReleases !== undefined ? ` (keep ${String(input.keepReleases)})` : "";
     (input.logStdout ?? ((message) => process.stdout.write(message)))(
-      `Reclaimed ${formatGiB(reclaimedBytes)} from ${String(removedCount)} stale release artifact(s) before building.\n`,
+      `Reclaimed ${formatGiB(reclaimedBytes)} from ${String(removedCount)} stale release artifact(s) before building${keepSuffix}.\n`,
     );
   }
   if (error) {
@@ -710,17 +753,19 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
     { label: "staging tmpdir", path: NodeOS.tmpdir() },
     { label: "install target", path: NodePath.dirname(appPath) },
   ];
-  const reclaimReleaseSpace = () =>
+  const reclaimReleaseSpace = (keepReleases?: number) =>
     reclaimReleaseArtifacts({
       repoRoot,
       artifactPath,
       settingsPath,
       env: buildEnvironment,
+      ...(keepReleases !== undefined ? { keepReleases } : {}),
     });
   await assertSufficientReleaseDiskHeadroom({
     targets: diskHeadroomTargets,
     minBytes: minDiskHeadroomBytes,
     reclaimSpace: reclaimReleaseSpace,
+    reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
   });
 
   const artifactBuildScript = NodePath.join(repoRoot, "scripts", "build-desktop-artifact.ts");
@@ -743,6 +788,7 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
         targets: diskHeadroomTargets,
         minBytes: minDiskHeadroomBytes,
         reclaimSpace: reclaimReleaseSpace,
+        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
       });
       process.stdout.write(
         `Building Solla Code ${version} for macOS ${architecture} in release mode (installed app PID ${String(initialRuntime.desktopPid)})...\n`,

@@ -17,6 +17,7 @@ const { values } = NodeUtil.parseArgs({
     artifact: { type: "string" },
     "release-root": { type: "string" },
     settings: { type: "string" },
+    "keep-releases": { type: "string" },
   },
 });
 const artifactPath = values.artifact?.trim() || undefined;
@@ -34,7 +35,21 @@ const settingsPath =
         "settings.json",
       );
 
+function parseKeepReleasesOption(rawValue: string | undefined): number | undefined {
+  if (rawValue === undefined) return undefined;
+  const trimmed = rawValue.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    throw new RangeError(`Invalid --keep-releases value: ${JSON.stringify(rawValue)}`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1) {
+    throw new RangeError(`Invalid --keep-releases value: ${JSON.stringify(rawValue)}`);
+  }
+  return parsed;
+}
+
 async function maintainRelease() {
+  const keepReleases = parseKeepReleasesOption(values["keep-releases"]);
   const storageProbePath = releaseRoot ?? NodePath.dirname(artifactPath!);
   const beforeBytes = await availableStorageBytes(storageProbePath);
   const removed: Array<RemovedReleaseArtifact> = [];
@@ -47,6 +62,7 @@ async function maintainRelease() {
       await cleanupReleaseRoot({
         releaseRoot,
         ...(artifactPath ? { preserveArtifactPath: artifactPath } : {}),
+        ...(keepReleases !== undefined ? { keepReleases } : {}),
         nowMs: Date.now(),
         isEnabled: () => storageCleanupEnabled(settingsPath),
         openPaths: openStoragePaths,
@@ -55,6 +71,7 @@ async function maintainRelease() {
     } else {
       await cleanupReleaseArtifacts({
         artifactPath: artifactPath!,
+        ...(keepReleases !== undefined ? { keepReleases } : {}),
         nowMs: Date.now(),
         isEnabled: () => storageCleanupEnabled(settingsPath),
         openPaths: openStoragePaths,

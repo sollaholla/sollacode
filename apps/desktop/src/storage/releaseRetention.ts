@@ -3,7 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
 const MIN_AGE_MS = 24 * 60 * 60 * 1_000;
-const KEEP_RELEASES = 5;
+export const DEFAULT_KEEP_RELEASES = 5;
 const RELEASE_NAME = /^Solla-Code-(\d+)\.(\d+)\.(\d+)-(arm64|x64)\.(zip|dmg|exe|AppImage)$/;
 const PLATFORM_RELEASE_DIRS = ["mac", "win", "linux"] as const;
 const PLATFORM_RELEASE_DIR_SET = new Set<string>(PLATFORM_RELEASE_DIRS);
@@ -46,12 +46,22 @@ function isTransientFsRaceError(error: unknown): boolean {
   );
 }
 
-/** Keep five distinct versions per architecture/format, plus the artifact just installed. */
+function assertValidKeepReleases(keepReleases: number): void {
+  if (!Number.isSafeInteger(keepReleases) || keepReleases < 1) {
+    throw new RangeError(
+      `Invalid keepReleases (${String(keepReleases)}): must be a positive safe integer.`,
+    );
+  }
+}
+
+/** Keep `keepReleases` distinct versions per architecture/format, plus the artifact just installed. */
 export function planReleaseCleanup<T extends ReleaseFile>(
   files: ReadonlyArray<T>,
   installedNameOrPath: string,
   nowMs: number,
+  keepReleases = DEFAULT_KEEP_RELEASES,
 ): Array<T> {
+  assertValidKeepReleases(keepReleases);
   const matchByPath = hasPathSeparator(installedNameOrPath);
   const installedBaseName = NodePath.posix.basename(installedNameOrPath.replaceAll("\\", "/"));
   const isInstalled = (entry: ReleaseFile) =>
@@ -94,7 +104,7 @@ export function planReleaseCleanup<T extends ReleaseFile>(
         keptVersions.add(versionKey);
         continue;
       }
-      if (!keptVersions.has(versionKey) && keptVersions.size < KEEP_RELEASES) {
+      if (!keptVersions.has(versionKey) && keptVersions.size < keepReleases) {
         keptVersions.add(versionKey);
         continue;
       }
@@ -322,16 +332,19 @@ async function cleanupReleaseTargets(input: {
   readonly scanTargets: ReadonlyArray<ScanTarget>;
   readonly preserveNameOrPath: string;
   readonly nowMs: number;
+  readonly keepReleases?: number;
   readonly isEnabled: () => Promise<boolean>;
   readonly openPaths: (targetPaths?: ReadonlyArray<string>) => Promise<ReadonlySet<string>>;
   readonly onRemoved?: (entry: RemovedReleaseArtifact) => void;
 }): Promise<Array<RemovedReleaseArtifact>> {
+  const keepReleases = input.keepReleases ?? DEFAULT_KEEP_RELEASES;
+  assertValidKeepReleases(keepReleases);
   const removed: Array<RemovedReleaseArtifact> = [];
   const files: Array<ReleaseFile & { readonly path: string }> = [];
   for (const target of input.scanTargets) {
     files.push(...(await collectReleaseFilesInDir(target.directory, target.includeChildDirs)));
   }
-  const candidates = planReleaseCleanup(files, input.preserveNameOrPath, input.nowMs);
+  const candidates = planReleaseCleanup(files, input.preserveNameOrPath, input.nowMs, keepReleases);
   if (candidates.length === 0) return removed;
 
   // Pre-stat all candidates (and eligible companion blockmaps) so one batched scoped open-file
@@ -449,11 +462,14 @@ async function cleanupReleaseTargets(input: {
 export async function cleanupReleaseArtifacts(input: {
   readonly artifactPath: string;
   readonly nowMs: number;
+  readonly keepReleases?: number;
   readonly isEnabled: () => Promise<boolean>;
   /** A fresh process/open-file inventory. Unknown inventory must throw, never return empty. */
   readonly openPaths: (targetPaths?: ReadonlyArray<string>) => Promise<ReadonlySet<string>>;
   readonly onRemoved?: (entry: RemovedReleaseArtifact) => void;
 }) {
+  const keepReleases = input.keepReleases ?? DEFAULT_KEEP_RELEASES;
+  assertValidKeepReleases(keepReleases);
   if (!RELEASE_NAME.test(NodePath.basename(input.artifactPath)) || !(await input.isEnabled())) {
     return [];
   }
@@ -486,6 +502,7 @@ export async function cleanupReleaseArtifacts(input: {
     scanTargets,
     preserveNameOrPath: installedPath,
     nowMs: input.nowMs,
+    keepReleases,
     isEnabled: input.isEnabled,
     openPaths: input.openPaths,
     ...(input.onRemoved ? { onRemoved: input.onRemoved } : {}),
@@ -500,11 +517,14 @@ export async function cleanupReleaseRoot(input: {
   readonly releaseRoot: string;
   readonly preserveArtifactPath?: string;
   readonly nowMs: number;
+  readonly keepReleases?: number;
   readonly isEnabled: () => Promise<boolean>;
   /** A fresh process/open-file inventory. Unknown inventory must throw, never return empty. */
   readonly openPaths: (targetPaths?: ReadonlyArray<string>) => Promise<ReadonlySet<string>>;
   readonly onRemoved?: (entry: RemovedReleaseArtifact) => void;
 }) {
+  const keepReleases = input.keepReleases ?? DEFAULT_KEEP_RELEASES;
+  assertValidKeepReleases(keepReleases);
   if (!(await input.isEnabled())) return [];
   const scanTargets = await resolveVerifiedReleaseRootScanTargets(input.releaseRoot);
   if (scanTargets.length === 0) return [];
@@ -519,6 +539,7 @@ export async function cleanupReleaseRoot(input: {
     scanTargets,
     preserveNameOrPath,
     nowMs: input.nowMs,
+    keepReleases,
     isEnabled: input.isEnabled,
     openPaths: input.openPaths,
     ...(input.onRemoved ? { onRemoved: input.onRemoved } : {}),

@@ -4,6 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, expect, it } from "vite-plus/test";
 import {
+  DEFAULT_KEEP_RELEASES,
   cleanupReleaseArtifacts,
   cleanupReleaseRoot,
   planReleaseCleanup,
@@ -592,4 +593,142 @@ it("preserves installed artifact by basename when installedNameOrPath is path-qu
       (entry) => entry.name,
     ),
   ).toEqual([name(2, "x64", "exe")]);
+});
+
+it("supports parameterized keepReleases while preserving age floor, installed artifacts, and failing closed on invalid counts", async () => {
+  expect(DEFAULT_KEEP_RELEASES).toBe(5);
+
+  const files = [981, 984, 1012, 1013, 1014].map((patch) => file(patch));
+  // With default keepReleases=5, a 5-version steady state prunes nothing.
+  expect(planReleaseCleanup(files, name(1014), NOW)).toEqual([]);
+  // Tightening to keepReleases=2 prunes the 3 oldest versions; keepReleases=1 prunes 4.
+  expect(planReleaseCleanup(files, name(1014), NOW, 2).map((entry) => entry.name)).toEqual([
+    name(1012),
+    name(984),
+    name(981),
+  ]);
+  expect(planReleaseCleanup(files, name(1014), NOW, 1).map((entry) => entry.name)).toEqual([
+    name(1013),
+    name(1012),
+    name(984),
+    name(981),
+  ]);
+  // Preserves an older installed artifact and keeps <24h artifacts even at keepReleases=1.
+  const withRecent = [
+    file(981),
+    { ...file(984), modifiedAtMs: NOW - 60_000 },
+    file(1013),
+    file(1014),
+  ];
+  expect(planReleaseCleanup(withRecent, name(981), NOW, 1).map((entry) => entry.name)).toEqual([
+    name(1013),
+  ]);
+
+  // Invalid keepReleases values must always fail closed with RangeError.
+  for (const invalid of [
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    expect(() => planReleaseCleanup(files, name(1014), NOW, invalid)).toThrow(RangeError);
+  }
+
+  // cleanupReleaseRoot and cleanupReleaseArtifacts must validate keepReleases before isEnabled().
+  const tmpRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-keep-"),
+  );
+  roots.push(tmpRoot);
+  await markSollaRepoRoot(tmpRoot);
+  const releaseRoot = NodePath.join(tmpRoot, "release");
+  const macDir = NodePath.join(releaseRoot, "mac");
+  const winDir = NodePath.join(releaseRoot, "win");
+  await NodeFSP.mkdir(macDir, { recursive: true });
+  await NodeFSP.mkdir(winDir, { recursive: true });
+
+  let enabledChecks = 0;
+  const disabledCheck = async () => {
+    enabledChecks += 1;
+    return false;
+  };
+  await expect(
+    cleanupReleaseRoot({
+      releaseRoot,
+      nowMs: NOW,
+      keepReleases: 0,
+      isEnabled: disabledCheck,
+      openPaths: async () => new Set(),
+    }),
+  ).rejects.toThrow(RangeError);
+  await expect(
+    cleanupReleaseArtifacts({
+      artifactPath: NodePath.join(macDir, name(1014)),
+      nowMs: NOW,
+      keepReleases: -2,
+      isEnabled: disabledCheck,
+      openPaths: async () => new Set(),
+    }),
+  ).rejects.toThrow(RangeError);
+  expect(enabledChecks).toBe(0);
+
+  // Steady-state 5 mac + 5 win versions: keepReleases=2 prunes older-than-24h artifacts across both.
+  const writeWithAge = async (filePath: string, mtimeSec: number) => {
+    await NodeFSP.writeFile(filePath, "installer-payload");
+    await NodeFSP.utimes(filePath, mtimeSec, mtimeSec);
+  };
+  for (const patch of [981, 984, 1012, 1013]) {
+    await writeWithAge(NodePath.join(macDir, name(patch)), 0);
+  }
+  await writeWithAge(NodePath.join(macDir, name(1014)), Math.floor((NOW - 60_000) / 1000));
+  for (const patch of [967, 980, 991, 1012]) {
+    await writeWithAge(NodePath.join(winDir, name(patch, "x64", "exe")), 0);
+  }
+  await writeWithAge(
+    NodePath.join(winDir, name(1014, "x64", "exe")),
+    Math.floor((NOW - 60_000) / 1000),
+  );
+
+  const removedAt5 = await cleanupReleaseRoot({
+    releaseRoot,
+    preserveArtifactPath: NodePath.join(macDir, name(1014)),
+    nowMs: NOW,
+    keepReleases: 5,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+  expect(removedAt5).toEqual([]);
+
+  const removedAt2 = await cleanupReleaseRoot({
+    releaseRoot,
+    preserveArtifactPath: NodePath.join(macDir, name(1014)),
+    nowMs: NOW,
+    keepReleases: 2,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+  expect(removedAt2.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
+    [
+      name(981),
+      name(984),
+      name(1012),
+      name(967, "x64", "exe"),
+      name(980, "x64", "exe"),
+      name(991, "x64", "exe"),
+    ].toSorted(),
+  );
+  // Top 2 versions per platform remain intact.
+  expect(await NodeFSP.readFile(NodePath.join(macDir, name(1014)), "utf8")).toBe(
+    "installer-payload",
+  );
+  expect(await NodeFSP.readFile(NodePath.join(macDir, name(1013)), "utf8")).toBe(
+    "installer-payload",
+  );
+  expect(await NodeFSP.readFile(NodePath.join(winDir, name(1014, "x64", "exe")), "utf8")).toBe(
+    "installer-payload",
+  );
+  expect(await NodeFSP.readFile(NodePath.join(winDir, name(1012, "x64", "exe")), "utf8")).toBe(
+    "installer-payload",
+  );
 });

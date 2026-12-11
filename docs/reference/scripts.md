@@ -77,11 +77,13 @@ avoid repeating the download. The verified `pty.node` is also cached below `rele
 Before starting a build (after read-only checkout, package-version, and running-app checks pass,
 and again before macOS packaging), the action enforces a 5 GiB free-disk preflight across the
 repository, `os.tmpdir()`, and the install target's parent directory. Whenever a headroom check fails,
-it runs best-effort release retention once for that check against `release/` (pruning artifacts
-older than 24 hours beyond the newest five distinct versions per architecture/format when
-`automaticStorageCleanupEnabled` is not disabled, even if `release/mac/` does not exist yet) and
-re-probes disk headroom before failing closed. Set `T3CODE_MIN_RELEASE_DISK_BYTES` to override the
-threshold in bytes (or `0` to disable). The action always verifies internal version alignment
+it runs progressive best-effort release retention against `release/` (`5` → `2` → `1` distinct
+versions per architecture/format, stopping as soon as headroom is recovered, while keeping the
+24-hour age floor, open-file protection, and `automaticStorageCleanupEnabled` check, even if
+`release/mac/` does not exist yet) and re-probes disk headroom before failing closed. Routine
+post-install cleanup continues to retain five distinct versions per architecture/format. Set
+`T3CODE_MIN_RELEASE_DISK_BYTES` to override the threshold in bytes (or `0` to disable). The action
+always verifies internal version alignment
 across `apps/server/package.json`, `apps/desktop/package.json`, `apps/web/package.json`, and
 `packages/contracts/package.json`. Automated deploys can also enable these opt-in preflight guards:
 

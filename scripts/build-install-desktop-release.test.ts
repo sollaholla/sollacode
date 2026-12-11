@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES,
   InsufficientDiskHeadroomError,
+  LOW_DISK_KEEP_RELEASES_TIERS,
   assertCleanReleaseCheckout,
   assertExpectedReleaseVersion,
   assertMatchingPackageVersions,
@@ -343,6 +344,130 @@ describe("build-install-desktop-release", () => {
     expect(nonHeadroomReclaimCalls).toBe(0);
   });
 
+  it("escalates progressive low-disk retention tiers, short-circuits on recovery, and validates tiers up front", async () => {
+    expect(LOW_DISK_KEEP_RELEASES_TIERS).toEqual([5, 2, 1]);
+    const fiveGiB = DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES;
+
+    // Invalid tiers must fail closed before checking disk space, even when disk is healthy.
+    let healthyReadCalls = 0;
+    for (const badTiers of [[0], [5, -1], [5, 1.5], [Number.NaN]]) {
+      await expect(
+        assertSufficientReleaseDiskHeadroom({
+          targets: [{ label: "repository", path: "/repo" }],
+          minBytes: fiveGiB,
+          readAvailableBytes: async () => {
+            healthyReadCalls += 1;
+            return 20 * 1024 * 1024 * 1024;
+          },
+          reclaimSpace: async () => 0,
+          reclaimKeepReleasesTiers: badTiers,
+        }),
+      ).rejects.toThrow(RangeError);
+    }
+    expect(healthyReadCalls).toBe(0);
+
+    // Explicit empty tier array skips reclaim and rethrows InsufficientDiskHeadroomError.
+    let emptyTierReclaimCalls = 0;
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => 4 * 1024 * 1024 * 1024,
+        reclaimSpace: async () => {
+          emptyTierReclaimCalls += 1;
+          return 2 * 1024 * 1024 * 1024;
+        },
+        reclaimKeepReleasesTiers: [],
+      }),
+    ).rejects.toThrow(InsufficientDiskHeadroomError);
+    expect(emptyTierReclaimCalls).toBe(0);
+
+    // Escalates 5 -> 2 when tier 5 reclaims 0 bytes (steady-state 5 versions) and stops at tier 2.
+    let available = 4.7 * 1024 * 1024 * 1024;
+    const seenTiers: Array<number | undefined> = [];
+    const recoveredAt2 = await assertSufficientReleaseDiskHeadroom({
+      targets: [{ label: "repository", path: "/repo" }],
+      minBytes: fiveGiB,
+      readAvailableBytes: async () => available,
+      reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+      reclaimSpace: async (keepReleases) => {
+        seenTiers.push(keepReleases);
+        if (keepReleases === 5) return 0;
+        if (keepReleases === 2) {
+          available += 900 * 1024 * 1024;
+          return 900 * 1024 * 1024;
+        }
+        return 0;
+      },
+    });
+    expect(seenTiers).toEqual([5, 2]);
+    expect(recoveredAt2.reclaimedBytes).toBe(900 * 1024 * 1024);
+
+    // Accumulates positive reclaimed bytes across all tiers (5 -> 2 -> 1) and ignores non-positive values.
+    let availableAll = 4.0 * 1024 * 1024 * 1024;
+    const allTiers: Array<number | undefined> = [];
+    const recoveredAt1 = await assertSufficientReleaseDiskHeadroom({
+      targets: [{ label: "repository", path: "/repo" }],
+      minBytes: fiveGiB,
+      readAvailableBytes: async () => availableAll,
+      reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+      reclaimSpace: async (keepReleases) => {
+        allTiers.push(keepReleases);
+        if (keepReleases === 5) {
+          availableAll += 300 * 1024 * 1024;
+          return 300 * 1024 * 1024;
+        }
+        if (keepReleases === 2) {
+          return -50;
+        }
+        availableAll += 900 * 1024 * 1024;
+        return 900 * 1024 * 1024;
+      },
+    });
+    expect(allTiers).toEqual([5, 2, 1]);
+    expect(recoveredAt1.reclaimedBytes).toBe(1200 * 1024 * 1024);
+
+    // Stops escalating after reclaimSpace throws if headroom is still low, avoiding repeated failing passes.
+    const failedTiers: Array<number | undefined> = [];
+    const errors: Array<unknown> = [];
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => 4 * 1024 * 1024 * 1024,
+        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+        reclaimSpace: async (keepReleases) => {
+          failedTiers.push(keepReleases);
+          throw new Error("maintenance unavailable");
+        },
+        onReclaimError: (error) => errors.push(error),
+      }),
+    ).rejects.toThrow(InsufficientDiskHeadroomError);
+    expect(failedTiers).toEqual([5]);
+    expect(errors).toHaveLength(1);
+
+    // Stops escalating immediately if re-probe throws a non-headroom error (e.g. ENOENT).
+    let probeCount = 0;
+    const nonHeadroomTiers: Array<number | undefined> = [];
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => {
+          probeCount += 1;
+          if (probeCount === 1) return 4 * 1024 * 1024 * 1024;
+          throw new Error("ENOENT: volume unmounted");
+        },
+        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+        reclaimSpace: async (keepReleases) => {
+          nonHeadroomTiers.push(keepReleases);
+          return 0;
+        },
+      }),
+    ).rejects.toThrow(/ENOENT: volume unmounted/);
+    expect(nonHeadroomTiers).toEqual([5]);
+  });
+
   it("enforces opt-in clean-checkout, package-version, and expected release version guards", () => {
     expect(resolveRequireCleanCheckout(undefined)).toBe(false);
     expect(resolveRequireCleanCheckout("0")).toBe(false);
@@ -608,8 +733,55 @@ describe("build-install-desktop-release", () => {
         }),
       ).toBe(0);
 
+      // Invalid keepReleases fails closed even when release/ does not exist yet.
+      await expect(
+        reclaimReleaseArtifacts({
+          repoRoot: tmpRepo,
+          artifactPath: NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+          settingsPath: "/Users/me/.solla-code/userdata/settings.json",
+          env: {},
+          keepReleases: 0,
+        }),
+      ).rejects.toThrow(RangeError);
+
       // Flushes stderr diagnostics even when execMaintenance returns an error/timeout.
       NodeFS.mkdirSync(releaseDir, { recursive: true });
+      const forwardedArgs: Array<ReadonlyArray<string>> = [];
+      const stdoutLogs: Array<string> = [];
+      expect(
+        await reclaimReleaseArtifacts({
+          repoRoot: tmpRepo,
+          artifactPath: NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+          settingsPath: "/Users/me/.solla-code/userdata/settings.json",
+          env: {},
+          keepReleases: 2,
+          execMaintenance: async (_scriptPath, args) => {
+            forwardedArgs.push(args);
+            return {
+              stdout:
+                '{"event":"release storage cleanup","removed":[{"path":"/a","bytes":1073741824}]}',
+              stderr: "",
+            };
+          },
+          logStdout: (message) => stdoutLogs.push(message),
+        }),
+      ).toBe(1073741824);
+      expect(forwardedArgs).toEqual([
+        [
+          "--release-root",
+          releaseDir,
+          "--artifact",
+          NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+          "--settings",
+          "/Users/me/.solla-code/userdata/settings.json",
+          "--keep-releases",
+          "2",
+        ],
+      ]);
+      expect(stdoutLogs).toEqual([
+        "Reclaimed 1.00 GiB from 1 stale release artifact(s) before building (keep 2).\n",
+      ]);
+
       const errorStderrLogs: Array<string> = [];
       await expect(
         reclaimReleaseArtifacts({
@@ -701,6 +873,35 @@ describe("build-install-desktop-release", () => {
         reclaimedBytes: "installer-bytes".length,
       });
       expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.950-x64.exe"))).toBe(false);
+
+      // Invalid --keep-releases values must fail closed with exit code 1 and delete nothing.
+      for (const invalidKeep of ["", "   ", "0", "01", "-1", "1.5", "2abc", "9007199254740992"]) {
+        const badKeepResult = NodeChildProcess.spawnSync(
+          process.execPath,
+          [maintenanceScript, "--release-root", releaseDir, `--keep-releases=${invalidKeep}`],
+          { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
+        );
+        expect(badKeepResult.status).toBe(1);
+        expect(badKeepResult.stderr).toContain("Invalid --keep-releases value");
+        expect(badKeepResult.stdout).toBe("");
+      }
+      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.960-x64.exe"))).toBe(true);
+
+      // Valid --keep-releases 2 prunes the remaining 5-version steady state (960..1000) down to 2 (990, 1000).
+      const tightenedRun = NodeChildProcess.execFileSync(
+        process.execPath,
+        [maintenanceScript, "--release-root", releaseDir, "--keep-releases", "2"],
+        { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
+      );
+      expect(parseStorageMaintenanceOutput(tightenedRun)).toEqual({
+        removedCount: 3,
+        reclaimedBytes: 3 * "installer-bytes".length,
+      });
+      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.960-x64.exe"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.970-x64.exe"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.980-x64.exe"))).toBe(false);
+      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.990-x64.exe"))).toBe(true);
+      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.1000-x64.exe"))).toBe(true);
 
       // Async EACCES error must exit non-zero (code 1) so programmatic callers observe the failure.
       NodeFS.chmodSync(winDir, 0o000);
