@@ -1436,21 +1436,13 @@ export const make = Effect.gen(function* () {
               const next: VibeItemRecord = returningToQueue
                 ? {
                     ...item,
+                    ...CLEARED_REVIEW_FIELDS,
+                    ...CLEARED_PROMPT_FIELDS,
+                    ...CLEARED_ADVISOR_FIELDS,
+                    ...CLEARED_RELEASE_AUDIT_FIELDS,
                     status: "queued",
                     position,
-                    activeReviewId: null,
-                    reviewAcknowledgment: null,
                     attention: null,
-                    promptText: null,
-                    promptMessageId: null,
-                    promptDispatchedAt: null,
-                    promptAttempts: 0,
-                    submittedAt: null,
-                    advisorThreadId: null,
-                    advisorPromptMessageId: null,
-                    advisorPromptDispatchedAt: null,
-                    advisorPromptAttempts: 0,
-                    advisorReason: null,
                     reviewRoundLimit: bumpedReviewRoundLimit,
                     resumeNote:
                       item.status === "reviewing"
@@ -1728,6 +1720,7 @@ export const make = Effect.gen(function* () {
                     ...CLEARED_REVIEW_FIELDS,
                     ...CLEARED_PROMPT_FIELDS,
                     status: "working",
+                    releaseThreadId: null,
                     releaseDecision: "changes-requested",
                     promptText: item.promptText,
                     reviewAcknowledgment: acknowledgment.checkout,

@@ -1093,6 +1093,8 @@ export const make = Effect.gen(function* () {
                 ...latest,
                 reviewAcknowledgment: null,
                 activeReviewId: null,
+                releaseThreadId: null,
+                releaseDecision: null,
                 releaseWorkspaceFingerprint: null,
                 releaseAudit: null,
                 updatedAt: now,
@@ -1675,34 +1677,41 @@ export const make = Effect.gen(function* () {
       }
       let releaseFingerprintPending =
         item.releaseDecision === "changes-requested" && item.releaseWorkspaceFingerprint !== null;
-      if (releaseFingerprintPending) {
+      if (releaseFingerprintPending && item.reviewAcknowledgment == null) {
         if (item.releaseThreadId !== null) {
           const releaseShell = Option.getOrNull(yield* getShell(item.releaseThreadId));
-          if (releaseShell !== null && vibeThreadHasActiveTurn(releaseShell)) return;
-        }
-        if (item.reviewAcknowledgment == null) {
-          const current = yield* workspaceFingerprint(
-            boards.git,
-            workingDirectory(item, context),
-          ).pipe(Effect.orElseSucceed(() => null));
-          if (current === null || current !== item.releaseWorkspaceFingerprint) {
-            yield* pauseForReviewerEdit(item, "release", current !== null);
-            return;
+          if (releaseShell !== null && vibeThreadHasActiveTurn(releaseShell)) {
+            const owner = Option.getOrNull(
+              yield* store
+                .getItemByReleaseThread(item.releaseThreadId)
+                .pipe(Effect.orElseSucceed(() => Option.none<VibeItemRecord>())),
+            );
+            if (!(owner?.status === "merging" && owner.itemId !== item.itemId)) return;
           }
-          const cleared = yield* patchItem(item, (latest, now) =>
-            latest.status === "working" &&
-            latest.releaseDecision === "changes-requested" &&
-            latest.releaseWorkspaceFingerprint === item.releaseWorkspaceFingerprint
-              ? {
-                  ...latest,
-                  releaseWorkspaceFingerprint: null,
-                  releaseAudit: null,
-                  updatedAt: now,
-                }
-              : null,
-          );
-          if (cleared !== null) releaseFingerprintPending = false;
         }
+        const current = yield* workspaceFingerprint(
+          boards.git,
+          workingDirectory(item, context),
+        ).pipe(Effect.orElseSucceed(() => null));
+        if (current === null || current !== item.releaseWorkspaceFingerprint) {
+          yield* pauseForReviewerEdit(item, "release", current !== null);
+          return;
+        }
+        const cleared = yield* patchItem(item, (latest, now) =>
+          latest.status === "working" &&
+          latest.releaseDecision === "changes-requested" &&
+          latest.releaseWorkspaceFingerprint === item.releaseWorkspaceFingerprint
+            ? {
+                ...latest,
+                releaseThreadId: null,
+                releaseDecision: null,
+                releaseWorkspaceFingerprint: null,
+                releaseAudit: null,
+                updatedAt: now,
+              }
+            : null,
+        );
+        if (cleared !== null) releaseFingerprintPending = false;
       }
       const builderModel = yield* resolveModel(board, context);
       if (item.reviewAcknowledgment == null && !releaseFingerprintPending) {
@@ -2826,15 +2835,26 @@ export const make = Effect.gen(function* () {
           const boardItems = yield* store
             .listItems(item.projectId)
             .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
-          const busyOnOtherItem = boardItems.some(
-            (other) =>
-              other.itemId !== item.itemId &&
-              (other.status === "merging" ||
-                vibeItemAwaitsReviewerEditDecision(other) ||
-                (other.status === "needs-you" &&
-                  other.attention?.kind === "release-commit-blocked")) &&
-              other.releaseThreadId === canonicalReleaseId,
-          );
+          const busyOnOtherItem = boardItems.some((other) => {
+            if (other.itemId === item.itemId || other.releaseThreadId !== canonicalReleaseId) {
+              return false;
+            }
+            const otherAwaitsReleasePause =
+              vibeItemAwaitsReviewerEditDecision(other) &&
+              (other.attention?.reviewerEditPause?.source === "release" ||
+                (other.attention?.reviewerEditPause === undefined &&
+                  other.releaseDecision === "approved"));
+            const otherAwaitsKickbackVerification =
+              other.status === "working" &&
+              other.releaseDecision === "changes-requested" &&
+              other.releaseWorkspaceFingerprint !== null;
+            return (
+              other.status === "merging" ||
+              otherAwaitsReleasePause ||
+              otherAwaitsKickbackVerification ||
+              (other.status === "needs-you" && other.attention?.kind === "release-commit-blocked")
+            );
+          });
           if (busyOnOtherItem) {
             // Serialize audits on the shared Release Agent chat so prompt cache stays intact.
             return;

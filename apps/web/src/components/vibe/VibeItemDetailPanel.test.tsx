@@ -626,6 +626,95 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
     }
   });
 
+  it("shows specific Resume anyway outcome guidance and labels no-decision release-commit-blocked as Retry now", async () => {
+    const baseReview = {
+      reviewId: "review-1" as VibeReview["reviewId"],
+      itemId: ITEM_ID,
+      round: 1,
+      reviewerThreadId: "thread-r1" as ThreadId,
+      status: "paused" as const,
+      targetGrade: "A-" as const,
+      grades: [] as VibeReview["grades"],
+      summary: null,
+      reviewedCommit: null,
+      createdAt: "2026-12-10T11:00:00.000Z",
+      completedAt: null,
+    };
+    const cases: ReadonlyArray<{
+      readonly item: VibeItem;
+      readonly reviews?: ReadonlyArray<VibeReview>;
+      readonly expectedHint: string;
+    }> = [
+      {
+        item: { ...pausedItem("review"), reviewRound: 1 },
+        reviews: [
+          {
+            ...baseReview,
+            grades: [{ discipline: "Programming", grade: "A", findings: "" }],
+          },
+        ],
+        expectedHint: "advances the passing review",
+      },
+      {
+        item: { ...pausedItem("review"), reviewRound: 1 },
+        reviews: [
+          {
+            ...baseReview,
+            grades: [{ discipline: "Programming", grade: "C", findings: "Fix bug." }],
+          },
+        ],
+        expectedHint: "sends the review findings to the Builder",
+      },
+      {
+        item: { ...pausedItem("review"), reviewRound: 1 },
+        reviews: [baseReview],
+        expectedHint: "returns to the Builder to verify the work again before a fresh review",
+      },
+      {
+        item: { ...pausedItem("release"), releaseDecision: "approved" },
+        expectedHint: "finishes merging the approved release",
+      },
+      {
+        item: { ...pausedItem("release"), releaseDecision: "changes-requested" },
+        expectedHint: "sends the release feedback to the Builder",
+      },
+      {
+        item: { ...pausedItem("release"), releaseDecision: null },
+        expectedHint: "restarts the release audit",
+      },
+    ];
+    for (const testCase of cases) {
+      const { container, unmount } = await renderPanel({
+        item: testCase.item,
+        ...(testCase.reviews ? { reviews: testCase.reviews } : {}),
+      });
+      try {
+        expect(container.textContent).toContain(testCase.expectedHint);
+      } finally {
+        await unmount();
+      }
+    }
+
+    // release-commit-blocked without an approved release should say "Retry now", not "Retry merge".
+    const blockedRestart: VibeItem = {
+      ...pausedItem("release"),
+      releaseDecision: null,
+      attention: {
+        kind: "release-commit-blocked",
+        message: "Could not commit the acknowledged worktree changes.",
+        at: "2026-12-10T11:10:00.000Z",
+      },
+    };
+    const { container, rerender, unmount } = await renderPanel({ item: blockedRestart });
+    try {
+      expect(button(container, "Retry now")).toBeTruthy();
+      await rerender({ item: { ...blockedRestart, releaseDecision: "approved" } });
+      expect(button(container, "Retry merge")).toBeTruthy();
+    } finally {
+      await unmount();
+    }
+  });
+
   it("focuses the narrow modal on open and returns focus to its trigger on close", async () => {
     fixture.narrow = true;
     const opener = document.createElement("button");

@@ -1453,7 +1453,45 @@ describe("VibeScheduler reviewer-edited decisions", () => {
           assert.strictEqual(resumed.status, "working");
           assert.include(resumed.promptText ?? "", "Restore API compatibility.");
           assert.isTrue(resumed.reviewAcknowledgment == null);
+          assert.isNull(resumed.releaseThreadId);
+          assert.isNull(resumed.releaseDecision);
+          assert.isNull(resumed.releaseWorkspaceFingerprint);
+          assert.isTrue(resumed.releaseAudit == null);
           assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+
+          // A subsequent review round that re-pauses in verifyRevisionCheckout must stay
+          // source="review" with the review diff baseline (never misclassified as source="release").
+          const secondReview = yield* handInAndOpenReview(world, item.itemId);
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "reviewer edit round 2\n");
+          yield* gradeAndSettle(world, secondReview, failingGrades);
+          const secondPause = yield* assertReviewerEditHold(resumed, next.itemId);
+          assert.strictEqual(secondPause.source, "review");
+          const reviewInspection = yield* boards.inspectReviewerEdit({
+            itemId: item.itemId,
+            pauseId: secondPause.id,
+          });
+          assert.strictEqual(reviewInspection.against, "check-start");
+          yield* boards.decideReviewerEdit({
+            itemId: item.itemId,
+            pauseId: secondPause.id,
+            decision: "resume",
+            checkoutToken: reviewInspection.checkoutToken,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(checkout, "app.txt"),
+            "post-resume edit before builder dispatch\n",
+          );
+          yield* scheduler.drain;
+          const repaused = yield* getItem(item.itemId);
+          assert.strictEqual(repaused.status, "needs-you");
+          assert.strictEqual(repaused.attention?.kind, "reviewer-edited");
+          assert.strictEqual(repaused.attention?.reviewerEditPause?.source, "review");
+          const repauseInspection = yield* boards.inspectReviewerEdit({
+            itemId: item.itemId,
+            pauseId: repaused.attention!.reviewerEditPause!.id,
+          });
+          assert.strictEqual(repauseInspection.against, "check-start");
+          assert.include(repauseInspection.diff, "post-resume edit before builder dispatch");
         }),
       ),
   );

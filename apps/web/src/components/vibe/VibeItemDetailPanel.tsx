@@ -866,7 +866,7 @@ export function VibeItemDetailPanel({
           ? vibeReviewPasses(pausedReview.grades, pausedReview.targetGrade)
             ? "Resume anyway accepts the inspected checkout and advances the passing review."
             : "Resume anyway accepts the inspected checkout and sends the review findings to the Builder."
-          : "Resume anyway accepts the inspected checkout and continues with a fresh review.";
+          : "Resume anyway accepts the inspected checkout and returns to the Builder to verify the work again before a fresh review.";
   const canAcceptAsIs =
     !awaitsReviewerEdit &&
     !cancelled &&
@@ -1630,7 +1630,8 @@ export function VibeItemDetailPanel({
                   >
                     <RotateCcwIcon className="size-3" />
                     {item.attention.kind === "merge-blocked" ||
-                    item.attention.kind === "release-commit-blocked"
+                    (item.attention.kind === "release-commit-blocked" &&
+                      item.releaseDecision === "approved")
                       ? "Retry merge"
                       : "Retry now"}
                   </Button>
