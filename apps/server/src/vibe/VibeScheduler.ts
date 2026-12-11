@@ -612,7 +612,7 @@ export const make = Effect.gen(function* () {
                   )
                 )
                   return null;
-                yield* store.saveReview({ ...review, status: "paused" });
+                yield* store.saveReview({ ...review, status: "paused", completedAt: null });
               }
             } else if (
               current.status !== "merging" ||
@@ -1172,18 +1172,18 @@ export const make = Effect.gen(function* () {
         );
         reviewedCommit = head as VibeReviewRecord["reviewedCommit"];
       }
-      const isGitCheckout =
+      const hasGitHead =
         context.detection.kind === "worktree" ||
-        (yield* boards.git.run(checkout, ["rev-parse", "--is-inside-work-tree"]).pipe(
-          Effect.map((result) => result.exitCode === 0 && result.stdout.trim() === "true"),
+        (yield* boards.git.run(checkout, ["rev-parse", "--verify", "HEAD"]).pipe(
+          Effect.map((result) => result.exitCode === 0 && result.stdout.trim().length > 0),
           Effect.orElseSucceed(() => false),
         ));
-      const fingerprint = isGitCheckout
+      const fingerprint = hasGitHead
         ? yield* workspaceFingerprint(boards.git, checkout, { persistObjects: true }).pipe(
             Effect.orElseSucceed(() => null),
           )
         : null;
-      if (isGitCheckout && fingerprint === null) {
+      if (hasGitHead && fingerprint === null) {
         yield* needsYou(
           item,
           "review-not-submitted",
@@ -1661,28 +1661,30 @@ export const make = Effect.gen(function* () {
         return;
       }
       const builderModel = yield* resolveModel(board, context);
-      const switchedBuilder = yield* syncActiveChatModel({
-        item,
-        roleLabel: "builder",
-        threadId: item.workerThreadId,
-        shell: shell.value,
-        desiredModel: builderModel,
-        hasActivePrompt: item.promptMessageId !== null,
-        onSwitchDispatched: (switchMessageId, switchText) =>
-          patchItem(item, (latest, now) =>
-            latest.status === "working" && latest.workerThreadId === item.workerThreadId
-              ? {
-                  ...latest,
-                  promptMessageId: switchMessageId,
-                  promptText: switchText,
-                  promptDispatchedAt: now,
-                  promptAttempts: 0,
-                  updatedAt: now,
-                }
-              : null,
-          ).pipe(Effect.asVoid),
-      });
-      if (switchedBuilder) return;
+      if (item.reviewAcknowledgment == null) {
+        const switchedBuilder = yield* syncActiveChatModel({
+          item,
+          roleLabel: "builder",
+          threadId: item.workerThreadId,
+          shell: shell.value,
+          desiredModel: builderModel,
+          hasActivePrompt: item.promptMessageId !== null,
+          onSwitchDispatched: (switchMessageId, switchText) =>
+            patchItem(item, (latest, now) =>
+              latest.status === "working" && latest.workerThreadId === item.workerThreadId
+                ? {
+                    ...latest,
+                    promptMessageId: switchMessageId,
+                    promptText: switchText,
+                    promptDispatchedAt: now,
+                    promptAttempts: 0,
+                    updatedAt: now,
+                  }
+                : null,
+            ).pipe(Effect.asVoid),
+        });
+        if (switchedBuilder) return;
+      }
       if (item.promptMessageId === null) {
         if (
           item.promptSeq === 0 &&
@@ -1905,7 +1907,9 @@ export const make = Effect.gen(function* () {
           if (checked._tag === "Failure" || checked.success.kind === "blocked") {
             const detail =
               checked._tag === "Failure" ? checked.failure.detail : checked.success.detail;
-            const blockedMessage = `Could not save the reviewed checkout: ${detail}`;
+            const blockedMessage = isWorktree
+              ? `Could not save the reviewed checkout: ${detail}`
+              : `Could not verify the reviewed checkout: ${detail}`;
             const savedBlocked = yield* boards
               .withLock(
                 store.withTransaction(
@@ -1958,6 +1962,18 @@ export const make = Effect.gen(function* () {
           // Saved verdicts from older releases need an explicit snapshot before landing.
           yield* pauseForReviewerEdit(item, "review", false);
           return;
+        } else if (review.workspaceFingerprint !== null) {
+          const currentFingerprint = yield* workspaceFingerprint(boards.git, checkout).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (currentFingerprint === null) {
+            yield* pauseForReviewerEdit(item, "review", false);
+            return;
+          }
+          if (currentFingerprint !== review.workspaceFingerprint) {
+            yield* pauseForReviewerEdit(item, "review");
+            return;
+          }
         }
         const finalizePassedReview = (
           buildNextItem: (latest: VibeItemRecord, now: string) => VibeItemRecord,
@@ -2552,7 +2568,14 @@ export const make = Effect.gen(function* () {
       ) {
         const saved = yield* patchItem(item, (latest, now) =>
           latest.status === "merging"
-            ? { ...latest, status: "done", mergePriority: false, completedAt: now, updatedAt: now }
+            ? {
+                ...latest,
+                status: "done",
+                mergePriority: false,
+                releaseAudit: null,
+                completedAt: now,
+                updatedAt: now,
+              }
             : null,
         );
         if (saved !== null) {
@@ -2577,6 +2600,7 @@ export const make = Effect.gen(function* () {
                     baseBranch: targetBranch as NonNullable<VibeItemRecord["baseBranch"]>,
                     mergedCommit: commit as NonNullable<VibeItemRecord["mergedCommit"]>,
                     mergePriority: false,
+                    releaseAudit: null,
                     completedAt: now,
                     updatedAt: now,
                   };

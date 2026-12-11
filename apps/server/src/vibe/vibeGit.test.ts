@@ -431,6 +431,25 @@ describe("workspaceFingerprint", () => {
       expect(git(repo, "status", "--porcelain=v1")).toContain("?? untracked.txt");
     }),
   );
+
+  it.effect("fails closed when git status output is truncated", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const truncatedRunner: VibeGitRunner = {
+        ...runner,
+        run: (cwd, args, options) =>
+          runner
+            .run(cwd, args, options)
+            .pipe(
+              Effect.map((result) =>
+                args[0] === "status" ? { ...result, stdoutTruncated: true } : result,
+              ),
+            ),
+      };
+      const result = yield* workspaceFingerprint(truncatedRunner, repo).pipe(Effect.result);
+      expect(result._tag).toBe("Failure");
+    }),
+  );
 });
 
 describe("fastForwardTargetToWorktree", () => {
@@ -473,6 +492,34 @@ describe("fastForwardTargetToWorktree", () => {
         expect(git(repo, "status", "--short")).toBe("");
         expect(read(repo, "app.txt")).toBe("line one\nline two\n");
       }),
+  );
+
+  it.effect("returns blocked when another Git process holds HEAD.lock on the target checkout", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const initial = git(repo, "rev-parse", "HEAD");
+      const item = makeItemWorktree();
+      write(item, "app.txt", "approved change\n");
+      git(item, "commit", "-am", "item");
+      const candidate = git(item, "rev-parse", "HEAD");
+      const headLockPath = NodePath.join(repo, ".git", "HEAD.lock");
+      NodeFS.writeFileSync(headLockPath, "");
+      try {
+        const result = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree: item,
+          targetBranch: "main",
+          expectedItemCommit: candidate,
+          expectedTargetCommit: initial,
+        });
+        expect(result.kind).toBe("blocked");
+        if (result.kind === "blocked") {
+          expect(result.detail).toContain("lock");
+        }
+      } finally {
+        NodeFS.rmSync(headLockPath, { force: true });
+      }
+    }),
   );
   it.effect("locks the checked-out branch and index during the tree write", () =>
     Effect.gen(function* () {

@@ -1381,6 +1381,7 @@ describe("VibeScheduler reviewer-edited decisions", () => {
             );
           } else {
             assert.strictEqual(after.status, "done", after.attention?.message);
+            assert.isTrue(after.releaseAudit == null);
             assert.strictEqual(
               gitOutput(world.workspaceRoot, "show", "main:app.txt"),
               outcome === "changed-after-inspection"

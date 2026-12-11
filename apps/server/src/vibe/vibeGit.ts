@@ -303,6 +303,12 @@ const snapshotVibeCheckoutInScope = (
         detail: brief(status),
       });
     }
+    if (status.stdoutTruncated) {
+      return yield* new VibeGitError({
+        operation: "Snapshot worktree",
+        detail: "Git status output was truncated and could not be verified safely.",
+      });
+    }
     if (/^[12] [^\s]+ S[C.](?:M.|.U) /mu.test(status.stdout)) {
       return yield* new VibeGitError({
         operation: "Snapshot worktree",
@@ -971,7 +977,17 @@ const gitFileOperation = <A>(operation: string, perform: () => Promise<A>) =>
 /** Hold the same lock a checkout or index writer would use. */
 const lockGitFile = (file: string) =>
   Effect.acquireRelease(
-    gitFileOperation("Lock target checkout", () => NodeFSP.open(`${file}.lock`, "wx")),
+    Effect.tryPromise({
+      try: () => NodeFSP.open(`${file}.lock`, "wx"),
+      catch: (error) =>
+        new VibeGitError({
+          operation: "Lock target checkout",
+          detail:
+            (error as NodeJS.ErrnoException).code === "EEXIST"
+              ? "Another Git operation holds a lock on the target checkout."
+              : String(error),
+        }),
+    }),
     (handle) =>
       Effect.promise(async () => {
         const owned = await handle.stat().finally(() => handle.close());
@@ -1018,12 +1034,18 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
     Effect.gen(function* (): Effect.fn.Return<VibeLandResult, VibeGitError, Scope.Scope> {
       // The transaction runs from the item's checkout, so Git locks the shared
       // branch ref. Hold the target's HEAD and index locks through the write.
-      yield* lockGitFile(headPath);
+      const headLock = yield* lockGitFile(headPath).pipe(Effect.result);
+      if (headLock._tag === "Failure") {
+        return { kind: "blocked", detail: headLock.failure.detail };
+      }
       const symbolicHead = yield* gitFileOperation("Read target checkout", () =>
         NodeFSP.readFile(headPath, "utf8"),
       );
       if (symbolicHead.trimEnd() !== `ref: ${ref}`) return moved;
-      yield* lockGitFile(indexPath);
+      const indexLock = yield* lockGitFile(indexPath).pipe(Effect.result);
+      if (indexLock._tag === "Failure") {
+        return { kind: "blocked", detail: indexLock.failure.detail };
+      }
 
       const opened = yield* (
         git.openRefTransaction

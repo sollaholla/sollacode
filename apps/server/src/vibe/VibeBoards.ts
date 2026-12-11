@@ -1324,6 +1324,30 @@ export const make = Effect.gen(function* () {
   const interruptThreadIfRunning = (threadId: ThreadId) =>
     dispatchThreadInterrupt(threadId).pipe(Effect.ignoreCause({ log: true }));
 
+  const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
+    item: VibeItemRecord,
+    now: string,
+  ) {
+    if (item.activeReviewId === null) {
+      return { invalidated: false, reviewerThreadId: null as ThreadId | null };
+    }
+    const review = yield* store.getReview(VibeReviewId.make(item.activeReviewId));
+    if (
+      Option.isSome(review) &&
+      review.value.itemId === item.itemId &&
+      (review.value.status === "running" ||
+        review.value.status === "paused" ||
+        item.reviewAcknowledgment != null)
+    ) {
+      yield* store.saveReview({ ...review.value, status: "invalid", completedAt: now });
+      return {
+        invalidated: true,
+        reviewerThreadId: review.value.status === "running" ? review.value.reviewerThreadId : null,
+      };
+    }
+    return { invalidated: false, reviewerThreadId: null as ThreadId | null };
+  });
+
   const moveItem: VibeBoardsShape["moveItem"] = (input) =>
     withLock(
       Effect.gen(function* () {
@@ -1361,26 +1385,13 @@ export const make = Effect.gen(function* () {
           if (item.advisorThreadId !== null) threadsToInterrupt.push(item.advisorThreadId);
           if (item.workerThreadId !== null) threadsToInterrupt.push(item.workerThreadId);
           if (item.status === "reviewing" && item.activeReviewId !== null) {
-            const activeReview = yield* store
-              .getReview(VibeReviewId.make(item.activeReviewId))
-              .pipe(Effect.orElseSucceed(() => Option.none()));
-            if (
-              Option.isSome(activeReview) &&
-              activeReview.value.itemId === item.itemId &&
-              (activeReview.value.status === "running" ||
-                activeReview.value.status === "paused" ||
-                item.reviewAcknowledgment != null)
-            ) {
-              if (activeReview.value.status === "running") {
-                threadsToInterrupt.push(activeReview.value.reviewerThreadId);
-              }
-              yield* store
-                .saveReview({
-                  ...activeReview.value,
-                  status: "invalid",
-                  completedAt: now,
-                })
-                .pipe(Effect.mapError(storeFailure("cancelling the active review")));
+            const abandoned = yield* abandonActiveReview(item, now).pipe(
+              Effect.mapError(storeFailure("cancelling the active review")),
+            );
+            if (abandoned.reviewerThreadId !== null) {
+              threadsToInterrupt.push(abandoned.reviewerThreadId);
+            }
+            if (abandoned.invalidated) {
               bumpedReviewRoundLimit = item.reviewRoundLimit + 1;
             }
           }
@@ -1490,24 +1501,6 @@ export const make = Effect.gen(function* () {
       ),
       Effect.map(({ next }) => toVibeItem(next)),
     );
-
-  const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
-    item: VibeItemRecord,
-    now: string,
-  ) {
-    if (item.activeReviewId !== null) {
-      const review = yield* store.getReview(VibeReviewId.make(item.activeReviewId));
-      if (
-        Option.isSome(review) &&
-        review.value.itemId === item.itemId &&
-        (review.value.status === "running" ||
-          review.value.status === "paused" ||
-          item.reviewAcknowledgment != null)
-      ) {
-        yield* store.saveReview({ ...review.value, status: "invalid", completedAt: now });
-      }
-    }
-  });
 
   const recordReleaseMember: VibeBoardsShape["recordReleaseMember"] = (item, outcome, now) =>
     Effect.gen(function* () {
@@ -2144,20 +2137,11 @@ export const make = Effect.gen(function* () {
         // Interrupt any active Builder, Advisor, or Reviewer chats cleanly.
         if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
         if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
-        if (item.activeReviewId !== null) {
-          const activeReview = yield* store
-            .getReview(VibeReviewId.make(item.activeReviewId))
-            .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
-          if (Option.isSome(activeReview) && activeReview.value.status === "running") {
-            yield* interruptThreadIfRunning(activeReview.value.reviewerThreadId);
-            yield* store
-              .saveReview({
-                ...activeReview.value,
-                status: "invalid",
-                completedAt: now,
-              })
-              .pipe(Effect.mapError(storeFailure("closing the running review")));
-          }
+        const abandonedReview = yield* abandonActiveReview(item, now).pipe(
+          Effect.mapError(storeFailure("closing the active review")),
+        );
+        if (abandonedReview.reviewerThreadId !== null) {
+          yield* interruptThreadIfRunning(abandonedReview.reviewerThreadId);
         }
 
         // Resolve the target graded review (explicit reviewId, or latest graded review).
@@ -3173,16 +3157,14 @@ export const make = Effect.gen(function* () {
             if (other.status !== "working" && other.status !== "reviewing") continue;
             if (other.workerThreadId) yield* interruptThreadIfRunning(other.workerThreadId);
             if (other.advisorThreadId) yield* interruptThreadIfRunning(other.advisorThreadId);
-            if (other.activeReviewId !== null) {
-              const rev = yield* store
-                .getReview(VibeReviewId.make(other.activeReviewId))
-                .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
-              if (Option.isSome(rev) && rev.value.status === "running") {
-                yield* interruptThreadIfRunning(rev.value.reviewerThreadId);
-                yield* store
-                  .saveReview({ ...rev.value, status: "invalid", completedAt: now })
-                  .pipe(Effect.ignoreCause({ log: true }));
-              }
+            const abandonedOther = yield* abandonActiveReview(other, now).pipe(
+              Effect.orElseSucceed(() => ({
+                invalidated: false,
+                reviewerThreadId: null as ThreadId | null,
+              })),
+            );
+            if (abandonedOther.reviewerThreadId !== null) {
+              yield* interruptThreadIfRunning(abandonedOther.reviewerThreadId);
             }
             const paused: VibeItemRecord = {
               ...other,

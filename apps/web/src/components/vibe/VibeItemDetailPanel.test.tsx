@@ -586,6 +586,40 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "resume", checkoutToken: newToken },
       });
+      // Buttons must stay disabled after decideReviewerEdit resolves until the board snapshot updates.
+      expect(resume.disabled).toBe(true);
+      expect(button(container, "Cancel").disabled).toBe(true);
+      expect(button(container, "Hide changes").disabled).toBe(true);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("resets decision and inspection state cleanly when switching items mid-request", async () => {
+    let resolveInspect!: (value: { _tag: "Success"; value: typeof inspection }) => void;
+    fixture.inspectReviewerEdit.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInspect = resolve;
+        }),
+    );
+    const first = pausedItem("review");
+    const second = {
+      ...pausedItem("review"),
+      itemId: "vibe-item-2" as VibeItemId,
+      title: "Second paused item",
+    };
+    const { container, rerender, unmount } = await renderPanel({ item: first });
+    try {
+      await act(async () => button(container, "Inspect checkout changes").click());
+      await rerender({ item: second });
+      await act(async () => {
+        resolveInspect({ _tag: "Success", value: { ...inspection, diff: "+stale first item" } });
+      });
+      // First item's late inspection response must not populate the second item.
+      expect(container.querySelector("pre")).toBeNull();
+      expect(button(container, "Inspect checkout changes").disabled).toBe(false);
+      expect(button(container, "Cancel").disabled).toBe(false);
     } finally {
       await unmount();
     }
