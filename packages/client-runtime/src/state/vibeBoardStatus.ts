@@ -1,9 +1,9 @@
 import type { VibeBoardStatus, VibeItemCounts, VibeItemStatus } from "@t3tools/contracts";
 import { vibeItemHoldsAgentSlot } from "@t3tools/shared/vibe";
 
-export type VibeBoardDisplayStatusKind = "running" | "idle" | "paused";
+export type VibeBoardDisplayStatusKind = "deploying" | "running" | "idle" | "paused";
 
-export type VibeBoardDisplayStatusLabel = "Running" | "Idle" | "Paused" | "Pausing";
+export type VibeBoardDisplayStatusLabel = "Deploying" | "Running" | "Idle" | "Paused" | "Pausing";
 
 export interface VibeBoardDisplayStatus {
   readonly kind: VibeBoardDisplayStatusKind;
@@ -12,6 +12,8 @@ export interface VibeBoardDisplayStatus {
   readonly isSchedulerEnabled: boolean;
   /** Active items currently holding an agent slot (working, reviewing, or merging). */
   readonly activeAgents: number;
+  /** Queued or running release deployments. */
+  readonly activeDeployCount: number;
   /** Board is paused for new queue claims while in-flight agents are still finishing. */
   readonly isDraining: boolean;
 }
@@ -20,14 +22,15 @@ function sanitizeNonNegativeInt(value: number): number {
   return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
 }
 
-/**
- * Counts active agents from a `VibeBoardSummary`'s `counts`.
- * Note: server `VibeBoards.overview` folds `"merging"` items into `counts.reviewing`.
- */
+/** Older environments include merging items in reviewing and omit the separate count. */
 export function countActiveVibeAgentsFromSummary(
-  counts: Pick<VibeItemCounts, "working" | "reviewing">,
+  counts: Pick<VibeItemCounts, "working" | "reviewing" | "merging">,
 ): number {
-  return sanitizeNonNegativeInt(counts.working) + sanitizeNonNegativeInt(counts.reviewing);
+  return (
+    sanitizeNonNegativeInt(counts.working) +
+    sanitizeNonNegativeInt(counts.reviewing) +
+    sanitizeNonNegativeInt(counts.merging ?? 0)
+  );
 }
 
 /** Counts active agents from a full board snapshot's item list. */
@@ -43,31 +46,27 @@ export function countActiveVibeAgentsFromItems(
   return count;
 }
 
-/**
- * Derives the user-facing display status of a Vibe board from its persisted
- * scheduler toggle (`board.status`) and the number of currently active agents.
- *
- * A board only displays as `"Running"` when its scheduler is enabled AND at
- * least one agent is actively working, reviewing, or merging. An enabled (or
- * not-yet-initialized) board with zero active agents displays as `"Idle"`.
- * An explicitly paused board displays as `"Paused"` when idle or `"Pausing"`
- * (`isDraining: true`) while in-flight agents are still finishing.
- */
+/** Deployments take precedence and can continue with the item scheduler paused. */
 export function resolveVibeBoardDisplayStatus(input: {
   readonly boardStatus: VibeBoardStatus | null | undefined;
   readonly activeAgents: number;
+  readonly activeDeployCount?: number | undefined;
 }): VibeBoardDisplayStatus {
   const activeAgents = sanitizeNonNegativeInt(input.activeAgents);
+  const activeDeployCount = sanitizeNonNegativeInt(input.activeDeployCount ?? 0);
   const isSchedulerEnabled = input.boardStatus !== "paused";
+  const isDraining = !isSchedulerEnabled && activeAgents > 0;
+  const activity = { activeAgents, activeDeployCount, isSchedulerEnabled, isDraining };
+
+  if (activeDeployCount > 0) {
+    return { ...activity, kind: "deploying", label: "Deploying" };
+  }
 
   if (!isSchedulerEnabled) {
-    const isDraining = activeAgents > 0;
     return {
       kind: "paused",
       label: isDraining ? "Pausing" : "Paused",
-      isSchedulerEnabled: false,
-      activeAgents,
-      isDraining,
+      ...activity,
     };
   }
 
@@ -75,24 +74,34 @@ export function resolveVibeBoardDisplayStatus(input: {
     return {
       kind: "running",
       label: "Running",
-      isSchedulerEnabled: true,
-      activeAgents,
-      isDraining: false,
+      ...activity,
     };
   }
 
   return {
     kind: "idle",
     label: "Idle",
-    isSchedulerEnabled: true,
-    activeAgents: 0,
-    isDraining: false,
+    ...activity,
   };
 }
 
 /** Accessible description explaining what the board's display status means. */
 export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus): string {
   switch (status.kind) {
+    case "deploying": {
+      const deployment = status.activeDeployCount === 1 ? "deployment" : "deployments";
+      const activity = `Deploying — ${status.activeDeployCount} release ${deployment} queued or running`;
+      if (!status.isSchedulerEnabled) {
+        if (status.isDraining) {
+          return `${activity} (board is paused — ${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} finishing)`;
+        }
+        return `${activity} (board is paused)`;
+      }
+      if (status.activeAgents > 0) {
+        return `${activity}, ${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} running`;
+      }
+      return activity;
+    }
     case "running":
       return `${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} running`;
     case "idle":
@@ -108,7 +117,7 @@ export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus
 export interface VibeOverviewRankInput {
   readonly displayStatus: Pick<
     VibeBoardDisplayStatus,
-    "isSchedulerEnabled" | "activeAgents"
+    "kind" | "isSchedulerEnabled" | "activeAgents"
   > | null;
   readonly needsYou: number;
   readonly readyToRelease: number;
@@ -125,7 +134,12 @@ export function vibeOverviewPriorityRank(entry: VibeOverviewRankInput): number {
   const activeAgents = entry.displayStatus?.activeAgents ?? 0;
   const isSchedulerEnabled = entry.displayStatus?.isSchedulerEnabled ?? false;
 
-  if (activeAgents > 0 || entry.needsYou > 0 || entry.readyToRelease > 0) {
+  if (
+    entry.displayStatus?.kind === "deploying" ||
+    activeAgents > 0 ||
+    entry.needsYou > 0 ||
+    entry.readyToRelease > 0
+  ) {
     return 0;
   }
   if (isSchedulerEnabled && entry.queued > 0) {

@@ -59,6 +59,7 @@ import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import {
   hasUnacknowledgedDeployFailure,
+  isVibeItemInShippedArchive,
   lowestVibeGrade,
   resolveVibeAllowedTags,
   vibeActivationBlocker,
@@ -1633,7 +1634,7 @@ export function VibeBoardPage({
         case "done":
           if (
             item.status === "done" &&
-            (snapshot?.usesWorktrees || item.mergedCommit || item.workspaceKind === "worktree")
+            (snapshot?.usesWorktrees || isVibeItemInShippedArchive(item))
           ) {
             shippedArchive.push(item);
           } else {
@@ -2484,13 +2485,23 @@ export function VibeBoardPage({
     () => countActiveVibeAgentsFromItems(snapshot?.items ?? []),
     [snapshot?.items],
   );
+  const activeDeployCount = useMemo(
+    () =>
+      snapshot?.activeDeployCount ??
+      snapshot?.recentReleases.filter(
+        (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
+      ).length ??
+      0,
+    [snapshot?.activeDeployCount, snapshot?.recentReleases],
+  );
   const displayStatus = useMemo(
     () =>
       resolveVibeBoardDisplayStatus({
         boardStatus: board?.status ?? null,
         activeAgents,
+        activeDeployCount,
       }),
-    [activeAgents, board?.status],
+    [activeAgents, activeDeployCount, board?.status],
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
@@ -2639,14 +2650,6 @@ export function VibeBoardPage({
     [snapshot?.items],
   );
   const recentReleases = snapshot?.recentReleases ?? [];
-  const activeDeployCount = useMemo(
-    () =>
-      snapshot?.activeDeployCount ??
-      recentReleases.filter(
-        (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
-      ).length,
-    [recentReleases, snapshot?.activeDeployCount],
-  );
   const failedDeployCount =
     snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
   const openReleaseDialog = (

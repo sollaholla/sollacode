@@ -16,6 +16,7 @@ import {
   findSupersedingDeployedReleaseFromMap,
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
+  isVibeItemInShippedArchive,
   isVibeReleaseSupersededByDeploy,
   isVibeTagAllowed,
   lowestVibeGrade,
@@ -69,6 +70,31 @@ describe("vibe columns", () => {
     expect(vibeColumnForStatus("reviewing")).toBe("in-review");
     expect(vibeColumnForStatus("needs-you")).toBe("needs-you");
     expect(vibeColumnForStatus("queued")).toBe("queue");
+  });
+
+  it("archives done worktree or merged-commit items as shipped", () => {
+    expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: "worktree" })).toBe(true);
+    expect(
+      isVibeItemInShippedArchive({
+        status: "done",
+        workspaceKind: "folder",
+        mergedCommit: "abc1234",
+      }),
+    ).toBe(true);
+    expect(
+      isVibeItemInShippedArchive({ status: "done", workspaceKind: "folder", mergedCommit: null }),
+    ).toBe(false);
+    expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: null })).toBe(false);
+    expect(
+      isVibeItemInShippedArchive({
+        status: "merging",
+        workspaceKind: "worktree",
+        mergedCommit: "abc1234",
+      }),
+    ).toBe(false);
+    expect(
+      isVibeItemInShippedArchive({ status: "ready-to-release", workspaceKind: "worktree" }),
+    ).toBe(false);
   });
 
   it("counts only active items against the agent limit", () => {

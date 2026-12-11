@@ -17,6 +17,7 @@ import {
   type VibeItemStatus,
   type VibeReleaseHistoryEntry,
   type VibeTag,
+  type VibeWorkspaceKind,
 } from "@t3tools/contracts";
 
 export function hasUnacknowledgedDeployFailure(
@@ -327,6 +328,17 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
     case "needs-you":
       return "needs-you";
   }
+}
+
+/** Worktree items or items with a landed merge commit move to the shipped archive after landing. */
+export function isVibeItemInShippedArchive(item: {
+  readonly status: VibeItemStatus;
+  readonly workspaceKind: VibeWorkspaceKind | null;
+  readonly mergedCommit?: string | null | undefined;
+}): boolean {
+  return (
+    item.status === "done" && (item.workspaceKind === "worktree" || Boolean(item.mergedCommit))
+  );
 }
 
 export function vibeItemAwaitsReviewerEditDecision(item: Pick<VibeItem, "status" | "attention">) {

@@ -22,6 +22,7 @@ import {
   type VibeItemId,
   type VibeItemStatus,
   type VibeReleaseId,
+  type VibeWorkspaceKind,
   type VibeReviewId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -151,7 +152,9 @@ export type VibeThreadState = "absent" | "active" | "archived" | "deleted";
 
 export interface VibeStatusCount {
   readonly projectId: ProjectId;
-  readonly status: string;
+  readonly status: VibeItemStatus;
+  readonly workspaceKind: VibeWorkspaceKind | null;
+  readonly mergedCommit: string | null;
   readonly count: number;
 }
 
@@ -427,6 +430,12 @@ export interface VibeStoreShape {
   >;
   readonly attentionItems: () => Effect.Effect<
     ReadonlyArray<VibeAttentionItemRow>,
+    ProjectionRepositoryError
+  >;
+  readonly activeDeployCounts: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly projectId: ProjectId; readonly count: number }>,
     ProjectionRepositoryError
   >;
   readonly failedDeploys: () => Effect.Effect<

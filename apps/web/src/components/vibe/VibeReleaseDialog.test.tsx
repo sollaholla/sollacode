@@ -2242,4 +2242,84 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("uses activeDeployTotal override on the Deploy tab and falls back to recentReleases when omitted", async () => {
+    const runningRelease: VibeReleaseHistoryEntry = {
+      releaseId: "rel-active-1" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: "v2.1.0",
+      status: "shipped",
+      autoApproved: false,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Render Markdown in Activity feed"],
+      landedCommits: ["abcdef1234567890"],
+      createdAt: "2026-12-10T10:00:00.000Z",
+      shippedAt: "2026-12-10T10:05:00.000Z",
+      deployStatus: "running",
+      deployThreadId: "vibe-deploy:rel-active-1:abc" as ThreadId,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: "2026-12-10T10:06:00.000Z",
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+    };
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      // Explicit activeDeployTotal overrides empty recentReleases (e.g. older release deploying).
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              recentReleases={[]}
+              activeDeployTotal={2}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      let deployTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
+      ).find((el) => el.textContent?.includes("Deploy"));
+      expect(deployTab?.textContent).toContain("2");
+
+      // When activeDeployTotal is omitted, falls back to counting queued/running entries in recentReleases.
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              recentReleases={[runningRelease]}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      deployTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
+      ).find((el) => el.textContent?.includes("Deploy"));
+      expect(deployTab?.textContent).toContain("1");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

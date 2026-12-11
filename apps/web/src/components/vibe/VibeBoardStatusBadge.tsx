@@ -2,7 +2,7 @@ import {
   formatVibeBoardDisplayStatusTitle,
   type VibeBoardDisplayStatus,
 } from "@t3tools/client-runtime/state/vibe-board-status";
-import { CircleDashedIcon, PauseCircleIcon, PlayCircleIcon } from "lucide-react";
+import { CircleDashedIcon, CloudUploadIcon, PauseCircleIcon, PlayCircleIcon } from "lucide-react";
 
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -19,6 +19,9 @@ interface VibeBoardStatusBadgeProps {
 }
 
 function StatusIcon({ kind }: { readonly kind: VibeBoardDisplayStatus["kind"] }) {
+  if (kind === "deploying") {
+    return <CloudUploadIcon className="size-3 shrink-0" aria-hidden="true" />;
+  }
   if (kind === "running") {
     return <PlayCircleIcon className="size-3 shrink-0" aria-hidden="true" />;
   }
@@ -58,11 +61,12 @@ export function VibeBoardStatusBadge({
   const description = formatVibeBoardDisplayStatusTitle(status);
   const badgeClassName = cn(
     "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
-    status.kind === "running"
-      ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-      : status.kind === "paused"
-        ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
-        : "bg-muted text-muted-foreground",
+    {
+      deploying: "bg-sky-500/12 text-sky-700 dark:text-sky-300",
+      running: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+      paused: "bg-amber-500/12 text-amber-700 dark:text-amber-300",
+      idle: "bg-muted text-muted-foreground",
+    }[status.kind],
     interactiveTooltip && "cursor-default focus-visible:outline-2 focus-visible:outline-ring",
     className,
   );
@@ -73,11 +77,11 @@ export function VibeBoardStatusBadge({
         data-testid="vibe-board-status-badge"
         data-status-kind={status.kind}
         data-draining={status.isDraining ? "true" : undefined}
-        aria-label={description}
         className={badgeClassName}
       >
         <StatusIcon kind={status.kind} />
-        {status.label}
+        <span aria-hidden="true">{status.label}</span>
+        <span className="sr-only">{description}</span>
       </span>
     );
   }

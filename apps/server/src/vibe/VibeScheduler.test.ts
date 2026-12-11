@@ -5405,12 +5405,138 @@ describe("VibeBoards", () => {
         queued: 1,
         working: 1,
         reviewing: 0,
+        merging: 0,
         done: 0,
         needsYou: 0,
       });
+      assert.strictEqual(summary.activeDeployCount, 0);
       assert.deepStrictEqual(summary.activeTitles, ["Running item"]);
     }).pipe(Effect.provide(makeLayer(world)));
   });
+
+  it.effect(
+    "separates merging from reviewing, excludes shipped worktree items from done, and counts active deploys",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, status: "paused" });
+
+        const reviewingItem = yield* boards.createItem({
+          projectId,
+          title: "In review",
+          description: "",
+        });
+        const mergingItem = yield* boards.createItem({
+          projectId,
+          title: "Merging",
+          description: "",
+        });
+        const readyItem = yield* boards.createItem({
+          projectId,
+          title: "Ready to release",
+          description: "",
+        });
+        const shippedWorktreeItem = yield* boards.createItem({
+          projectId,
+          title: "Shipped worktree",
+          description: "",
+        });
+        const doneFolderItem = yield* boards.createItem({
+          projectId,
+          title: "Done folder",
+          description: "",
+        });
+        const mergedFolderItem = yield* boards.createItem({
+          projectId,
+          title: "Merged folder",
+          description: "",
+        });
+
+        const saveStatus = (
+          itemId: VibeItemId,
+          status: VibeItemRecord["status"],
+          workspaceKind: VibeItemRecord["workspaceKind"],
+          mergedCommit: string | null = null,
+        ) =>
+          Effect.gen(function* () {
+            const record = yield* getItem(itemId);
+            yield* store.saveItem({ ...record, status, workspaceKind, mergedCommit });
+          });
+
+        yield* saveStatus(reviewingItem.itemId, "reviewing", "worktree");
+        yield* saveStatus(mergingItem.itemId, "merging", "worktree");
+        yield* saveStatus(readyItem.itemId, "ready-to-release", "worktree");
+        yield* saveStatus(shippedWorktreeItem.itemId, "done", "worktree");
+        yield* saveStatus(doneFolderItem.itemId, "done", "folder");
+        yield* saveStatus(mergedFolderItem.itemId, "done", "folder", "deadbeef");
+
+        const baseRelease = {
+          projectId,
+          baseBranch: "main",
+          releaseVersion: "1.0.0",
+          status: "shipped" as const,
+          autoApproved: false,
+          itemIds: [shippedWorktreeItem.itemId],
+          itemTitles: ["Shipped worktree"],
+          landedCommits: ["abc1234"],
+          createdAt: "2026-06-01T11:55:00.000Z",
+          shippedAt: "2026-06-01T12:00:00.000Z",
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: null,
+          deployStartedAt: null,
+          deployCompletedAt: null,
+          deployFailureAcknowledgedAt: null,
+          deployPromptMessageId: null,
+          deployPromptDispatchedAt: null,
+          deployPromptAttempts: NonNegativeInt.make(0),
+          deployNudgedAt: null,
+        } as const;
+
+        yield* store.insertRelease({
+          ...baseRelease,
+          releaseId: VibeReleaseId.make("rel-queued"),
+          deployStatus: "queued",
+        });
+        yield* store.insertRelease({
+          ...baseRelease,
+          releaseId: VibeReleaseId.make("rel-running"),
+          deployStatus: "running",
+        });
+        yield* store.insertRelease({
+          ...baseRelease,
+          releaseId: VibeReleaseId.make("rel-succeeded"),
+          deployStatus: "succeeded",
+        });
+        yield* store.insertRelease({
+          ...baseRelease,
+          releaseId: VibeReleaseId.make("rel-failed"),
+          deployStatus: "failed",
+          deployError: "Script failed",
+        });
+
+        const overview = yield* boards.overview;
+        const summary = overview.boards[0];
+        assert.ok(summary);
+        assert.deepStrictEqual(summary.counts, {
+          queued: 0,
+          working: 0,
+          reviewing: 1,
+          merging: 1,
+          readyToRelease: 1,
+          // merging (1) + ready-to-release (1) + folder done (1); shipped worktree done is excluded
+          done: 3,
+          needsYou: 0,
+        });
+        assert.strictEqual(summary.activeDeployCount, 2);
+
+        const snap = yield* boards.snapshot(projectId);
+        assert.strictEqual(snap.activeDeployCount, 2);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 
   it.effect(
     "immediately switches active Builder and Reviewer chats when board models change",

@@ -1036,6 +1036,104 @@ const lockGitFile = (file: string) =>
       }).pipe(Effect.ignoreCause({ log: true })),
   );
 
+const CHECKED_OUT_ENTRY_NOT_UPTODATE =
+  /^error:\s+Entry '([^']+)' not uptodate\.\s+Cannot merge\.$/iu;
+const CHECKED_OUT_ENTRY_OVERWRITTEN =
+  /^error:\s+Entry '([^']+)' would be overwritten by merge\.$/iu;
+const CHECKED_OUT_UNTRACKED_OVERWRITTEN =
+  /^error:\s+Untracked working tree file '([^']+)' would be overwritten by merge\.$/iu;
+const CHECKED_OUT_UNTRACKED_DIR =
+  /^error:\s+Updating '([^']+)' would lose untracked files in it\.?$/iu;
+
+const formatBoundedFileList = (files: ReadonlyArray<string>, maxChars: number): string => {
+  const unique = [...new Set(files)];
+  const shown: Array<string> = [];
+  let used = 0;
+  for (let index = 0; index < unique.length; index += 1) {
+    const file = unique[index]!;
+    const remaining = unique.length - (index + 1);
+    const suffix = remaining > 0 ? `, and ${remaining} more` : "";
+    const sep = shown.length > 0 ? ", " : "";
+    if (
+      shown.length > 0 &&
+      (shown.length >= 3 || used + sep.length + file.length + suffix.length > maxChars)
+    ) {
+      break;
+    }
+    const entry =
+      shown.length === 0 && file.length + suffix.length > maxChars
+        ? `${file.slice(0, Math.max(16, maxChars - suffix.length - 1))}…`
+        : file;
+    shown.push(entry);
+    used += sep.length + entry.length;
+  }
+  const omitted = unique.length - shown.length;
+  return omitted > 0 ? `${shown.join(", ")}, and ${omitted} more` : shown.join(", ");
+};
+
+/**
+ * Turns Git's low-level `read-tree -m -u` plumbing diagnostics into a plain
+ * explanation of overlapping local changes or untracked files in the checked-out
+ * target workspace, falling back to `brief(result)` for any other Git failure.
+ */
+export function formatCheckedOutAdvanceError(ref: string, result: GitRunResult): string {
+  const raw = result.stderr.trim() || result.stdout.trim();
+  const branch = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
+  const modifiedFiles: Array<string> = [];
+  const untrackedFiles: Array<string> = [];
+  for (const rawLine of raw.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const notUptodate = CHECKED_OUT_ENTRY_NOT_UPTODATE.exec(line);
+    if (notUptodate?.[1]) {
+      modifiedFiles.push(notUptodate[1]);
+      continue;
+    }
+    const entryOverwritten = CHECKED_OUT_ENTRY_OVERWRITTEN.exec(line);
+    if (entryOverwritten?.[1]) {
+      modifiedFiles.push(entryOverwritten[1]);
+      continue;
+    }
+    const untrackedOverwritten = CHECKED_OUT_UNTRACKED_OVERWRITTEN.exec(line);
+    if (untrackedOverwritten?.[1]) {
+      untrackedFiles.push(untrackedOverwritten[1]);
+      continue;
+    }
+    const untrackedDir = CHECKED_OUT_UNTRACKED_DIR.exec(line);
+    if (untrackedDir?.[1]) {
+      untrackedFiles.push(untrackedDir[1]);
+    }
+  }
+  const allFiles = [...modifiedFiles, ...untrackedFiles];
+  if (allFiles.length === 0) return brief(result);
+
+  if (modifiedFiles.length > 0 && untrackedFiles.length > 0) {
+    const prefix = `Cannot merge into ${branch}: the checked-out workspace has local changes and untracked files that overlap this merge (`;
+    const suffix = "). Commit, stash, or move them in the target checkout, then retry.";
+    const list = formatBoundedFileList(
+      allFiles,
+      Math.max(40, DETAIL_MAX_CHARS - prefix.length - suffix.length),
+    );
+    return `${prefix}${list}${suffix}`;
+  }
+  if (modifiedFiles.length > 0) {
+    const prefix = `Cannot merge into ${branch}: the checked-out workspace has uncommitted local changes in `;
+    const suffix = ". Commit, stash, or discard them in the target checkout, then retry.";
+    const list = formatBoundedFileList(
+      modifiedFiles,
+      Math.max(40, DETAIL_MAX_CHARS - prefix.length - suffix.length),
+    );
+    return `${prefix}${list}${suffix}`;
+  }
+  const prefix = `Cannot merge into ${branch}: untracked files in the checked-out workspace would be overwritten (`;
+  const suffix = "). Move, commit, or remove them in the target checkout, then retry.";
+  const list = formatBoundedFileList(
+    untrackedFiles,
+    Math.max(40, DETAIL_MAX_CHARS - prefix.length - suffix.length),
+  );
+  return `${prefix}${list}${suffix}`;
+}
+
 const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
   git: VibeGitRunner,
   source: string,
@@ -1118,12 +1216,22 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
 
       return yield* Effect.uninterruptible(
         Effect.gen(function* (): Effect.fn.Return<VibeLandResult, VibeGitError> {
+          // Refresh the staged index's stat cache before `read-tree -m -u` so
+          // unmodified files whose mtime/ctime/inode drifted (common with IDEs,
+          // engines, or file watchers) do not trip "Entry '<path>' not uptodate".
+          // Non-zero exits simply mean real local edits exist, which `read-tree`
+          // still refuses to overwrite.
+          yield* git
+            .run(target, ["update-index", "-q", "--ignore-submodules", "--refresh"], useIndex)
+            .pipe(Effect.ignore);
           const switched = yield* git.run(
             target,
             ["read-tree", "-m", "-u", oldCommit, newCommit],
             useIndex,
           );
-          if (switched.exitCode !== 0) return { kind: "blocked", detail: brief(switched) };
+          if (switched.exitCode !== 0) {
+            return { kind: "blocked", detail: formatCheckedOutAdvanceError(ref, switched) };
+          }
           const installed = yield* gitFileOperation("Install target index", () =>
             NodeFSP.rename(staged, indexPath),
           ).pipe(Effect.result);
@@ -1158,6 +1266,9 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
                 };
               }
             }
+            yield* git
+              .run(target, ["update-index", "-q", "--ignore-submodules", "--refresh"], useIndex)
+              .pipe(Effect.ignore);
             const restored = yield* git.run(
               target,
               ["read-tree", "-m", "-u", newCommit, oldCommit],
