@@ -278,6 +278,7 @@ function RoleModelCard({
   onRevert,
   onSwitchProviderAccount,
   onSignInAccount,
+  addingAccount,
   onAddAccount,
   onRemoveAccount,
   onManageAccounts,
@@ -306,6 +307,7 @@ function RoleModelCard({
   readonly onRevert: () => void;
   readonly onSwitchProviderAccount: RequestProviderAccountAction;
   readonly onSignInAccount: (instanceId: ProviderInstanceId) => void;
+  readonly addingAccount?: boolean;
   readonly onAddAccount: (preferredModel: string) => Promise<boolean>;
   readonly onRemoveAccount: (instanceId: ProviderInstanceId) => void;
   readonly onManageAccounts: (() => void) | undefined;
@@ -501,6 +503,7 @@ function RoleModelCard({
                 onChangeDraft(nextSelection);
               }}
               onSignInAccount={onSignInAccount}
+              addingAccount={addingAccount === true}
               onAddAccount={() => onAddAccount(effectiveSelection.model)}
               selectionContext={roleAccountSelectionContext(role, environmentLabel)}
               onRemoveAccount={onRemoveAccount}
@@ -1350,7 +1353,12 @@ export function VibeBoardPage({
           const base =
             (draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
             effectiveReviewerSelection;
-          setDraftRelease(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          const selected = selectAppModelWithHighEffort(base, nextSelection, envProviders);
+          if (releaseOpen) {
+            void applyModelChanges({ releaseModelSelection: selected });
+          } else {
+            setDraftRelease(selected);
+          }
           break;
         }
         case "deploy": {
@@ -1358,7 +1366,12 @@ export function VibeBoardPage({
             (draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
             board?.releaseModelSelection ??
             effectiveReviewerSelection;
-          setDraftDeploy(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          const selected = selectAppModelWithHighEffort(base, nextSelection, envProviders);
+          if (releaseOpen) {
+            void applyModelChanges({ deployModelSelection: selected });
+          } else {
+            setDraftDeploy(selected);
+          }
           break;
         }
         case "autoIntake": {
@@ -1455,8 +1468,9 @@ export function VibeBoardPage({
           onAddAccount={() => triggerAddClaudeAccount(target, selection.model)}
           addingAccount={claudeAccounts.addedClaudeAccountId !== null}
           selectionContext={
-            target === "autoIntake"
-              ? `Choose an account for Auto-route on ${boardEnvironmentLabel ?? "this environment"}. Your selection is saved for this project.`
+            target === "autoIntake" ||
+            (releaseOpen && (target === "release" || target === "deploy"))
+              ? `Choose an account for ${roleLabel} on ${boardEnvironmentLabel ?? "this environment"}. Your selection is saved for this project.`
               : roleAccountSelectionContext(roleLabel, boardEnvironmentLabel ?? undefined)
           }
           onRemoveAccount={claudeAccounts.removeClaudeAccount}
@@ -2641,6 +2655,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
+                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
                 onAddAccount={(model) => triggerAddClaudeAccount("builder", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -2680,6 +2695,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
+                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
                 onAddAccount={(model) => triggerAddClaudeAccount("advisor", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -2718,6 +2734,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
+                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
                 onAddAccount={(model) => triggerAddClaudeAccount("reviewer", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -2756,6 +2773,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
+                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
                 onAddAccount={(model) => triggerAddClaudeAccount("release", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -2796,6 +2814,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
+                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
                 onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -3611,7 +3630,8 @@ export function VibeBoardPage({
           deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
           deployPrompt={board?.deployPrompt ?? null}
           deployModelSelection={board?.deployModelSelection ?? null}
-          onSwitchProviderAccount={requestRoleProviderAccountSwitch("release")}
+          onSwitchReleaseProviderAccount={requestRoleProviderAccountSwitch("release")}
+          onSwitchDeployProviderAccount={requestRoleProviderAccountSwitch("deploy")}
           recentReleases={snapshot.recentReleases ?? []}
           instanceEntries={instanceEntries}
           envProviders={envProviders}
@@ -4001,7 +4021,7 @@ export function VibeBoardPage({
                         activeSwitch={accountSwitch.providerAccountSwitch}
                         activeModel={effectiveAutoIntakeSelection.model}
                         environmentId={environmentId}
-                        triggerLabel="Auto-intake provider account"
+                        triggerLabel="Auto-route provider account"
                         onSwitchUser={requestRoleProviderAccountSwitch("autoIntake")}
                         onUseAccount={(instanceId, model) => {
                           const nextSelection = selectAppModelWithHighEffort(
@@ -4014,6 +4034,7 @@ export function VibeBoardPage({
                         onSignInAccount={(instanceId) =>
                           void accountSwitch.beginProviderAccountSwitch(instanceId)
                         }
+                        addingAccount={claudeAccounts.addedClaudeAccountId !== null}
                         onAddAccount={() =>
                           triggerAddClaudeAccount("autoIntake", effectiveAutoIntakeSelection.model)
                         }

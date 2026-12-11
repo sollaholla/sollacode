@@ -835,7 +835,8 @@ export function VibeReleaseDialog({
   tagStyles,
   onInspectItem,
   onOpenThread,
-  onSwitchProviderAccount,
+  onSwitchReleaseProviderAccount,
+  onSwitchDeployProviderAccount,
 }: {
   readonly open: boolean;
   readonly initialTab?: "current" | "deploy" | "history" | undefined;
@@ -858,7 +859,8 @@ export function VibeReleaseDialog({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
-  readonly onSwitchProviderAccount?: RequestProviderAccountAction | undefined;
+  readonly onSwitchReleaseProviderAccount?: RequestProviderAccountAction | undefined;
+  readonly onSwitchDeployProviderAccount?: RequestProviderAccountAction | undefined;
 }) {
   const idPrefix = useId();
   const currentTabId = `${idPrefix}-tab-current`;
@@ -1699,7 +1701,7 @@ export function VibeReleaseDialog({
                         triggerVariant="outline"
                         triggerClassName="h-11 min-w-0 flex-1 max-w-none bg-background/80 text-sm sm:h-8 sm:text-xs pointer-coarse:h-11"
                         triggerAriaLabel="Deploy Agent model"
-                        onSwitchProviderAccount={onSwitchProviderAccount}
+                        onSwitchProviderAccount={onSwitchDeployProviderAccount}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveDeploySelection,
@@ -2161,7 +2163,7 @@ export function VibeReleaseDialog({
                           triggerVariant="outline"
                           triggerClassName="h-11 min-w-0 flex-1 max-w-none bg-background/80 text-sm sm:h-8 sm:text-xs pointer-coarse:h-11"
                           triggerAriaLabel="Release Agent model"
-                          onSwitchProviderAccount={onSwitchProviderAccount}
+                          onSwitchProviderAccount={onSwitchReleaseProviderAccount}
                           onInstanceModelChange={(
                             instanceId: ProviderInstanceId,
                             model: string,

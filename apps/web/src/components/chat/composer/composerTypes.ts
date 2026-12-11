@@ -264,6 +264,7 @@ export interface ChatComposerProps {
   activeProviderAccountSwitch: ProviderAccountSwitchState | null;
   onSwitchProviderAccount: RequestProviderAccountAction;
   onSignInProviderAccount: (instanceId: ProviderInstanceId) => void;
+  addingProviderAccount?: boolean | undefined;
   onAddProviderAccount: () => Promise<boolean>;
   onRemoveProviderAccount: (instanceId: ProviderInstanceId) => void;
   onManageProviderAccounts: () => void;

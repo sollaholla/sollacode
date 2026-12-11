@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
+import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
+import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { useEffect, useState } from "react";
 
 import {
@@ -14,9 +15,9 @@ import {
   deriveProviderInstanceEntries,
   sortProviderInstanceEntries,
 } from "../providerInstances";
-import { usePrimarySettings } from "../hooks/useSettings";
+import { useEnvironmentSettings, usePrimarySettings } from "../hooks/useSettings";
 import { usePrimaryEnvironmentId } from "../state/environments";
-import { primaryServerProvidersAtom } from "../state/server";
+import { primaryServerProvidersAtom, serverEnvironment } from "../state/server";
 import { ProviderModelPicker } from "./chat/ProviderModelPicker";
 import { Button } from "~/components/ui/button";
 import {
@@ -36,6 +37,33 @@ export interface GitInitDialogAssistedInput {
   readonly model: string;
 }
 
+const EMPTY_PROVIDERS: ReadonlyArray<ServerProvider> = [];
+
+function useGitInitEnvironmentState(environmentId: EnvironmentId | undefined) {
+  const primarySettings = usePrimarySettings();
+  const primaryProviders = useAtomValue(primaryServerProvidersAtom);
+  if (environmentId === undefined) {
+    return { settings: primarySettings, serverProviders: primaryProviders };
+  }
+  return { environmentId };
+}
+
+function GitInitDialogForEnvironment(
+  props: Parameters<typeof GitInitDialog>[0] & { readonly environmentId: EnvironmentId },
+) {
+  const settings = useEnvironmentSettings(props.environmentId);
+  const serverProviders =
+    useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? EMPTY_PROVIDERS;
+  return (
+    <GitInitDialogContent
+      {...props}
+      effectiveEnvironmentId={props.environmentId}
+      settings={settings}
+      serverProviders={serverProviders}
+    />
+  );
+}
+
 /**
  * Choice of how to create the repository.
  *
@@ -53,10 +81,30 @@ export function GitInitDialog(props: {
   readonly onPlainInit: () => void;
   readonly onAssistedInit: (input: GitInitDialogAssistedInput) => void;
 }) {
-  const settings = usePrimarySettings();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const effectiveEnvironmentId = props.environmentId ?? primaryEnvironmentId ?? undefined;
-  const serverProviders = useAtomValue(primaryServerProvidersAtom);
+  const fallback = useGitInitEnvironmentState(effectiveEnvironmentId);
+  if ("environmentId" in fallback) {
+    return <GitInitDialogForEnvironment {...props} environmentId={fallback.environmentId} />;
+  }
+  return (
+    <GitInitDialogContent
+      {...props}
+      effectiveEnvironmentId={undefined}
+      settings={fallback.settings}
+      serverProviders={fallback.serverProviders}
+    />
+  );
+}
+
+function GitInitDialogContent(
+  props: Parameters<typeof GitInitDialog>[0] & {
+    readonly effectiveEnvironmentId: EnvironmentId | undefined;
+    readonly settings: UnifiedSettings;
+    readonly serverProviders: ReadonlyArray<ServerProvider>;
+  },
+) {
+  const { effectiveEnvironmentId, settings, serverProviders } = props;
   const [instructions, setInstructions] = useState(DEFAULT_GIT_INIT_INSTRUCTIONS);
 
   const defaultSelection = resolveAppModelSelectionState(settings, serverProviders);

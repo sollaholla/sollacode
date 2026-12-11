@@ -491,6 +491,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onPromoteQueued={onPromoteQueued}
           selectedModel={model.selectedModel}
           onSignInProviderAccount={props.onSignInProviderAccount}
+          addingProviderAccount={props.addingProviderAccount}
           onAddProviderAccount={props.onAddProviderAccount}
           onRemoveProviderAccount={props.onRemoveProviderAccount}
           onShowProviderAccountSwitch={props.onShowProviderAccountSwitch}

@@ -61,8 +61,8 @@ the session, weekly and Fable limits Claude reports for that login. The login th
   chooser after reconnecting. If sign-in fails, choose **Try again** or use **Sign in** from the chooser.
 - **Sign in** appears for signed-out logins, including the selected login. It starts a
   login with no permission to sign out an existing account.
-- **Sign in with a different login** opens a confirmation that names the provider instance
-  and host before you can replace its current login.
+- **Sign in to &lt;name&gt; with a different login** opens a confirmation that names the provider
+  instance and host before you can replace its current login.
 - **Manage** opens Settings → Providers on the primary environment. On a connected environment,
   use the chooser to add, select, sign in to, or remove secondary logins there.
 

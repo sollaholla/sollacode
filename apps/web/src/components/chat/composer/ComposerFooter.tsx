@@ -312,6 +312,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   activeModel: string;
   onUseProviderAccount: (instanceId: ProviderInstanceId, model: string) => void;
   onSignInProviderAccount: (instanceId: ProviderInstanceId) => void;
+  addingProviderAccount?: boolean | undefined;
   onAddProviderAccount: () => Promise<boolean>;
   onRemoveProviderAccount: (instanceId: ProviderInstanceId) => void;
   onManageProviderAccounts: () => void;
@@ -347,6 +348,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         activeModel={props.activeModel}
         onUseAccount={props.onUseProviderAccount}
         onSignInAccount={props.onSignInProviderAccount}
+        addingAccount={props.addingProviderAccount === true}
         onAddAccount={props.onAddProviderAccount}
         onRemoveAccount={props.onRemoveProviderAccount}
         onManageAccounts={
@@ -481,6 +483,7 @@ export interface ComposerFooterProps {
   onPromoteQueued: () => void;
   selectedModel: string;
   onSignInProviderAccount: (instanceId: ProviderInstanceId) => void;
+  addingProviderAccount?: boolean | undefined;
   onAddProviderAccount: () => Promise<boolean>;
   onRemoveProviderAccount: (instanceId: ProviderInstanceId) => void;
   onShowProviderAccountSwitch: () => void;
@@ -735,6 +738,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
           activeModel={props.selectedModel}
           onUseProviderAccount={props.onProviderModelSelect}
           onSignInProviderAccount={props.onSignInProviderAccount}
+          addingProviderAccount={props.addingProviderAccount}
           onAddProviderAccount={props.onAddProviderAccount}
           onRemoveProviderAccount={props.onRemoveProviderAccount}
           onManageProviderAccounts={props.onManageProviderAccounts}

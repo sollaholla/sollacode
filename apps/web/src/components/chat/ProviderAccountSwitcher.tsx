@@ -1,8 +1,9 @@
-import type {
-  EnvironmentId,
-  ProviderAccountSwitchState,
-  ProviderInstanceId,
-  ServerProvider,
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type EnvironmentId,
+  type ProviderAccountSwitchState,
+  type ProviderInstanceId,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import {
   LoaderCircleIcon,
@@ -249,11 +250,11 @@ function ClaudeAccountRow(props: {
       {props.confirmingRemoval ? (
         <div
           role="region"
-          aria-live="polite"
           aria-label={`Confirm removing ${name}`}
+          aria-describedby={`remove-warning-${provider.instanceId}`}
           className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs"
         >
-          <p className="text-foreground">
+          <p id={`remove-warning-${provider.instanceId}`} className="text-foreground">
             Remove {name} from this environment’s provider list? Chats and Vibe roles that use it
             will need another account.
           </p>
@@ -262,6 +263,7 @@ function ClaudeAccountRow(props: {
               ref={cancelRemoveButtonRef}
               size="xs"
               variant="outline"
+              aria-describedby={`remove-warning-${provider.instanceId}`}
               disabled={props.removing}
               onClick={props.onCancelRemove}
             >
@@ -270,6 +272,7 @@ function ClaudeAccountRow(props: {
             <Button
               size="xs"
               variant="destructive"
+              aria-describedby={`remove-warning-${provider.instanceId}`}
               disabled={props.removing}
               onClick={props.onConfirmRemove}
             >
@@ -586,7 +589,9 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
                   <p className="truncate text-sm font-medium">{accountIdentity.fallback}</p>
                 )}
                 <p className="truncate text-xs text-muted-foreground">
-                  {activeProvider.displayName ?? String(activeProvider.driver)}
+                  {activeProvider.displayName ??
+                    PROVIDER_DISPLAY_NAMES[activeProvider.driver] ??
+                    String(activeProvider.driver)}
                 </p>
               </div>
             </div>
@@ -595,29 +600,36 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
               const needsRepair = providerNeedsAccountRepair(activeProvider);
               const signedOut = activeProvider.auth.status === "unauthenticated";
               const isDeepCode = activeProvider.driver === "deepcode";
+              const canResumeFlow = isSwitching && props.onShowAccountSwitch !== undefined;
               const actionIntent = needsRepair
                 ? "reauthenticate"
                 : signedOut
                   ? "sign-in"
                   : "choose";
-              const actionLabel = isSwitching
-                ? signedOut
-                  ? "Signing in…"
-                  : "Switching user…"
-                : isDeepCode
-                  ? "Switch account"
-                  : needsRepair
-                    ? "Repair sign-in"
+              const actionLabel = canResumeFlow
+                ? "Finish signing in"
+                : isSwitching
+                  ? needsRepair
+                    ? "Repairing sign-in…"
                     : signedOut
-                      ? "Sign in"
-                      : "Switch user";
-              const helperCopy = isDeepCode
-                ? "Choose a saved API key for new work. Running work keeps its current account."
-                : needsRepair
-                  ? "Confirm replacing the saved credential before signing in again."
-                  : signedOut
-                    ? "Start sign-in for this provider on the current host."
-                    : "Review the provider instance and host before replacing this login.";
+                      ? "Signing in…"
+                      : "Switching user…"
+                  : isDeepCode
+                    ? "Switch account"
+                    : needsRepair
+                      ? "Repair sign-in"
+                      : signedOut
+                        ? "Sign in"
+                        : "Switch user";
+              const helperCopy = canResumeFlow
+                ? "Sign-in is in progress on the host. Reopen the panel to finish."
+                : isDeepCode
+                  ? "Choose a saved API key for new work. Running work keeps its current account."
+                  : needsRepair
+                    ? "Confirm replacing the saved credential before signing in again."
+                    : signedOut
+                      ? "Start sign-in for this provider on the current host."
+                      : "Review the provider instance and host before replacing this login.";
               return (
                 <>
                   <Button
@@ -625,9 +637,13 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
                     size="sm"
                     variant="outline"
                     className="w-full justify-start"
-                    disabled={isSwitching}
+                    disabled={isSwitching && !canResumeFlow}
                     onClick={() => {
-                      props.onSwitchUser(activeProvider.instanceId, actionIntent);
+                      if (canResumeFlow) {
+                        props.onShowAccountSwitch?.();
+                      } else {
+                        props.onSwitchUser(activeProvider.instanceId, actionIntent);
+                      }
                       setOpen(false);
                     }}
                   >

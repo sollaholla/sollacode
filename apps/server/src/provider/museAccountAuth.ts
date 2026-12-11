@@ -113,9 +113,17 @@ export const readMuseAuthStatus = Effect.fn("readMuseAuthStatus")(function* (con
   readonly environment: NodeJS.ProcessEnv;
   readonly fs: FileSystem.FileSystem;
 }): Effect.fn.Return<MuseAuthStatus> {
-  const result = yield* config.fs
-    .readFileString(museAuthFilePath(config.environment))
-    .pipe(Effect.result);
+  const credentialPath = museAuthFilePath(config.environment);
+  const lstatResult = yield* lstatFile(credentialPath).pipe(Effect.result);
+  if (lstatResult._tag === "Failure") {
+    const credential = lstatResult.failure.code === "ENOENT" ? "missing" : "unreadable";
+    return { credential, loggedIn: false, accountLabel: null };
+  }
+  const info = lstatResult.success;
+  if (info.isSymbolicLink() || !info.isFile()) {
+    return { credential: "unreadable", loggedIn: false, accountLabel: null };
+  }
+  const result = yield* config.fs.readFileString(credentialPath).pipe(Effect.result);
   if (result._tag === "Failure") {
     const credential = result.failure.reason._tag === "NotFound" ? "missing" : "unreadable";
     return { credential, loggedIn: false, accountLabel: null };
@@ -358,12 +366,9 @@ export function makeMuseAccountAuth(config: {
             if (moved !== expectedContent) return yield* installFailure;
             yield* install;
           }).pipe(
-            Effect.tapError(() =>
-              fs.rename(previousPath, credentialPath).pipe(
-                Effect.catch(() => fs.link(previousPath, credentialPath)),
-                Effect.ignore,
-              ),
-            ),
+            // Never rename back over a destination: fs.link fails with EEXIST if another
+            // process wrote a fresh credential concurrently, preserving that new login.
+            Effect.tapError(() => fs.link(previousPath, credentialPath).pipe(Effect.ignore)),
           );
         }).pipe(Effect.uninterruptible);
       } else {
@@ -393,12 +398,9 @@ export function makeMuseAccountAuth(config: {
             if (!statsMatch(movedInfo, expectedInfo)) return yield* installFailure;
             yield* install;
           }).pipe(
-            Effect.tapError(() =>
-              fs.rename(previousPath, credentialPath).pipe(
-                Effect.catch(() => fs.link(previousPath, credentialPath)),
-                Effect.ignore,
-              ),
-            ),
+            // Never rename back over a destination: fs.link fails with EEXIST if another
+            // process wrote a fresh credential concurrently, preserving that new login.
+            Effect.tapError(() => fs.link(previousPath, credentialPath).pipe(Effect.ignore)),
           );
         }).pipe(Effect.uninterruptible);
       }

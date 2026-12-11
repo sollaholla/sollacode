@@ -17,7 +17,7 @@ import { reapStaleSollaAgyAuthProcesses } from "./antigravityOrphans.ts";
 import { parseAntigravityAccountUsage, type AntigravityAccountUsage } from "./antigravityUsage.ts";
 import type {
   ProviderAccountAuthStatus,
-  ProviderInteractiveAccountAuthCapability,
+  ProviderPtyInteractiveAccountAuthCapability,
 } from "./ProviderDriver.ts";
 
 const decodeOnboarding = Schema.decodeUnknownEffect(
@@ -300,9 +300,9 @@ export interface AntigravityAccountAuthStatus extends ProviderAccountAuthStatus 
   readonly accountUsage?: AntigravityAccountUsage | undefined;
 }
 
-export interface AntigravityInteractiveAccountAuthCapability extends ProviderInteractiveAccountAuthCapability {
+export interface AntigravityInteractiveAccountAuthCapability extends ProviderPtyInteractiveAccountAuthCapability {
   readonly switchAccount: (
-    input: Parameters<ProviderInteractiveAccountAuthCapability["switchAccount"]>[0],
+    input: Parameters<ProviderPtyInteractiveAccountAuthCapability["switchAccount"]>[0],
   ) => Effect.Effect<
     AntigravityAccountAuthStatus,
     Error,
@@ -320,7 +320,7 @@ export function makeAntigravityAccountAuth(config: {
   environment: NodeJS.ProcessEnv;
   cwd: string;
 }): AntigravityInteractiveAccountAuthCapability {
-  type SwitchInput = Parameters<ProviderInteractiveAccountAuthCapability["switchAccount"]>[0];
+  type SwitchInput = Parameters<ProviderPtyInteractiveAccountAuthCapability["switchAccount"]>[0];
   const attempt = Effect.fn("AntigravityAccountAuth.attempt")(function* (
     input: SwitchInput,
     allowLogout: boolean,

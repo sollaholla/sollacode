@@ -409,66 +409,77 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     readonly intent: ProviderAccountAuthenticationIntent;
   }) {
     if ("switchAccount" in input.capability) {
-      const requiresPty = input.capability.requiresPty !== false;
-      if (requiresPty && !authPty)
-        return yield* new ProviderAccountSwitchFlowError({
-          message: "Interactive provider sign-in is unavailable in this environment.",
-        });
-      const resolvedPty =
-        authPty ??
-        ({
-          spawn: () => Effect.die("Pipe-only interactive provider auth does not use a PTY."),
-        } as unknown as NonNullable<typeof authPty>);
-      const status = yield* input.capability
-        .switchAccount({
-          allowLogout: input.intent === "reauthenticate",
-          legacyClient: input.legacyClient,
-          wasAuthenticated: input.wasAuthenticated,
-          onProgress: (progress) => {
+      const authInput = {
+        allowLogout: input.intent === "reauthenticate",
+        legacyClient: input.legacyClient,
+        wasAuthenticated: input.wasAuthenticated,
+        onProgress: (progress: {
+          authUrl?: string;
+          verificationUrl?: string;
+          waitingForCode?: boolean;
+        }) => {
+          const flow = flows.get(input.instanceId);
+          if (!flow || flow.state.id !== input.switchId || !activeStatuses.has(flow.state.status))
+            return;
+          flow.state = {
+            ...flow.state,
+            ...(progress.verificationUrl ? { verificationUrl: progress.verificationUrl } : {}),
+            ...(progress.authUrl ? { authUrl: progress.authUrl } : {}),
+            status: progress.waitingForCode ? "waiting_for_code" : "waiting_for_authentication",
+            message: progress.waitingForCode
+              ? "Open the sign-in link, complete Google sign-in, and paste the authorization code below."
+              : "Complete sign-in in the browser on the host. From your phone, you can use remote control.",
+            updatedAt: nowIso(),
+          };
+        },
+        onSubmitCode: (submit: (code: string) => Effect.Effect<void, Error>) => {
+          const flow = flows.get(input.instanceId);
+          if (flow?.state.id === input.switchId)
+            flow.submitAuthCode = (code) =>
+              submit(code).pipe(
+                Effect.mapError(
+                  () =>
+                    new ProviderAccountSwitchFlowError({
+                      message: "The provider could not accept the authentication code.",
+                    }),
+                ),
+              );
+        },
+      };
+      let switchEffect: Effect.Effect<ProviderAccountAuthStatus, Error>;
+      if (input.capability.requiresPty === false) {
+        switchEffect = input.capability
+          .switchAccount(authInput)
+          .pipe(
+            Effect.provideService(FileSystem.FileSystem, authFs),
+            Effect.provideService(Path.Path, authPath),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.scoped,
+          );
+      } else {
+        if (!authPty)
+          return yield* new ProviderAccountSwitchFlowError({
+            message: "Interactive provider sign-in is unavailable in this environment.",
+          });
+        switchEffect = input.capability
+          .switchAccount(authInput)
+          .pipe(
+            Effect.provideService(FileSystem.FileSystem, authFs),
+            Effect.provideService(Path.Path, authPath),
+            Effect.provideService(PtyAdapter, authPty),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.scoped,
+          );
+      }
+      const status = yield* switchEffect.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
             const flow = flows.get(input.instanceId);
-            if (!flow || flow.state.id !== input.switchId || !activeStatuses.has(flow.state.status))
-              return;
-            flow.state = {
-              ...flow.state,
-              ...(progress.verificationUrl ? { verificationUrl: progress.verificationUrl } : {}),
-              ...(progress.authUrl ? { authUrl: progress.authUrl } : {}),
-              status: progress.waitingForCode ? "waiting_for_code" : "waiting_for_authentication",
-              message: progress.waitingForCode
-                ? "Open the sign-in link, complete Google sign-in, and paste the authorization code below."
-                : "Complete sign-in in the browser on the host. From your phone, you can use remote control.",
-              updatedAt: nowIso(),
-            };
-          },
-          onSubmitCode: (submit) => {
-            const flow = flows.get(input.instanceId);
-            if (flow?.state.id === input.switchId)
-              flow.submitAuthCode = (code) =>
-                submit(code).pipe(
-                  Effect.mapError(
-                    () =>
-                      new ProviderAccountSwitchFlowError({
-                        message: "The provider could not accept the authentication code.",
-                      }),
-                  ),
-                );
-          },
-        })
-        .pipe(
-          Effect.provideService(FileSystem.FileSystem, authFs),
-          Effect.provideService(Path.Path, authPath),
-          Effect.provideService(PtyAdapter, resolvedPty),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.scoped,
-          Effect.ensuring(
-            Effect.sync(() => {
-              const flow = flows.get(input.instanceId);
-              if (flow?.state.id === input.switchId) flow.submitAuthCode = null;
-            }),
-          ),
-          Effect.mapError(
-            (cause) => new ProviderAccountSwitchFlowError({ message: cause.message }),
-          ),
-        );
+            if (flow?.state.id === input.switchId) flow.submitAuthCode = null;
+          }),
+        ),
+        Effect.mapError((cause) => new ProviderAccountSwitchFlowError({ message: cause.message })),
+      );
       if (!status.loggedIn)
         return yield* new ProviderAccountSwitchFlowError({
           message: "The provider did not confirm authentication.",

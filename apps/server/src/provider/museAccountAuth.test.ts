@@ -376,6 +376,11 @@ it.effect.each(["live symlink", "dangling symlink"] as const)(
         yield* fs.writeFileString(targetPath, oldCredential);
       }
       yield* fs.symlink(targetPath, hostCredential);
+      expect(yield* readMuseAuthStatus({ environment: hostEnvironment, fs })).toEqual({
+        credential: "unreadable",
+        loggedIn: false,
+        accountLabel: null,
+      });
       yield* fs.writeFileString(command, `#!/bin/sh\nprintf started > "$MUSE_TEST_MARKER"\n`);
       yield* fs.chmod(command, 0o700);
 

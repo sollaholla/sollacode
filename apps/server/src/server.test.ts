@@ -1262,7 +1262,7 @@ const makeDpopProof = (input: {
   };
 };
 
-const decodeCompactJwtPayload = <A>(token: string): A => {
+const _decodeCompactJwtPayload = <A>(token: string): A => {
   const encodedPayload = token.split(".")[1];
   if (!encodedPayload) {
     throw new Error("JWT does not contain a payload.");

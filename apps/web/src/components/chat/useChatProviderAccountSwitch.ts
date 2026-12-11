@@ -48,6 +48,7 @@ export interface UseChatProviderAccountSwitchInput {
   readonly discoverHostSwitches?: boolean;
   readonly discoverInstanceIds?: ReadonlyArray<ProviderInstanceId>;
   readonly consumeSignInRequests?: boolean;
+  readonly autoDismiss?: boolean;
   readonly activeProviderStatus: ServerProvider | null;
   readonly newClaudeAccountLoginRef: RefObject<PendingClaudeAccountLogin | null>;
 }
@@ -66,7 +67,7 @@ export interface ChatProviderAccountSwitchController {
   readonly providerAuthOpensHere: boolean;
   readonly beginProviderAccountSwitch: (instanceId: ProviderInstanceId) => Promise<void>;
   readonly requestProviderAccountSwitch: RequestProviderAccountAction;
-  readonly confirmProviderAccountSwitch: () => void;
+  readonly confirmProviderAccountSwitch: () => Promise<void>;
   readonly clearPendingProviderAccountSwitch: () => void;
   readonly dismissProviderAccountSwitch: () => void;
   readonly retryProviderAccountSwitch: () => void;
@@ -94,6 +95,7 @@ export function useChatProviderAccountSwitch(
     discoverHostSwitches = true,
     discoverInstanceIds,
     consumeSignInRequests = true,
+    autoDismiss = true,
   } = input;
 
   const startProviderAccountSwitch = useAtomCommand(serverEnvironment.startProviderAccountSwitch, {
@@ -167,6 +169,14 @@ export function useChatProviderAccountSwitch(
         return;
       }
       if (result._tag === "Failure") {
+        if (
+          intent === "sign-in" &&
+          pendingLogin?.environmentId === environmentId &&
+          pendingLogin.instanceId === instanceId &&
+          newClaudeAccountLoginRef.current === pendingLogin
+        ) {
+          newClaudeAccountLoginRef.current = null;
+        }
         const error = squashAtomCommandFailure(result);
         toastManager.add({
           type: "error",
@@ -213,9 +223,10 @@ export function useChatProviderAccountSwitch(
     [routeProviderAccountAction],
   );
   const confirmProviderAccountSwitch = useCallback(() => {
-    if (pendingProviderAccountAction?.surface !== "confirmation") return;
+    if (pendingProviderAccountAction?.surface !== "confirmation") return Promise.resolve();
+    const { instanceId } = pendingProviderAccountAction;
     setPendingProviderAccountAction(null);
-    void startProviderAuthentication(pendingProviderAccountAction.instanceId, "reauthenticate");
+    return startProviderAuthentication(instanceId, "reauthenticate");
   }, [pendingProviderAccountAction, startProviderAuthentication]);
 
   const clearPendingProviderAccountSwitch = useCallback(() => {
@@ -264,12 +275,20 @@ export function useChatProviderAccountSwitch(
       setProviderAccountSwitchHidden(true);
       return;
     }
+    if (
+      providerAccountSwitch?.status === "failed" &&
+      newClaudeAccountLoginRef.current?.environmentId === environmentId &&
+      newClaudeAccountLoginRef.current.instanceId === providerAccountSwitch.instanceId &&
+      newClaudeAccountLoginRef.current.switchId === providerAccountSwitch.id
+    ) {
+      newClaudeAccountLoginRef.current = null;
+    }
     dismissedProviderAccountSwitchIdRef.current = providerAccountSwitch?.id ?? null;
     setProviderAccountSwitch(null);
     setProviderAccountSwitchHidden(false);
     setProviderAccountSwitchCancelling(false);
     setProviderAccountSwitchSubmittingCode(false);
-  }, [providerAccountSwitch]);
+  }, [environmentId, newClaudeAccountLoginRef, providerAccountSwitch]);
 
   const showProviderAccountSwitch = useCallback(() => setProviderAccountSwitchHidden(false), []);
 
@@ -454,7 +473,7 @@ export function useChatProviderAccountSwitch(
   ]);
 
   useEffect(() => {
-    if (!providerAccountSwitch) return;
+    if (!autoDismiss || !providerAccountSwitch) return;
     if (
       providerAccountSwitch.status !== "succeeded" &&
       providerAccountSwitch.status !== "cancelled"
@@ -466,7 +485,7 @@ export function useChatProviderAccountSwitch(
       providerAccountSwitch.status === "succeeded" ? 1_200 : 350,
     );
     return () => window.clearTimeout(timeout);
-  }, [dismissProviderAccountSwitch, providerAccountSwitch]);
+  }, [autoDismiss, dismissProviderAccountSwitch, providerAccountSwitch]);
 
   const accountSwitchDiscoveryIds = useMemo(() => {
     if (!discoverHostSwitches) return [];

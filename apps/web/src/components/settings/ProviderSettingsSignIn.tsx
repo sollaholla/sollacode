@@ -21,6 +21,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { useLatestRef } from "~/hooks/useLatestRef";
 import {
   providerAccountActionSurface,
   providerNeedsAccountRepair,
@@ -86,6 +87,8 @@ export function ProviderSettingsSignIn(props: {
 interface SettingsClaudeAccountsContextValue {
   readonly openChooser: (instanceId: ProviderInstanceId) => void;
   readonly startSignIn: (instanceId: ProviderInstanceId) => void;
+  readonly showSignIn: () => void;
+  readonly hiddenActiveInstanceId: ProviderInstanceId | null;
 }
 
 const SettingsClaudeAccountsContext = createContext<SettingsClaudeAccountsContextValue | null>(
@@ -138,6 +141,12 @@ export function SettingsClaudeAccountsProvider(props: {
     });
   const flow = accountSwitch.providerAccountSwitch;
   const showFlow = flow !== null && !accountSwitch.providerAccountSwitchHidden;
+  const hiddenActiveInstanceId =
+    flow !== null &&
+    accountSwitch.providerAccountSwitchHidden &&
+    isProviderAccountSwitchActive(flow)
+      ? flow.instanceId
+      : null;
 
   const contextValue = useMemo<SettingsClaudeAccountsContextValue>(
     () => ({
@@ -149,8 +158,10 @@ export function SettingsClaudeAccountsProvider(props: {
         setActiveCardInstanceId(instanceId);
         void accountSwitch.beginProviderAccountSwitch(instanceId);
       },
+      showSignIn: accountSwitch.showProviderAccountSwitch,
+      hiddenActiveInstanceId,
     }),
-    [accountSwitch],
+    [accountSwitch, hiddenActiveInstanceId],
   );
 
   return (
@@ -226,6 +237,7 @@ function SettingsClaudeAccountsCard(props: {
   readonly controller: SettingsClaudeAccountsContextValue;
 }) {
   const { environmentLabel, provider, signedIn, controller } = props;
+  const hasHiddenActiveFlow = controller.hiddenActiveInstanceId === provider.instanceId;
   return (
     <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -235,13 +247,19 @@ function SettingsClaudeAccountsCard(props: {
           size="sm"
           variant="outline"
           onClick={() =>
-            signedIn
-              ? controller.openChooser(provider.instanceId)
-              : controller.startSignIn(provider.instanceId)
+            hasHiddenActiveFlow
+              ? controller.showSignIn()
+              : signedIn
+                ? controller.openChooser(provider.instanceId)
+                : controller.startSignIn(provider.instanceId)
           }
         >
           <LogInIcon className="size-3.5" />
-          {signedIn ? "Switch account" : `Sign in to ${provider.displayName}`}
+          {hasHiddenActiveFlow
+            ? "Finish signing in"
+            : signedIn
+              ? "Switch account"
+              : `Sign in to ${provider.displayName}`}
         </Button>
       </div>
       <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
@@ -485,11 +503,14 @@ export function ProviderSettingsAuthDialog(
     providerStatuses: providers,
     activeProviderStatus: props.provider,
     discoverOtherClaudeAccounts: false,
+    discoverHostSwitches: false,
     consumeSignInRequests: false,
+    autoDismiss: false,
     newClaudeAccountLoginRef,
   });
   const [starting, setStarting] = useState(true);
   const startedRef = useRef(false);
+  const onCloseRef = useLatestRef(props.onClose);
 
   useEffect(() => {
     if (startedRef.current) return;
@@ -505,7 +526,45 @@ export function ProviderSettingsAuthDialog(
   }, [accountSwitch, props.instanceId, props.intent]);
 
   const flow = accountSwitch.providerAccountSwitch;
+  const terminalStatus =
+    flow?.status === "succeeded" || flow?.status === "cancelled" ? flow.status : null;
+  useEffect(() => {
+    if (terminalStatus === null) return;
+    const timeout = window.setTimeout(
+      () => onCloseRef.current(),
+      terminalStatus === "succeeded" ? 1_200 : 350,
+    );
+    return () => window.clearTimeout(timeout);
+  }, [onCloseRef, terminalStatus]);
+
+  const needsRepair = providerNeedsAccountRepair(props.provider ?? undefined);
+  const providerDisplayName = props.provider
+    ? (PROVIDER_DISPLAY_NAMES[props.provider.driver] ?? props.provider.driver)
+    : undefined;
+
+  if (accountSwitch.pendingProviderAccountAction?.surface === "confirmation") {
+    return (
+      <ProviderAccountSwitchConfirmation
+        open
+        mode={needsRepair ? "repair" : "switch"}
+        environmentLabel={props.environmentLabel}
+        authenticationPaused={false}
+        displayName={props.displayName}
+        {...(providerDisplayName ? { providerName: providerDisplayName } : {})}
+        onClose={() => {
+          accountSwitch.clearPendingProviderAccountSwitch();
+          props.onClose();
+        }}
+        onConfirm={() => {
+          setStarting(true);
+          void accountSwitch.confirmProviderAccountSwitch().finally(() => setStarting(false));
+        }}
+      />
+    );
+  }
+
   const retry = () => {
+    accountSwitch.dismissProviderAccountSwitch();
     if (props.intent === "reauthenticate") {
       props.onRetryReauthentication();
     } else {

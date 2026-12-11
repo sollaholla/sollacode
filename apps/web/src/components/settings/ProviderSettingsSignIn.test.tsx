@@ -11,7 +11,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
-import { ProviderSettingsSignIn } from "./ProviderSettingsSignIn";
+import { ProviderSettingsAuthDialog, ProviderSettingsSignIn } from "./ProviderSettingsSignIn";
 
 const fixture = vi.hoisted(() => ({
   environment: { environmentId: "studio", label: "Studio Mac" },
@@ -324,4 +324,63 @@ it("starts sign-in directly for a signed-out Claude card instead of opening the 
     input: { instanceId: signedOutClaude.instanceId, intent: "sign-in" },
   });
   expect(document.body.textContent).not.toContain("Switch Claude account");
+});
+
+it("confirms repair-required Muse sign-in in ProviderSettingsAuthDialog and closes cleanly on success without flipping to Sign-in did not start", async () => {
+  vi.useFakeTimers();
+  try {
+    const muse = {
+      ...claude,
+      instanceId: ProviderInstanceId.make("muse"),
+      driver: ProviderDriverKind.make("muse"),
+      displayName: "Muse Code",
+      auth: { status: "unknown", recovery: "repair-required" },
+    } satisfies ServerProvider;
+    const succeededFlow = {
+      id: "muse-repair-1",
+      instanceId: muse.instanceId,
+      driver: muse.driver,
+      intent: "reauthenticate" as const,
+      status: "succeeded" as const,
+      message: "Signed in successfully.",
+      authUrl: null,
+      previousAccountLabel: null,
+      currentAccountLabel: "new@example.com",
+      startedAt: "2026-11-11T15:00:00.000Z",
+      updatedAt: "2026-11-11T15:00:01.000Z",
+    };
+    fixture.begin.mockResolvedValue({ _tag: "Success", value: succeededFlow });
+    const onClose = vi.fn();
+
+    await act(async () =>
+      root.render(
+        <ProviderSettingsAuthDialog
+          environmentId={EnvironmentId.make("studio")}
+          environmentLabel="Studio Mac"
+          instanceId={muse.instanceId}
+          displayName="Muse Code"
+          provider={muse}
+          intent="sign-in"
+          onClose={onClose}
+        />,
+      ),
+    );
+
+    expect(document.body.textContent).toContain("Repair provider sign-in?");
+    expect(document.body.textContent).not.toContain("Sign-in did not start.");
+    expect(fixture.begin).not.toHaveBeenCalled();
+
+    await click("Repair and sign in");
+    expect(fixture.begin).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "studio",
+      input: { instanceId: muse.instanceId, intent: "reauthenticate" },
+    });
+    expect(document.body.textContent).toContain("Signed in");
+
+    await act(async () => vi.advanceTimersByTimeAsync(1_250));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain("Sign-in did not start.");
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -86,7 +86,13 @@ export function ProviderAccountRecoveryButton(props: {
         if (instanceId !== null) props.onRequest(instanceId, "choose");
       }}
     >
-      {provider?.driver === "claudeAgent" ? "Choose account" : "Sign in"}
+      {provider?.driver === "claudeAgent"
+        ? "Choose account"
+        : provider?.driver === "deepcode"
+          ? "Switch account"
+          : providerNeedsAccountRepair(provider)
+            ? "Repair sign-in"
+            : "Sign in"}
     </Button>
   );
 }
