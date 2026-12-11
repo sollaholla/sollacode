@@ -4,7 +4,12 @@ import type { EnvironmentId, ProjectId, VibeBoardSummary } from "@t3tools/contra
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
+import {
+  expectSafeScrollport,
+  inBrowser,
+  simulateBottomSafeArea,
+} from "../../../test/browserGeometry";
 
 const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
@@ -98,6 +103,7 @@ function makeBoardSummary(
 }
 
 describe("VibeOverviewPage", () => {
+  const it = defineTest.skipIf(inBrowser);
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     fixture.navigate.mockReset();
@@ -150,6 +156,65 @@ describe("VibeOverviewPage", () => {
     } finally {
       await act(async () => root.unmount());
       container.remove();
+    }
+  });
+
+  it("reserves the mobile bottom safe area outside the overview scrollport", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      const content = container.querySelector("h1")?.closest(".max-w-6xl");
+      const scrollport = content?.closest(".overflow-y-auto");
+      expect(scrollport?.parentElement?.classList.contains("max-md:pb-safe")).toBe(true);
+      expect(content?.classList.contains("py-4")).toBe(true);
+      expect(content?.classList.contains("sm:py-6")).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)("browser geometry clips project links during scrolling", async () => {
+    fixture.projects = Array.from({ length: 24 }, (_, index) => ({
+      environmentId: "env-1" as EnvironmentId,
+      id: `proj-${index}` as ProjectId,
+      title: `Sample project ${index.toString().padStart(2, "0")}`,
+      workspaceRoot: `/Users/me/example-${index}`,
+    }));
+    const { page } = await import("vite-plus/test/browser");
+    await page.viewport(430, 932);
+    const restore = await simulateBottomSafeArea();
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider className="h-full">
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const target = Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent.includes("Sample project 12"),
+      );
+      const scrollport = target?.closest<HTMLElement>(".overflow-y-auto");
+      if (!target || !scrollport) throw new Error("Missing overview scroll fixture");
+      expectSafeScrollport(scrollport, target);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      restore();
     }
   });
 

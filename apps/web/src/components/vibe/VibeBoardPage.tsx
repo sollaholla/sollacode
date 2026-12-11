@@ -231,6 +231,8 @@ function writeRememberedAutoIntakeModel(
 const QUEUE_DROPPABLE_ID = "vibe-column-queue";
 const IN_PROGRESS_DROPPABLE_ID = "vibe-column-in-progress";
 const DONE_DROPPABLE_ID = "vibe-column-done";
+const COLUMN_BODY_CLASS =
+  "flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3";
 
 function selectionSignature(selection: ModelSelection | null): string {
   if (selection === null) return "null";
@@ -887,7 +889,7 @@ function InProgressDropColumn({
       )}
     >
       {header}
-      <div className="flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3">
+      <div className={COLUMN_BODY_CLASS}>
         {draggingQueuedItem ? (
           <div className="rounded-xl border border-dashed border-sky-500/50 bg-sky-500/10 px-3 py-2 text-center text-[11px] font-medium text-sky-700 dark:text-sky-300">
             Drop here to start now
@@ -928,7 +930,7 @@ function DoneDropColumn({
       )}
     >
       {header}
-      <div className="flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3">
+      <div className={COLUMN_BODY_CLASS}>
         {draggingAcceptableItem ? (
           <div className="rounded-xl border border-dashed border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-center text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
             Drop here to accept as Done
@@ -969,7 +971,7 @@ function QueueDropColumn({
       )}
     >
       {header}
-      <div className="flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3">
+      <div className={COLUMN_BODY_CLASS}>
         {draggingActiveItem ? (
           <div className="rounded-xl border border-dashed border-primary/50 bg-primary/10 px-3 py-2 text-center text-[11px] font-medium text-primary">
             Drop here to move back to Queue
@@ -1893,8 +1895,11 @@ export function VibeBoardPage({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
-      <div className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+    <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background max-md:pb-safe">
+      <div
+        data-slot="vibe-board-scrollport"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+      >
         {/* Top bar */}
         <header
           ref={boardHeaderRef}
@@ -3225,7 +3230,7 @@ export function VibeBoardPage({
                         </span>
                       </div>
                     </div>
-                    <div className="flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3">
+                    <div className={COLUMN_BODY_CLASS}>
                       {columns.needsYou.map((item) => (
                         <DraggableActiveCard
                           key={item.itemId}
@@ -3332,7 +3337,7 @@ export function VibeBoardPage({
                       </span>
                     </div>
                   </div>
-                  <div className="flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3">
+                  <div className={COLUMN_BODY_CLASS}>
                     {columns.inReview.map((item) => (
                       <DraggableActiveCard
                         key={item.itemId}

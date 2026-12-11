@@ -16,7 +16,13 @@ import {
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
+import {
+  expectSafeScrollport,
+  inBrowser,
+  phoneInset,
+  simulateBottomSafeArea,
+} from "../../../test/browserGeometry";
 
 const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
@@ -56,7 +62,8 @@ vi.mock("@effect/atom-react", async (importOriginal) => ({
   useAtomRefresh: () => fixture.refreshBoard,
 }));
 
-vi.mock("@tanstack/react-router", () => ({
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   Link: ({ children, ...rest }: { readonly children?: ReactNode }) => <a {...rest}>{children}</a>,
   useNavigate: () => vi.fn(),
 }));
@@ -66,18 +73,21 @@ vi.mock("../../hooks/useNowMinute", () => ({
     select(new Date(fixture.nowMs).toISOString().slice(0, 16)),
 }));
 
-vi.mock("../../hooks/useSettings", () => ({
+vi.mock("../../hooks/useSettings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../hooks/useSettings")>()),
   useEnvironmentSettings: () => ({
     providers: {},
   }),
 }));
 
-vi.mock("../../state/entities", () => ({
+vi.mock("../../state/entities", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/entities")>()),
   useProjects: () => fixture.projects,
   useThreadShellsForProjectRefs: () => fixture.projectThreads,
 }));
 
-vi.mock("../../state/server", () => ({
+vi.mock("../../state/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/server")>()),
   environmentServerConfigsAtom: fixture.configsAtom,
   serverEnvironment: {
     refreshProviders: { _tag: "refreshProviders" },
@@ -130,6 +140,7 @@ import { VibeBoardPage } from "./VibeBoardPage";
 
 const ENV_ID = "env-1" as EnvironmentId;
 const PROJECT_ID = "proj-1" as ProjectId;
+const boardScrollportSelector = '[data-slot="vibe-board-scrollport"]';
 
 function makeItem(id: string, status: VibeItem["status"]): VibeItem {
   return {
@@ -214,7 +225,7 @@ function renderBoard(container: HTMLDivElement) {
       await act(async () =>
         root.render(
           <TooltipProvider>
-            <SidebarProvider>
+            <SidebarProvider className="h-full">
               <VibeBoardPage environmentId={ENV_ID} projectId={PROJECT_ID} />
             </SidebarProvider>
           </TooltipProvider>,
@@ -228,6 +239,7 @@ function renderBoard(container: HTMLDivElement) {
 }
 
 describe("VibeBoardPage", () => {
+  const it = defineTest.skipIf(inBrowser);
   let originalGetAnimationsDescriptor: PropertyDescriptor | undefined;
   let patchedGetAnimations = false;
 
@@ -519,6 +531,138 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("reserves the bottom safe area outside the scrollport shared by all five mobile columns", async () => {
+    const items = [
+      makeItem("queued", "queued"),
+      makeItem("needs-you", "needs-you"),
+      makeItem("working", "working"),
+      makeItem("reviewing", "reviewing"),
+      makeItem("shipped", "done"),
+    ];
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items }),
+      usesWorktrees: true,
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const buttons = Array.from(container.querySelectorAll("button"));
+      const columnContent = [
+        "Item queued",
+        "Item needs-you",
+        "Item working",
+        "Item reviewing",
+        "Shipped archive (1)",
+      ];
+      const scrollport = container.querySelector(boardScrollportSelector);
+      expect(scrollport).not.toBeNull();
+      expect(scrollport?.parentElement?.classList.contains("max-md:pb-safe")).toBe(true);
+      for (const label of columnContent) {
+        const button = buttons.find((button) => button.textContent?.startsWith(label));
+        expect(button?.closest(".overflow-y-auto"), label).toBe(scrollport);
+        expect(button?.closest('[class~="md:overflow-y-auto"]'), label).toBeTruthy();
+      }
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry clips cards in every column during scrolling",
+    async () => {
+      const tabs = [
+        ["Queue", "queued"],
+        ["Needs you", "needs-you"],
+        ["In progress", "working"],
+        ["In review", "reviewing"],
+        ["Done", "done"],
+      ] as const;
+      const items = tabs.flatMap(([, status]) =>
+        Array.from({ length: 28 }, (_, index) => ({
+          ...makeItem(`${status}-${index}`, status),
+          description: "An example request with enough text to show where a card gets clipped.",
+          position: index,
+        })),
+      );
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items }));
+      const { page } = await import("vite-plus/test/browser");
+      await page.viewport(430, 932);
+      const restore = await simulateBottomSafeArea();
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        for (const [label, status] of tabs) {
+          const tab = Array.from(
+            container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+          ).find((button) => button.firstElementChild?.textContent === label);
+          if (!tab) throw new Error(`Missing ${label} tab`);
+          await act(async () => tab.click());
+          const target = Array.from(container.querySelectorAll("button")).find((button) =>
+            button.textContent.startsWith(`Item ${status}-15`),
+          );
+          const scrollport = target?.closest<HTMLElement>(boardScrollportSelector);
+          if (!target || !scrollport) throw new Error(`Missing ${label} scroll fixture`);
+          const panel = document.getElementById(tab.getAttribute("aria-controls") ?? "");
+          expect(panel?.contains(target)).toBe(true);
+          expect(target.closest(".overflow-y-auto")).toBe(scrollport);
+          expect(getComputedStyle(scrollport).overflowY).toBe("auto");
+          expect(getComputedStyle(scrollport.parentElement!).overflowY).toBe("hidden");
+          expectSafeScrollport(scrollport, target);
+        }
+      } finally {
+        await unmount();
+        container.remove();
+        restore();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the Done archive control above the gesture area",
+    async () => {
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ items: [makeItem("shipped", "done")] }),
+        usesWorktrees: true,
+      });
+      const { page } = await import("vite-plus/test/browser");
+      await page.viewport(430, 932);
+      const restore = await simulateBottomSafeArea();
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+        const view = page.getByRole("button", { name: /^Shipped archive \(1\) View$/ });
+        const archive = view.element();
+        const scrollport = archive.closest<HTMLElement>(boardScrollportSelector);
+        if (!scrollport) throw new Error("Missing Done scrollport");
+        const edge = innerHeight - phoneInset;
+        expect(scrollport.scrollTop).toBe(0);
+        expect(scrollport.scrollHeight).toBe(scrollport.clientHeight);
+        expect(scrollport.getBoundingClientRect().bottom).toBeCloseTo(edge, 0);
+        expect(archive.getBoundingClientRect().bottom).toBeCloseTo(edge - 10, 0);
+
+        await act(async () => view.click());
+        expect(page.getByRole("button", { name: /^Item shipped/ }).element().textContent).toContain(
+          "Item shipped",
+        );
+      } finally {
+        await unmount();
+        container.remove();
+        restore();
+      }
+    },
+  );
 
   it("renders Idle badge (always visible, accessible, no native title) and enabled empty-state copy on an empty enabled board, and toggles Pause -> Resume", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
@@ -1124,7 +1268,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("does not auto-focus text inputs on New Vibe request dialog open or tab switches and sizes textareas for multi-line placeholders", async () => {
+  it("opens the safe-area-aware New Vibe dialog without focusing text inputs and sizes textareas for multi-line placeholders", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
 
     const container = document.createElement("div");
@@ -1143,7 +1287,7 @@ describe("VibeBoardPage", () => {
 
       const dialogPopup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
       const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
-      expect(dialogPopup).not.toBeNull();
+      expect(dialogPopup?.classList.contains("max-sm:pb-(--dialog-bottom-safe-area)")).toBe(true);
       expect(autoTextarea).not.toBeNull();
 
       // Wait for Base UI's rAF-scheduled initialFocus and assert focus lands directly on dialogPopup.

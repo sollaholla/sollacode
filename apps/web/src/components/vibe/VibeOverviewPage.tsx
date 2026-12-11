@@ -434,7 +434,7 @@ export function VibeOverviewPage() {
   }, [boardsByEnv, generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background max-md:pb-safe">
       {vibeEnvironments.map((env) => (
         <EnvironmentVibeOverviewWatcher
           key={env.environmentId}
@@ -442,70 +442,72 @@ export function VibeOverviewPage() {
           onBoardsChange={handleEnvBoardsChange}
         />
       ))}
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <SidebarTrigger className="size-11 shrink-0 md:hidden" aria-label="Toggle sidebar" />
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
-              <KanbanSquareIcon className="size-4.5" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-lg font-semibold tracking-tight text-foreground">Vibe</h1>
-              <p className="text-xs text-muted-foreground">
-                Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {totalProjects > 0 ? (
-              <div className="hidden items-center gap-3 rounded-xl border border-border/75 bg-card/70 px-3 py-1.5 text-xs sm:flex">
-                <span className="text-muted-foreground">
-                  <span className="font-semibold tabular-nums text-foreground">
-                    {totalProjects}
-                  </span>{" "}
-                  {totalProjects === 1 ? "project" : "projects"}
-                </span>
-                <span className="h-3.5 w-px bg-border/80" />
-                <span className="text-muted-foreground">
-                  <span className="font-semibold tabular-nums text-foreground">
-                    {formatTokenCount(totalTokens30d)}
-                  </span>{" "}
-                  tokens (30d)
-                </span>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <SidebarTrigger className="size-11 shrink-0 md:hidden" aria-label="Toggle sidebar" />
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
+                <KanbanSquareIcon className="size-4.5" />
               </div>
-            ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="max-md:min-h-11 pointer-coarse:min-h-11"
-              onClick={() => projectOverviews.refresh()}
-            >
-              <RefreshCwIcon className="size-3.5" />
-              Refresh stats
-            </Button>
+              <div className="min-w-0">
+                <h1 className="text-lg font-semibold tracking-tight text-foreground">Vibe</h1>
+                <p className="text-xs text-muted-foreground">
+                  Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {totalProjects > 0 ? (
+                <div className="hidden items-center gap-3 rounded-xl border border-border/75 bg-card/70 px-3 py-1.5 text-xs sm:flex">
+                  <span className="text-muted-foreground">
+                    <span className="font-semibold tabular-nums text-foreground">
+                      {totalProjects}
+                    </span>{" "}
+                    {totalProjects === 1 ? "project" : "projects"}
+                  </span>
+                  <span className="h-3.5 w-px bg-border/80" />
+                  <span className="text-muted-foreground">
+                    <span className="font-semibold tabular-nums text-foreground">
+                      {formatTokenCount(totalTokens30d)}
+                    </span>{" "}
+                    tokens (30d)
+                  </span>
+                </div>
+              ) : null}
+              <Button
+                touchTarget
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => projectOverviews.refresh()}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                Refresh stats
+              </Button>
+            </div>
           </div>
-        </div>
 
-        {vibeEnvironments.length === 0 ? (
-          <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
-            No connected environment currently supports Vibe boards.
-          </div>
-        ) : totalProjects === 0 ? (
-          <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
-            Add a project in the sidebar to start a Vibe board.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {sortedEntries.map((entry) => (
-              <VibeProjectCard
-                key={`${entry.environmentId}:${entry.project.id}`}
-                entry={entry}
-                showEnvironmentLabel={vibeEnvironments.length > 1}
-              />
-            ))}
-          </div>
-        )}
+          {vibeEnvironments.length === 0 ? (
+            <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
+              No connected environment currently supports Vibe boards.
+            </div>
+          ) : totalProjects === 0 ? (
+            <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
+              Add a project in the sidebar to start a Vibe board.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {sortedEntries.map((entry) => (
+                <VibeProjectCard
+                  key={`${entry.environmentId}:${entry.project.id}`}
+                  entry={entry}
+                  showEnvironmentLabel={vibeEnvironments.length > 1}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

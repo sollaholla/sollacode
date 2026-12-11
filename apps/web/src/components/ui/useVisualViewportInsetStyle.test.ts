@@ -36,6 +36,7 @@ describe("computeVisualViewportOverlayStyle", () => {
       top: "0px",
       height: "508px",
       bottom: "auto",
+      "--overlay-bottom-offset": "336px",
     });
   });
 
@@ -51,7 +52,19 @@ describe("computeVisualViewportOverlayStyle", () => {
       top: "120px",
       height: "460px",
       bottom: "auto",
+      "--overlay-bottom-offset": "264px",
     });
+  });
+
+  it("preserves the screen-edge inset if a panned viewport still reaches the bottom", () => {
+    expect(
+      computeVisualViewportOverlayStyle({
+        height: 814,
+        offsetTop: 30,
+        scale: 1,
+        innerHeight: 844,
+      }),
+    ).toMatchObject({ "--overlay-bottom-offset": "0px" });
   });
 
   it("ignores pinch-zoomed viewports", () => {
