@@ -4,6 +4,8 @@ import * as NodeFS from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES,
+  assertSufficientDiskHeadroom,
   buildInstallerArgs,
   parseProcessTable,
   resolveConfiguredDesktopPid,
@@ -12,6 +14,7 @@ import {
   resolveDesktopHealthUrl,
   resolveDesktopRuntimePids,
   resolveMacBuildArch,
+  resolveMinDiskHeadroomBytes,
   resolveReleaseArtifactPath,
   type DesktopReleaseContext,
 } from "./build-install-desktop-release.ts";
@@ -139,5 +142,40 @@ describe("build-install-desktop-release", () => {
       command: "env -u ELECTRON_RUN_AS_NODE node scripts/build-install-desktop-release.ts",
       icon: "build",
     });
+  });
+
+  it("validates disk headroom defaults, overrides, and preflight failures", async () => {
+    expect(resolveMinDiskHeadroomBytes(undefined)).toBe(DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES);
+    expect(resolveMinDiskHeadroomBytes(" 1073741824 ")).toBe(1073741824);
+    expect(resolveMinDiskHeadroomBytes("0")).toBe(0);
+    expect(() => resolveMinDiskHeadroomBytes("-1")).toThrow(/disk headroom is invalid/);
+    expect(() => resolveMinDiskHeadroomBytes("5gb")).toThrow(/disk headroom is invalid/);
+
+    const fiveGiB = DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES;
+    await expect(
+      assertSufficientDiskHeadroom({
+        path: "/repo",
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => fiveGiB,
+      }),
+    ).resolves.toEqual({ availableBytes: fiveGiB, minBytes: fiveGiB });
+
+    await expect(
+      assertSufficientDiskHeadroom({
+        path: "/repo",
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => 500 * 1024 * 1024,
+      }),
+    ).rejects.toThrow(
+      /Insufficient free disk space at \/repo: 0\.49 GiB available, at least 5\.00 GiB required/,
+    );
+
+    await expect(
+      assertSufficientDiskHeadroom({
+        path: "/repo",
+        minBytes: 0,
+        readAvailableBytes: async () => 128,
+      }),
+    ).resolves.toEqual({ availableBytes: 128, minBytes: 0 });
   });
 });

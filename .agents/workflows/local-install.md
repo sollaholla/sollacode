@@ -26,7 +26,7 @@ Installing Solla Code locally restarts the running `/Applications/Solla Code.app
 
 Run from the repository root (`workspaceRoot`):
 
-1. **Verify branch and landed commits:**
+1. **Verify branch, clean working tree, and landed commits:**
    ```bash
    git rev-parse --abbrev-ref HEAD
    git rev-parse HEAD
@@ -35,12 +35,12 @@ Run from the repository root (`workspaceRoot`):
    - Confirm `HEAD` matches the release's target branch and contains every landed commit listed in the release context (`git merge-base --is-ancestor <sha> HEAD`).
    - If Vibe fast-forwarded the target branch via `git update-ref` while a different branch is checked out:
      - Switch with `git checkout <targetBranch>` **only** if `git status --porcelain` is completely clean.
-     - Never discard, stash, or overwrite uncommitted working-tree changes. If uncommitted changes prevent switching to the target branch, stop and call `vibe_submit_deploy_result` with `status: "failed"` listing the dirty files.
+   - **Dirty checkout / version drift guard:** Never discard, stash, or overwrite uncommitted working-tree changes, and never silently build a dirty deploy checkout as if it were the clean release commit (for example, local uncommitted edits or `package.json` version bumps that drift from the release commit or an already-installed newer app bundle). If `git status --porcelain` is non-empty (whether already on `<targetBranch>` or prevented from switching to it), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"`, listing the dirty files and any version mismatch.
 2. **Check disk headroom:**
    ```bash
    df -h .
    ```
-   - Ensure there is enough free space for desktop staging and packaging (at least ~5 GB free). If disk space is critically low, do not start the build; report the storage blocker via `vibe_submit_deploy_result` with `status: "failed"`.
+   - Ensure there is enough free space for desktop staging and packaging (at least ~5 GiB free; `scripts/build-install-desktop-release.ts` also enforces this programmatically at startup, configurable via `T3CODE_MIN_RELEASE_DISK_BYTES`). If disk space is critically low, do not start the build; report the storage blocker via `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` (never `"build"`, since host disk exhaustion is an environmental blocker rather than a code/build failure).
 3. **Capture a pre-install log marker:**
    ```bash
    date -u '+%Y-%m-%dT%H:%M:%SZ'
@@ -96,6 +96,7 @@ After Vibe resumes this thread in the newly launched Solla Code:
      - `summary`: concise note with the landed commit SHA(s), installed version, target platform(s), and verified health URL.
    - **Failure** (rollback occurred, installer errored, or Windows SSH step failed):
      - `status: "failed"`
+     - `failureCategory`: use `"configuration"` for preflight/environment blockers (dirty checkout, version drift, insufficient host disk space), `"build"` only for actual compile/packaging failures, `"rollout"` for installer/rollback failures, and `"verification"` for post-restart health/version failures.
      - `summary`: what succeeded vs. what failed.
      - `error`: actionable error citing the relevant lines from `release/desktop-release-install.log` or the build output.
 4. End your reply with `AGENT_STOP` on its own line.

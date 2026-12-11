@@ -32,6 +32,42 @@ export interface DesktopReleaseContext {
 const PRODUCT_NAME = "Solla Code";
 const DEFAULT_MAC_APP_PATH = `/Applications/${PRODUCT_NAME}.app`;
 const DEFAULT_DESKTOP_HEALTH_URL = "http://127.0.0.1:3773/";
+const BYTES_PER_GIB = 1024 * 1024 * 1024;
+export const DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES = 5 * BYTES_PER_GIB;
+
+function formatGiB(bytes: number): string {
+  return `${(bytes / BYTES_PER_GIB).toFixed(2)} GiB`;
+}
+
+export function resolveMinDiskHeadroomBytes(configuredBytes: string | undefined): number {
+  const value = configuredBytes?.trim();
+  if (!value) return DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    throw new Error(`The configured minimum release disk headroom is invalid: ${value}`);
+  }
+  return parsed;
+}
+
+export async function assertSufficientDiskHeadroom(input: {
+  readonly path: string;
+  readonly minBytes: number;
+  readonly readAvailableBytes?: (targetPath: string) => Promise<number>;
+}): Promise<{ readonly availableBytes: number; readonly minBytes: number }> {
+  const readAvailableBytes =
+    input.readAvailableBytes ??
+    (async (targetPath: string) => {
+      const stats = await NodeFS.promises.statfs(targetPath);
+      return stats.bavail * stats.bsize;
+    });
+  const availableBytes = await readAvailableBytes(input.path);
+  if (input.minBytes > 0 && availableBytes < input.minBytes) {
+    throw new Error(
+      `Insufficient free disk space at ${input.path}: ${formatGiB(availableBytes)} available, at least ${formatGiB(input.minBytes)} required for desktop staging and packaging. Free disk space before retrying (or override with T3CODE_MIN_RELEASE_DISK_BYTES).`,
+    );
+  }
+  return { availableBytes, minBytes: input.minBytes };
+}
 
 function commandRunsExecutable(command: string, executablePath: string): boolean {
   return command === executablePath || command.startsWith(`${executablePath} `);
@@ -258,6 +294,13 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   }
   const configuredDesktopPid = resolveConfiguredDesktopPid(process.env.T3CODE_DESKTOP_ROOT_PID);
   const healthUrl = resolveDesktopHealthUrl(process.env.T3CODE_DESKTOP_UPDATE_HEALTH_URL);
+  const minDiskHeadroomBytes = resolveMinDiskHeadroomBytes(
+    process.env.T3CODE_MIN_RELEASE_DISK_BYTES,
+  );
+  await assertSufficientDiskHeadroom({
+    path: repoRoot,
+    minBytes: minDiskHeadroomBytes,
+  });
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone release entry point has no Effect runtime.
   const architecture = resolveMacBuildArch(process.arch);
   const version = readPackageVersion(NodePath.join(repoRoot, "apps", "server", "package.json"));

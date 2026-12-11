@@ -117,3 +117,97 @@ it("reads the disable switch and fails closed for malformed settings", async () 
     expect(await storageCleanupEnabled(settings)).toBe(enabled);
   }
 });
+
+it("prunes sibling platform directories (release/win) and stale subdirectories under release/mac", async () => {
+  const releaseRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-multi-"),
+  );
+  roots.push(releaseRoot);
+  const macDir = NodePath.join(releaseRoot, "mac");
+  const winDir = NodePath.join(releaseRoot, "win");
+  const oldSubdir = NodePath.join(macDir, "0.1.981");
+  const hotfixSubdir = NodePath.join(macDir, "hotfix");
+  await NodeFSP.mkdir(oldSubdir, { recursive: true });
+  await NodeFSP.mkdir(hotfixSubdir, { recursive: true });
+  await NodeFSP.mkdir(winDir, { recursive: true });
+
+  const writeAged = async (filePath: string, content = "data") => {
+    await NodeFSP.writeFile(filePath, content);
+    await NodeFSP.utimes(filePath, 0, 0);
+  };
+
+  // 4 top-level mac zips + 2 nested mac zips = 6 total; oldest nested (981) should be pruned.
+  for (const patch of [1011, 1012, 1013, 1014]) {
+    await writeAged(NodePath.join(macDir, name(patch)));
+    await writeAged(NodePath.join(macDir, `${name(patch)}.blockmap`));
+  }
+  await writeAged(NodePath.join(oldSubdir, name(981)));
+  await writeAged(NodePath.join(oldSubdir, `${name(981)}.blockmap`));
+  await writeAged(NodePath.join(oldSubdir, "install.log"), "keep log");
+  await writeAged(NodePath.join(hotfixSubdir, name(1010)));
+
+  // 6 win installers in sibling release/win/; oldest (957) should be pruned.
+  for (const patch of [957, 967, 980, 991, 1012, 1014]) {
+    await writeAged(NodePath.join(winDir, name(patch, "x64", "exe")));
+  }
+  await writeAged(NodePath.join(winDir, "builder-debug.yml"), "keep yaml");
+
+  const removed = await cleanupReleaseArtifacts({
+    artifactPath: NodePath.join(macDir, name(1014)),
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+
+  expect(removed.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
+    [name(981), `${name(981)}.blockmap`, name(957, "x64", "exe")].toSorted(),
+  );
+  // Logs, builder-debug.yml, and top-5 newest artifacts per platform/format remain intact.
+  expect(await NodeFSP.readFile(NodePath.join(oldSubdir, "install.log"), "utf8")).toBe("keep log");
+  expect(await NodeFSP.readFile(NodePath.join(winDir, "builder-debug.yml"), "utf8")).toBe(
+    "keep yaml",
+  );
+  expect(await NodeFSP.readFile(NodePath.join(hotfixSubdir, name(1010)), "utf8")).toBe("data");
+  expect(await NodeFSP.readFile(NodePath.join(winDir, name(967, "x64", "exe")), "utf8")).toBe(
+    "data",
+  );
+});
+
+it("resolves sibling platform roots even when installing from a nested release/mac subdirectory", async () => {
+  const releaseRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-nested-"),
+  );
+  roots.push(releaseRoot);
+  const macDir = NodePath.join(releaseRoot, "mac");
+  const hotfixSubdir = NodePath.join(macDir, "hotfix");
+  const winDir = NodePath.join(releaseRoot, "win");
+  await NodeFSP.mkdir(hotfixSubdir, { recursive: true });
+  await NodeFSP.mkdir(winDir, { recursive: true });
+
+  const writeAged = async (filePath: string) => {
+    await NodeFSP.writeFile(filePath, "data");
+    await NodeFSP.utimes(filePath, 0, 0);
+  };
+
+  // Installed artifact is older than top 5 and lives inside a nested hotfix subdir; must be preserved.
+  const installedArtifact = NodePath.join(hotfixSubdir, name(900));
+  await writeAged(installedArtifact);
+  for (const patch of [1001, 1002, 1003, 1004, 1005, 1006]) {
+    await writeAged(NodePath.join(macDir, name(patch)));
+  }
+  for (const patch of [950, 960, 970, 980, 990, 1000]) {
+    await writeAged(NodePath.join(winDir, name(patch, "x64", "exe")));
+  }
+
+  const removed = await cleanupReleaseArtifacts({
+    artifactPath: installedArtifact,
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+
+  expect(removed.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
+    [name(1001), name(950, "x64", "exe")].toSorted(),
+  );
+  expect(await NodeFSP.readFile(installedArtifact, "utf8")).toBe("data");
+});
