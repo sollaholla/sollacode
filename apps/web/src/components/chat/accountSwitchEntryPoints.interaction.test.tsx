@@ -186,8 +186,13 @@ it("confirms removal of a signed-in secondary Claude account", async () => {
   expect(onRemoveAccount).not.toHaveBeenCalled();
   expect(document.activeElement).toBe(remove);
   await act(async () => remove!.click());
+  expect(remove!.getAttribute("aria-expanded")).toBe("true");
+  expect(remove!.disabled).toBe(false);
   await click("Remove account");
   expect(onRemoveAccount).toHaveBeenCalledExactlyOnceWith(claude.instanceId);
+  // If removal fails and the row remains mounted, focus returns to the Remove trigger.
+  expect(document.activeElement).toBe(remove);
+  expect(remove!.getAttribute("aria-expanded")).toBe("false");
 });
 
 it("offers the Claude chooser from the expired-login action", async () => {

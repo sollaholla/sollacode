@@ -495,6 +495,7 @@ function RoleModelCard({
               activeSwitch={activeAccountSwitch}
               activeModel={effectiveSelection.model}
               environmentId={environmentId}
+              side="bottom"
               onSwitchUser={onSwitchProviderAccount}
               onUseAccount={(instanceId, model) => {
                 const nextSelection = selectAppModelWithHighEffort(
@@ -1330,15 +1331,27 @@ export function VibeBoardPage({
   const manageProviderAccounts =
     primaryEnvironmentId === environmentId ? openProviderSettings : undefined;
 
+  const releasePreviewAtom = useMemo(
+    () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
+    [environmentId, projectId],
+  );
+  const refreshReleasePreview = useAtomRefresh(releasePreviewAtom);
+
   const applyingModelsRef = useRef(false);
   const applyModelChanges = useCallback(
-    async (patch: {
-      readonly modelSelection?: ModelSelection | null;
-      readonly advisorModelSelection?: ModelSelection | null;
-      readonly reviewerModelSelection?: ModelSelection | null;
-      readonly releaseModelSelection?: ModelSelection | null;
-      readonly deployModelSelection?: ModelSelection | null;
-    }) => {
+    async (
+      patch: {
+        readonly modelSelection?: ModelSelection | null;
+        readonly advisorModelSelection?: ModelSelection | null;
+        readonly reviewerModelSelection?: ModelSelection | null;
+        readonly releaseModelSelection?: ModelSelection | null;
+        readonly deployModelSelection?: ModelSelection | null;
+      },
+      options?: {
+        readonly notifyRole?: "Release Agent" | "Deploy Agent";
+        readonly refreshReleasePreview?: boolean;
+      },
+    ) => {
       if (applyingModelsRef.current) return;
       applyingModelsRef.current = true;
       setApplyingModels(true);
@@ -1347,19 +1360,37 @@ export function VibeBoardPage({
           environmentId,
           input: { projectId, ...patch },
         });
-        if (result._tag === "Success") {
+        if (result._tag === "Failure") {
+          if (options?.notifyRole) {
+            const failure = squashAtomCommandFailure(result);
+            toastManager.add({
+              type: "error",
+              title: `Could not update ${options.notifyRole} model`,
+              description: failure instanceof Error ? failure.message : String(failure),
+            });
+          }
+        } else {
           if ("modelSelection" in patch) setDraftBuilder(undefined);
           if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
           if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
           if ("releaseModelSelection" in patch) setDraftRelease(undefined);
           if ("deployModelSelection" in patch) setDraftDeploy(undefined);
+          if (options?.notifyRole) {
+            toastManager.add({
+              type: "success",
+              title: `Updated ${options.notifyRole} model`,
+            });
+          }
+          if (options?.refreshReleasePreview) {
+            refreshReleasePreview();
+          }
         }
       } finally {
         applyingModelsRef.current = false;
         setApplyingModels(false);
       }
     },
-    [environmentId, projectId, updateBoard],
+    [environmentId, projectId, refreshReleasePreview, updateBoard],
   );
 
   const handleClaudeAccountAddedAndSignedIn = useCallback(
@@ -1392,9 +1423,16 @@ export function VibeBoardPage({
         }
         case "releaseDialog": {
           const base = board?.releaseModelSelection ?? effectiveReviewerSelection;
-          void applyModelChanges({
-            releaseModelSelection: selectAppModelWithHighEffort(base, nextSelection, envProviders),
-          });
+          void applyModelChanges(
+            {
+              releaseModelSelection: selectAppModelWithHighEffort(
+                base,
+                nextSelection,
+                envProviders,
+              ),
+            },
+            { notifyRole: "Release Agent" },
+          );
           break;
         }
         case "deploy": {
@@ -1410,9 +1448,12 @@ export function VibeBoardPage({
             board?.deployModelSelection ??
             board?.releaseModelSelection ??
             effectiveReviewerSelection;
-          void applyModelChanges({
-            deployModelSelection: selectAppModelWithHighEffort(base, nextSelection, envProviders),
-          });
+          void applyModelChanges(
+            {
+              deployModelSelection: selectAppModelWithHighEffort(base, nextSelection, envProviders),
+            },
+            { notifyRole: "Deploy Agent", refreshReleasePreview: true },
+          );
           break;
         }
         case "autoIntake": {

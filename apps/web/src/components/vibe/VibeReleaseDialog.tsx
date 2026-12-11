@@ -1760,6 +1760,7 @@ export function VibeReleaseDialog({
                           activeSwitch={activeAccountSwitch ?? null}
                           activeModel={effectiveDeploySelection.model}
                           environmentId={environmentId}
+                          side="bottom"
                           triggerLabel="Deploy Agent provider account"
                           onSwitchUser={onSwitchDeployProviderAccount}
                           onUseAccount={(instanceId, model) => {
@@ -2258,6 +2259,7 @@ export function VibeReleaseDialog({
                             activeSwitch={activeAccountSwitch ?? null}
                             activeModel={effectiveReleaseSelection.model}
                             environmentId={environmentId}
+                            side="bottom"
                             triggerLabel="Release Agent provider account"
                             onSwitchUser={onSwitchReleaseProviderAccount}
                             onUseAccount={(instanceId, model) => {

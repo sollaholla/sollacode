@@ -13,7 +13,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useEffect, useId, useRef, useState } from "react";
+import { memo, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
@@ -49,6 +49,8 @@ export interface ProviderAccountSwitcherProps {
   /** Removes a secondary Claude login from the environment. */
   readonly onRemoveAccount?: (instanceId: ProviderInstanceId) => void | Promise<unknown>;
   readonly onManageAccounts?: (() => void) | undefined;
+  /** Preferred popover side; defaults to "top" for bottom-composer placement. */
+  readonly side?: "top" | "bottom";
   /** Brings back the sign-in panel of a login still signing in. */
   readonly onShowAccountSwitch?: () => void;
 }
@@ -121,14 +123,30 @@ function ClaudeAccountRow(props: {
   readonly onCancelRemove: (() => void) | undefined;
 }) {
   const { provider } = props;
+  const confirmRegionId = useId();
   const confirmWarningId = useId();
+  const rowRef = useRef<HTMLLIElement | null>(null);
   const removeButtonRef = useRef<HTMLButtonElement | null>(null);
   const cancelRemoveButtonRef = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => {
-    if (props.confirmingRemoval) {
+  const wasConfirmingRef = useRef(false);
+  const restoreRemoveFocusRef = useRef(false);
+  useLayoutEffect(() => {
+    const wasConfirming = wasConfirmingRef.current;
+    wasConfirmingRef.current = props.confirmingRemoval;
+    if (props.confirmingRemoval && !wasConfirming) {
+      restoreRemoveFocusRef.current = false;
       cancelRemoveButtonRef.current?.focus();
+    } else if (!props.confirmingRemoval && !props.removing && restoreRemoveFocusRef.current) {
+      restoreRemoveFocusRef.current = false;
+      if (
+        document.activeElement === null ||
+        document.activeElement === document.body ||
+        rowRef.current?.contains(document.activeElement)
+      ) {
+        removeButtonRef.current?.focus();
+      }
     }
-  }, [props.confirmingRemoval]);
+  }, [props.confirmingRemoval, props.removing]);
   const name = accountName(provider);
   const signedIn = provider.auth.status === "authenticated";
   const signedOut = provider.auth.status === "unauthenticated";
@@ -145,6 +163,7 @@ function ClaudeAccountRow(props: {
 
   return (
     <li
+      ref={rowRef}
       className={cn(
         "flex flex-col gap-2 rounded-xl border px-3 py-2.5",
         props.selected ? "border-gold-500/40 bg-gold-500/[0.07]" : "border-border/60 bg-muted/20",
@@ -196,8 +215,13 @@ function ClaudeAccountRow(props: {
           <button
             ref={removeButtonRef}
             type="button"
-            disabled={props.removing || props.confirmingRemoval}
-            aria-expanded={props.confirmingRemoval}
+            disabled={props.removing}
+            {...(!signedOut
+              ? {
+                  "aria-expanded": props.confirmingRemoval,
+                  "aria-controls": props.confirmingRemoval ? confirmRegionId : undefined,
+                }
+              : {})}
             className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:size-9"
             aria-label={`Remove ${name}`}
             title="Remove"
@@ -247,6 +271,7 @@ function ClaudeAccountRow(props: {
       ) : null}
       {props.confirmingRemoval ? (
         <div
+          id={confirmRegionId}
           role="region"
           aria-label={`Confirm removing ${name}`}
           aria-describedby={confirmWarningId}
@@ -264,8 +289,8 @@ function ClaudeAccountRow(props: {
               aria-describedby={confirmWarningId}
               disabled={props.removing}
               onClick={() => {
+                restoreRemoveFocusRef.current = true;
                 props.onCancelRemove?.();
-                queueMicrotask(() => removeButtonRef.current?.focus());
               }}
             >
               Cancel
@@ -275,7 +300,10 @@ function ClaudeAccountRow(props: {
               variant="destructive"
               aria-describedby={confirmWarningId}
               disabled={props.removing}
-              onClick={props.onConfirmRemove}
+              onClick={() => {
+                restoreRemoveFocusRef.current = true;
+                props.onConfirmRemove?.();
+              }}
             >
               {props.removing ? "Removing…" : "Remove account"}
             </Button>
@@ -453,7 +481,9 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
                       if (provider.auth.status === "unauthenticated") {
                         void runRemoveAccount(provider.instanceId);
                       } else {
-                        setRemovalId(provider.instanceId);
+                        setRemovalId((current) =>
+                          current === provider.instanceId ? null : provider.instanceId,
+                        );
                       }
                     }
                   : undefined
@@ -554,7 +584,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
 
       <PopoverPopup
         align="end"
-        side="top"
+        side={props.side ?? "top"}
         className={cn(
           "w-[min(21rem,calc(100vw-1rem))]",
           isClaude &&

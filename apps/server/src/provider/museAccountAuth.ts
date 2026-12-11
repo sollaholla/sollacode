@@ -112,6 +112,7 @@ function readRegularFileNoFollow(filePath: string) {
   return Effect.tryPromise({
     try: async () => {
       const noFollow = NodeFS.constants.O_NOFOLLOW ?? 0;
+      const nonBlock = NodeFS.constants.O_NONBLOCK ?? 0;
       // On Windows O_NOFOLLOW is 0; reject symlinks via lstat before opening.
       if (noFollow === 0) {
         const linkInfo = await NodeFSP.lstat(filePath);
@@ -126,7 +127,7 @@ function readRegularFileNoFollow(filePath: string) {
           throw err;
         }
       }
-      const handle = await NodeFSP.open(filePath, NodeFS.constants.O_RDONLY | noFollow);
+      const handle = await NodeFSP.open(filePath, NodeFS.constants.O_RDONLY | noFollow | nonBlock);
       try {
         const info = await handle.stat();
         if (!info.isFile()) {

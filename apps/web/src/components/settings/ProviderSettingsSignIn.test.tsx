@@ -7,7 +7,7 @@ import {
   type ServerProvider,
   type ProviderAccountSwitchState,
 } from "@t3tools/contracts";
-import { act } from "react";
+import { StrictMode, act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -213,7 +213,7 @@ it("requires fresh confirmation when retrying an explicit native account replace
       />,
     ),
   );
-  await click("Switch account");
+  await click("Switch user");
   await click("Sign out and continue");
   expect(fixture.begin).toHaveBeenCalledTimes(1);
   await click("Try again");
@@ -259,7 +259,7 @@ it("keeps an active native sign-in reachable as Finish signing in after closing 
       />,
     ),
   );
-  await click("Switch account");
+  await click("Switch user");
   await click("Sign out and continue");
   expect(document.body.textContent).toContain("Sign in to Codex");
   await click("Close");
@@ -383,4 +383,58 @@ it("confirms repair-required Muse sign-in in ProviderSettingsAuthDialog and clos
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("keeps ProviderSettingsAuthDialog sign-in flow under React StrictMode", async () => {
+  const signedOutCodex = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+    auth: { status: "unauthenticated" },
+  } satisfies ServerProvider;
+  const activeFlow = {
+    id: "codex-strict-1",
+    instanceId: signedOutCodex.instanceId,
+    driver: signedOutCodex.driver,
+    intent: "sign-in" as const,
+    status: "waiting_for_authentication" as const,
+    message: "Complete sign-in in the browser.",
+    authUrl: "https://example.com/login",
+    previousAccountLabel: null,
+    currentAccountLabel: null,
+    startedAt: "2026-11-11T15:00:00.000Z",
+    updatedAt: "2026-11-11T15:00:01.000Z",
+  };
+  let resolveBegin!: (value: { readonly _tag: string; readonly value: unknown }) => void;
+  fixture.begin.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        resolveBegin = resolve;
+      }),
+  );
+  fixture.get.mockResolvedValue({ _tag: "Success", value: activeFlow });
+
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <ProviderSettingsAuthDialog
+          environmentId={EnvironmentId.make("studio")}
+          environmentLabel="Studio Mac"
+          instanceId={signedOutCodex.instanceId}
+          displayName="Codex"
+          provider={signedOutCodex}
+          intent="sign-in"
+          onClose={vi.fn()}
+        />
+      </StrictMode>,
+    ),
+  );
+  expect(fixture.begin).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    resolveBegin({ _tag: "Success", value: activeFlow });
+  });
+  expect(document.body.textContent).not.toContain("Sign-in did not start.");
+  expect(document.body.textContent).toContain("Complete sign-in in the browser.");
 });

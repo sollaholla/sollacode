@@ -124,6 +124,7 @@ export function ChatViewTimelinePane({
     providerAccountSwitchSubmittingCode,
     providerAuthOpensHere,
     requestProviderAccountSwitch,
+    showProviderAccountSwitch,
     dismissProviderAccountSwitch,
     retryProviderAccountSwitch,
     cancelActiveProviderAccountSwitch,
@@ -222,6 +223,8 @@ export function ChatViewTimelinePane({
             onSwitchUser={requestProviderAccountSwitch}
             onUseReset={redeemProviderUsageReset}
             renderAccounts={renderUsageClaudeAccounts}
+            activeSwitch={providerAccountSwitch}
+            onShowAccountSwitch={showProviderAccountSwitch}
           />
         </ProviderUsagePlacementRow>
       ) : null}

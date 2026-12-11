@@ -127,6 +127,7 @@ export function useChatProviderAccountSwitch(
     useState<PendingProviderAccountAction | null>(null);
   const dismissedProviderAccountSwitchIdRef = useRef<string | null>(null);
   const environmentGenerationRef = useRef(0);
+  const lastEnvironmentIdRef = useRef(environmentId);
   const [stateEnvironmentId, setStateEnvironmentId] = useState(environmentId);
   const mountedRef = useRef(true);
 
@@ -134,11 +135,12 @@ export function useChatProviderAccountSwitch(
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      environmentGenerationRef.current += 1;
     };
   }, []);
 
   useLayoutEffect(() => {
+    if (lastEnvironmentIdRef.current === environmentId) return;
+    lastEnvironmentIdRef.current = environmentId;
     environmentGenerationRef.current += 1;
     dismissedProviderAccountSwitchIdRef.current = null;
   }, [environmentId]);

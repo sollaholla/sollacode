@@ -39,7 +39,7 @@ export type ProviderSetupNeed =
       readonly command: string | null;
       readonly error: string | null;
     }
-  | { readonly kind: "sign-in-in-app" }
+  | { readonly kind: "sign-in-in-app"; readonly repair?: boolean }
   | { readonly kind: "sign-in-terminal"; readonly command: string }
   | { readonly kind: "sign-in-settings" }
   | { readonly kind: "attention"; readonly detail: string };
@@ -192,7 +192,10 @@ export function deriveProviderSetupNeed(option: ProviderSetupOption): ProviderSe
     return { kind: "ready", account: provider.auth.email ?? provider.auth.label ?? null };
   }
   if (provider.auth.status === "unauthenticated" || providerNeedsAccountRepair(provider)) {
-    if (provider.supportsAccountSwitch === true) return { kind: "sign-in-in-app" };
+    const repair = providerNeedsAccountRepair(provider);
+    if (provider.supportsAccountSwitch === true) {
+      return repair ? { kind: "sign-in-in-app", repair: true } : { kind: "sign-in-in-app" };
+    }
     if (provider.auth.signInCommand) {
       return { kind: "sign-in-terminal", command: provider.auth.signInCommand };
     }

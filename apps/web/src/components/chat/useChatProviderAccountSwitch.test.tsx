@@ -8,10 +8,11 @@ import {
 } from "@t3tools/contracts";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection/model";
 import * as Option from "effect/Option";
-import { act, useRef } from "react";
+import { StrictMode, act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { useProviderSignInRequestStore } from "../../providerSignInRequestStore";
 import {
   useChatProviderAccountSwitch,
   type ChatProviderAccountSwitchController,
@@ -352,5 +353,53 @@ describe("useChatProviderAccountSwitch", () => {
     });
     expect(latest!.providerAccountSwitch).toBeNull();
     expect(commandMocks.toastAdd).not.toHaveBeenCalled();
+  });
+
+  it("retains effect-initiated sign-in results under React StrictMode when environmentId is unchanged", async () => {
+    let resolveStart!: (value: unknown) => void;
+    commandMocks.start.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+    const flow = makeSwitchState(CODEX_ID);
+    commandMocks.get.mockResolvedValue({ _tag: "Success", value: flow });
+    useProviderSignInRequestStore.getState().request({
+      environmentId: ENV_MAC,
+      instanceId: CODEX_ID,
+      driver: "codex",
+      displayName: "Codex",
+      command: "codex login",
+      supportsAccountSwitch: true,
+    });
+    const signedOutCodex: ServerProvider = {
+      ...macProviders[1]!,
+      auth: { status: "unauthenticated" },
+    };
+    function StrictHarness() {
+      const ref = useRef<PendingClaudeAccountLogin | null>(null);
+      latest = useChatProviderAccountSwitch({
+        environmentId: ENV_MAC,
+        providerStatuses: [signedOutCodex],
+        activeProviderStatus: signedOutCodex,
+        newClaudeAccountLoginRef: ref,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <StrictHarness />
+        </StrictMode>,
+      );
+    });
+    expect(commandMocks.start).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveStart({ _tag: "Success", value: flow });
+    });
+    expect(latest!.providerAccountSwitch?.id).toBe(flow.id);
   });
 });

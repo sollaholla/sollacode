@@ -317,6 +317,45 @@ function ProviderSettingsNativeSignIn(
     readonly environment: ReturnType<typeof usePrimaryEnvironment>;
   },
 ) {
+  if (!props.environment) {
+    const needsCredentialRepair = providerNeedsAccountRepair(props.provider ?? undefined);
+    const replacesLogin =
+      props.signedIn ||
+      providerAccountActionSurface(props.provider ?? undefined, "sign-in") === "confirmation";
+    const label = needsCredentialRepair
+      ? "Repair sign-in"
+      : replacesLogin
+        ? "Switch user"
+        : `Sign in to ${props.displayName}`;
+    return (
+      <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-medium text-foreground">
+            {needsCredentialRepair
+              ? "Repair sign-in"
+              : replacesLogin
+                ? "Change account"
+                : "Sign in"}
+          </span>
+          <Button type="button" size="sm" variant="outline" disabled aria-label={label}>
+            <LogInIcon className="size-3.5" />
+            {label}
+          </Button>
+        </div>
+        <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+          Connect a computer before signing in.
+        </p>
+      </div>
+    );
+  }
+  return <ProviderSettingsNativeSignInConnected {...props} environment={props.environment} />;
+}
+
+function ProviderSettingsNativeSignInConnected(
+  props: Parameters<typeof ProviderSettingsSignIn>[0] & {
+    readonly environment: NonNullable<ReturnType<typeof usePrimaryEnvironment>>;
+  },
+) {
   const { environment } = props;
   const projects = useListedProjects();
   const openThread = useNewThreadHandler();
@@ -330,18 +369,18 @@ function ProviderSettingsNativeSignIn(
     [props.provider],
   );
   const accountSwitch = useChatProviderAccountSwitch({
-    environmentId: (environment?.environmentId ?? "") as EnvironmentId,
+    environmentId: environment.environmentId,
     providerStatuses: envProviders,
-    activeProviderStatus: environment && props.supportsAccountSwitch ? props.provider : null,
+    activeProviderStatus: props.supportsAccountSwitch ? props.provider : null,
     discoverOtherClaudeAccounts: false,
-    discoverHostSwitches: Boolean(environment && props.supportsAccountSwitch),
+    discoverHostSwitches: props.supportsAccountSwitch,
     consumeSignInRequests: false,
     newClaudeAccountLoginRef,
   });
 
   const matchingProject = projects.find(
     (project) =>
-      project.environmentId === environment?.environmentId &&
+      project.environmentId === environment.environmentId &&
       !isOrchestratorProjectId(project.id) &&
       !isAgentsProjectId(project.id),
   );
@@ -361,13 +400,13 @@ function ProviderSettingsNativeSignIn(
     : needsCredentialRepair
       ? "Repair sign-in"
       : replacesLogin
-        ? "Switch account"
+        ? "Switch user"
         : `Sign in to ${props.displayName}`;
   const driverKey = (props.provider?.driver ?? props.driver) as ProviderDriverKind;
   const providerDisplayName = PROVIDER_DISPLAY_NAMES[driverKey] ?? props.driver;
 
   const launchTerminalSignIn = async () => {
-    if (!environment || launching) return;
+    if (launching) return;
     setLaunching(true);
     setError(null);
     requestSignIn({
@@ -403,7 +442,7 @@ function ProviderSettingsNativeSignIn(
           type="button"
           size="sm"
           variant="outline"
-          disabled={!environment || launching}
+          disabled={launching}
           aria-label={needsProject ? `Add a project to sign in to ${props.displayName}` : label}
           onClick={() => {
             if (!props.supportsAccountSwitch) {
@@ -422,13 +461,11 @@ function ProviderSettingsNativeSignIn(
         </Button>
       </div>
       <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-        {!environment
-          ? "Connect a computer before signing in."
-          : needsProject
-            ? `${props.displayName} uses a terminal to sign in. Choose a project on ${environment.label} first; sign-in will continue there.`
-            : needsCredentialRepair
-              ? `${props.displayName} sign-in on ${environment.label} needs repair. Confirm replacing the saved credential to sign in again.`
-              : `Sign-in runs on ${environment.label}, where ${props.displayName} is installed.`}
+        {needsProject
+          ? `${props.displayName} uses a terminal to sign in. Choose a project on ${environment.label} first; sign-in will continue there.`
+          : needsCredentialRepair
+            ? `${props.displayName} sign-in on ${environment.label} needs repair. Confirm replacing the saved credential to sign in again.`
+            : `Sign-in runs on ${environment.label}, where ${props.displayName} is installed.`}
       </p>
       {error ? (
         <p role="alert" className="mt-2 text-xs text-destructive">
@@ -438,14 +475,14 @@ function ProviderSettingsNativeSignIn(
       <ProviderAccountSwitchConfirmation
         open={accountSwitch.pendingProviderAccountAction?.surface === "confirmation"}
         mode={needsCredentialRepair ? "repair" : "switch"}
-        environmentLabel={environment?.label ?? null}
+        environmentLabel={environment.label}
         authenticationPaused={false}
         displayName={props.displayName}
         providerName={providerDisplayName}
         onClose={accountSwitch.clearPendingProviderAccountSwitch}
         onConfirm={accountSwitch.confirmProviderAccountSwitch}
       />
-      {showFlow && environment ? (
+      {showFlow ? (
         <Dialog open onOpenChange={(open) => !open && accountSwitch.dismissProviderAccountSwitch()}>
           <DialogPopup className="max-h-[90dvh] max-w-xl overflow-y-auto">
             <DialogHeader>

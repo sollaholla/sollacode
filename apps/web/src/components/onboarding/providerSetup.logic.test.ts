@@ -175,7 +175,7 @@ describe("provider setup", () => {
           }),
         ]),
       ),
-    ).toEqual({ kind: "sign-in-in-app" });
+    ).toEqual({ kind: "sign-in-in-app", repair: true });
     expect(
       deriveProviderSetupNeed(
         option(codex, [provider(codex, { auth: { status: "authenticated", label: "Pro" } })]),

@@ -451,11 +451,11 @@ function ProviderSignInRow({
       );
       break;
     case "sign-in-in-app":
-      detail = "Not signed in.";
+      detail = need.repair ? "Sign-in needs repair." : "Not signed in.";
       actions = (
         <Button size="sm" disabled={busy} onClick={onSignIn}>
           <LogInIcon aria-hidden className="size-3.5" />
-          Sign in
+          {need.repair ? "Repair sign-in" : "Sign in"}
         </Button>
       );
       break;

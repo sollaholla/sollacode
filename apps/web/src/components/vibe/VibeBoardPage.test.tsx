@@ -152,6 +152,7 @@ vi.mock("../../state/server", () => ({
 vi.mock("../../state/vibe", () => ({
   vibeEnvironment: {
     board: () => fixture.boardAtom,
+    releasePreview: () => fixture.boardAtom,
     updateBoard: { _tag: "updateBoard" },
     createItem: { _tag: "createItem" },
     autoIntake: { _tag: "autoIntake" },
