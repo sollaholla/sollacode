@@ -238,7 +238,7 @@ vi.mock("./VibeReleaseDialog", () => ({
 
 import { SidebarProvider } from "../ui/sidebar";
 import { TooltipProvider } from "../ui/tooltip";
-import { VibeBoardPage } from "./VibeBoardPage";
+import { isRoleSubtitleTruncated, VibeBoardPage } from "./VibeBoardPage";
 
 const ENV_ID = "env-1" as EnvironmentId;
 const PROJECT_ID = "proj-1" as ProjectId;
@@ -2643,4 +2643,216 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("places the Deploy role tile inside the responsive role grid alongside the other four roles", async () => {
+    for (const usesWorktrees of [true, false]) {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees }));
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+
+      try {
+        await render();
+
+        const grid = container.querySelector<HTMLElement>('[data-slot="vibe-role-model-grid"]');
+        expect(grid).not.toBeNull();
+        expect(grid?.className).toContain("grid-cols-1");
+        expect(grid?.className).toContain("md:grid-cols-2");
+        expect(grid?.className).toContain("xl:grid-cols-4");
+
+        const cards = [
+          ...container.querySelectorAll<HTMLElement>('[data-slot="vibe-role-model-card"]'),
+        ];
+        expect(cards.map((card) => card.getAttribute("data-role"))).toEqual([
+          "builder",
+          "advisor",
+          "reviewer",
+          "release",
+          "deploy",
+        ]);
+        for (const card of cards) {
+          expect(card.parentElement).toBe(grid);
+        }
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    }
+  });
+
+  it("shows a role subtitle tooltip on focus only when the subtitle is truncated and closes it when it fits", async () => {
+    expect(isRoleSubtitleTruncated({ scrollWidth: 260, clientWidth: 140 })).toBe(true);
+    expect(isRoleSubtitleTruncated({ scrollWidth: 140, clientWidth: 140 })).toBe(false);
+    expect(isRoleSubtitleTruncated({ scrollWidth: 120, clientWidth: 180 })).toBe(false);
+    expect(isRoleSubtitleTruncated(null)).toBe(false);
+
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+
+      const advisorSubtitle = container.querySelector<HTMLParagraphElement>(
+        '[data-role="advisor"] [data-slot="vibe-role-model-subtitle"]',
+      )!;
+      const builderSubtitle = container.querySelector<HTMLParagraphElement>(
+        '[data-role="builder"] [data-slot="vibe-role-model-subtitle"]',
+      )!;
+      expect(advisorSubtitle).not.toBeNull();
+      expect(builderSubtitle).not.toBeNull();
+      expect(advisorSubtitle.className).toContain("md:truncate");
+      expect(advisorSubtitle.className).toContain("max-md:wrap-anywhere");
+
+      // Fits without truncation: no tab stop and no tooltip when hovered/focused.
+      Object.defineProperty(builderSubtitle, "scrollWidth", { configurable: true, value: 120 });
+      Object.defineProperty(builderSubtitle, "clientWidth", { configurable: true, value: 180 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(builderSubtitle.hasAttribute("tabindex")).toBe(false);
+      await act(async () => {
+        builderSubtitle.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true }));
+        builderSubtitle.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      });
+      expect(document.querySelector('[role="tooltip"]:not([data-closed])')).toBeNull();
+
+      // Truncated subtitle: becomes keyboard focusable and displays full description in tooltip.
+      Object.defineProperty(advisorSubtitle, "scrollWidth", { configurable: true, value: 260 });
+      Object.defineProperty(advisorSubtitle, "clientWidth", { configurable: true, value: 140 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(advisorSubtitle.getAttribute("tabindex")).toBe("0");
+
+      const originalMatches = advisorSubtitle.matches.bind(advisorSubtitle);
+      vi.spyOn(advisorSubtitle, "matches").mockImplementation(
+        (selector) => selector === ":focus-visible" || originalMatches(selector),
+      );
+      await act(async () => {
+        advisorSubtitle.focus();
+      });
+      expect(document.querySelector('[role="tooltip"]:not([data-closed])')?.textContent).toBe(
+        "Guides Builder on start & when grades stall",
+      );
+
+      // Once layout widens so the subtitle fits again, tooltip closes and tabIndex clears.
+      Object.defineProperty(advisorSubtitle, "scrollWidth", { configurable: true, value: 140 });
+      Object.defineProperty(advisorSubtitle, "clientWidth", { configurable: true, value: 140 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(document.querySelector('[role="tooltip"]:not([data-closed])')).toBeNull();
+      expect(advisorSubtitle.hasAttribute("tabindex")).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps the Deploy tile column-sized across desktop and tablet viewports and shows hover tooltips only for truncated subtitles",
+    async () => {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await page.viewport(1280, 800);
+      await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      try {
+        await render();
+
+        const grid = container.querySelector<HTMLElement>('[data-slot="vibe-role-model-grid"]')!;
+        const cardByRole = (role: string) =>
+          container.querySelector<HTMLElement>(
+            `[data-slot="vibe-role-model-card"][data-role="${role}"]`,
+          )!;
+
+        const builderRect = cardByRole("builder").getBoundingClientRect();
+        const deployRect = cardByRole("deploy").getBoundingClientRect();
+        const gridRect = grid.getBoundingClientRect();
+        expect(Math.abs(deployRect.width - builderRect.width)).toBeLessThanOrEqual(1);
+        expect(deployRect.width).toBeLessThan(gridRect.width / 2);
+
+        // Constrain the board width (as when the app sidebar is open) so 4-column tiles
+        // truncate long subtitles with ellipsis while wide viewports let them fit.
+        const releaseSubtitle = container.querySelector<HTMLParagraphElement>(
+          '[data-role="release"] [data-slot="vibe-role-model-subtitle"]',
+        )!;
+        const deploySubtitle = container.querySelector<HTMLParagraphElement>(
+          '[data-role="deploy"] [data-slot="vibe-role-model-subtitle"]',
+        )!;
+        container.style.width = "920px";
+        await vi.waitFor(() => {
+          expect(releaseSubtitle.scrollWidth).toBeGreaterThan(releaseSubtitle.clientWidth);
+          expect(releaseSubtitle.getAttribute("tabindex")).toBe("0");
+        });
+
+        const releaseTooltip = page.getByRole("tooltip", {
+          name: "Audits final merges, conflicts & version tags",
+        });
+
+        // Hovering a truncated subtitle displays the full description in a tooltip.
+        await act(async () => userEvent.hover(releaseSubtitle));
+        await expect.element(releaseTooltip).toBeVisible();
+        await act(async () => userEvent.unhover(releaseSubtitle));
+        await expect.element(releaseTooltip).not.toBeInTheDocument();
+
+        // Focusing a truncated subtitle via keyboard navigation also displays the tooltip.
+        const reviewerButtons = [
+          ...cardByRole("reviewer").querySelectorAll<HTMLElement>("button, [tabindex='0']"),
+        ];
+        const lastReviewerFocusable = reviewerButtons.at(-1)!;
+        await act(async () => {
+          lastReviewerFocusable.focus();
+        });
+        await act(async () => userEvent.tab());
+        await expect.element(releaseSubtitle).toHaveFocus();
+        await expect.element(releaseTooltip).toBeVisible();
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await expect.element(releaseTooltip).not.toBeInTheDocument();
+
+        // At wide desktop width where subtitles fit without truncation, hovering opens no tooltip.
+        container.style.width = "1600px";
+        await page.viewport(1600, 800);
+        await vi.waitFor(() => {
+          expect(deploySubtitle.scrollWidth).toBeLessThanOrEqual(deploySubtitle.clientWidth);
+          expect(deploySubtitle.hasAttribute("tabindex")).toBe(false);
+        });
+        await act(async () => userEvent.hover(deploySubtitle));
+        expect(document.querySelector('[role="tooltip"]:not([data-closed])')).toBeNull();
+
+        // Tablet 2-column grid keeps Deploy matching the other tiles' column width.
+        container.style.width = "";
+        await page.viewport(900, 800);
+        await vi.waitFor(() => {
+          const tabletBuilder = cardByRole("builder").getBoundingClientRect();
+          const tabletDeploy = cardByRole("deploy").getBoundingClientRect();
+          const tabletGrid = grid.getBoundingClientRect();
+          expect(Math.abs(tabletDeploy.width - tabletBuilder.width)).toBeLessThanOrEqual(1);
+          expect(tabletDeploy.width).toBeLessThan(tabletGrid.width * 0.6);
+        });
+
+        // Mobile 1-column layout stacks cleanly and wraps subtitles without clipping.
+        await page.viewport(375, 812);
+        await act(async () =>
+          page.getByRole("button", { name: "Models and board settings" }).click(),
+        );
+        await vi.waitFor(() => {
+          const mobileBuilder = cardByRole("builder").getBoundingClientRect();
+          const mobileDeploy = cardByRole("deploy").getBoundingClientRect();
+          expect(mobileDeploy.width).toBeGreaterThan(250);
+          expect(Math.abs(mobileDeploy.width - mobileBuilder.width)).toBeLessThanOrEqual(1);
+          expect(releaseSubtitle.scrollWidth).toBeLessThanOrEqual(releaseSubtitle.clientWidth);
+        });
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });

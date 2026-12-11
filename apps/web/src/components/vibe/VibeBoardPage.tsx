@@ -463,6 +463,110 @@ function TicketChatModeSetting({
   );
 }
 
+/**
+ * Returns true when a single-line role subtitle is visually clipped by its box
+ * (`scrollWidth > clientWidth`), so a hover/focus tooltip can reveal the full text.
+ */
+export function isRoleSubtitleTruncated(
+  element: { readonly scrollWidth: number; readonly clientWidth: number } | null,
+): boolean {
+  return element !== null && element.scrollWidth > element.clientWidth;
+}
+
+function RoleModelSubtitle({ subtitle }: { readonly subtitle: string }) {
+  const subtitleRef = useRef<HTMLParagraphElement>(null);
+  const [isTruncated, setIsTruncated] = useState(false);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const isTruncatedRef = useRef(false);
+  const tooltipOpenRef = useRef(false);
+
+  const syncTruncation = useCallback(() => {
+    const truncated = isRoleSubtitleTruncated(subtitleRef.current);
+    if (truncated !== isTruncatedRef.current) {
+      isTruncatedRef.current = truncated;
+      setIsTruncated(truncated);
+    }
+    if (!truncated && tooltipOpenRef.current) {
+      tooltipOpenRef.current = false;
+      setTooltipOpen(false);
+    }
+    return truncated;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncTruncation();
+    const element = subtitleRef.current;
+    if (!element) return;
+
+    let cancelled = false;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        if (!cancelled) syncTruncation();
+      });
+      observer.observe(element);
+    }
+
+    const handleResize = () => {
+      if (!cancelled) syncTruncation();
+    };
+    window.addEventListener("resize", handleResize);
+
+    if (typeof document !== "undefined" && "fonts" in document && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) syncTruncation();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [subtitle, syncTruncation]);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      const nextVisible = nextOpen && syncTruncation();
+      if (nextVisible !== tooltipOpenRef.current) {
+        tooltipOpenRef.current = nextVisible;
+        setTooltipOpen(nextVisible);
+      }
+    },
+    [syncTruncation],
+  );
+
+  return (
+    <Tooltip open={tooltipOpen} onOpenChange={handleOpenChange}>
+      <TooltipTrigger
+        render={
+          <p
+            ref={subtitleRef}
+            data-slot="vibe-role-model-subtitle"
+            tabIndex={isTruncated ? 0 : undefined}
+            className={cn(
+              "max-md:wrap-anywhere md:truncate text-[11px] leading-tight text-muted-foreground",
+              isTruncated &&
+                "rounded-xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+            )}
+          />
+        }
+      >
+        {subtitle}
+      </TooltipTrigger>
+      <TooltipPopup
+        role="tooltip"
+        align="start"
+        side="top"
+        sideOffset={4}
+        className="max-w-72 whitespace-normal leading-snug"
+      >
+        {subtitle}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function RoleModelCard({
   environmentId,
   environmentLabel,
@@ -564,6 +668,8 @@ function RoleModelCard({
 
   return (
     <div
+      data-slot="vibe-role-model-card"
+      data-role={role.toLowerCase()}
       className={cn(
         "flex min-w-0 flex-col gap-2 rounded-xl border px-3 py-2.5 shadow-2xs transition-colors",
         isDirty
@@ -574,7 +680,7 @@ function RoleModelCard({
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-[1_1_8rem] items-center gap-2">
           <span
             className={cn(
               "inline-flex size-6 shrink-0 items-center justify-center rounded-md border",
@@ -583,7 +689,7 @@ function RoleModelCard({
           >
             {icon}
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-semibold text-foreground">{role}</span>
               {!isCustom ? (
@@ -598,61 +704,61 @@ function RoleModelCard({
                 </span>
               ) : null}
             </div>
-            <p className="wrap-anywhere text-[11px] leading-tight text-muted-foreground">
-              {subtitle}
-            </p>
+            <RoleModelSubtitle subtitle={subtitle} />
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {isDirty ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={applying}
-                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                onClick={onRevert}
-              >
-                <Undo2Icon className="size-3" />
-                Revert
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                disabled={applying}
-                className="h-6 px-2 text-[11px]"
-                onClick={onApply}
-              >
-                <CheckIcon className="size-3" />
-                Apply
-              </Button>
-            </>
-          ) : isCustom ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={resetLabel}
-                    className="shrink-0 text-muted-foreground hover:text-foreground"
-                    onClick={() => onChangeDraft(null)}
-                  />
-                }
-              >
-                {resetIcon === "off" ? (
-                  <XIcon className="size-3.5" />
-                ) : (
-                  <RotateCcwIcon className="size-3" />
-                )}
-              </TooltipTrigger>
-              <TooltipPopup>{resetLabel}</TooltipPopup>
-            </Tooltip>
-          ) : null}
-        </div>
+        {isDirty || isCustom ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {isDirty ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={applying}
+                  className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  onClick={onRevert}
+                >
+                  <Undo2Icon className="size-3" />
+                  Revert
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={applying}
+                  className="h-6 px-2 text-[11px]"
+                  onClick={onApply}
+                >
+                  <CheckIcon className="size-3" />
+                  Apply
+                </Button>
+              </>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={resetLabel}
+                      className="shrink-0 text-muted-foreground hover:text-foreground"
+                      onClick={() => onChangeDraft(null)}
+                    />
+                  }
+                >
+                  {resetIcon === "off" ? (
+                    <XIcon className="size-3.5" />
+                  ) : (
+                    <RotateCcwIcon className="size-3" />
+                  )}
+                </TooltipTrigger>
+                <TooltipPopup>{resetLabel}</TooltipPopup>
+              </Tooltip>
+            )}
+          </div>
+        ) : null}
       </div>
 
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -3430,7 +3536,10 @@ export function VibeBoardPage({
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4">
+            <div
+              data-slot="vibe-role-model-grid"
+              className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4"
+            >
               <RoleModelCard
                 environmentId={environmentId}
                 environmentLabel={boardEnvironmentLabel ?? undefined}
@@ -3585,44 +3694,46 @@ export function VibeBoardPage({
                 onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
-            </div>
 
-            <RoleModelCard
-              environmentId={environmentId}
-              environmentLabel={boardEnvironmentLabel ?? undefined}
-              role="Deploy"
-              subtitle="Runs workspace and release deployments"
-              icon={<CloudUploadIcon className="size-3.5" />}
-              accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
-              savedSelection={board.deployModelSelection ?? null}
-              draftSelection={draftDeploy}
-              fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
-              defaultTag="Same as Release"
-              resetLabel="Reset Deploy Agent to match Release model"
-              resetIcon="reset"
-              applying={applyingModels}
-              instanceEntries={instanceEntries}
-              envProviders={envProviders}
-              environmentSettings={environmentSettings}
-              activeAccountSwitch={accountSwitch.providerAccountSwitch}
-              onChangeDraft={setDraftDeploy}
-              onApply={() =>
-                void applyModelChanges({
-                  deployModelSelection:
-                    draftDeploy !== undefined ? draftDeploy : (board.deployModelSelection ?? null),
-                })
-              }
-              onRevert={() => setDraftDeploy(undefined)}
-              onSwitchProviderAccount={requestRoleProviderAccountSwitch("deploy")}
-              onSignInAccount={(instanceId) =>
-                void accountSwitch.beginProviderAccountSwitch(instanceId)
-              }
-              addingAccount={claudeAccounts.addingClaudeAccount}
-              onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
-              onRemoveAccount={claudeAccounts.removeClaudeAccount}
-              onManageAccounts={manageProviderAccounts}
-              onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-            />
+              <RoleModelCard
+                environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
+                role="Deploy"
+                subtitle="Runs workspace and release deployments"
+                icon={<CloudUploadIcon className="size-3.5" />}
+                accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
+                savedSelection={board.deployModelSelection ?? null}
+                draftSelection={draftDeploy}
+                fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
+                defaultTag="Same as Release"
+                resetLabel="Reset Deploy Agent to match Release model"
+                resetIcon="reset"
+                applying={applyingModels}
+                instanceEntries={instanceEntries}
+                envProviders={envProviders}
+                environmentSettings={environmentSettings}
+                activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                onChangeDraft={setDraftDeploy}
+                onApply={() =>
+                  void applyModelChanges({
+                    deployModelSelection:
+                      draftDeploy !== undefined
+                        ? draftDeploy
+                        : (board.deployModelSelection ?? null),
+                  })
+                }
+                onRevert={() => setDraftDeploy(undefined)}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("deploy")}
+                onSignInAccount={(instanceId) =>
+                  void accountSwitch.beginProviderAccountSwitch(instanceId)
+                }
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
+                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+              />
+            </div>
 
             <TicketChatModeSetting
               key={JSON.stringify([environmentId, projectId])}
