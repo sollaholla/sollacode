@@ -37,7 +37,8 @@ const fixture = vi.hoisted(() => ({
     readonly defaultModelSelection: null;
   }>,
   projectThreads: [] as Array<Record<string, unknown>>,
-  updateBoard: vi.fn(async () => ({ _tag: "Success" })),
+  updateBoard:
+    vi.fn<() => Promise<{ _tag: "Success"; value: VibeBoardSnapshot } | { _tag: "Failure" }>>(),
   autoTag: vi.fn(async () => ({ _tag: "Success" })),
   autoIntake: vi.fn(async (_args?: unknown) => ({
     _tag: "Success" as const,
@@ -173,6 +174,7 @@ function makeSnapshot(overrides: {
   readonly status?: "running" | "paused";
   readonly autoDequeue?: boolean;
   readonly reuseChats?: boolean;
+  readonly updatedAt?: string;
   readonly items?: ReadonlyArray<VibeItem>;
 }): VibeBoardSnapshot {
   return {
@@ -197,7 +199,7 @@ function makeSnapshot(overrides: {
       reuseChats: overrides.reuseChats ?? true,
       tagStyles: {},
       createdAt: "2026-12-10T10:00:00.000Z",
-      updatedAt: "2026-12-10T10:00:00.000Z",
+      updatedAt: overrides.updatedAt ?? "2026-12-10T10:00:00.000Z",
     },
     items: [...(overrides.items ?? [])],
     reviews: [],
@@ -251,7 +253,10 @@ describe("VibeBoardPage", () => {
     }
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
     fixture.updateBoard.mockReset();
-    fixture.updateBoard.mockImplementation(async () => ({ _tag: "Success" }));
+    fixture.updateBoard.mockImplementation(async () => ({
+      _tag: "Success",
+      value: makeSnapshot({}),
+    }));
     fixture.autoTag.mockClear();
     fixture.autoIntake.mockReset();
     fixture.autoIntake.mockImplementation(async () => ({
@@ -515,16 +520,22 @@ describe("VibeBoardPage", () => {
   });
 
   defineTest.runIf(inBrowser)(
-    "describes Fresh per round before selection and supports arrow keys and Escape",
+    "keeps each chat mode selected until the subscription catches up and supports keyboard tooltips",
     async () => {
-      fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: true }));
+      const original = makeSnapshot({ reuseChats: true });
+      const savedFresh = makeSnapshot({ reuseChats: false, updatedAt: "2026-12-10T10:01:00.000Z" });
+      const savedReuse = makeSnapshot({ reuseChats: true, updatedAt: "2026-12-10T10:02:00.000Z" });
+      fixture.boardResult = AsyncResult.success(original);
       const { page, userEvent } = await import("vite-plus/test/browser");
       let finishFirstUpdate!: () => void;
-      const firstUpdate = new Promise<{ _tag: string }>((resolve) => {
-        finishFirstUpdate = () => resolve({ _tag: "Success" });
+      const firstUpdate = new Promise<{ _tag: "Success"; value: VibeBoardSnapshot }>((resolve) => {
+        finishFirstUpdate = () => resolve({ _tag: "Success", value: savedFresh });
       });
-      fixture.updateBoard.mockImplementationOnce(() => firstUpdate);
-      await page.viewport(320, 568);
+      fixture.updateBoard
+        .mockImplementationOnce(() => firstUpdate)
+        .mockResolvedValueOnce({ _tag: "Success", value: savedReuse })
+        .mockResolvedValueOnce({ _tag: "Failure" });
+      await page.viewport(1280, 800);
       await import("../../index.css");
       const container = document.createElement("div");
       container.style.height = "100dvh";
@@ -532,7 +543,6 @@ describe("VibeBoardPage", () => {
       const { render, unmount } = renderBoard(container);
       try {
         await render();
-        await act(async () => page.getByRole("button", { name: "2× · A" }).click());
 
         const group = page.getByRole("radiogroup", { name: "Ticket chat reuse mode" });
         const reuse = group.getByRole("radio", { name: "Reuse chats" });
@@ -555,14 +565,19 @@ describe("VibeBoardPage", () => {
         await expect.element(tooltip).toHaveTextContent(freshChatTradeoff);
         await expect.element(fresh).toHaveAttribute("aria-describedby", tooltip.element().id);
 
-        const description = page.getByText(/^Spawns separate top-level threads/);
         const note = page.getByRole("note");
         await expect.element(note).toHaveTextContent(freshChatTradeoff);
-        const tooltipBounds = tooltip.element().getBoundingClientRect();
-        expect(
-          tooltipBounds.bottom <= description.element().getBoundingClientRect().top ||
-            tooltipBounds.top >= note.element().getBoundingClientRect().bottom,
-        ).toBe(true);
+
+        await act(async () => finishFirstUpdate());
+        fixture.boardResult = AsyncResult.success({ ...original });
+        await render();
+        await expect.element(fresh).toBeChecked();
+        await expect.element(note).toBeVisible();
+
+        fixture.boardResult = AsyncResult.success(savedFresh);
+        await render();
+        await expect.element(fresh).toBeChecked();
+        await expect.element(note).toBeVisible();
 
         await act(async () => userEvent.keyboard("{Escape}"));
         await expect.element(tooltip).not.toBeInTheDocument();
@@ -576,6 +591,19 @@ describe("VibeBoardPage", () => {
           environmentId: ENV_ID,
           input: { projectId: PROJECT_ID, reuseChats: true },
         });
+        fixture.boardResult = AsyncResult.success({ ...savedFresh });
+        await render();
+        await expect.element(reuse).toBeChecked();
+        await expect.element(note).not.toBeInTheDocument();
+
+        fixture.boardResult = AsyncResult.success(savedReuse);
+        await render();
+        await expect.element(reuse).toBeChecked();
+        await expect.element(note).not.toBeInTheDocument();
+
+        await act(async () => userEvent.keyboard("{ArrowRight}"));
+        await expect.element(reuse).toBeChecked();
+        await expect.element(note).not.toBeInTheDocument();
       } finally {
         await act(async () => finishFirstUpdate());
         await unmount();
@@ -583,6 +611,41 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  defineTest.runIf(inBrowser)("shows the tradeoff inline at 320px without an overlay", async () => {
+    const { page, userEvent } = await import("vite-plus/test/browser");
+    const savedFresh = makeSnapshot({ reuseChats: false, updatedAt: "2026-12-10T10:01:00.000Z" });
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: true }));
+    fixture.updateBoard.mockResolvedValueOnce({ _tag: "Success", value: savedFresh });
+    await page.viewport(320, 568);
+    await import("../../index.css");
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      await act(async () => page.getByRole("button", { name: "2× · A" }).click());
+      const group = page.getByRole("radiogroup", { name: "Ticket chat reuse mode" });
+      const reuse = group.getByRole("radio", { name: "Reuse chats" });
+      const fresh = group.getByRole("radio", { name: "Fresh per round" });
+      const help = page.getByRole("paragraph").filter({ hasText: freshChatTradeoff });
+      const tooltip = page.getByRole("tooltip", { name: freshChatTradeoff });
+      await expect.element(help).toBeVisible();
+      await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
+      group.element().scrollIntoView({ block: "center" });
+      await act(async () => reuse.element().focus());
+      await act(async () => userEvent.keyboard("{ArrowRight}"));
+      await expect.element(fresh).toHaveFocus();
+      await expect.element(fresh).toBeChecked();
+      await expect.element(page.getByRole("note")).toHaveTextContent(freshChatTradeoff);
+      await expect.element(tooltip).not.toBeInTheDocument();
+      await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 
   it("renders Running when an item is working/merging and Pausing when paused while an agent is finishing", async () => {
     fixture.boardResult = AsyncResult.success(

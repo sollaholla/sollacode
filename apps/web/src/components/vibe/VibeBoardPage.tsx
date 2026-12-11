@@ -39,6 +39,7 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
   type UploadChatImageAttachment,
+  type VibeBoard,
   type VibeGrade,
   type VibeItem,
   type VibeItemId,
@@ -86,12 +87,10 @@ import {
   XIcon,
 } from "lucide-react";
 import {
-  startTransition,
   useCallback,
   useEffect,
   useId,
   useMemo,
-  useOptimistic,
   useRef,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
@@ -99,6 +98,7 @@ import {
   type ReactNode,
 } from "react";
 
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -248,6 +248,152 @@ function selectionSignature(selection: ModelSelection | null): string {
 
 function sameNullableSelection(left: ModelSelection | null, right: ModelSelection | null): boolean {
   return selectionSignature(left) === selectionSignature(right);
+}
+
+function TicketChatModeSetting({
+  board,
+  environmentId,
+  projectId,
+}: {
+  readonly board: Pick<VibeBoard, "reuseChats" | "updatedAt">;
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+}) {
+  const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
+  const showInlineHelp = useMediaQuery("max-sm");
+  const chatModeId = useId();
+  const reuseChatDescriptionId = `${chatModeId}-reuse`;
+  const freshChatDescriptionId = `${chatModeId}-fresh`;
+  const [pending, setPending] = useState<{ readonly reuseChats: boolean } | null>(null);
+  const [receipt, setReceipt] = useState<typeof board | null>(null);
+  const saveTail = useRef(Promise.resolve());
+
+  // The save response can arrive before the board subscription publishes its next snapshot.
+  const savedMode = receipt && receipt.updatedAt >= board.updatedAt ? receipt : board;
+  const reuseChats = pending?.reuseChats ?? savedMode.reuseChats;
+
+  function saveMode(reuseChats: boolean) {
+    const choice = { reuseChats };
+    setPending(choice);
+    // Keep writes in input order when the user moves through the group during a save.
+    saveTail.current = saveTail.current.then(async () => {
+      const result = await updateBoard({ environmentId, input: { projectId, reuseChats } });
+      if (result._tag === "Success") {
+        const { reuseChats, updatedAt } = result.value.board;
+        setReceipt({ reuseChats, updatedAt });
+      } else {
+        toastManager.add({ type: "error", title: "Could not change ticket chat mode" });
+      }
+      setPending((current) => (current === choice ? null : current));
+    });
+  }
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-foreground">Ticket chat mode</span>
+            <span
+              className={cn(
+                "rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
+                reuseChats
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+              )}
+            >
+              {reuseChats ? "Cache-friendly" : "Higher usage"}
+            </span>
+          </div>
+          <p className="text-[11px] leading-snug text-muted-foreground">
+            {reuseChats
+              ? "1 Builder chat + 2 reusable side chats (Reviewer & Advisor) per ticket, with a single automatic settle when marked Done."
+              : "Spawns separate top-level threads per review/advisor round and settles each one as it finishes."}
+          </p>
+        </div>
+        <RadioGroup
+          aria-label="Ticket chat reuse mode"
+          value={reuseChats ? "reuse" : "fresh"}
+          onValueChange={(value) => saveMode(value === "reuse")}
+          className="inline-flex shrink-0 items-center self-start rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:self-center"
+        >
+          <Tooltip disabled={showInlineHelp}>
+            <TooltipTrigger
+              render={
+                <Radio.Root
+                  render={<button type="button" />}
+                  nativeButton
+                  value="reuse"
+                  aria-describedby={reuseChatDescriptionId}
+                  className={cn(
+                    TICKET_CHAT_OPTION_CLASS,
+                    reuseChats
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                />
+              }
+            >
+              Reuse chats
+            </TooltipTrigger>
+            <TooltipPopup
+              id={reuseChatDescriptionId}
+              role="tooltip"
+              keepMounted
+              className="max-w-72 leading-snug"
+            >
+              Default: reuses 1 Builder chat + Reviewer &amp; Advisor side chats per ticket so
+              prompt cache stays warm, settling once when Done.
+            </TooltipPopup>
+          </Tooltip>
+          <Tooltip disabled={showInlineHelp}>
+            <TooltipTrigger
+              render={
+                <Radio.Root
+                  render={<button type="button" />}
+                  nativeButton
+                  value="fresh"
+                  aria-describedby={freshChatDescriptionId}
+                  className={cn(
+                    TICKET_CHAT_OPTION_CLASS,
+                    !reuseChats
+                      ? "bg-amber-500/15 text-amber-900 shadow-xs dark:text-amber-200"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                />
+              }
+            >
+              Fresh per round
+            </TooltipTrigger>
+            <TooltipPopup
+              id={freshChatDescriptionId}
+              role="tooltip"
+              keepMounted
+              className="max-w-72 leading-snug"
+            >
+              {FRESH_CHAT_TRADEOFF}
+            </TooltipPopup>
+          </Tooltip>
+        </RadioGroup>
+      </div>
+      {!reuseChats ? (
+        <div
+          role="note"
+          className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-950 dark:text-amber-200"
+        >
+          <AlertTriangleIcon
+            aria-hidden="true"
+            className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+          />
+          <p>{FRESH_CHAT_TRADEOFF}</p>
+        </div>
+      ) : (
+        <p className="px-3 text-[11px] leading-snug text-muted-foreground sm:hidden">
+          {FRESH_CHAT_TRADEOFF}
+        </p>
+      )}
+    </div>
+  );
 }
 
 function RoleModelCard({
@@ -1643,12 +1789,6 @@ export function VibeBoardPage({
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
-  const [reuseChats, setOptimisticReuseChats] = useOptimistic(board?.reuseChats !== false);
-  const chatModeSectionRef = useRef<HTMLDivElement>(null);
-  const chatModeId = useId();
-  const reuseChatDescriptionId = `${chatModeId}-reuse`;
-  const freshChatDescriptionId = `${chatModeId}-fresh`;
-
   const handleStartQueuedItem = async (item: VibeItem) => {
     const result = await startItem({
       environmentId,
@@ -2575,127 +2715,12 @@ export function VibeBoardPage({
               />
             ) : null}
 
-            <div ref={chatModeSectionRef} className="flex flex-col gap-2.5">
-              <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-semibold text-foreground">Ticket chat mode</span>
-                    <span
-                      className={cn(
-                        "rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
-                        reuseChats
-                          ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                          : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300",
-                      )}
-                    >
-                      {reuseChats ? "Cache-friendly" : "Higher usage"}
-                    </span>
-                  </div>
-                  <p className="text-[11px] leading-snug text-muted-foreground">
-                    {reuseChats
-                      ? "1 Builder chat + 2 reusable side chats (Reviewer & Advisor) per ticket, with a single automatic settle when marked Done."
-                      : "Spawns separate top-level threads per review/advisor round and settles each one as it finishes."}
-                  </p>
-                </div>
-                <RadioGroup
-                  aria-label="Ticket chat reuse mode"
-                  value={reuseChats ? "reuse" : "fresh"}
-                  onValueChange={(value) => {
-                    const reuse = value === "reuse";
-                    startTransition(async () => {
-                      setOptimisticReuseChats(reuse);
-                      const result = await updateBoard({
-                        environmentId,
-                        input: { projectId, reuseChats: reuse },
-                      });
-                      if (result._tag === "Failure") {
-                        toastManager.add({
-                          type: "error",
-                          title: "Could not change ticket chat mode",
-                        });
-                      }
-                    });
-                  }}
-                  className="inline-flex shrink-0 items-center self-start rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:self-center"
-                >
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Radio.Root
-                          render={<button type="button" />}
-                          nativeButton
-                          value="reuse"
-                          aria-describedby={reuseChatDescriptionId}
-                          className={cn(
-                            TICKET_CHAT_OPTION_CLASS,
-                            reuseChats
-                              ? "bg-background text-foreground shadow-xs"
-                              : "text-muted-foreground hover:text-foreground",
-                          )}
-                        />
-                      }
-                    >
-                      Reuse chats
-                    </TooltipTrigger>
-                    <TooltipPopup
-                      id={reuseChatDescriptionId}
-                      role="tooltip"
-                      keepMounted
-                      anchor={chatModeSectionRef}
-                      align="end"
-                      side="bottom"
-                      className="max-w-72 leading-snug"
-                    >
-                      Default: reuses 1 Builder chat + Reviewer &amp; Advisor side chats per ticket
-                      so prompt cache stays warm, settling once when Done.
-                    </TooltipPopup>
-                  </Tooltip>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Radio.Root
-                          render={<button type="button" />}
-                          nativeButton
-                          value="fresh"
-                          aria-describedby={freshChatDescriptionId}
-                          className={cn(
-                            TICKET_CHAT_OPTION_CLASS,
-                            !reuseChats
-                              ? "bg-amber-500/15 text-amber-900 shadow-xs dark:text-amber-200"
-                              : "text-muted-foreground hover:text-foreground",
-                          )}
-                        />
-                      }
-                    >
-                      Fresh per round
-                    </TooltipTrigger>
-                    <TooltipPopup
-                      id={freshChatDescriptionId}
-                      role="tooltip"
-                      keepMounted
-                      anchor={chatModeSectionRef}
-                      align="end"
-                      side="bottom"
-                      className="max-w-72 leading-snug"
-                    >
-                      {FRESH_CHAT_TRADEOFF}
-                    </TooltipPopup>
-                  </Tooltip>
-                </RadioGroup>
-              </div>
-              {!reuseChats ? (
-                <div
-                  role="note"
-                  className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-950 dark:text-amber-200"
-                >
-                  <AlertTriangleIcon
-                    aria-hidden="true"
-                    className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-                  />
-                  <p>{FRESH_CHAT_TRADEOFF}</p>
-                </div>
-              ) : null}
-            </div>
+            <TicketChatModeSetting
+              key={JSON.stringify([environmentId, projectId])}
+              board={board}
+              environmentId={environmentId}
+              projectId={projectId}
+            />
           </div>
         ) : null}
 
