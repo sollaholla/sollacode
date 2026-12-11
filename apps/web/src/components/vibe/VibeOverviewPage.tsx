@@ -37,10 +37,7 @@ import { useProjects } from "../../state/entities";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useVibeNavigationStore } from "../../vibeStore";
-import {
-  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
-} from "../../workspaceTitlebar";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS } from "../../workspaceTitlebar";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
@@ -49,6 +46,18 @@ import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 
 type RefreshAnnouncementPhase = "idle" | "requested" | "refreshing" | "completed";
 const REFRESH_START_FALLBACK_MS = 500;
+const REFRESH_COMPLETE_CLEAR_MS = 4000;
+
+export function getVibeOverviewHeaderClassName(electron: boolean) {
+  return cn(
+    "workspace-topbar border-b border-border/70 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none",
+    "pr-[var(--vibe-header-pad-right)] [--vibe-header-pad-right:calc(env(safe-area-inset-right)+0.5rem)] sm:[--vibe-header-pad-right:calc(env(safe-area-inset-right)+1.5rem)]",
+    electron
+      ? "drag-region pl-[var(--workspace-controls-left)] md:pl-[calc(env(safe-area-inset-left)+1.5rem)] wco:[--vibe-header-pad-right:var(--workspace-native-controls-inset)]"
+      : "max-md:h-12 max-md:min-h-12 pl-[calc(env(safe-area-inset-left)+0.5rem)] sm:pl-[calc(env(safe-area-inset-left)+1rem)] md:pl-[calc(env(safe-area-inset-left)+1.5rem)]",
+    COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+  );
+}
 
 function MiniTokenSparkline({
   series,
@@ -446,12 +455,13 @@ export function VibeOverviewPage() {
   const isRefreshingStats = projectOverviews.isLoading;
   const refreshProjectOverviews = projectOverviews.refresh;
   const [refreshPhase, setRefreshPhase] = useState<RefreshAnnouncementPhase>("idle");
+  const isRefreshPending = isRefreshingStats || refreshPhase === "requested";
 
   const handleRefreshStats = useCallback(() => {
-    if (isRefreshingStats) return;
+    if (isRefreshPending) return;
     setRefreshPhase("requested");
     refreshProjectOverviews();
-  }, [isRefreshingStats, refreshProjectOverviews]);
+  }, [isRefreshPending, refreshProjectOverviews]);
 
   useEffect(() => {
     if (!hasProjects) {
@@ -474,9 +484,18 @@ export function VibeOverviewPage() {
       setRefreshPhase("completed");
       return;
     }
-    if (refreshPhase === "completed" && isRefreshingStats) {
-      // A later background reload started without a user click; reset to silent idle.
-      setRefreshPhase("idle");
+    if (refreshPhase === "completed") {
+      if (isRefreshingStats) {
+        // A later background reload started without a user click; reset to silent idle.
+        setRefreshPhase("idle");
+        return;
+      }
+      // Clear completion text after a brief announcement window so stale status
+      // does not linger in the banner live region during virtual-cursor navigation.
+      const timeoutId = window.setTimeout(() => {
+        setRefreshPhase("idle");
+      }, REFRESH_COMPLETE_CLEAR_MS);
+      return () => window.clearTimeout(timeoutId);
     }
   }, [hasProjects, isRefreshingStats, refreshPhase]);
 
@@ -504,16 +523,7 @@ export function VibeOverviewPage() {
       ))}
       <header
         data-slot="vibe-overview-header"
-        className={cn(
-          "workspace-topbar border-b border-border/70 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none",
-          "pl-[calc(env(safe-area-inset-left)+0.5rem)] pr-[var(--vibe-header-pad-right)] [--vibe-header-pad-right:calc(env(safe-area-inset-right)+0.5rem)] sm:pl-[calc(env(safe-area-inset-left)+1rem)] sm:[--vibe-header-pad-right:calc(env(safe-area-inset-right)+1.5rem)] md:pl-[calc(env(safe-area-inset-left)+1.5rem)]",
-          isElectron
-            ? cn(
-                "drag-region wco:[--vibe-header-pad-right:var(--workspace-native-controls-inset)]",
-                COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-              )
-            : cn("max-md:h-12 max-md:min-h-12", COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS),
-        )}
+        className={getVibeOverviewHeaderClassName(isElectron)}
       >
         <div className="flex w-full min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
@@ -567,7 +577,7 @@ export function VibeOverviewPage() {
                       aria-label={isRefreshingStats ? "Refreshing stats" : "Refresh stats"}
                       aria-busy={isRefreshingStats || undefined}
                       data-no-press-scale={isRefreshingStats ? "" : undefined}
-                      className="text-xs text-muted-foreground not-aria-disabled:hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 aria-disabled:hover:bg-transparent aria-disabled:data-pressed:bg-transparent aria-disabled:active:bg-transparent max-sm:h-8 max-sm:w-8 max-sm:px-0 sm:-mr-2.5"
+                      className="text-xs sm:text-xs text-muted-foreground not-aria-disabled:hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 aria-disabled:[:hover,[data-pressed]]:bg-transparent aria-disabled:active:bg-transparent max-sm:h-8 max-sm:w-8 max-sm:px-0 sm:-mr-2.5 wco:mr-0"
                       onClick={handleRefreshStats}
                     />
                   }

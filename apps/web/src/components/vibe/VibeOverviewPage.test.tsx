@@ -92,7 +92,7 @@ import {
   COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
 } from "../../workspaceTitlebar";
 import { SidebarProvider } from "../ui/sidebar";
-import { VibeOverviewPage } from "./VibeOverviewPage";
+import { getVibeOverviewHeaderClassName, VibeOverviewPage } from "./VibeOverviewPage";
 
 function makeBoardSummary(
   projectId: string,
@@ -369,7 +369,7 @@ describe("VibeOverviewPage", () => {
     }
   });
 
-  it("disarms pending refresh announcements if refresh settles without toggling isLoading", async () => {
+  it("guards repeat clicks during requested, disarms without isLoading, and auto-clears completion status", async () => {
     vi.useFakeTimers();
     fixture.projects = [
       {
@@ -396,10 +396,18 @@ describe("VibeOverviewPage", () => {
       await act(async () => {
         refreshButton?.click();
       });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      // A second click while still in the requested phase (before isLoading flips true) is ignored.
+      await act(async () => {
+        refreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      // If refresh() settles without toggling isLoading, disarm after fallback timeout.
       await act(async () => {
         vi.advanceTimersByTime(600);
       });
-      // A later background reload should remain silent because the request disarmed.
       fixture.isLoading = true;
       await act(async () =>
         root.render(
@@ -409,6 +417,42 @@ describe("VibeOverviewPage", () => {
         ),
       );
       expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+
+      // After a completed user-initiated refresh, the completion message auto-clears so it does not linger.
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Refresh stats"]')?.click();
+      });
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        "Project stats updated.",
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(4100);
+      });
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("");
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -416,7 +460,7 @@ describe("VibeOverviewPage", () => {
     }
   });
 
-  it("preserves workspace-topbar height and collapsed sidebar titlebar inset in Electron", async () => {
+  it("preserves workspace-topbar height and md-only collapsed sidebar inset in Electron", async () => {
     fixture.isElectron = true;
     const container = document.createElement("div");
     document.body.append(container);
@@ -432,10 +476,12 @@ describe("VibeOverviewPage", () => {
       const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]');
       expect(header?.classList.contains("workspace-topbar")).toBe(true);
       expect(header?.classList.contains("drag-region")).toBe(true);
-      // Electron keeps workspace-topbar height on narrow WCO windows and clears macOS traffic lights when collapsed.
+      // Electron keeps workspace-topbar height on narrow WCO windows, clears --workspace-controls-left below md,
+      // and applies collapsed-sidebar inset only from md up where SidebarControl exists.
       expect(header?.classList.contains("max-md:h-12")).toBe(false);
-      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS)).toBe(true);
-      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS)).toBe(false);
+      expect(header?.classList.contains("pl-[var(--workspace-controls-left)]")).toBe(true);
+      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS)).toBe(true);
+      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS)).toBe(false);
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -549,6 +595,9 @@ describe("VibeOverviewPage", () => {
         expect(Math.abs(centerY(smToggleRect) - centerY(smHeadingRect))).toBeLessThanOrEqual(4);
         expect(Math.abs(centerY(smRefreshRect) - centerY(smHeadingRect))).toBeLessThanOrEqual(4);
         expect(smRefreshRect.height).toBeCloseTo(28, 0);
+        // Refresh label renders at 12px (matching the 12px summary strip, not Button's 14px sm:text-sm).
+        expect(getComputedStyle(refreshButton).fontSize).toBe("12px");
+        expect(getComputedStyle(desktopSummary).fontSize).toBe("12px");
 
         // 3. Narrow desktop 1024x800 with 288px sidebar open (736px main pane): exact 52px height, no "Vi..." truncation.
         await act(async () => {
@@ -605,6 +654,58 @@ describe("VibeOverviewPage", () => {
         expect(Number.parseFloat(getComputedStyle(collapsedHeader).paddingLeft)).toBeGreaterThan(
           80,
         );
+        const collapsedRefreshButton = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        expect(getComputedStyle(collapsedRefreshButton).fontSize).toBe("12px");
+
+        // 6. Busy aria-disabled Refresh button suppresses pressed/hover accent fill even when data-pressed is set.
+        fixture.isLoading = true;
+        await act(async () => {
+          root.render(
+            <SidebarProvider key="collapsed" open={false} className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          );
+        });
+        const busyRefreshButton = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refreshing stats"]',
+        )!;
+        busyRefreshButton.setAttribute("data-pressed", "");
+        expect(getComputedStyle(busyRefreshButton).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        busyRefreshButton.removeAttribute("data-pressed");
+
+        // 7. Narrow Electron (< md) clears only --workspace-controls-left (no double inset),
+        //    and .wco resets sm:-mr-2.5 to preserve full right-edge native window control clearance.
+        fixture.isLoading = false;
+        container.classList.add("wco");
+        container.style.setProperty("--workspace-controls-left", "90px");
+        container.style.setProperty("--workspace-native-controls-inset", "140px");
+        await act(async () => {
+          await page.viewport(680, 800);
+          root.render(
+            <SidebarProvider key="electron-narrow" open={false} className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          );
+        });
+        const electronHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        electronHeader.style.transition = "none";
+        electronHeader.className = getVibeOverviewHeaderClassName(true);
+        const electronRefresh = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        const electronHeaderRect = electronHeader.getBoundingClientRect();
+        const electronRefreshRect = electronRefresh.getBoundingClientRect();
+        expect(Number.parseFloat(getComputedStyle(electronHeader).paddingLeft)).toBeCloseTo(90, 0);
+        expect(Number.parseFloat(getComputedStyle(electronHeader).paddingRight)).toBeCloseTo(
+          140,
+          0,
+        );
+        expect(Number.parseFloat(getComputedStyle(electronRefresh).marginRight)).toBeCloseTo(0, 0);
+        expect(electronHeaderRect.right - electronRefreshRect.right).toBeGreaterThanOrEqual(139);
       } finally {
         await act(async () => root.unmount());
         container.remove();
