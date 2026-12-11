@@ -49,7 +49,11 @@ import {
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
-import { lowestVibeGrade, vibeColumnForStatus } from "@t3tools/shared/vibe";
+import {
+  lowestVibeGrade,
+  vibeColumnForStatus,
+  vibeItemAwaitsReviewerEditDecision,
+} from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -64,6 +68,7 @@ import {
   CheckIcon,
   CloudUploadIcon,
   CompassIcon,
+  EllipsisIcon,
   FolderIcon,
   GitBranchIcon,
   GripVerticalIcon,
@@ -548,6 +553,7 @@ function VibeItemCard({
   const attachmentsCount = item.attachments?.length ?? 0;
   const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
   const hasMobileActions = (mobileActions?.length ?? 0) > 0;
+  const isInspectOnly = mobileActions?.length === 1 && mobileActions[0]?.id === "inspect";
 
   return (
     <div
@@ -574,11 +580,17 @@ function VibeItemCard({
       {hasMobileActions ? (
         <Menu>
           <MenuTrigger
-            aria-label={`Reorder or move ${item.title}`}
+            aria-label={
+              isInspectOnly ? `Actions for ${item.title}` : `Reorder or move ${item.title}`
+            }
             className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
             onClick={(event) => event.stopPropagation()}
           >
-            <GripVerticalIcon className="size-4" />
+            {isInspectOnly ? (
+              <EllipsisIcon className="size-4" />
+            ) : (
+              <GripVerticalIcon className="size-4" />
+            )}
           </MenuTrigger>
           <MenuPopup align="start" side="bottom" className="min-w-44">
             {mobileActions?.map((action) => (
@@ -797,6 +809,14 @@ function SortableQueuedCard({
   );
 }
 
+function canAcceptNeedsYouItem(item: VibeItem) {
+  return (
+    item.status === "needs-you" &&
+    !vibeItemAwaitsReviewerEditDecision(item) &&
+    item.attention?.kind !== "reviewer-edit-cancelled"
+  );
+}
+
 function DraggableActiveCard({
   item,
   latestNote,
@@ -815,7 +835,7 @@ function DraggableActiveCard({
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const canDrag =
-    item.status === "working" || item.status === "reviewing" || item.status === "needs-you";
+    item.status === "working" || item.status === "reviewing" || canAcceptNeedsYouItem(item);
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: item.itemId,
     disabled: !canDrag,
@@ -838,7 +858,7 @@ function DraggableActiveCard({
         onSelect={onSelect}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
         dragHandleLabel={`Drag ${item.title} to Queue or Done`}
-        mobileActions={canDrag ? mobileActions : undefined}
+        mobileActions={mobileActions}
       />
     </div>
   );
@@ -1185,7 +1205,8 @@ export function VibeBoardPage({
   const draggingQueuedItem = draggingItem?.status === "queued";
   const draggingActiveItem =
     draggingItem?.status === "working" || draggingItem?.status === "reviewing";
-  const draggingAcceptableItem = draggingActiveItem || draggingItem?.status === "needs-you";
+  const draggingAcceptableItem =
+    draggingActiveItem || (draggingItem !== null && canAcceptNeedsYouItem(draggingItem));
 
   // Active / needs-you cards must only hit Queue or Done when the pointer is
   // actually inside that dropzone — `closestCenter` matched neighboring columns
@@ -1554,7 +1575,7 @@ export function VibeBoardPage({
     const overId = String(over.id);
 
     const activeItem = snapshot?.items.find((item) => item.itemId === activeId);
-    if (!activeItem) return;
+    if (!activeItem || vibeItemAwaitsReviewerEditDecision(activeItem)) return;
 
     // Dropping an in-progress, in-review, or needs-you card onto Done prompts confirmation
     // (warning about discarding in-progress work back to the reviewed commit if applicable).
@@ -1562,7 +1583,7 @@ export function VibeBoardPage({
       overId === DONE_DROPPABLE_ID &&
       (activeItem.status === "working" ||
         activeItem.status === "reviewing" ||
-        activeItem.status === "needs-you")
+        canAcceptNeedsYouItem(activeItem))
     ) {
       setPendingDoneDropItem(activeItem);
       return;
@@ -3070,14 +3091,25 @@ export function VibeBoardPage({
                           tagStyles={board?.tagStyles}
                           selected={selectedItemId === item.itemId}
                           onSelect={() => setSelectedItemId(item.itemId)}
-                          mobileActions={[
-                            {
-                              id: "accept-done",
-                              label: "Accept as Done…",
-                              icon: <CheckCircle2Icon className="size-4" />,
-                              onSelect: () => setPendingDoneDropItem(item),
-                            },
-                          ]}
+                          mobileActions={
+                            !canAcceptNeedsYouItem(item)
+                              ? [
+                                  {
+                                    id: "inspect",
+                                    label: "Inspect item",
+                                    icon: <AlertTriangleIcon className="size-4" />,
+                                    onSelect: () => setSelectedItemId(item.itemId),
+                                  },
+                                ]
+                              : [
+                                  {
+                                    id: "accept-done",
+                                    label: "Accept as Done…",
+                                    icon: <CheckCircle2Icon className="size-4" />,
+                                    onSelect: () => setPendingDoneDropItem(item),
+                                  },
+                                ]
+                          }
                         />
                       ))}
                     </div>
@@ -3392,7 +3424,12 @@ export function VibeBoardPage({
             const targetItem = pendingDoneDropItem;
             if (!targetItem) return null;
             const graded = (reviewsByItem.get(targetItem.itemId) ?? [])
-              .filter((entry) => entry.grades.length > 0 && entry.status !== "invalid")
+              .filter(
+                (entry) =>
+                  entry.grades.length > 0 &&
+                  entry.status !== "invalid" &&
+                  entry.status !== "paused",
+              )
               .toSorted((left, right) => right.round - left.round)[0];
             const lowest = graded ? lowestVibeGrade(graded.grades) : null;
             const hasInProgressWork =

@@ -53,6 +53,10 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeItemDelete, thenWake(boards.deleteItem(input.itemId)), {
           "rpc.aggregate": "vibe-item",
         }),
+      [WS_METHODS.vibeReviewerEditDecision]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeReviewerEditDecision, boards.decideReviewerEdit(input), {
+          "rpc.aggregate": "vibe-item",
+        }),
       [WS_METHODS.vibeItemRetry]: (input) =>
         observeRpcEffect(
           WS_METHODS.vibeItemRetry,

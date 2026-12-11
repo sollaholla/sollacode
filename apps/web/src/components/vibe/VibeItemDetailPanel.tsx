@@ -1,3 +1,4 @@
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -19,6 +20,7 @@ import {
 import {
   lowestVibeGrade,
   vibeGradeMeetsTarget,
+  vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
@@ -345,7 +347,8 @@ function VibeReviewCard({
     onAcceptReview !== undefined &&
     review.grades.length > 0 &&
     review.status !== "running" &&
-    review.status !== "invalid";
+    review.status !== "invalid" &&
+    review.status !== "paused";
 
   return (
     <div className="flex flex-col rounded-xl border border-border/80 bg-background/70 text-xs">
@@ -484,6 +487,10 @@ export function VibeItemDetailPanel({
   const [editingBrief, setEditingBrief] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  const decisionInFlight = useRef<string | null>(null);
+  const [decisionError, setDecisionError] = useState<{ pauseId: string; message: string } | null>(
+    null,
+  );
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const uploadingAttachmentsRef = useRef(false);
   const activeItemIdRef = useRef(item.itemId);
@@ -531,6 +538,9 @@ export function VibeItemDetailPanel({
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
+  const decideReviewerEdit = useAtomCommand(vibeEnvironment.decideReviewerEdit, {
+    reportFailure: false,
+  });
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
@@ -561,14 +571,27 @@ export function VibeItemDetailPanel({
   const canEditBrief = item.status === "queued";
   const canStartNow = item.status === "queued";
   const canReturnToQueue = item.status === "working" || item.status === "reviewing";
+  const awaitsReviewerEdit = vibeItemAwaitsReviewerEditDecision(item);
+  const editPause =
+    awaitsReviewerEdit && item.attention
+      ? (item.attention.reviewerEditPause ?? {
+          id: item.attention.at,
+          source: item.releaseDecision === "approved" ? "release" : "review",
+        })
+      : null;
   const canAcceptAsIs =
-    item.status === "working" || item.status === "reviewing" || item.status === "needs-you";
+    !awaitsReviewerEdit &&
+    item.attention?.kind !== "reviewer-edit-cancelled" &&
+    (item.status === "working" || item.status === "reviewing" || item.status === "needs-you");
   const canEditAttachments = item.status !== "done";
   const canDelete = !vibeItemHoldsAgentSlot(item.status);
   const latestGradedReview = useMemo(
     () =>
       reviews
-        .filter((entry) => entry.grades.length > 0 && entry.status !== "invalid")
+        .filter(
+          (entry) =>
+            entry.grades.length > 0 && entry.status !== "invalid" && entry.status !== "paused",
+        )
         .toSorted((left, right) => right.round - left.round)[0] ?? null,
     [reviews],
   );
@@ -785,6 +808,31 @@ export function VibeItemDetailPanel({
     }
   }
 
+  async function handleReviewerEditDecision(decision: "resume" | "cancel") {
+    if (editPause === null || saving || decisionInFlight.current === editPause.id) return;
+    const pauseId = editPause.id;
+    decisionInFlight.current = pauseId;
+    setSaving(true);
+    setDecisionError(null);
+    try {
+      const result = await decideReviewerEdit({
+        environmentId,
+        input: { itemId: item.itemId, pauseId, decision },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        setDecisionError({
+          pauseId,
+          message:
+            failure instanceof Error ? failure.message : "Could not save your decision. Try again.",
+        });
+        decisionInFlight.current = null;
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleRetry() {
     setSaving(true);
     setError(null);
@@ -972,30 +1020,68 @@ export function VibeItemDetailPanel({
             <div className="flex flex-col gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs">
               <div className="flex items-start gap-2 font-medium leading-relaxed text-amber-800 dark:text-amber-300">
                 <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
-                <span>{item.attention.message}</span>
+                <span>
+                  {editPause
+                    ? editPause.source === "release"
+                      ? "Release paused. The Release Agent changed files during its audit. Inspect the worktree before resuming the release or cancelling the attempt."
+                      : "Review paused. The Reviewer changed files during review. Inspect the checkout before continuing with the review or cancelling the attempt."
+                    : item.attention.message}
+                </span>
               </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  type="button"
-                  size="xs"
-                  disabled={saving}
-                  onClick={() => void handleRetry()}
-                >
-                  <RotateCcwIcon className="size-3" />
-                  {item.attention.kind === "merge-blocked" ? "Retry merge" : "Retry now"}
-                </Button>
-                {item.attention.kind !== "merge-blocked" ? (
+              {editPause ? (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="xs"
+                      className="max-md:min-h-11 max-md:px-3"
+                      disabled={saving || decisionInFlight.current === editPause.id}
+                      onClick={() => void handleReviewerEditDecision("resume")}
+                    >
+                      Resume anyway
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="max-md:min-h-11 max-md:px-3"
+                      disabled={saving || decisionInFlight.current === editPause.id}
+                      onClick={() => void handleReviewerEditDecision("cancel")}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                  {decisionError?.pauseId === editPause.id ? (
+                    <p role="alert" className="text-destructive">
+                      {decisionError.message}
+                    </p>
+                  ) : null}
+                </>
+              ) : (
+                <div className="flex flex-wrap gap-2">
                   <Button
                     type="button"
                     size="xs"
-                    variant="outline"
                     disabled={saving}
-                    onClick={() => void handleRequeue()}
+                    onClick={() => void handleRetry()}
                   >
-                    Move to end of queue
+                    <RotateCcwIcon className="size-3" />
+                    {item.attention.kind === "merge-blocked" ? "Retry merge" : "Retry now"}
                   </Button>
-                ) : null}
-              </div>
+                  {item.attention.kind !== "merge-blocked" &&
+                  item.attention.kind !== "reviewer-edit-cancelled" ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={saving}
+                      onClick={() => void handleRequeue()}
+                    >
+                      Move to end of queue
+                    </Button>
+                  ) : null}
+                </div>
+              )}
             </div>
           ) : null}
 

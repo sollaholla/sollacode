@@ -14,6 +14,7 @@ import type {
   VibeReviewId,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/unstable/reactivity";
+import * as Cause from "effect/Cause";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -23,6 +24,12 @@ const fixture = vi.hoisted(() => ({
   itemImages: [] as ReadonlyArray<VibeItemImage>,
   assetUrls: new Map<string, string>(),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  decideReviewerEdit:
+    vi.fn<
+      (
+        args: unknown,
+      ) => Promise<{ _tag: "Success" } | { _tag: "Failure"; cause: Cause.Cause<unknown> }>
+    >(),
 }));
 
 vi.mock("@effect/atom-react", async (importOriginal) => {
@@ -75,6 +82,7 @@ vi.mock("../../state/vibe", () => ({
     moveItem: { _tag: "moveItem" },
     deleteItem: { _tag: "deleteItem" },
     retryItem: { _tag: "retryItem" },
+    decideReviewerEdit: { _tag: "decideReviewerEdit" },
     requeueItem: { _tag: "requeueItem" },
     startItem: { _tag: "startItem" },
     acceptItem: { _tag: "acceptItem" },
@@ -85,7 +93,8 @@ vi.mock("../../state/vibe", () => ({
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => fixture.noopCommand,
+  useAtomCommand: (command: { _tag: string }) =>
+    command._tag === "decideReviewerEdit" ? fixture.decideReviewerEdit : fixture.noopCommand,
 }));
 
 import { TooltipProvider } from "../ui/tooltip";
@@ -224,6 +233,104 @@ function findActivitySection(container: HTMLElement): HTMLElement {
   }
   return section;
 }
+
+describe("VibeItemDetailPanel reviewer edit actions", () => {
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    fixture.decideReviewerEdit.mockReset();
+    fixture.decideReviewerEdit.mockResolvedValue({ _tag: "Success" });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function pausedItem(source: "review" | "release") {
+    return makeItem({
+      status: "needs-you",
+      releaseDecision: source === "release" ? "approved" : null,
+      attention: {
+        kind: "reviewer-edited",
+        message: "Reviewer changed the worktree.",
+        at: "2026-12-10T10:05:00.000Z",
+        reviewerEditPause: { id: "pause-1", source },
+      },
+    });
+  }
+
+  function button(container: HTMLElement, label: string) {
+    const control = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent?.trim() === label,
+    );
+    if (!control) throw new Error(`Missing button "${label}".`);
+    return control;
+  }
+
+  it("resumes the exact review pause and disables both decisions while saving", async () => {
+    type DecisionFailure = { _tag: "Failure"; cause: Cause.Cause<unknown> };
+    let resolve!: (value: DecisionFailure) => void;
+    const promise = new Promise<DecisionFailure>((complete) => {
+      resolve = complete;
+    });
+    fixture.decideReviewerEdit.mockReturnValueOnce(promise);
+    const { container, unmount } = await renderPanel({
+      item: pausedItem("review"),
+      reviews: [makeReview()],
+    });
+    try {
+      expect(container.textContent).toContain("Review paused.");
+      expect(container.textContent).not.toMatch(/Retry now|Move to end of queue|Accept as-is/iu);
+      const resume = button(container, "Resume anyway");
+      const cancel = button(container, "Cancel");
+      await act(async () => resume.click());
+      expect(resume.disabled).toBe(true);
+      expect(cancel.disabled).toBe(true);
+      expect(fixture.decideReviewerEdit).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "resume" },
+      });
+      await act(async () =>
+        resolve({
+          _tag: "Failure",
+          cause: Cause.fail(new Error("This pause has changed.")),
+        }),
+      );
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        "This pause has changed.",
+      );
+      expect(resume.disabled).toBe(false);
+      expect(cancel.disabled).toBe(false);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("cancels the exact release pause and exposes Retry now after the board updates", async () => {
+    const { container, rerender, unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      expect(container.textContent).toContain("Release paused.");
+      await act(async () => button(container, "Cancel").click());
+      expect(fixture.decideReviewerEdit).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "cancel" },
+      });
+      await rerender({
+        item: makeItem({
+          status: "needs-you",
+          attention: {
+            kind: "reviewer-edit-cancelled",
+            at: "2026-12-10T10:06:00.000Z",
+            message: "You cancelled the paused release.",
+          },
+        }),
+      });
+      expect(button(container, "Retry now").disabled).toBe(false);
+      expect(container.textContent).not.toContain("Resume anyway");
+    } finally {
+      await unmount();
+    }
+  });
+});
 
 describe("VibeItemDetailPanel Activity Markdown rendering", () => {
   beforeEach(() => {

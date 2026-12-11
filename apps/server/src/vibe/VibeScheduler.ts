@@ -31,7 +31,9 @@ import {
   hasVibeDeployConfig,
   lowestVibeGrade,
   vibeGradeRank,
+  vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
+  vibeItemReservesAgentCapacity,
   vibeReviewPasses,
 } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
@@ -60,6 +62,7 @@ import {
 } from "./VibeBoards.ts";
 import {
   cleanUpVibeItem,
+  commitAcknowledgedVibeCheckout,
   commitVibeWorktreeLeftovers,
   ensureLocalBranch,
   fastForwardTargetToWorktree,
@@ -534,7 +537,7 @@ export const make = Effect.gen(function* () {
       .withLock(
         Effect.gen(function* () {
           const releases = yield* store
-            .listReleases(item.projectId, 20)
+            .listShippingReleases(item.projectId)
             .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReleaseRecord> => []));
           const shipping = releases.filter(
             (release) => release.status === "shipping" && release.itemIds.includes(item.itemId),
@@ -553,16 +556,27 @@ export const make = Effect.gen(function* () {
             board !== null &&
             (board.deployMode ?? "manual") === "auto" &&
             hasVibeDeployConfig(board);
-          const statusByItem = new Map(items.map((entry) => [entry.itemId, entry.status]));
+          const doneByItem = new Map(
+            items
+              .filter((entry) => entry.status === "done")
+              .map((entry) => [entry.itemId, entry.mergedCommit]),
+          );
+          const knownItems = new Set(items.map((entry) => entry.itemId));
           let autoDeployQueued = false;
           for (const release of shipping) {
-            const landedCommits = release.landedCommits.includes(commit)
-              ? release.landedCommits
-              : [...release.landedCommits, commit];
-            const allLanded = release.itemIds.every((id) => {
-              const status = statusByItem.get(id);
-              return status === undefined || status === "done";
-            });
+            const landedCommits = [
+              ...new Set([
+                ...release.landedCommits,
+                commit,
+                ...release.itemIds.flatMap((id) => {
+                  const landedCommit = doneByItem.get(id);
+                  return landedCommit ? [landedCommit] : [];
+                }),
+              ]),
+            ];
+            const allLanded = release.itemIds.every(
+              (id) => doneByItem.has(id) || !knownItems.has(id),
+            );
             const nextDeployStatus =
               allLanded && shouldAutoDeploy && release.deployStatus === null
                 ? ("queued" as const)
@@ -634,6 +648,56 @@ export const make = Effect.gen(function* () {
       );
       yield* note(item, `Needs you: ${message}`);
     });
+
+  const pauseForReviewerEdit = Effect.fn("VibeScheduler.pauseForReviewerEdit")(function* (
+    item: VibeItemRecord,
+    source: "review" | "release",
+  ) {
+    const message =
+      source === "review"
+        ? "The Reviewer changed files in this checkout. The review is paused while you inspect the changes and decide whether to continue."
+        : "The Release Agent changed files in this worktree. The release is paused while you inspect the changes and decide whether to continue.";
+    const pause = { id: NodeCrypto.randomUUID(), source };
+    const saved = yield* boards
+      .withLock(
+        store.withTransaction(
+          Effect.gen(function* () {
+            const current = Option.getOrNull(yield* store.getItem(item.itemId));
+            if (current === null) return null;
+            if (source === "review") {
+              if (current.status !== "reviewing" || current.activeReviewId !== item.activeReviewId)
+                return null;
+              if (current.activeReviewId !== null) {
+                const review = Option.getOrNull(
+                  yield* store.getReview(VibeReviewId.make(current.activeReviewId)),
+                );
+                if (review?.status !== "running") return null;
+                yield* store.saveReview({ ...review, status: "paused" });
+              }
+            } else if (
+              current.status !== "merging" ||
+              current.releaseDecision !== "approved" ||
+              current.releasePromptMessageId !== item.releasePromptMessageId
+            )
+              return null;
+            const now = yield* nowIso;
+            const next: VibeItemRecord = {
+              ...current,
+              status: "needs-you",
+              attention: { kind: "reviewer-edited", at: now, message, reviewerEditPause: pause },
+              updatedAt: now,
+            };
+            yield* store.saveItem(next);
+            return next;
+          }),
+        ),
+      )
+      .pipe(Effect.mapError(storeFailure("pausing for reviewer edits")));
+    if (saved !== null) {
+      yield* note(saved, message);
+      yield* boards.changed(item.projectId);
+    }
+  });
 
   /**
    * Re-reads the review under the board lock and saves what `patch` returns,
@@ -1797,24 +1861,6 @@ export const make = Effect.gen(function* () {
     context: VibeProjectContext,
   ) =>
     Effect.gen(function* () {
-      if (review.workspaceFingerprint !== null) {
-        const checkout =
-          item.workspaceKind === "worktree" && item.worktreePath
-            ? item.worktreePath
-            : context.workspaceRoot;
-        const now = yield* workspaceFingerprint(boards.git, checkout).pipe(
-          Effect.orElseSucceed(() => null),
-        );
-        if (now !== review.workspaceFingerprint) {
-          yield* closeReview(review, "invalid");
-          yield* needsYou(
-            item,
-            "reviewer-edited",
-            "The reviewer changed files it was only meant to read, so its grades were thrown away. Nothing was reverted; check the item's files before retrying.",
-          );
-          return;
-        }
-      }
       const closed = yield* closeReview(
         review,
         vibeReviewPasses(review.grades, review.targetGrade) ? "passed" : "failed",
@@ -1883,6 +1929,7 @@ export const make = Effect.gen(function* () {
                 releasePromptDispatchedAt: null,
                 releasePromptAttempts: 0,
                 releaseWorkspaceFingerprint: null,
+                releaseAudit: null,
                 releaseNudgedAt: null,
                 releaseConflictFiles: [],
                 updatedAt: now,
@@ -2176,6 +2223,16 @@ export const make = Effect.gen(function* () {
         }
         case "settled": {
           if (observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
+          if (review.workspaceFingerprint !== null) {
+            const fingerprint = yield* workspaceFingerprint(
+              boards.git,
+              workingDirectory(item, context),
+            ).pipe(Effect.orElseSucceed(() => null));
+            if (fingerprint !== review.workspaceFingerprint) {
+              yield* pauseForReviewerEdit(item, "review");
+              return;
+            }
+          }
           if (review.grades.length > 0) {
             yield* finishReview(item, review, board, context);
             return;
@@ -2301,6 +2358,34 @@ export const make = Effect.gen(function* () {
   // Merging & Release Agent Audit
   // -------------------------------------------------------------------------
 
+  const restartReleaseAudit = Effect.fn("VibeScheduler.restartReleaseAudit")(function* (
+    item: VibeItemRecord,
+    targetBranch: string,
+  ) {
+    yield* patchItem(item, (latest, now) =>
+      latest.status === "merging" && latest.releaseDecision === "approved"
+        ? {
+            ...latest,
+            releaseDecision: null,
+            releaseSummary: null,
+            releaseThreadId: null,
+            releasePromptMessageId: null,
+            releasePromptDispatchedAt: null,
+            releasePromptAttempts: 0,
+            releaseWorkspaceFingerprint: null,
+            releaseNudgedAt: null,
+            releaseConflictFiles: [],
+            releaseAudit: { targetBranch, targetCommit: null },
+            updatedAt: now,
+          }
+        : null,
+    );
+    yield* note(
+      item,
+      `The release target ${targetBranch} needs a fresh audit before landing the acknowledged edits.`,
+    );
+  });
+
   const stepMerging = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       const targetBranch =
@@ -2363,7 +2448,11 @@ export const make = Effect.gen(function* () {
         });
 
       // Fast direct-merge path when the user disables the Release Agent review.
-      if (board.autoReleaseReview === false) {
+      if (
+        board.autoReleaseReview === false &&
+        item.releaseDecision !== "approved" &&
+        item.releaseAudit == null
+      ) {
         const landed = yield* landVibeItem(boards.git, {
           root: context.workspaceRoot,
           worktree: worktreePath,
@@ -2421,20 +2510,41 @@ export const make = Effect.gen(function* () {
       // Release Agent audit path (default):
       // Phase 1: Approved by Release Agent -> verify read-only fingerprint & fast-forward target branch.
       if (item.releaseDecision === "approved") {
-        if (item.releaseWorkspaceFingerprint !== null) {
-          const currentFingerprint = yield* workspaceFingerprint(
-            boards.git,
-            workingDirectory(item, context),
-          ).pipe(Effect.orElseSucceed(() => null));
-          if (
-            currentFingerprint !== null &&
-            currentFingerprint !== item.releaseWorkspaceFingerprint
-          ) {
+        const audit = item.releaseAudit;
+        const accepted = audit?.acknowledgedCheckout;
+        let expectedItemCommit: string | undefined;
+        if (accepted !== undefined) {
+          const committed = yield* commitAcknowledgedVibeCheckout(boards.git, {
+            worktree: worktreePath,
+            title: item.title,
+            accepted,
+          }).pipe(Effect.result);
+          if (committed._tag === "Failure" || committed.success.kind === "blocked") {
+            const detail =
+              committed._tag === "Failure" ? committed.failure.detail : committed.success.detail;
             yield* needsYou(
               item,
-              "reviewer-edited",
-              "The Release Agent modified files in the worktree during audit; merge aborted for safety.",
+              "merge-blocked",
+              `Could not commit the acknowledged worktree changes: ${detail}`,
             );
+            return;
+          }
+          if (committed.success.kind === "changed") {
+            yield* pauseForReviewerEdit(item, "release");
+            return;
+          }
+          expectedItemCommit = committed.success.commit;
+
+          if (audit?.targetBranch !== targetBranch || audit.targetCommit === null) {
+            yield* restartReleaseAudit(item, targetBranch);
+            return;
+          }
+        } else if (item.releaseWorkspaceFingerprint !== null) {
+          const currentFingerprint = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (currentFingerprint !== item.releaseWorkspaceFingerprint) {
+            yield* pauseForReviewerEdit(item, "release");
             return;
           }
         }
@@ -2442,7 +2552,25 @@ export const make = Effect.gen(function* () {
           root: context.workspaceRoot,
           worktree: worktreePath,
           targetBranch,
+          ...(expectedItemCommit !== undefined && audit?.targetCommit
+            ? { expectedItemCommit, expectedTargetCommit: audit.targetCommit }
+            : {}),
         }).pipe(Effect.result);
+
+        if (
+          accepted !== undefined &&
+          landed._tag === "Success" &&
+          landed.success.kind === "blocked"
+        ) {
+          if (landed.success.reason === "target-moved") {
+            yield* restartReleaseAudit(item, targetBranch);
+            return;
+          }
+          if (landed.success.reason === "item-moved") {
+            yield* pauseForReviewerEdit(item, "release");
+            return;
+          }
+        }
 
         // If another item landed on targetBranch while this Release Agent was auditing,
         // re-merge targetBranch into the worktree: if still clean, land right away; if
@@ -2477,6 +2605,7 @@ export const make = Effect.gen(function* () {
                     releasePromptDispatchedAt: null,
                     releasePromptAttempts: 0,
                     releaseWorkspaceFingerprint: null,
+                    releaseAudit: null,
                     releaseNudgedAt: null,
                     releaseConflictFiles: conflictFiles,
                     updatedAt: now,
@@ -2663,6 +2792,11 @@ export const make = Effect.gen(function* () {
                 releasePromptDispatchedAt: ts,
                 releasePromptAttempts: 1,
                 releaseWorkspaceFingerprint: fingerprint,
+                releaseAudit: {
+                  targetBranch,
+                  targetCommit:
+                    prepared.success.kind === "clean" ? prepared.success.targetCommit : null,
+                },
                 releaseNudgedAt: null,
                 releaseConflictFiles: [...conflictFiles],
                 updatedAt: ts,
@@ -2929,67 +3063,76 @@ export const make = Effect.gen(function* () {
   /** Starts queued items while their boards, and the host, have room. Boards take turns. */
   const claim = Effect.gen(function* () {
     const allBoards = yield* store.listBoards();
-    const candidates: Array<{ readonly board: VibeBoard; readonly capacity: number }> = [];
-    const liveProjects = new Set<string>();
+    const liveProjects = new Map(allBoards.map((board) => [board.projectId, false]));
     for (const board of allBoards) {
       const context = yield* boards.projectContext(board.projectId);
-      if (Option.isNone(context)) continue;
-      liveProjects.add(board.projectId);
-      if (board.status !== "running") continue;
-      if (board.autoDequeue === false) continue;
-      const capacity =
-        context.value.detection.kind === "worktree" ? Math.max(1, board.maxConcurrentAgents) : 1;
-      candidates.push({ board, capacity });
+      if (Option.isNone(context)) liveProjects.delete(board.projectId);
+      else liveProjects.set(board.projectId, context.value.detection.kind === "worktree");
     }
-    // Items of a removed project can never move on, so they hold no slot.
-    const active = (yield* store.listActiveItems()).filter((item) =>
-      liveProjects.has(item.projectId),
-    );
-    let globalActive = active.length;
-    const activeByProject = new Map<string, number>();
-    const mergeBlockerProjects = new Set<string>();
-    for (const item of active) {
-      activeByProject.set(item.projectId, (activeByProject.get(item.projectId) ?? 0) + 1);
-      if (item.mergePriority) {
-        mergeBlockerProjects.add(item.projectId);
-      }
-    }
-    let progressed = true;
-    while (progressed && globalActive < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
-      progressed = false;
-      for (const { board, capacity } of candidates) {
-        if (globalActive >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) break;
-        // Hold new work while a priority merge blocker is actively resolving on this board.
-        if (mergeBlockerProjects.has(board.projectId)) continue;
-        if ((activeByProject.get(board.projectId) ?? 0) >= capacity) continue;
-        const claimed = yield* boards.withLock(
-          Effect.gen(function* () {
+
+    const claimed = yield* boards.withLock(
+      Effect.gen(function* () {
+        const active = (yield* store.listCapacityItems()).filter(
+          (item) => liveProjects.has(item.projectId) && vibeItemReservesAgentCapacity(item),
+        );
+        const reservedByProject = new Map<string, number>();
+        const mergeBlockerProjects = new Set<string>();
+        for (const item of active) {
+          reservedByProject.set(item.projectId, (reservedByProject.get(item.projectId) ?? 0) + 1);
+          if (item.mergePriority) mergeBlockerProjects.add(item.projectId);
+        }
+        const candidates = (yield* store.listBoards()).filter(
+          (board) =>
+            liveProjects.has(board.projectId) &&
+            board.status === "running" &&
+            board.autoDequeue !== false &&
+            !mergeBlockerProjects.has(board.projectId),
+        );
+        const started: Array<VibeItemRecord> = [];
+        let progressed = true;
+        while (progressed && active.length + started.length < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
+          progressed = false;
+          for (const board of candidates) {
+            if (active.length + started.length >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) break;
+            if (mergeBlockerProjects.has(board.projectId)) continue;
+            const capacity = liveProjects.get(board.projectId)
+              ? Math.max(1, board.maxConcurrentAgents)
+              : 1;
+            const occupied = reservedByProject.get(board.projectId) ?? 0;
+            if (occupied >= capacity) continue;
             const items = yield* store.listItems(board.projectId);
             const next =
               items.find((item) => item.status === "queued" && item.mergePriority) ??
               items.find((item) => item.status === "queued");
-            if (!next) return null;
+            if (!next) continue;
             const now = yield* nowIso;
-            const started: VibeItemRecord = {
+            const item: VibeItemRecord = {
               ...next,
               status: "working",
               startedAt: next.startedAt ?? now,
               promptMessageId: null,
               updatedAt: now,
             };
-            yield* store.saveItem(started);
-            return started;
-          }),
-        );
-        if (claimed === null) continue;
-        progressed = true;
-        globalActive += 1;
-        activeByProject.set(board.projectId, (activeByProject.get(board.projectId) ?? 0) + 1);
-        yield* boards.changed(board.projectId);
-        yield* note(claimed, "Picked up from the queue.");
-      }
+            yield* store.saveItem(item);
+            started.push(item);
+            reservedByProject.set(board.projectId, occupied + 1);
+            if (item.mergePriority) mergeBlockerProjects.add(board.projectId);
+            progressed = true;
+          }
+        }
+        return started;
+      }),
+    );
+    for (const item of claimed) {
+      yield* boards.changed(item.projectId);
+      yield* note(item, "Picked up from the queue.");
     }
   });
+
+  const canReconcileNeedsYou = (item: VibeItemRecord) =>
+    item.status === "needs-you" &&
+    !vibeItemAwaitsReviewerEditDecision(item) &&
+    item.attention?.kind !== "reviewer-edit-cancelled";
 
   const isThreadActivelyWorking = (shell: OrchestrationThreadShell): boolean =>
     shell.archivedAt === null &&
@@ -3009,7 +3152,7 @@ export const make = Effect.gen(function* () {
       const context = yield* boards.projectContext(board.projectId);
       if (Option.isNone(context)) continue;
       const items = yield* store.listItems(board.projectId).pipe(Effect.orElseSucceed(() => []));
-      const waiting = items.filter((item) => item.status === "needs-you");
+      const waiting = items.filter(canReconcileNeedsYou);
       if (waiting.length === 0) continue;
       const desiredBuilderModel = yield* resolveModel(board, context.value);
       for (const item of waiting) {
@@ -3021,7 +3164,7 @@ export const make = Effect.gen(function* () {
         //    clear the Needs-you alert immediately and return the item to Working.
         if (isThreadActivelyWorking(shell.value)) {
           const saved = yield* patchItem(item, (latest, now) =>
-            latest.status === "needs-you" && latest.workerThreadId === item.workerThreadId
+            canReconcileNeedsYou(latest) && latest.workerThreadId === item.workerThreadId
               ? {
                   ...latest,
                   status: "working",
@@ -3077,7 +3220,7 @@ export const make = Effect.gen(function* () {
           }).pipe(Effect.result);
           if (dispatched._tag === "Success") {
             const saved = yield* patchItem(item, (latest, now) =>
-              latest.status === "needs-you" && latest.workerThreadId === item.workerThreadId
+              canReconcileNeedsYou(latest) && latest.workerThreadId === item.workerThreadId
                 ? {
                     ...latest,
                     status: "working",

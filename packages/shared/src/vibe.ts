@@ -5,6 +5,7 @@ import {
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
   type VibeGrade,
+  type VibeItem,
   type VibeItemStatus,
 } from "@t3tools/contracts";
 
@@ -60,7 +61,16 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
   }
 }
 
-/** Whether an item holds one of its board's agent slots. */
+export function vibeItemAwaitsReviewerEditDecision(item: Pick<VibeItem, "status" | "attention">) {
+  return item.status === "needs-you" && item.attention?.kind === "reviewer-edited";
+}
+
+/** Running work and reviewer edit pauses both count toward pickup capacity. */
+export function vibeItemReservesAgentCapacity(item: Pick<VibeItem, "status" | "attention">) {
+  return vibeItemHoldsAgentSlot(item.status) || vibeItemAwaitsReviewerEditDecision(item);
+}
+
+/** Whether an item is active in the scheduler and board counts. */
 export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
   return status === "working" || status === "reviewing" || status === "merging";
 }

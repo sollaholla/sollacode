@@ -167,6 +167,7 @@ export const VibeAttentionKind = Schema.Literals([
   "review-not-submitted",
   /** The reviewer changed files it was only meant to read. */
   "reviewer-edited",
+  "reviewer-edit-cancelled",
   /** Every allowed review round failed. */
   "review-cap",
   /** The passed work could not land on its base branch. */
@@ -178,10 +179,16 @@ export const VibeAttentionKind = Schema.Literals([
 ]);
 export type VibeAttentionKind = typeof VibeAttentionKind.Type;
 
+export const VibeReviewerEditPause = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  source: Schema.Literals(["review", "release"]),
+});
+
 export const VibeAttention = Schema.Struct({
   kind: VibeAttentionKind,
   message: TrimmedNonEmptyString,
   at: IsoDateTime,
+  reviewerEditPause: Schema.optionalKey(VibeReviewerEditPause),
 });
 export type VibeAttention = typeof VibeAttention.Type;
 
@@ -312,7 +319,13 @@ export const VibeDisciplineGrade = Schema.Struct({
 });
 export type VibeDisciplineGrade = typeof VibeDisciplineGrade.Type;
 
-export const VibeReviewStatus = Schema.Literals(["running", "passed", "failed", "invalid"]);
+export const VibeReviewStatus = Schema.Literals([
+  "running",
+  "paused",
+  "passed",
+  "failed",
+  "invalid",
+]);
 export type VibeReviewStatus = typeof VibeReviewStatus.Type;
 
 export const VibeReview = Schema.Struct({
@@ -333,7 +346,7 @@ export const VibeReview = Schema.Struct({
 });
 export type VibeReview = typeof VibeReview.Type;
 
-export const VibeReleaseStatus = Schema.Literals(["shipping", "shipped"]);
+export const VibeReleaseStatus = Schema.Literals(["shipping", "shipped", "cancelled"]);
 export type VibeReleaseStatus = typeof VibeReleaseStatus.Type;
 
 export const VibeReleaseHistoryEntry = Schema.Struct({
@@ -470,6 +483,13 @@ export type VibeBoardRef = typeof VibeBoardRef.Type;
 
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
+
+export const VibeReviewerEditDecisionInput = Schema.Struct({
+  itemId: VibeItemId,
+  pauseId: TrimmedNonEmptyString,
+  decision: Schema.Literals(["resume", "cancel"]),
+});
+export type VibeReviewerEditDecisionInput = typeof VibeReviewerEditDecisionInput.Type;
 
 export const VibeItemAcceptInput = Schema.Struct({
   itemId: VibeItemId,

@@ -19,6 +19,7 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
           operation: `Vibe.git.${args[0] ?? "command"}`,
           cwd,
           args,
+          ...(options?.env ? { env: options.env } : {}),
           allowNonZeroExit: true,
           timeoutMs: options?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           maxOutputBytes: options?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,

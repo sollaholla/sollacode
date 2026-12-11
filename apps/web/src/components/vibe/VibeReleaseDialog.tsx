@@ -667,15 +667,21 @@ function ReleaseHistoryRow({
               "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
               entry.status === "shipped"
                 ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+                : entry.status === "cancelled"
+                  ? "bg-muted text-muted-foreground"
+                  : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
             )}
           >
             {entry.status === "shipped" ? (
               <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
-            ) : (
+            ) : entry.status === "shipping" ? (
               <RocketIcon className="size-2.5" aria-hidden="true" />
-            )}
-            {entry.status === "shipped" ? "Shipped" : "Shipping…"}
+            ) : null}
+            {entry.status === "shipped"
+              ? "Shipped"
+              : entry.status === "cancelled"
+                ? "Cancelled"
+                : "Shipping…"}
           </span>
           {deployBadge ? (
             <span
@@ -698,9 +704,11 @@ function ReleaseHistoryRow({
               {deployBadge.label}
             </span>
           ) : null}
-          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-            {entry.autoApproved ? "Auto-merged" : "Released"}
-          </span>
+          {entry.status !== "cancelled" ? (
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              {entry.autoApproved ? "Auto-merged" : "Released"}
+            </span>
+          ) : null}
           {entry.baseBranch ? (
             <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
               <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />

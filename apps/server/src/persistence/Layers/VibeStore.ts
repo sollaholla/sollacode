@@ -26,6 +26,7 @@ import {
   VibeReleaseId,
   VibeReleaseStatus,
   VibeReviewId,
+  VibeReviewerEditPause,
   VibeReviewStatus,
   VibeTag,
   VibeTagStylesMap,
@@ -41,6 +42,7 @@ import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
 import {
   VibeAdvisorReason,
+  VibeReleaseAudit,
   VibeStore,
   type VibeImageRow,
   type VibeItemRecord,
@@ -177,6 +179,8 @@ const ItemDbRow = Schema.Struct({
   attentionKind: Schema.NullOr(VibeAttentionKind),
   attentionMessage: NullableString,
   attentionAt: Schema.NullOr(IsoDateTime),
+  reviewerEditPause: Schema.NullOr(Schema.fromJsonString(VibeReviewerEditPause)),
+  releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
   mergedCommit: NullableString,
   releaseApprovedAt: Schema.NullOr(IsoDateTime),
   releaseThreadId: Schema.NullOr(ThreadId),
@@ -256,6 +260,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
             kind: row.attentionKind,
             message: attentionMessage as NonNullable<VibeItemRecord["attention"]>["message"],
             at: row.attentionAt,
+            ...(row.reviewerEditPause !== null ? { reviewerEditPause: row.reviewerEditPause } : {}),
           }
         : null,
     mergedCommit: nonEmptyOrNull(row.mergedCommit) as VibeItemRecord["mergedCommit"],
@@ -288,6 +293,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     releasePromptMessageId: row.releasePromptMessageId,
     releasePromptDispatchedAt: row.releasePromptDispatchedAt,
     releasePromptAttempts: row.releasePromptAttempts,
+    ...(row.releaseAudit !== null ? { releaseAudit: row.releaseAudit } : {}),
     releaseWorkspaceFingerprint: row.releaseWorkspaceFingerprint,
     releaseNudgedAt: row.releaseNudgedAt,
     releaseConflictFiles: row.releaseConflictFiles,
@@ -335,6 +341,8 @@ const ITEM_COLUMNS = `
   attention_kind AS "attentionKind",
   attention_message AS "attentionMessage",
   attention_at AS "attentionAt",
+  reviewer_edit_pause_json AS "reviewerEditPause",
+  release_audit_json AS "releaseAudit",
   merged_commit AS "mergedCommit",
   release_approved_at AS "releaseApprovedAt",
   release_thread_id AS "releaseThreadId",
@@ -582,11 +590,12 @@ const makeVibeStore = Effect.gen(function* () {
   });
 
   const listActiveItemRows = SqlSchema.findAll({
-    Request: Schema.Void,
+    Request: Schema.Boolean,
     Result: ItemDbRow,
-    execute: () => sql`
+    execute: (includeReservations) => sql`
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
       WHERE status IN ('working', 'reviewing', 'merging')
+        OR (${includeReservations ? 1 : 0} = 1 AND status = 'needs-you' AND attention_kind = 'reviewer-edited')
       ORDER BY started_at ASC, position ASC, item_id ASC
     `,
   });
@@ -631,6 +640,15 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const listShippingReleaseRows = SqlSchema.findAll({
+    Request: ProjectId,
+    Result: ReleaseDbRow,
+    execute: (projectId) => sql`
+      SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
+      WHERE project_id = ${projectId} AND status = 'shipping'
+    `,
+  });
+
   const listReleaseRows = SqlSchema.findAll({
     Request: Schema.Struct({ projectId: ProjectId, limit: NonNegativeInt }),
     Result: ReleaseDbRow,
@@ -672,6 +690,10 @@ const makeVibeStore = Effect.gen(function* () {
       attentionKind: item.attention?.kind ?? null,
       attentionMessage: item.attention?.message ?? null,
       attentionAt: item.attention?.at ?? null,
+      reviewerEditPause: item.attention?.reviewerEditPause
+        ? JSON.stringify(item.attention.reviewerEditPause)
+        : null,
+      releaseAudit: item.releaseAudit ? JSON.stringify(item.releaseAudit) : null,
       mergedCommit: item.mergedCommit,
       releaseApprovedAt: item.releaseApprovedAt ?? null,
       releaseThreadId: item.releaseThreadId ?? null,
@@ -701,7 +723,8 @@ const makeVibeStore = Effect.gen(function* () {
             review_round_limit, active_review_id, prompt_seq, prompt_text, prompt_message_id,
             prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at,
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
-            advisor_reason, attention_kind, attention_message, attention_at, merged_commit,
+            advisor_reason, attention_kind, attention_message, attention_at, reviewer_edit_pause_json,
+            release_audit_json, merged_commit,
             release_approved_at, release_thread_id, release_decision, release_summary,
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
@@ -718,7 +741,8 @@ const makeVibeStore = Effect.gen(function* () {
             ${values.submittedAt}, ${values.advisorPromptMessageId},
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
-            ${values.attentionAt}, ${values.mergedCommit}, ${values.releaseApprovedAt},
+            ${values.attentionAt}, ${values.reviewerEditPause}, ${values.releaseAudit},
+            ${values.mergedCommit}, ${values.releaseApprovedAt},
             ${values.releaseThreadId}, ${values.releaseDecision}, ${values.releaseSummary},
             ${values.releaseVersion}, ${values.mergePriority}, ${values.releasePromptMessageId},
             ${values.releasePromptDispatchedAt}, ${values.releasePromptAttempts},
@@ -758,6 +782,8 @@ const makeVibeStore = Effect.gen(function* () {
             attention_kind = ${values.attentionKind},
             attention_message = ${values.attentionMessage},
             attention_at = ${values.attentionAt},
+            reviewer_edit_pause_json = ${values.reviewerEditPause},
+            release_audit_json = ${values.releaseAudit},
             merged_commit = ${values.mergedCommit},
             release_approved_at = ${values.releaseApprovedAt},
             release_thread_id = ${values.releaseThreadId},
@@ -1147,8 +1173,26 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map(toItemRecord)),
         Effect.mapError(mapStoreError("VibeStore.listItems")),
       ),
+    withTransaction: (effect) =>
+      sql
+        .withTransaction(effect)
+        .pipe(
+          Effect.catchTag("SqlError", (error) =>
+            Effect.fail(toPersistenceSqlError("VibeStore.withTransaction")(error)),
+          ),
+        ),
+    listShippingReleases: (projectId) =>
+      listShippingReleaseRows(projectId).pipe(
+        Effect.map((rows) => rows.map(toReleaseRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listShippingReleases")),
+      ),
+    listCapacityItems: () =>
+      listActiveItemRows(true).pipe(
+        Effect.map((rows) => rows.map(toItemRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listCapacityItems")),
+      ),
     listActiveItems: () =>
-      listActiveItemRows(undefined).pipe(
+      listActiveItemRows(false).pipe(
         Effect.map((rows) => rows.map(toItemRecord)),
         Effect.mapError(mapStoreError("VibeStore.listActiveItems")),
       ),
