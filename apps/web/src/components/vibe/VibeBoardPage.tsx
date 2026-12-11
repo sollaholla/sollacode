@@ -101,6 +101,7 @@ import {
   SlidersHorizontalIcon,
   SparklesIcon,
   TagIcon,
+  Trash2Icon,
   Undo2Icon,
   XIcon,
 } from "lucide-react";
@@ -217,31 +218,81 @@ const FRESH_CHAT_TRADEOFF =
   "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 const TICKET_CHAT_OPTION_CLASS =
   "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
-const AUTO_INTAKE_MODEL_STORAGE_PREFIX = "solla:vibe:autoIntakeModel:";
+const AUTO_INTAKE_MODEL_STORAGE_KEY = "solla:vibe:autoIntakeModels";
+const AUTO_INTAKE_MODEL_LEGACY_PREFIX = "solla:vibe:autoIntakeModel:";
+const AUTO_INTAKE_MODEL_MAX_ENTRIES = 32;
+
+function parseStoredModelSelection(raw: unknown): ModelSelection | null {
+  if (!raw || typeof raw !== "object") return null;
+  const parsed = raw as Partial<ModelSelection>;
+  if (
+    typeof parsed.instanceId === "string" &&
+    parsed.instanceId.length > 0 &&
+    typeof parsed.model === "string" &&
+    parsed.model.length > 0
+  ) {
+    return createModelSelection(
+      parsed.instanceId as ProviderInstanceId,
+      parsed.model,
+      Array.isArray(parsed.options) ? parsed.options : undefined,
+    );
+  }
+  return null;
+}
+
+function readAutoIntakeModelMap(): Record<string, ModelSelection> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(AUTO_INTAKE_MODEL_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const entries: Record<string, ModelSelection> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      const selection = parseStoredModelSelection(value);
+      if (selection) entries[key] = selection;
+    }
+    return entries;
+  } catch {
+    return {};
+  }
+}
+
+function writeAutoIntakeModelMap(entries: Record<string, ModelSelection>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const keys = Object.keys(entries);
+    const bounded =
+      keys.length <= AUTO_INTAKE_MODEL_MAX_ENTRIES
+        ? entries
+        : Object.fromEntries(
+            keys.slice(-AUTO_INTAKE_MODEL_MAX_ENTRIES).map((key) => [key, entries[key]!]),
+          );
+    window.localStorage.setItem(AUTO_INTAKE_MODEL_STORAGE_KEY, JSON.stringify(bounded));
+  } catch {
+    // Ignore storage quota / private-mode errors.
+  }
+}
 
 function readRememberedAutoIntakeModel(
   environmentId: EnvironmentId,
   projectId: ProjectId,
 ): ModelSelection | null {
   if (typeof window === "undefined") return null;
+  const mapKey = `${environmentId}:${projectId}`;
+  const map = readAutoIntakeModelMap();
+  if (map[mapKey]) return map[mapKey];
+  // Migrate any legacy per-project key into the single bounded map.
   try {
-    const raw = window.localStorage.getItem(
-      `${AUTO_INTAKE_MODEL_STORAGE_PREFIX}${environmentId}:${projectId}`,
-    );
+    const legacyKey = `${AUTO_INTAKE_MODEL_LEGACY_PREFIX}${mapKey}`;
+    const raw = window.localStorage.getItem(legacyKey);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ModelSelection> | null;
-    if (
-      parsed &&
-      typeof parsed.instanceId === "string" &&
-      parsed.instanceId.length > 0 &&
-      typeof parsed.model === "string" &&
-      parsed.model.length > 0
-    ) {
-      return createModelSelection(
-        parsed.instanceId as ProviderInstanceId,
-        parsed.model,
-        Array.isArray(parsed.options) ? parsed.options : undefined,
-      );
+    const selection = parseStoredModelSelection(JSON.parse(raw));
+    window.localStorage.removeItem(legacyKey);
+    if (selection) {
+      map[mapKey] = selection;
+      writeAutoIntakeModelMap(map);
+      return selection;
     }
   } catch {
     // Ignore corrupt localStorage entries.
@@ -255,14 +306,11 @@ function writeRememberedAutoIntakeModel(
   selection: ModelSelection,
 ): void {
   if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(
-      `${AUTO_INTAKE_MODEL_STORAGE_PREFIX}${environmentId}:${projectId}`,
-      JSON.stringify(selection),
-    );
-  } catch {
-    // Ignore storage quota / private-mode errors.
-  }
+  const mapKey = `${environmentId}:${projectId}`;
+  const map = readAutoIntakeModelMap();
+  delete map[mapKey];
+  map[mapKey] = selection;
+  writeAutoIntakeModelMap(map);
 }
 const QUEUE_DROPPABLE_ID = "vibe-column-queue";
 const IN_PROGRESS_DROPPABLE_ID = "vibe-column-in-progress";
@@ -1463,7 +1511,12 @@ export function VibeBoardPage({
   const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
     reportFailure: false,
   });
+  const clearDone = useAtomCommand(vibeEnvironment.clearDone, { reportFailure: false });
+  const cleanupStorage = useAtomCommand(vibeEnvironment.cleanupStorage, { reportFailure: false });
   const [clearingInterruptHold, setClearingInterruptHold] = useState(false);
+  const [confirmClearDoneOpen, setConfirmClearDoneOpen] = useState(false);
+  const [clearingDone, setClearingDone] = useState(false);
+  const [cleaningStorage, setCleaningStorage] = useState(false);
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -1480,6 +1533,81 @@ export function VibeBoardPage({
   const releaseDetailFocusRef = useRef<(() => HTMLButtonElement | null) | null>(null);
   const releaseFocusCleanupRef = useRef<(() => void) | null>(null);
   const boardHeaderRef = useRef<HTMLElement>(null);
+  const doneItemsCount = useMemo(
+    () => (snapshot?.items ?? []).filter((item) => item.status === "done").length,
+    [snapshot?.items],
+  );
+  const keptWorktreeCount = snapshot?.keptWorktreeCount ?? 0;
+
+  async function handleClearDone() {
+    if (clearingDone) return;
+    setClearingDone(true);
+    try {
+      const result = await clearDone({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: "Could not clear finished items",
+          description:
+            squashAtomCommandFailure(result) instanceof Error
+              ? (squashAtomCommandFailure(result) as Error).message
+              : "Try again in a moment.",
+        });
+        return;
+      }
+      setConfirmClearDoneOpen(false);
+      const count = result.value.deletedCount;
+      toastManager.add({
+        type: "success",
+        title:
+          count === 0
+            ? "No finished items to clear"
+            : `Cleared ${count} finished ${count === 1 ? "item" : "items"}`,
+      });
+    } finally {
+      setClearingDone(false);
+    }
+  }
+
+  async function handleCleanupStorage() {
+    if (cleaningStorage) return;
+    setCleaningStorage(true);
+    try {
+      const result = await cleanupStorage({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag === "Failure") {
+        toastManager.add({
+          type: "error",
+          title: "Worktree cleanup failed",
+          description:
+            squashAtomCommandFailure(result) instanceof Error
+              ? (squashAtomCommandFailure(result) as Error).message
+              : "Try again in a moment.",
+        });
+        return;
+      }
+      const { removedWorktrees, removedBranches, keptWorktrees } = result.value;
+      toastManager.add({
+        type: "success",
+        title:
+          removedWorktrees > 0 || removedBranches > 0
+            ? `Removed ${removedWorktrees} ${removedWorktrees === 1 ? "worktree" : "worktrees"}`
+            : "No clean worktrees to remove",
+        description:
+          keptWorktrees > 0
+            ? `${keptWorktrees} ${keptWorktrees === 1 ? "worktree was" : "worktrees were"} kept because of uncommitted or unmerged changes.`
+            : undefined,
+      });
+    } finally {
+      setCleaningStorage(false);
+    }
+  }
+
   const openItem = (itemId: VibeItemId, trigger?: HTMLButtonElement) => {
     detailTriggerRef.current = trigger ?? null;
     releaseDetailFocusRef.current = null;
@@ -4511,19 +4639,64 @@ export function VibeBoardPage({
                       }
                     />
                   ) : null}
-                  {columns.shippedArchive.length > 0 ? (
-                    <div className="mt-1 border-t border-border/60 pt-2">
+                  {keptWorktreeCount > 0 ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px]">
+                      <span className="min-w-0 truncate text-amber-800 dark:text-amber-200">
+                        {keptWorktreeCount} kept{" "}
+                        {keptWorktreeCount === 1 ? "worktree" : "worktrees"}
+                      </span>
                       <button
                         type="button"
-                        onClick={() => setShowShippedArchive((prev) => !prev)}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                        disabled={cleaningStorage}
+                        onClick={() => void handleCleanupStorage()}
+                        className="inline-flex h-5 shrink-0 items-center rounded-full border border-amber-500/40 bg-background/80 px-2 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-200"
                       >
-                        <span className="inline-flex items-center gap-1.5">
-                          <RocketIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
-                          Shipped archive ({columns.shippedArchive.length})
-                        </span>
-                        <span className="text-[10px]">{showShippedArchive ? "Hide" : "View"}</span>
+                        {cleaningStorage ? "Cleaning…" : "Clean up"}
                       </button>
+                    </div>
+                  ) : null}
+                  {doneItemsCount > 0 && columns.shippedArchive.length === 0 ? (
+                    <div className="flex items-center justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearDoneOpen(true)}
+                        className="inline-flex h-5 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 text-[10px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive"
+                      >
+                        <Trash2Icon className="size-2.5 shrink-0" />
+                        Clear done ({doneItemsCount})
+                      </button>
+                    </div>
+                  ) : null}
+                  {columns.shippedArchive.length > 0 ? (
+                    <div className="mt-1 border-t border-border/60 pt-2">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowShippedArchive((prev) => !prev)}
+                          className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-1.5">
+                            <RocketIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                            <span className="truncate">
+                              Shipped archive ({columns.shippedArchive.length})
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-[10px]">
+                            {showShippedArchive ? "Hide" : "View"}
+                          </span>
+                        </button>
+                        {doneItemsCount > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmClearDoneOpen(true)}
+                            title="Clear finished Done items from this board"
+                            className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 text-[10px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive"
+                          >
+                            <Trash2Icon className="size-2.5 shrink-0" />
+                            Clear
+                          </button>
+                        ) : null}
+                      </div>
                       {showShippedArchive ? (
                         <div className="mt-1.5 flex flex-col gap-2">
                           {columns.shippedArchive.map((item) => (
@@ -4608,6 +4781,39 @@ export function VibeBoardPage({
           autoTagRunning={autoTagRunning}
         />
       ) : null}
+
+      <Dialog open={confirmClearDoneOpen} onOpenChange={setConfirmClearDoneOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Clear finished items?</DialogTitle>
+            <DialogDescription>
+              Removes {doneItemsCount} finished {doneItemsCount === 1 ? "item" : "items"} from the
+              board, cleans up their unreferenced attachments and clean worktrees, and archives
+              their idle chats. Merged commits in your Git repository and Release History are kept.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={clearingDone}
+              onClick={() => setConfirmClearDoneOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={clearingDone}
+              onClick={() => void handleClearDone()}
+            >
+              {clearingDone ? "Clearing…" : `Clear ${doneItemsCount} done`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {snapshot ? (
         <VibeReleaseDialog

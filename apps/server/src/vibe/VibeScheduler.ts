@@ -40,6 +40,7 @@ import {
 } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -51,6 +52,8 @@ import * as Stream from "effect/Stream";
 
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { ServerConfig } from "../config.ts";
+import { freeDiskBytes } from "../persistence/DatabaseCompaction.ts";
 import type {
   VibeItemRecord,
   VibeReleaseRecord,
@@ -68,7 +71,7 @@ import {
   type VibeProjectContext,
 } from "./VibeBoards.ts";
 import {
-  cleanUpVibeItem,
+  cleanUpVibeItemDetailed,
   checkoutFromFingerprint,
   checkoutFingerprint,
   commitAcknowledgedVibeCheckout,
@@ -81,6 +84,7 @@ import {
   isVibeWorktreeOfRepository,
   landVibeItem,
   prepareVibeMergeInWorktree,
+  sweepVibeCrashTempDirs,
   vibeBranchName,
   workspaceFingerprint,
 } from "./vibeGit.ts";
@@ -104,6 +108,61 @@ import {
 
 /** How often the loop looks at every board when nothing woke it sooner. */
 export const VIBE_POLL_INTERVAL_MS = 2_000;
+/** Minimum free disk headroom required before creating a new Vibe git worktree (5 GiB). */
+export const VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES = 5 * 1024 * 1024 * 1024;
+/** Maximum release audits per canonical shared Release Agent chat before rotating to a fresh epoch. */
+export const VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS = 40;
+/** Periodic background maintenance interval for retrying worktree cleanup, pruning orphans, and archiving old settled Vibe threads. */
+const VIBE_STORAGE_MAINTENANCE_INTERVAL_MS = 30 * 60 * 1_000;
+/** Settled Vibe helper threads (`vibe-intake:`, `vibe-tag:`) auto-archive after 24 hours. */
+const VIBE_HELPER_AUTO_ARCHIVE_MS = 24 * 60 * 60 * 1_000;
+/** Settled finished Vibe item/review/advisor/deploy/rotated-release threads auto-archive after 7 days. */
+const VIBE_DONE_THREAD_AUTO_ARCHIVE_MS = 7 * 24 * 60 * 60 * 1_000;
+/** Maximum entries kept in long-lived scheduler memory caches to prevent unbounded growth. */
+const MAX_SCHEDULER_CACHE_ENTRIES = 500;
+
+const parsePositiveIntEnv = (raw: string | undefined, fallback: number): number => {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/u.test(trimmed)) return fallback;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) ? value : fallback;
+};
+
+const addBounded = (set: Set<string>, value: string, max = MAX_SCHEDULER_CACHE_ENTRIES): void => {
+  if (set.has(value)) return;
+  set.add(value);
+  while (set.size > max) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+};
+
+const setBounded = <V>(
+  map: Map<string, V>,
+  key: string,
+  value: V,
+  max = MAX_SCHEDULER_CACHE_ENTRIES,
+): void => {
+  map.delete(key);
+  map.set(key, value);
+  while (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+};
+
+const isProjectSharedReleaseThread = (threadId: string, projectId: string): boolean => {
+  const canonical = `${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`;
+  return (
+    threadId === canonical ||
+    (threadId.startsWith(`${canonical}:e`) && /^e\d+$/u.test(threadId.slice(canonical.length + 1)))
+  );
+};
+
+const formatGiB = (bytes: number): string => `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 /** A chat must look finished this long, across polls, before the loop acts on it. */
 export const VIBE_SETTLE_STABLE_MS = 3_000;
 /** A prompt with no turn after this long is sent again. */
@@ -156,6 +215,8 @@ export interface VibeSchedulerShape {
   readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   /** One pass over every board. Exposed for tests; the running loop calls it itself. */
   readonly drain: Effect.Effect<void>;
+  /** Runs one storage maintenance pass (worktree retries, orphan prune, crash temp sweep, old thread archival). */
+  readonly runStorageMaintenance: Effect.Effect<void>;
 }
 
 export class VibeScheduler extends Context.Service<VibeScheduler, VibeSchedulerShape>()(
@@ -196,8 +257,22 @@ export const make = Effect.gen(function* () {
   const boards = yield* VibeBoards;
   const engine = yield* OrchestrationEngine.OrchestrationEngineService;
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+  const serverConfig = yield* Effect.serviceOption(ServerConfig);
   const store = boards.store;
   const started = yield* Ref.make(false);
+  const minWorktreeFreeDiskBytes = () =>
+    parsePositiveIntEnv(
+      process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES,
+      VIBE_DEFAULT_MIN_WORKTREE_FREE_DISK_BYTES,
+    );
+  const maxReleaseThreadTurns = () =>
+    Math.max(
+      1,
+      parsePositiveIntEnv(
+        process.env.T3CODE_VIBE_MAX_RELEASE_THREAD_TURNS,
+        VIBE_DEFAULT_MAX_RELEASE_THREAD_TURNS,
+      ),
+    );
   /** Per chat: the finished turn last seen and since when, for the settle check. */
   const settleSeen = new Map<string, { readonly key: string; readonly since: number }>();
   /** Per chat: model key last synced to the thread so back-to-back polls do not double-switch. */
@@ -276,7 +351,7 @@ export const make = Effect.gen(function* () {
             )
           : undefined);
       if (!item) {
-        summarizedSettledThreads.add(input.threadId);
+        addBounded(summarizedSettledThreads, input.threadId);
         return;
       }
 
@@ -287,12 +362,12 @@ export const make = Effect.gen(function* () {
         })
         .pipe(Effect.orElseSucceed(() => Option.none()));
       if (Option.isNone(last)) {
-        summarizedSettledThreads.add(input.threadId);
+        addBounded(summarizedSettledThreads, input.threadId);
         return;
       }
       const cleaned = stripAgentStopToken(last.value.text).trim();
       if (cleaned.length === 0) {
-        summarizedSettledThreads.add(input.threadId);
+        addBounded(summarizedSettledThreads, input.threadId);
         return;
       }
       const bounded = clip(cleaned, VIBE_ARCHIVED_CHAT_SUMMARY_MAX_LENGTH);
@@ -338,7 +413,7 @@ export const make = Effect.gen(function* () {
       // Also save a concise bounded summary note once if not already present.
       const prefix = `${input.role} summary: `;
       const existingNotes = yield* store
-        .listRecentNotes(item.projectId, 20)
+        .listItemNotes(item.itemId, 20)
         .pipe(Effect.orElseSucceed(() => []));
       const alreadyRecorded = existingNotes.some(
         (entry) =>
@@ -349,7 +424,7 @@ export const make = Effect.gen(function* () {
       if (!alreadyRecorded) {
         yield* note(item, `${prefix}${bounded}`);
       }
-      summarizedSettledThreads.add(input.threadId);
+      addBounded(summarizedSettledThreads, input.threadId);
     }).pipe(Effect.ignoreCause({ log: false }));
 
   const settleSingleThreadIfReady = (threadId: ThreadId, prefix: string) =>
@@ -368,7 +443,7 @@ export const make = Effect.gen(function* () {
       }
       const attempts = settleThreadAttempts.get(threadId) ?? 0;
       if (attempts >= MAX_DONE_SETTLE_ATTEMPTS) return true;
-      settleThreadAttempts.set(threadId, attempts + 1);
+      setBounded(settleThreadAttempts, threadId, attempts + 1);
       const settled = yield* engine
         .dispatch({
           type: "thread.settle",
@@ -392,7 +467,7 @@ export const make = Effect.gen(function* () {
   const settleDoneItemThreads = (item: VibeItemRecord) =>
     Effect.gen(function* () {
       const reviews = yield* store
-        .listReviews(item.projectId)
+        .listItemReviews(item.itemId)
         .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
       const threadEntries: Array<{
         readonly threadId: ThreadId;
@@ -407,14 +482,12 @@ export const make = Effect.gen(function* () {
       }
       if (
         item.releaseThreadId &&
-        item.releaseThreadId !== ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`)
+        !isProjectSharedReleaseThread(item.releaseThreadId, item.projectId)
       ) {
         threadEntries.push({ threadId: item.releaseThreadId, role: "Release" });
       }
       for (const review of reviews) {
-        if (review.itemId === item.itemId) {
-          threadEntries.push({ threadId: review.reviewerThreadId, role: "Reviewer", review });
-        }
+        threadEntries.push({ threadId: review.reviewerThreadId, role: "Reviewer", review });
       }
       let allSettled = true;
       for (const entry of threadEntries) {
@@ -428,48 +501,41 @@ export const make = Effect.gen(function* () {
         if (!done) allSettled = false;
       }
       if (allSettled) {
-        settledDoneItems.add(item.itemId);
+        addBounded(settledDoneItems, item.itemId);
       }
     }).pipe(Effect.ignoreCause({ log: false }));
 
   const settleRemainingDoneThreads = Effect.gen(function* () {
     const doneItems = yield* store
-      .listDoneItems()
+      .listDoneItemsNeedingThreadSettle()
       .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
     for (const item of doneItems) {
       if (settledDoneItems.has(item.itemId)) continue;
       yield* settleDoneItemThreads(item);
     }
 
-    // Automatically settle every closed review chat (passed, failed, or cancelled/moved out of review)
-    // once its turn is idle, preserving a bounded summary on the item even if the chat is later archived.
-    const allBoards = yield* store
-      .listBoards()
-      .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeBoard> => []));
-    for (const board of allBoards) {
-      const reviews = yield* store
-        .listReviews(board.projectId)
-        .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
-      for (const review of reviews) {
-        if (review.status === "running" || settledClosedReviews.has(review.reviewId)) continue;
-        yield* preserveThreadSummary({
-          threadId: review.reviewerThreadId,
-          role: "Reviewer",
-          review,
-        });
-        if (board.reuseChats !== false) {
-          // Reused reviewer side chats stay attached to the Builder thread and
-          // settle once when the item reaches Done.
-          settledClosedReviews.add(review.reviewId);
-          continue;
-        }
-        const settled = yield* settleSingleThreadIfReady(
-          review.reviewerThreadId,
-          "vibe-settle-review",
-        );
-        if (settled) {
-          settledClosedReviews.add(review.reviewId);
-        }
+    // Automatically settle every closed fresh-chat review once its turn is idle,
+    // preserving a bounded summary on the item even if the chat is later archived.
+    const closedReviews = yield* store
+      .listClosedReviewsNeedingSettle()
+      .pipe(Effect.orElseSucceed(() => []));
+    for (const { review, reuseChats } of closedReviews) {
+      if (settledClosedReviews.has(review.reviewId)) continue;
+      yield* preserveThreadSummary({
+        threadId: review.reviewerThreadId,
+        role: "Reviewer",
+        review,
+      });
+      if (reuseChats) {
+        addBounded(settledClosedReviews, review.reviewId);
+        continue;
+      }
+      const settled = yield* settleSingleThreadIfReady(
+        review.reviewerThreadId,
+        "vibe-settle-review",
+      );
+      if (settled) {
+        addBounded(settledClosedReviews, review.reviewId);
       }
     }
 
@@ -515,7 +581,8 @@ export const make = Effect.gen(function* () {
     for (const threadId of dbUnsettledReleaseThreads) {
       if (activeReleaseThreadIds.has(threadId)) continue;
       const suffix = threadId.slice(VIBE_RELEASE_THREAD_ID_PREFIX.length);
-      if (mergingProjectIds.has(suffix)) continue;
+      const projectKey = suffix.split(":", 1)[0] ?? suffix;
+      if (mergingProjectIds.has(suffix) || mergingProjectIds.has(projectKey)) continue;
       yield* preserveThreadSummary({ threadId, role: "Release" });
       yield* settleSingleThreadIfReady(threadId, "vibe-settle-release");
     }
@@ -1111,6 +1178,37 @@ export const make = Effect.gen(function* () {
                 )
                 .digest("hex")
             : current.itemId;
+          const minFreeBytes = minWorktreeFreeDiskBytes();
+          if (minFreeBytes > 0) {
+            const diskProbeDir = Option.isSome(serverConfig)
+              ? serverConfig.value.worktreesDir
+              : context.workspaceRoot;
+            let freeBytes = yield* freeDiskBytes(diskProbeDir);
+            if (freeBytes === null && diskProbeDir !== context.workspaceRoot) {
+              freeBytes = yield* freeDiskBytes(context.workspaceRoot);
+            }
+            if (freeBytes !== null && freeBytes < minFreeBytes) {
+              const keptCount = yield* store
+                .countDoneItemsWithWorktrees(item.projectId)
+                .pipe(Effect.orElseSucceed(() => 0));
+              if (keptCount > 0) {
+                yield* boards
+                  .cleanupStorage(item.projectId)
+                  .pipe(Effect.ignoreCause({ log: false }));
+                freeBytes =
+                  (yield* freeDiskBytes(diskProbeDir)) ??
+                  (yield* freeDiskBytes(context.workspaceRoot));
+              }
+            }
+            if (freeBytes !== null && freeBytes < minFreeBytes) {
+              yield* needsYou(
+                current,
+                "low-disk",
+                `Paused because only ${formatGiB(freeBytes)} of disk space is free (${formatGiB(minFreeBytes)} required to create a new git worktree). Free space or clean up old worktrees; Vibe will resume automatically when disk headroom returns.`,
+              );
+              return;
+            }
+          }
           const branch = vibeBranchName(current.title, workspaceKey);
           const created = yield* boards.git
             .createWorktree({
@@ -2327,6 +2425,9 @@ export const make = Effect.gen(function* () {
             mergePriority: false,
             reviewAcknowledgment: null,
             activeReviewId: null,
+            promptText: null,
+            resumeNote: null,
+            releaseConflictFiles: [],
             completedAt: now,
             updatedAt: now,
           }));
@@ -3052,6 +3153,9 @@ export const make = Effect.gen(function* () {
                 status: "done",
                 mergePriority: false,
                 releaseAudit: null,
+                promptText: null,
+                resumeNote: null,
+                releaseConflictFiles: [],
                 completedAt: now,
                 updatedAt: now,
               }
@@ -3096,6 +3200,10 @@ export const make = Effect.gen(function* () {
                     mergedCommit: commit as NonNullable<VibeItemRecord["mergedCommit"]>,
                     mergePriority: false,
                     releaseAudit: null,
+                    reviewAcknowledgment: null,
+                    promptText: null,
+                    resumeNote: null,
+                    releaseConflictFiles: [],
                     completedAt: now,
                     updatedAt: now,
                   };
@@ -3125,12 +3233,28 @@ export const make = Effect.gen(function* () {
             `Merged into ${targetBranch} at ${commit.slice(0, 10)}${saved?.done.releaseVersion ? ` (${saved.done.releaseVersion})` : ""}.`,
           );
           if (item.branch !== null) {
-            const leftovers = yield* cleanUpVibeItem(boards.git, {
+            const cleanup = yield* cleanUpVibeItemDetailed(boards.git, {
               root: repositoryRoot,
               worktree: worktreePath,
               branch: item.branch,
-            }).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-            for (const text of leftovers) yield* note(item, text);
+            }).pipe(
+              Effect.orElseSucceed(() => ({
+                worktreeRemoved: false,
+                branchDeleted: false,
+                notes: [] as ReadonlyArray<string>,
+              })),
+            );
+            if (cleanup.worktreeRemoved) {
+              yield* patchItem(item, (latest, now) =>
+                latest.status === "done" && latest.worktreePath === worktreePath
+                  ? { ...latest, worktreePath: null, updatedAt: now }
+                  : null,
+              ).pipe(Effect.ignoreCause({ log: false }));
+              if (item.workerThreadId) {
+                yield* boards.clearThreadWorktreePath(item.workerThreadId);
+              }
+            }
+            for (const text of cleanup.notes) yield* note(item, text);
           }
           if (saved !== null) {
             yield* settleDoneItemThreads(saved.done);
@@ -3460,14 +3584,15 @@ export const make = Effect.gen(function* () {
           board.reuseChats !== false &&
           sameVibeWorkspacePath(Option.getOrUndefined(original)?.workspaceRoot, repositoryRoot)
         ) {
-          const canonicalReleaseId = ThreadId.make(
-            `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`,
-          );
           const boardItems = yield* store
             .listItems(item.projectId)
             .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
           const busyOnOtherItem = boardItems.some((other) => {
-            if (other.itemId === item.itemId || other.releaseThreadId !== canonicalReleaseId) {
+            if (
+              other.itemId === item.itemId ||
+              other.releaseThreadId === null ||
+              !isProjectSharedReleaseThread(other.releaseThreadId, item.projectId)
+            ) {
               return false;
             }
             const otherAwaitsReleasePause =
@@ -3490,12 +3615,52 @@ export const make = Effect.gen(function* () {
             // Serialize audits on the shared Release Agent chat so prompt cache stays intact.
             return;
           }
-          const reusable = yield* resolveReusableThread(canonicalReleaseId);
-          if (reusable.kind === "create-canonical") {
-            reuseReleaseThreadId = canonicalReleaseId;
-          } else if (reusable.kind === "reuse-active" && !vibeThreadHasActiveTurn(reusable.shell)) {
-            reuseReleaseThreadId = canonicalReleaseId;
-            reuseExistingReleaseShell = reusable.shell;
+          const maxTurns = maxReleaseThreadTurns();
+          // Probe shared release epochs (`vibe-release:<projectId>`, `:e1`, `:e2`, ...).
+          // Rotate cleanly once an epoch reaches `maxTurns`, while respecting manual
+          // user archival of an unsaturated canonical thread.
+          for (let epoch = 0; epoch < 64; epoch += 1) {
+            const candidateId = ThreadId.make(
+              epoch === 0
+                ? `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`
+                : `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}:e${epoch}`,
+            );
+            const reusable = yield* resolveReusableThread(candidateId);
+            if (reusable.kind === "create-canonical") {
+              reuseReleaseThreadId = candidateId;
+              break;
+            }
+            if (reusable.kind === "reuse-active") {
+              if (vibeThreadHasActiveTurn(reusable.shell)) {
+                break;
+              }
+              const userTurns = yield* store
+                .countThreadUserTurns(candidateId)
+                .pipe(Effect.orElseSucceed(() => 0));
+              if (userTurns >= maxTurns) {
+                yield* engine
+                  .dispatch({
+                    type: "thread.archive",
+                    commandId: CommandId.make(
+                      `vibe-rotate-release:${candidateId}:${randomSuffix()}`,
+                    ),
+                    threadId: candidateId,
+                  })
+                  .pipe(Effect.ignoreCause({ log: false }));
+                continue;
+              }
+              reuseReleaseThreadId = candidateId;
+              reuseExistingReleaseShell = reusable.shell;
+              break;
+            }
+            // Archived or deleted: continue to the next epoch only if this epoch was
+            // rotated after reaching the turn limit; otherwise honor the user's archival.
+            const priorTurns = yield* store
+              .countThreadUserTurns(candidateId)
+              .pipe(Effect.orElseSucceed(() => 0));
+            if (priorTurns < maxTurns) {
+              break;
+            }
           }
         }
 
@@ -3583,11 +3748,11 @@ export const make = Effect.gen(function* () {
         const conflictFiles = prepared.success.kind === "conflict" ? prepared.success.files : [];
         const diffStat = prepared.success.kind === "clean" ? prepared.success.diffStat : "";
 
-        const allReviews = yield* store
-          .listReviews(item.projectId)
+        const itemReviews = yield* store
+          .listItemReviews(item.itemId)
           .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
-        const priorReviews = allReviews
-          .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
+        const priorReviews = itemReviews
+          .filter((entry) => entry.status !== "invalid")
           .toSorted((left, right) => left.round - right.round)
           .map((entry) => ({
             round: entry.round,
@@ -4210,6 +4375,34 @@ export const make = Effect.gen(function* () {
           vibeCanActivate(gate, item.itemId),
       );
       if (waiting.length === 0) continue;
+      // 0. Automatically re-queue items paused for low disk once sufficient space returns.
+      const lowDiskWaiting = waiting.filter((item) => item.attention?.kind === "low-disk");
+      if (board.status === "running" && lowDiskWaiting.length > 0) {
+        const minFreeBytes = minWorktreeFreeDiskBytes();
+        const diskProbeDir = Option.isSome(serverConfig)
+          ? serverConfig.value.worktreesDir
+          : context.value.workspaceRoot;
+        const freeBytes =
+          (yield* freeDiskBytes(diskProbeDir)) ??
+          (yield* freeDiskBytes(context.value.workspaceRoot));
+        if (minFreeBytes === 0 || freeBytes === null || freeBytes >= minFreeBytes) {
+          for (const item of lowDiskWaiting) {
+            const saved = yield* patchItem(item, (latest, now) =>
+              latest.status === "needs-you" && latest.attention?.kind === "low-disk"
+                ? {
+                    ...latest,
+                    status: "queued",
+                    attention: null,
+                    updatedAt: now,
+                  }
+                : null,
+            );
+            if (saved !== null) {
+              yield* note(saved, "Disk headroom recovered — re-queued automatically.");
+            }
+          }
+        }
+      }
       const desiredBuilderModel = yield* resolveModel(board, context.value);
       for (const item of waiting) {
         if (item.workerThreadId === null) continue;
@@ -4812,6 +5005,58 @@ export const make = Effect.gen(function* () {
     Effect.catchCause((cause) => Effect.logWarning("vibe.scheduler.drain-failed", { cause })),
   );
 
+  const runStorageMaintenance: VibeSchedulerShape["runStorageMaintenance"] = Effect.gen(
+    function* () {
+      const allBoards = yield* store.listBoards().pipe(Effect.orElseSucceed(() => []));
+      const repoRoots = new Set<string>();
+      for (const board of allBoards) {
+        const contextOpt = yield* boards.projectContext(board.projectId, {
+          gitRepoPath: board.gitRepoPath ?? null,
+          deployWorkspacePath: board.deployWorkspacePath ?? null,
+        });
+        if (Option.isSome(contextOpt) && contextOpt.value.detection.kind === "worktree") {
+          repoRoots.add(contextOpt.value.workspaceRoot);
+        }
+        yield* boards.cleanupStorage(board.projectId).pipe(Effect.ignoreCause({ log: false }));
+      }
+
+      yield* sweepVibeCrashTempDirs({
+        git: boards.git,
+        repoRoots: [...repoRoots],
+      }).pipe(Effect.ignoreCause({ log: false }));
+
+      // Auto-archive settled Vibe helper chats after 24h and finished item/deploy
+      // chats after 7 days (summaries are already preserved on the Vibe item).
+      const nowMs = yield* Clock.currentTimeMillis;
+      const helperCutoff = DateTime.formatIso(
+        DateTime.makeUnsafe(nowMs - VIBE_HELPER_AUTO_ARCHIVE_MS),
+      );
+      const doneCutoff = DateTime.formatIso(
+        DateTime.makeUnsafe(nowMs - VIBE_DONE_THREAD_AUTO_ARCHIVE_MS),
+      );
+      const archiveCandidates = yield* store
+        .listArchiveEligibleVibeThreads({
+          helperSettledBeforeIso: helperCutoff,
+          doneSettledBeforeIso: doneCutoff,
+          limit: 50,
+        })
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<ThreadId> => []));
+      for (const threadId of archiveCandidates) {
+        yield* engine
+          .dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make(`vibe-auto-archive:${threadId}:${randomSuffix()}`),
+            threadId,
+          })
+          .pipe(Effect.ignoreCause({ log: false }));
+      }
+    },
+  ).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("vibe.scheduler.storage-maintenance-failed", { cause }),
+    ),
+  );
+
   const start: VibeSchedulerShape["start"] = () =>
     Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
@@ -4829,6 +5074,15 @@ export const make = Effect.gen(function* () {
       yield* Effect.forkScoped(
         boards.wake.pipe(Effect.repeat(Schedule.spaced(Duration.millis(VIBE_POLL_INTERVAL_MS)))),
       );
+      yield* Effect.forkScoped(
+        Effect.sleep(Duration.seconds(15)).pipe(
+          Effect.andThen(
+            runStorageMaintenance.pipe(
+              Effect.repeat(Schedule.spaced(Duration.millis(VIBE_STORAGE_MAINTENANCE_INTERVAL_MS))),
+            ),
+          ),
+        ),
+      );
       yield* boards.wake;
       yield* Effect.logInfo("vibe.scheduler.started", { pollIntervalMs: VIBE_POLL_INTERVAL_MS });
     });
@@ -4837,7 +5091,7 @@ export const make = Effect.gen(function* () {
     Effect.andThen(drainBoardWork),
     Effect.andThen(boards.reconcilePendingInterrupts),
   );
-  return { start, drain } satisfies VibeSchedulerShape;
+  return { start, drain, runStorageMaintenance } satisfies VibeSchedulerShape;
 });
 
 export const VibeSchedulerLive = Layer.effect(VibeScheduler, make);

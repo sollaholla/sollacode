@@ -46,6 +46,11 @@ export interface DeleteCheckpointRefsInput {
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
 }
 
+export interface DeleteCheckpointRefsByPrefixInput {
+  readonly cwd: string;
+  readonly refPrefix: string;
+}
+
 /** Service tag for checkpoint persistence and restore operations. */
 export class CheckpointStore extends Context.Service<
   CheckpointStore,
@@ -92,6 +97,15 @@ export class CheckpointStore extends Context.Service<
      */
     readonly deleteCheckpointRefs: (
       input: DeleteCheckpointRefsInput,
+    ) => Effect.Effect<void, CheckpointStoreError>;
+
+    /**
+     * Delete every hidden checkpoint ref under `refPrefix` (e.g., all turns of a deleted thread).
+     *
+     * Best-effort delete: missing refs or non-matching prefixes are tolerated.
+     */
+    readonly deleteCheckpointRefsByPrefix?: (
+      input: DeleteCheckpointRefsByPrefixInput,
     ) => Effect.Effect<void, CheckpointStoreError>;
   }
 >()("t3/checkpointing/CheckpointStore") {}
@@ -157,6 +171,17 @@ export const make = Effect.gen(function* () {
     return yield* checkpoints.deleteCheckpointRefs(input);
   });
 
+  const deleteCheckpointRefsByPrefix: NonNullable<
+    CheckpointStore["Service"]["deleteCheckpointRefsByPrefix"]
+  > = Effect.fn("deleteCheckpointRefsByPrefix")(function* (input) {
+    const checkpoints = yield* resolveCheckpoints(
+      "CheckpointStore.deleteCheckpointRefsByPrefix",
+      input.cwd,
+    );
+    if (!checkpoints.deleteCheckpointRefsByPrefix) return;
+    return yield* checkpoints.deleteCheckpointRefsByPrefix(input);
+  });
+
   return CheckpointStore.of({
     isGitRepository,
     captureCheckpoint,
@@ -164,6 +189,7 @@ export const make = Effect.gen(function* () {
     restoreCheckpoint,
     diffCheckpoints,
     deleteCheckpointRefs,
+    deleteCheckpointRefsByPrefix,
   });
 });
 

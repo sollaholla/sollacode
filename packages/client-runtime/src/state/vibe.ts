@@ -39,6 +39,12 @@ export function createVibeEnvironmentAtoms<R, E>(
       staleTimeMs: VIBE_IMAGES_STALE_TIME_MS,
       idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
     }),
+    itemDetail: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:vibe:item-detail",
+      tag: WS_METHODS.vibeItemDetail,
+      staleTimeMs: 5_000,
+      idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
+    }),
     repositorySuggestions: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:vibe:repository-suggestions",
       tag: WS_METHODS.vibeRepositorySuggestions,
@@ -74,6 +80,16 @@ export function createVibeEnvironmentAtoms<R, E>(
     deleteItem: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:item-delete",
       tag: WS_METHODS.vibeItemDelete,
+      scheduler: mutationScheduler,
+    }),
+    clearDone: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:board-clear-done",
+      tag: WS_METHODS.vibeClearDone,
+      scheduler: mutationScheduler,
+    }),
+    cleanupStorage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:storage-cleanup",
+      tag: WS_METHODS.vibeCleanupStorage,
       scheduler: mutationScheduler,
     }),
     inspectReviewerEdit: createEnvironmentRpcCommand(runtime, {

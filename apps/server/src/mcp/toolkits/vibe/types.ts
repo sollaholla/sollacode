@@ -1,5 +1,6 @@
 import {
   IsoDateTime,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   VIBE_DEFAULT_TAGS,
@@ -25,6 +26,7 @@ import {
   VibeDisciplineGrade,
   VibeGrade,
   VibeItem,
+  VibeItemDetailResult,
   VibeItemId,
   VibeItemPriority,
   VibeItemType,
@@ -37,6 +39,7 @@ import {
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
   VibeReviewId,
+  VibeStorageCleanupResult,
   VibeTag,
   VibeTagColor,
 } from "@t3tools/contracts";
@@ -151,12 +154,15 @@ export type VibeBoardRoleModelInput = typeof VibeBoardRoleModelInput.Type;
 
 export const VibeBoardToolAction = Schema.Literals([
   "get_board",
+  "get_item_detail",
   "list_boards",
   "provider_usage",
   "create_item",
   "update_item",
   "move_item",
   "delete_item",
+  "clear_done",
+  "cleanup_storage",
   "retry_item",
   "requeue_item",
   "start_item",
@@ -176,7 +182,7 @@ export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 export const VibeBoardToolInput = Schema.Struct({
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, get_item_detail (full notes & review findings for one item), list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, clear_done (remove finished Done items and free storage), retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Maintenance: cleanup_storage (safely remove kept/orphaned clean Vibe worktrees and branches). Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, get_item_detail, or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -395,6 +401,10 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For update_board: set Deploy Agent model ({ instanceId, model, effort? }), or pass null to fall back to the Release/Reviewer model.",
   }),
+  olderThanDays: Schema.optional(Schema.NullOr(NonNegativeInt)).annotate({
+    description:
+      "For clear_done: only delete Done items completed more than this many days ago. Omit to clear all Done items.",
+  }),
 });
 export type VibeBoardToolInput = typeof VibeBoardToolInput.Type;
 
@@ -404,6 +414,9 @@ export const VibeBoardToolResult = Schema.Struct({
   board: Schema.optional(VibeBoardSnapshot),
   overview: Schema.optional(VibeOverview),
   item: Schema.optional(VibeItem),
+  itemDetail: Schema.optional(VibeItemDetailResult),
+  deletedCount: Schema.optional(NonNegativeInt),
+  storageCleanup: Schema.optional(VibeStorageCleanupResult),
   providers: Schema.optional(Schema.Array(ProviderUsageSummary)),
   releasePreview: Schema.optional(VibeReleasePreviewResult),
   releaseShip: Schema.optional(VibeReleaseShipResult),

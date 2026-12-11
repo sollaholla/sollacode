@@ -32,6 +32,7 @@ describe("vibeWorkerStartPrompt & vibeWorkerRevisionPrompt", () => {
     expect(prompt).toContain("Pre-submit self-audit");
     expect(prompt).toContain("git diff main..HEAD");
     expect(prompt).toContain("never submit an empty diff");
+    expect(prompt).toContain("Stop any dev servers or background watchers");
   });
 
   it("adds a root-cause stall warning when grades fail to improve across rounds", () => {

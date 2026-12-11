@@ -112,6 +112,38 @@ import {
 
 export const vibeItemCardFocusId = (itemId: VibeItem["itemId"]) => `vibe-item-card-${itemId}`;
 
+interface HydratedVibeItemDetail {
+  readonly itemId: VibeItem["itemId"];
+  readonly notes: ReadonlyArray<VibeNote>;
+  readonly reviews: ReadonlyArray<VibeReview>;
+}
+
+function VibeDoneItemDetailHydrator({
+  environmentId,
+  itemId,
+  onDetail,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly itemId: VibeItem["itemId"];
+  readonly onDetail: (detail: HydratedVibeItemDetail | null) => void;
+}) {
+  const detailAtom = useMemo(
+    () => vibeEnvironment.itemDetail({ environmentId, input: { itemId } }),
+    [environmentId, itemId],
+  );
+  const detailResult = useAtomValue(detailAtom);
+  const value = Option.getOrNull(AsyncResult.value(detailResult));
+  useEffect(() => {
+    if (!value) return;
+    onDetail({
+      itemId,
+      notes: value.notes,
+      reviews: value.reviews,
+    });
+  }, [itemId, onDetail, value]);
+  return null;
+}
+
 function statusMeta(item: VibeItem): { readonly label: string; readonly className: string } {
   if (item.status === "working" && item.advisorThreadId !== null) {
     return {
@@ -150,6 +182,12 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
     case "needs-you":
       if (item.attention?.kind === "reviewer-edit-cancelled") {
         return { label: "Cancelled", className: "bg-muted text-muted-foreground" };
+      }
+      if (item.attention?.kind === "low-disk") {
+        return {
+          label: "Low disk",
+          className: "bg-amber-500/20 text-amber-800 dark:text-amber-300",
+        };
       }
       return item.attention?.kind === "usage-limit"
         ? {
@@ -540,8 +578,8 @@ export function VibeItemDetailPanel({
   workspaceRoot,
   item,
   activationHold,
-  notes,
-  reviews,
+  notes: snapshotNotes,
+  reviews: snapshotReviews,
   tagStyles,
   allowedTags,
   autoTagRunning,
@@ -751,6 +789,19 @@ export function VibeItemDetailPanel({
     [environmentId, item.itemId],
   );
   const imagesResult = useAtomValue(imagesAtom);
+  const [hydratedDetailState, setHydratedDetailState] = useState<HydratedVibeItemDetail | null>(
+    null,
+  );
+  const hydratedDetail =
+    item.status === "done" && hydratedDetailState?.itemId === item.itemId
+      ? hydratedDetailState
+      : null;
+  const notes =
+    hydratedDetail && hydratedDetail.notes.length >= snapshotNotes.length
+      ? hydratedDetail.notes
+      : snapshotNotes;
+  const reviews =
+    hydratedDetail && hydratedDetail.reviews.length > 0 ? hydratedDetail.reviews : snapshotReviews;
   const images = useMemo(() => {
     const raw = Option.getOrNull(AsyncResult.value(imagesResult))?.images ?? [];
     return raw.toSorted((left, right) => {
@@ -2586,6 +2637,13 @@ export function VibeItemDetailPanel({
       </Dialog>
 
       <VibeLightboxHost fullScreenMobile={isCompactMobileViewer} hostRef={lightboxRef} />
+      {item.status === "done" && typeof vibeEnvironment.itemDetail === "function" ? (
+        <VibeDoneItemDetailHydrator
+          environmentId={environmentId}
+          itemId={item.itemId}
+          onDetail={setHydratedDetailState}
+        />
+      ) : null}
     </ExpandedImagePreviewProvider>
   );
   return isMobile ? (

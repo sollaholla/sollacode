@@ -1422,4 +1422,65 @@ describe("CheckpointReactor", () => {
     expect(failure?.payload?.detail).toContain("not a git repository");
     expect(harness.provider.rollbackConversation).not.toHaveBeenCalled();
   });
+
+  it("skips checkpoint capture on read-only Vibe reviewer, advisor, release, intake, and tag threads", async () => {
+    const harness = await createHarness({ seedFilesystemCheckpoints: false });
+    const createdAt = "2026-01-01T00:00:00.000Z";
+    const readOnlyIds = [
+      ThreadId.make("vibe-review:item-1:1"),
+      ThreadId.make("vibe-advisor:item-1:start"),
+      ThreadId.make("vibe-release:project-1"),
+      ThreadId.make("vibe-intake:project-1:abc"),
+      ThreadId.make("vibe-tag:project-1:abc"),
+    ];
+
+    await runtime!.runPromise(
+      Effect.gen(function* () {
+        for (const [index, threadId] of readOnlyIds.entries()) {
+          yield* harness.engine.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`cmd-ro-create-${index}`),
+            threadId,
+            projectId: asProjectId("project-1"),
+            title: `RO ${index}`,
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: harness.cwd,
+            createdAt,
+          });
+          yield* harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.make(`cmd-ro-start-${index}`),
+            threadId,
+            message: {
+              messageId: MessageId.make(`msg-ro-${index}`),
+              role: "user",
+              text: "Audit the diff",
+              attachments: [],
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            createdAt,
+          });
+          harness.provider.emit({
+            type: "turn.completed",
+            eventId: EventId.make(`evt-ro-done-${index}`),
+            provider: ProviderDriverKind.make("codex"),
+            createdAt,
+            threadId,
+            turnId: asTurnId(`turn-ro-${index}`),
+            payload: { state: "completed" },
+          });
+        }
+      }),
+    );
+    await harness.drain();
+
+    for (const threadId of readOnlyIds) {
+      expect(gitRefExists(harness.cwd, checkpointRefForThreadTurn(threadId, 0))).toBe(false);
+      expect(gitRefExists(harness.cwd, checkpointRefForThreadTurn(threadId, 1))).toBe(false);
+    }
+  });
 });

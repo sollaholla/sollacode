@@ -117,6 +117,7 @@ const toBoard = (row: BoardDbRow): VibeStoredBoard => ({
 
 const TagsJson = Schema.fromJsonString(Schema.Array(VibeTag));
 const AttachmentsJson = Schema.fromJsonString(Schema.Array(ChatImageAttachment));
+const decodeAttachmentsJson = Schema.decodeUnknownOption(AttachmentsJson);
 const ItemIdsJson = Schema.fromJsonString(Schema.Array(VibeItemId));
 const StringsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 
@@ -732,6 +733,88 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const listDoneItemsNeedingSettleRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: ItemDbRow,
+    execute: () => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items AS item
+      WHERE item.status IN ('done', 'ready-to-release')
+        AND (
+          EXISTS (
+            SELECT 1 FROM projection_threads AS t
+            WHERE t.deleted_at IS NULL
+              AND t.is_side_chat = 0
+              AND t.archived_at IS NULL
+              AND (t.settled_override IS NULL OR t.settled_override != 'settled' OR t.settled_at IS NULL)
+              AND (
+                t.thread_id = item.worker_thread_id
+                OR t.thread_id = item.advisor_thread_id
+                OR (
+                  item.release_thread_id IS NOT NULL
+                  AND item.release_thread_id != ('vibe-release:' || item.project_id)
+                  AND t.thread_id = item.release_thread_id
+                )
+              )
+          )
+          OR EXISTS (
+            SELECT 1 FROM vibe_reviews AS r
+            JOIN projection_threads AS t ON t.thread_id = r.reviewer_thread_id
+            WHERE r.item_id = item.item_id
+              AND t.deleted_at IS NULL
+              AND t.is_side_chat = 0
+              AND t.archived_at IS NULL
+              AND (t.settled_override IS NULL OR t.settled_override != 'settled' OR t.settled_at IS NULL)
+          )
+        )
+      ORDER BY item.completed_at DESC, item.updated_at DESC
+    `,
+  });
+
+  const listDoneItemsWithWorktreesAllRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: ItemDbRow,
+    execute: () => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE status = 'done' AND worktree_path IS NOT NULL
+      ORDER BY completed_at ASC, updated_at ASC
+    `,
+  });
+
+  const listDoneItemsWithWorktreesProjectRows = SqlSchema.findAll({
+    Request: ProjectId,
+    Result: ItemDbRow,
+    execute: (projectId) => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE project_id = ${projectId} AND status = 'done' AND worktree_path IS NOT NULL
+      ORDER BY completed_at ASC, updated_at ASC
+    `,
+  });
+
+  const listDoneItemsForClearAllRows = SqlSchema.findAll({
+    Request: ProjectId,
+    Result: ItemDbRow,
+    execute: (projectId) => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE project_id = ${projectId}
+        AND status = 'done'
+        AND item_id NOT IN (SELECT item_id FROM vibe_deploy_holds)
+      ORDER BY completed_at ASC, updated_at ASC
+    `,
+  });
+
+  const listDoneItemsForClearBeforeRows = SqlSchema.findAll({
+    Request: Schema.Struct({ projectId: ProjectId, completedBeforeIso: Schema.String }),
+    Result: ItemDbRow,
+    execute: ({ projectId, completedBeforeIso }) => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE project_id = ${projectId}
+        AND status = 'done'
+        AND COALESCE(completed_at, updated_at) < ${completedBeforeIso}
+        AND item_id NOT IN (SELECT item_id FROM vibe_deploy_holds)
+      ORDER BY completed_at ASC, updated_at ASC
+    `,
+  });
+
   const getReleaseRow = SqlSchema.findOneOption({
     Request: Schema.Struct({ releaseId: VibeReleaseId }),
     Result: ReleaseDbRow,
@@ -1172,6 +1255,61 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const listSnapshotNoteRows = SqlSchema.findAll({
+    Request: Schema.Struct({
+      projectId: ProjectId,
+      perActiveItem: NonNegativeInt,
+      perDoneItem: NonNegativeInt,
+    }),
+    Result: NoteDbRow,
+    execute: ({ projectId, perActiveItem, perDoneItem }) => sql`
+      SELECT
+        note_id AS "noteId",
+        item_id AS "itemId",
+        kind,
+        text,
+        created_at AS "createdAt"
+      FROM (
+        SELECT
+          notes.note_id,
+          notes.item_id,
+          notes.kind,
+          notes.text,
+          notes.created_at,
+          items.status AS item_status,
+          ROW_NUMBER() OVER (
+            PARTITION BY notes.item_id ORDER BY notes.created_at DESC, notes.rowid DESC
+          ) AS recency
+        FROM vibe_item_notes AS notes
+        JOIN vibe_items AS items ON items.item_id = notes.item_id
+        WHERE items.project_id = ${projectId}
+      )
+      WHERE recency <= CASE WHEN item_status = 'done' THEN ${perDoneItem} ELSE ${perActiveItem} END
+      ORDER BY item_id ASC, recency DESC
+    `,
+  });
+
+  const listItemNoteRows = SqlSchema.findAll({
+    Request: Schema.Struct({ itemId: VibeItemId, limit: NonNegativeInt }),
+    Result: NoteDbRow,
+    execute: ({ itemId, limit }) => sql`
+      SELECT
+        note_id AS "noteId",
+        item_id AS "itemId",
+        kind,
+        text,
+        created_at AS "createdAt"
+      FROM (
+        SELECT note_id, item_id, kind, text, created_at, rowid
+        FROM vibe_item_notes
+        WHERE item_id = ${itemId}
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ${limit}
+      )
+      ORDER BY created_at ASC, rowid ASC
+    `,
+  });
+
   const getReviewRow = SqlSchema.findOneOption({
     Request: Schema.Struct({ reviewId: VibeReviewId }),
     Result: ReviewDbRow,
@@ -1212,6 +1350,60 @@ const makeVibeStore = Effect.gen(function* () {
       FROM vibe_reviews
       WHERE item_id IN (SELECT item_id FROM vibe_items WHERE project_id = ${projectId})
       ORDER BY item_id ASC, round ASC
+    `,
+  });
+
+  const listItemReviewRows = SqlSchema.findAll({
+    Request: Schema.Struct({ itemId: VibeItemId }),
+    Result: ReviewDbRow,
+    execute: ({ itemId }) => sql`
+      SELECT ${sql.literal(REVIEW_COLUMNS)}
+      FROM vibe_reviews
+      WHERE item_id = ${itemId}
+      ORDER BY round ASC
+    `,
+  });
+
+  const ClosedReviewNeedingSettleRow = Schema.Struct({
+    ...ReviewDbRow.fields,
+    projectId: ProjectId,
+    reuseChats: Schema.Number,
+  });
+
+  const listClosedReviewsNeedingSettleRows = SqlSchema.findAll({
+    Request: Schema.Void,
+    Result: ClosedReviewNeedingSettleRow,
+    execute: () => sql`
+      SELECT
+        reviews.review_id AS "reviewId",
+        reviews.item_id AS "itemId",
+        reviews.round,
+        reviews.reviewer_thread_id AS "reviewerThreadId",
+        reviews.status,
+        reviews.target_grade AS "targetGrade",
+        reviews.grades_json AS grades,
+        reviews.summary,
+        reviews.reviewed_commit AS "reviewedCommit",
+        reviews.workspace_fingerprint AS "workspaceFingerprint",
+        reviews.prompt_message_id AS "promptMessageId",
+        reviews.prompt_dispatched_at AS "promptDispatchedAt",
+        reviews.prompt_attempts AS "promptAttempts",
+        reviews.nudged_at AS "nudgedAt",
+        reviews.created_at AS "createdAt",
+        reviews.completed_at AS "completedAt",
+        items.project_id AS "projectId",
+        boards.reuse_chats AS "reuseChats"
+      FROM vibe_reviews AS reviews
+      JOIN vibe_items AS items ON items.item_id = reviews.item_id
+      JOIN vibe_boards AS boards ON boards.project_id = items.project_id
+      JOIN projection_threads AS t ON t.thread_id = reviews.reviewer_thread_id
+      WHERE reviews.status != 'running'
+        AND boards.reuse_chats = 0
+        AND t.deleted_at IS NULL
+        AND t.is_side_chat = 0
+        AND t.archived_at IS NULL
+        AND (t.settled_override IS NULL OR t.settled_override != 'settled' OR t.settled_at IS NULL)
+      ORDER BY reviews.completed_at ASC, reviews.review_id ASC
     `,
   });
 
@@ -1853,6 +2045,150 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map(toItemRecord)),
         Effect.mapError(mapStoreError("VibeStore.listDoneItems")),
       ),
+    listDoneItemsNeedingThreadSettle: () =>
+      listDoneItemsNeedingSettleRows(undefined).pipe(
+        Effect.map((rows) => rows.map(toItemRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listDoneItemsNeedingThreadSettle")),
+      ),
+    listDoneItemsWithWorktrees: (projectId) =>
+      (projectId === undefined
+        ? listDoneItemsWithWorktreesAllRows(undefined)
+        : listDoneItemsWithWorktreesProjectRows(projectId)
+      ).pipe(
+        Effect.map((rows) => rows.map(toItemRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listDoneItemsWithWorktrees")),
+      ),
+    countDoneItemsWithWorktrees: (projectId) =>
+      sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM vibe_items
+        WHERE project_id = ${projectId} AND status = 'done' AND worktree_path IS NOT NULL
+      `.pipe(
+        Effect.map((rows) => NonNegativeInt.make(Number(rows[0]?.count ?? 0))),
+        Effect.mapError(mapStoreError("VibeStore.countDoneItemsWithWorktrees")),
+      ),
+    listAllActiveWorktreePaths: () =>
+      sql<{ readonly worktreePath: string }>`
+        SELECT worktree_path AS "worktreePath"
+        FROM vibe_items
+        WHERE status != 'done' AND worktree_path IS NOT NULL
+      `.pipe(
+        Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
+        Effect.mapError(mapStoreError("VibeStore.listAllActiveWorktreePaths")),
+      ),
+    listDoneItemsForClear: (projectId, completedBeforeIso) =>
+      (completedBeforeIso === undefined
+        ? listDoneItemsForClearAllRows(projectId)
+        : listDoneItemsForClearBeforeRows({ projectId, completedBeforeIso })
+      ).pipe(
+        Effect.map((rows) => rows.map(toItemRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listDoneItemsForClear")),
+      ),
+    listAllProjectAttachmentIds: () =>
+      sql<{ readonly projectId: ProjectId; readonly attachmentsJson: string }>`
+        SELECT project_id AS "projectId", attachments_json AS "attachmentsJson"
+        FROM vibe_items
+        WHERE attachments_json IS NOT NULL AND attachments_json != '[]'
+      `.pipe(
+        Effect.map((rows) => {
+          const byProject = new Map<ProjectId, Set<string>>();
+          for (const row of rows) {
+            const parsed = Option.getOrElse(decodeAttachmentsJson(row.attachmentsJson), () => []);
+            if (parsed.length === 0) continue;
+            let set = byProject.get(row.projectId);
+            if (!set) {
+              set = new Set();
+              byProject.set(row.projectId, set);
+            }
+            for (const entry of parsed) set.add(entry.id);
+          }
+          return [...byProject.entries()].map(([projectId, ids]) => ({
+            projectId,
+            attachmentIds: [...ids],
+          }));
+        }),
+        Effect.mapError(mapStoreError("VibeStore.listAllProjectAttachmentIds")),
+      ),
+    listReferencedAttachmentIds: (excludeItemIds) =>
+      Effect.gen(function* () {
+        const excluded = new Set<string>(excludeItemIds ?? []);
+        const referenced = new Set<string>();
+        const itemRows = yield* sql<{
+          readonly itemId: string;
+          readonly attachmentsJson: string;
+        }>`
+          SELECT item_id AS "itemId", attachments_json AS "attachmentsJson"
+          FROM vibe_items
+          WHERE attachments_json IS NOT NULL AND attachments_json != '[]'
+        `;
+        for (const row of itemRows) {
+          if (excluded.has(row.itemId)) continue;
+          const parsed = Option.getOrElse(decodeAttachmentsJson(row.attachmentsJson), () => []);
+          for (const entry of parsed) referenced.add(entry.id);
+        }
+        const intakeRows = yield* sql<{ readonly attachmentsJson: string }>`
+          SELECT msg.attachments_json AS "attachmentsJson"
+          FROM projection_thread_messages AS msg
+          JOIN projection_threads AS t ON t.thread_id = msg.thread_id
+          WHERE t.deleted_at IS NULL
+            AND t.thread_id LIKE 'vibe-intake:%'
+            AND msg.role = 'user'
+            AND msg.attachments_json IS NOT NULL
+            AND msg.attachments_json != '[]'
+        `;
+        for (const row of intakeRows) {
+          const parsed = Option.getOrElse(decodeAttachmentsJson(row.attachmentsJson), () => []);
+          for (const entry of parsed) referenced.add(entry.id);
+        }
+        return referenced;
+      }).pipe(Effect.mapError(mapStoreError("VibeStore.listReferencedAttachmentIds"))),
+    findIntakeAttachmentsByIds: (projectId, ids) =>
+      Effect.gen(function* () {
+        if (ids.length === 0) return [];
+        const wanted = new Set(ids);
+        const found = new Map<string, ChatImageAttachment>();
+        const intakePrefix = `vibe-intake:${projectId}:%`;
+        const msgRows = yield* sql<{ readonly attachmentsJson: string }>`
+          SELECT msg.attachments_json AS "attachmentsJson"
+          FROM projection_thread_messages AS msg
+          JOIN projection_threads AS t ON t.thread_id = msg.thread_id
+          WHERE t.deleted_at IS NULL
+            AND t.thread_id LIKE ${intakePrefix}
+            AND msg.role = 'user'
+            AND msg.attachments_json IS NOT NULL
+            AND msg.attachments_json != '[]'
+          ORDER BY msg.created_at DESC
+          LIMIT 200
+        `;
+        for (const row of msgRows) {
+          const parsed = Option.getOrElse(decodeAttachmentsJson(row.attachmentsJson), () => []);
+          for (const entry of parsed) {
+            if (wanted.has(entry.id) && !found.has(entry.id)) {
+              found.set(entry.id, entry);
+            }
+          }
+        }
+        if (found.size < wanted.size) {
+          const itemRows = yield* sql<{ readonly attachmentsJson: string }>`
+            SELECT attachments_json AS "attachmentsJson"
+            FROM vibe_items
+            WHERE project_id = ${projectId}
+              AND attachments_json IS NOT NULL
+              AND attachments_json != '[]'
+          `;
+          for (const row of itemRows) {
+            const parsed = Option.getOrElse(decodeAttachmentsJson(row.attachmentsJson), () => []);
+            for (const entry of parsed) {
+              if (wanted.has(entry.id) && !found.has(entry.id)) {
+                found.set(entry.id, entry);
+              }
+            }
+          }
+        }
+        return ids.flatMap((id) => {
+          const entry = found.get(id);
+          return entry ? [entry] : [];
+        });
+      }).pipe(Effect.mapError(mapStoreError("VibeStore.findIntakeAttachmentsByIds"))),
     countItems: (projectId) =>
       sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count FROM vibe_items WHERE project_id = ${projectId}
@@ -1884,6 +2220,17 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.asVoid,
         Effect.mapError(mapStoreError("VibeStore.deleteItem")),
       ),
+    deleteItems: (itemIds) =>
+      (itemIds.length === 0
+        ? Effect.void
+        : Effect.forEach(
+            itemIds,
+            (itemId) => sql`DELETE FROM vibe_items WHERE item_id = ${itemId}`,
+            {
+              discard: true,
+            },
+          )
+      ).pipe(Effect.mapError(mapStoreError("VibeStore.deleteItems"))),
     insertNote: (note: VibeNote) =>
       sql`
         INSERT INTO vibe_item_notes (note_id, item_id, kind, text, created_at)
@@ -1904,6 +2251,16 @@ const makeVibeStore = Effect.gen(function* () {
       listRecentNoteRows({ projectId, perItem: NonNegativeInt.make(perItem) }).pipe(
         Effect.mapError(mapStoreError("VibeStore.listRecentNotes")),
       ),
+    listSnapshotNotes: (projectId, perActiveItem, perDoneItem) =>
+      listSnapshotNoteRows({
+        projectId,
+        perActiveItem: NonNegativeInt.make(perActiveItem),
+        perDoneItem: NonNegativeInt.make(perDoneItem),
+      }).pipe(Effect.mapError(mapStoreError("VibeStore.listSnapshotNotes"))),
+    listItemNotes: (itemId, limit) =>
+      listItemNoteRows({ itemId, limit: NonNegativeInt.make(limit) }).pipe(
+        Effect.mapError(mapStoreError("VibeStore.listItemNotes")),
+      ),
     getReview: (reviewId) =>
       getReviewRow({ reviewId }).pipe(
         Effect.map(Option.map(toReviewRecord)),
@@ -1918,6 +2275,22 @@ const makeVibeStore = Effect.gen(function* () {
       listReviewRows({ projectId }).pipe(
         Effect.map((rows) => rows.map(toReviewRecord)),
         Effect.mapError(mapStoreError("VibeStore.listReviews")),
+      ),
+    listItemReviews: (itemId) =>
+      listItemReviewRows({ itemId }).pipe(
+        Effect.map((rows) => rows.map(toReviewRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listItemReviews")),
+      ),
+    listClosedReviewsNeedingSettle: () =>
+      listClosedReviewsNeedingSettleRows(undefined).pipe(
+        Effect.map((rows) =>
+          rows.map((row) => ({
+            projectId: row.projectId,
+            reuseChats: row.reuseChats !== 0,
+            review: toReviewRecord(row),
+          })),
+        ),
+        Effect.mapError(mapStoreError("VibeStore.listClosedReviewsNeedingSettle")),
       ),
     latestReview: (itemId) =>
       latestReviewRow({ itemId }).pipe(
@@ -2016,6 +2389,69 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map((row) => row.threadId)),
         Effect.mapError(mapStoreError("VibeStore.listUnsettledHelperThreads")),
       ),
+    countThreadUserTurns: (threadId) =>
+      sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count
+        FROM projection_thread_messages
+        WHERE thread_id = ${threadId} AND role = 'user'
+      `.pipe(
+        Effect.map((rows) => Number(rows[0]?.count ?? 0)),
+        Effect.mapError(mapStoreError("VibeStore.countThreadUserTurns")),
+      ),
+    listArchiveEligibleVibeThreads: ({ helperSettledBeforeIso, doneSettledBeforeIso, limit }) =>
+      sql<{ readonly threadId: ThreadId }>`
+        SELECT t.thread_id AS "threadId"
+        FROM projection_threads AS t
+        WHERE t.deleted_at IS NULL
+          AND t.archived_at IS NULL
+          AND t.is_side_chat = 0
+          AND t.settled_override = 'settled'
+          AND t.settled_at IS NOT NULL
+          AND (
+            (
+              (t.thread_id LIKE 'vibe-intake:%' OR t.thread_id LIKE 'vibe-tag:%')
+              AND julianday(t.settled_at) <= julianday(${helperSettledBeforeIso})
+            )
+            OR (
+              (
+                t.thread_id LIKE 'vibe-item:%'
+                OR t.thread_id LIKE 'vibe-review:%'
+                OR t.thread_id LIKE 'vibe-advisor:%'
+                OR t.thread_id LIKE 'vibe-release:%:%'
+                OR t.thread_id LIKE 'vibe-deploy:%'
+              )
+              AND julianday(t.settled_at) <= julianday(${doneSettledBeforeIso})
+            )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM vibe_items AS i
+            WHERE i.status != 'done'
+              AND (
+                i.worker_thread_id = t.thread_id
+                OR i.advisor_thread_id = t.thread_id
+                OR i.release_thread_id = t.thread_id
+              )
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM vibe_reviews AS r
+            JOIN vibe_items AS i ON i.item_id = r.item_id
+            WHERE r.reviewer_thread_id = t.thread_id
+              AND (r.status = 'running' OR i.status != 'done')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM vibe_releases AS rel
+            WHERE rel.deploy_thread_id = t.thread_id
+              AND (
+                rel.deploy_status IN ('queued', 'running')
+                OR (${sql.literal(UNACKNOWLEDGED_DEPLOY)})
+              )
+          )
+        ORDER BY t.settled_at ASC, t.thread_id ASC
+        LIMIT ${limit}
+      `.pipe(
+        Effect.map((rows) => rows.map((row) => row.threadId)),
+        Effect.mapError(mapStoreError("VibeStore.listArchiveEligibleVibeThreads")),
+      ),
     getRelease: (releaseId) =>
       getReleaseRow({ releaseId }).pipe(
         Effect.map(Option.map(toReleaseRecord)),
@@ -2111,6 +2547,7 @@ const makeVibeStore = Effect.gen(function* () {
     queueDeploy: (next) =>
       archiveDeployAttempt(next.releaseId).pipe(
         Effect.tap(() => store.saveRelease(next)),
+        Effect.tap(() => store.pruneDeployAttempts(next.releaseId, 25)),
         Effect.map((archived) =>
           Option.isSome(archived)
             ? {
@@ -2186,6 +2623,56 @@ const makeVibeStore = Effect.gen(function* () {
           deploy_nudged_at = ${release.deployNudgedAt ?? null}
         WHERE release_id = ${release.releaseId}
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveRelease"))),
+    pruneOldReleases: (projectId, keepCount) =>
+      Effect.gen(function* () {
+        if (keepCount <= 0) return 0;
+        const latestDeployed = yield* listLatestDeployedReleaseRows(projectId);
+        const protectedIds = new Set<string>(latestDeployed.map((row) => row.releaseId));
+        const rows = yield* sql<{ readonly releaseId: VibeReleaseId }>`
+          SELECT release_id AS "releaseId"
+          FROM vibe_releases
+          WHERE project_id = ${projectId}
+            AND status = 'shipped'
+            AND COALESCE(deploy_status, '') NOT IN ('queued', 'running')
+            AND NOT (COALESCE(deploy_status, '') = 'failed' AND deploy_failure_acknowledged_at IS NULL)
+            AND release_id NOT IN (SELECT release_id FROM vibe_deploy_holds)
+            AND release_id NOT IN (
+              SELECT release_id FROM vibe_releases
+              WHERE project_id = ${projectId}
+              ORDER BY created_at DESC, release_id DESC
+              LIMIT ${keepCount}
+            )
+        `;
+        const deletable = rows
+          .map((row) => row.releaseId)
+          .filter((releaseId) => !protectedIds.has(releaseId));
+        for (const releaseId of deletable) {
+          yield* sql`DELETE FROM vibe_releases WHERE release_id = ${releaseId}`;
+        }
+        return deletable.length;
+      }).pipe(Effect.mapError(mapStoreError("VibeStore.pruneOldReleases"))),
+    pruneDeployAttempts: (releaseId, keepCount) =>
+      Effect.gen(function* () {
+        if (keepCount <= 0) return 0;
+        const rows = yield* sql<{ readonly attemptId: number }>`
+          DELETE FROM vibe_deploy_attempts
+          WHERE release_id = ${releaseId}
+            AND attempt_id NOT IN (
+              SELECT attempt_id FROM vibe_deploy_attempts
+              WHERE release_id = ${releaseId}
+              ORDER BY attempt_id DESC
+              LIMIT ${keepCount}
+            )
+            AND attempt_id NOT IN (
+              SELECT attempt_id FROM vibe_deploy_attempts
+              WHERE release_id = ${releaseId} AND deploy_status = 'succeeded'
+              ORDER BY attempt_id DESC
+              LIMIT 1
+            )
+          RETURNING attempt_id AS "attemptId"
+        `;
+        return rows.length;
+      }).pipe(Effect.mapError(mapStoreError("VibeStore.pruneDeployAttempts"))),
   };
   return store;
 });

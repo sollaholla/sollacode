@@ -198,5 +198,52 @@ describe("attachment retention", () => {
         expect([...kept]).toEqual([SENT]);
       }),
     );
+
+    it.effect(
+      "keeps images attached to live Vibe items and live Vibe intake threads, but sweeps deleted items",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const liveVibeImg = "vibe-item-live-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+          const deletedVibeImg = "vibe-item-gone-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+          const intakeImg = "vibe-intake-abc123-cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+          const intakeThreadId = "vibe-intake:project-acme:abc123";
+
+          yield* sql`
+          INSERT INTO vibe_boards (
+            project_id, status, max_concurrent_agents, target_grade, max_review_rounds, created_at, updated_at
+          ) VALUES (
+            'project-acme', 'running', 2, 'A', 6, '2026-08-25T00:00:00.000Z', '2026-08-25T00:00:00.000Z'
+          )
+        `;
+          yield* sql`
+          INSERT INTO vibe_items (
+            item_id, project_id, title, description, status, position, review_round_limit,
+            attachments_json, created_at, updated_at
+          ) VALUES (
+            'item-live', 'project-acme', 'Bug with screenshot', 'Details', 'queued', 1, 6,
+            ${`[{"type":"image","id":"${liveVibeImg}","name":"shot.png","mimeType":"image/png","sizeBytes":12}]`},
+            '2026-08-25T00:00:00.000Z', '2026-08-25T00:00:00.000Z'
+          )
+        `;
+          yield* insertThread(intakeThreadId, null);
+          yield* insertMessage(
+            "m-intake",
+            intakeThreadId,
+            "user",
+            `[{"type":"image","id":"${intakeImg}"}]`,
+          );
+
+          const kept = yield* personSentImageAttachmentIds([
+            liveVibeImg,
+            deletedVibeImg,
+            intakeImg,
+          ]);
+
+          expect(kept.has(liveVibeImg)).toBe(true);
+          expect(kept.has(intakeImg)).toBe(true);
+          expect(kept.has(deletedVibeImg)).toBe(false);
+        }),
+    );
   });
 });

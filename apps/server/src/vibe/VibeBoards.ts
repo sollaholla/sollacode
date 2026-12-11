@@ -25,6 +25,7 @@ import {
   VIBE_MAX_REVIEW_DISCIPLINES,
   VIBE_NOTE_MAX_LENGTH,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
+  VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VIBE_SNAPSHOT_NOTES_PER_ITEM,
   VIBE_TAG_THREAD_ID_PREFIX,
@@ -51,6 +52,8 @@ import {
   type VibeBoardStreamItem,
   type VibeBoardSummary,
   type VibeBoardUpdateInput,
+  type VibeClearDoneInput,
+  type VibeClearDoneResult,
   type VibeDeployAttemptsInput,
   type VibeDeployAttemptsPage,
   type VibeDisciplineGrade,
@@ -59,6 +62,7 @@ import {
   type VibeItem,
   type VibeItemAcceptInput,
   type VibeItemCreateInput,
+  type VibeItemDetailResult,
   type VibeItemImagesResult,
   type VibeItemMoveInput,
   type VibeItemUpdateInput,
@@ -80,6 +84,7 @@ import {
   type VibeReleaseShipResult,
   type VibeReview,
   type VibeReviewerEditDecisionInput,
+  type VibeStorageCleanupResult,
   type VibeTag,
   type VibeTagRenameInput,
   type VibeTagStyle,
@@ -147,14 +152,17 @@ import {
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
+  cleanUpVibeItemDetailed,
   commitVibeWorktreeLeftovers,
   checkoutFingerprint,
   inspectVibeItemChanges,
   inspectReviewerEdit,
   isValidVibeBranchName,
   listLocalBranches,
+  pruneOrphanedVibeWorktrees,
   snapshotVibeCheckout,
   stashCheckedOutTargetChanges,
+  sweepVibeCrashTempDirs,
   resetVibeWorktreeToCommit,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
@@ -179,6 +187,10 @@ import {
 
 /** How long a project's git detection is reused before it is checked again. */
 const WORKSPACE_DETECTION_TTL_MS = 30_000;
+/** Notes per done item included in the live board stream (full notes hydrate via `vibe.item.detail`). */
+const VIBE_SNAPSHOT_DONE_NOTES_PER_ITEM = 2;
+/** Shipped release records retained per project (active, held, failed, and latest-deployed always kept). */
+const VIBE_MAX_RELEASES_PER_PROJECT = 200;
 /** Changes are batched for this long before a stream reads a fresh snapshot. */
 const STREAM_COALESCE = Duration.millis(150);
 const ITEM_IMAGES_LIMIT = 200;
@@ -350,6 +362,12 @@ export interface VibeBoardsShape {
   readonly acceptItem: (input: VibeItemAcceptInput) => Effect.Effect<VibeItem, VibeError>;
   readonly startItem: (itemId: VibeItemId) => Effect.Effect<VibeItem, VibeError>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
+  readonly itemDetail: (itemId: VibeItemId) => Effect.Effect<VibeItemDetailResult, VibeError>;
+  readonly clearDone: (input: VibeClearDoneInput) => Effect.Effect<VibeClearDoneResult, VibeError>;
+  readonly cleanupStorage: (
+    projectId: ProjectId,
+  ) => Effect.Effect<VibeStorageCleanupResult, VibeError>;
+  readonly clearThreadWorktreePath: (threadId: ThreadId) => Effect.Effect<void>;
   readonly autoIntake: (
     input: VibeAutoIntakeInput,
   ) => Effect.Effect<VibeAutoIntakeResult, VibeError>;
@@ -747,21 +765,154 @@ export const make = Effect.gen(function* () {
     }
   };
   const resolveExistingAttachmentIds = (
+    projectId: ProjectId,
     ids: ReadonlyArray<string> | undefined,
-  ): ReadonlyArray<ChatImageAttachment> => {
-    if (!ids || ids.length === 0) return [];
-    const seen = new Set<string>();
-    const resolved: Array<ChatImageAttachment> = [];
-    for (const id of ids) {
-      if (seen.has(id)) continue;
-      const found = intakeAttachmentsById.get(id);
-      if (found) {
-        seen.add(id);
-        resolved.push(found);
+  ): Effect.Effect<ReadonlyArray<ChatImageAttachment>> =>
+    Effect.gen(function* () {
+      if (!ids || ids.length === 0) return [];
+      const seen = new Set<string>();
+      const uniqueIds: Array<string> = [];
+      for (const id of ids) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          uniqueIds.push(id);
+        }
       }
-    }
-    return resolved;
+      const missing: Array<string> = [];
+      const byId = new Map<string, ChatImageAttachment>();
+      for (const id of uniqueIds) {
+        const found = intakeAttachmentsById.get(id);
+        if (found) byId.set(id, found);
+        else missing.push(id);
+      }
+      if (missing.length > 0) {
+        const persisted = yield* store
+          .findIntakeAttachmentsByIds(projectId, missing)
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<ChatImageAttachment> => []));
+        for (const attachment of persisted) {
+          byId.set(attachment.id, attachment);
+          intakeAttachmentsById.set(attachment.id, attachment);
+        }
+      }
+      return uniqueIds.flatMap((id) => {
+        const entry = byId.get(id);
+        return entry ? [entry] : [];
+      });
+    });
+
+  const clearThreadWorktreePath: VibeBoardsShape["clearThreadWorktreePath"] = (threadId) => {
+    if (Option.isNone(engine)) return Effect.void;
+    return engine.value
+      .dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make(
+          `vibe-clear-worktree:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+        ),
+        threadId,
+        worktreePath: null,
+      })
+      .pipe(Effect.asVoid, Effect.ignoreCause({ log: false }));
   };
+
+  const archiveDeletedItemThreads = (
+    item: VibeItemRecord,
+    reviews: ReadonlyArray<VibeReviewRecord>,
+  ) => {
+    if (Option.isNone(engine)) return Effect.void;
+    const threadIds = new Set<ThreadId>();
+    if (item.workerThreadId) threadIds.add(item.workerThreadId);
+    if (item.advisorThreadId) threadIds.add(item.advisorThreadId);
+    const canonicalReleasePrefix = `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`;
+    const isSharedReleaseThread =
+      item.releaseThreadId !== null &&
+      (item.releaseThreadId === canonicalReleasePrefix ||
+        (item.releaseThreadId.startsWith(`${canonicalReleasePrefix}:e`) &&
+          /^e\d+$/u.test(item.releaseThreadId.slice(canonicalReleasePrefix.length + 1))));
+    if (item.releaseThreadId && !isSharedReleaseThread) {
+      threadIds.add(item.releaseThreadId);
+    }
+    for (const review of reviews) {
+      threadIds.add(review.reviewerThreadId);
+    }
+    return Effect.forEach(
+      [...threadIds],
+      (threadId) =>
+        Effect.gen(function* () {
+          const shell = yield* projections
+            .getThreadShellById(threadId)
+            .pipe(Effect.orElseSucceed(() => Option.none<OrchestrationThreadShell>()));
+          if (Option.isNone(shell)) return;
+          if (shell.value.archivedAt !== null || shell.value.isSideChat === true) return;
+          if (
+            shell.value.session?.status === "starting" ||
+            shell.value.session?.status === "running" ||
+            shell.value.session?.activeTurnId != null
+          ) {
+            return;
+          }
+          yield* engine.value
+            .dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make(
+                `vibe-archive-deleted:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+              ),
+              threadId,
+            })
+            .pipe(Effect.asVoid, Effect.ignoreCause({ log: false }));
+        }),
+      { discard: true },
+    );
+  };
+
+  const cleanUpItemWorktreeBestEffort = (
+    item: VibeItemRecord,
+    options?: { readonly deleteUnmergedBranch?: boolean; readonly clearItemRecord?: boolean },
+  ) =>
+    Effect.gen(function* () {
+      if (item.worktreePath === null) {
+        return { worktreeRemoved: false, branchDeleted: false, notes: [] as ReadonlyArray<string> };
+      }
+      const context = yield* projectContext(item.projectId);
+      const repoRoot =
+        item.repositoryRoot ??
+        (Option.isSome(context) ? yield* itemRepositoryRoot(item, context.value) : null);
+      if (repoRoot === null) {
+        return { worktreeRemoved: false, branchDeleted: false, notes: [] as ReadonlyArray<string> };
+      }
+      const result = yield* cleanUpVibeItemDetailed(git, {
+        root: repoRoot,
+        worktree: item.worktreePath,
+        branch: item.branch,
+        ...(options?.deleteUnmergedBranch !== undefined
+          ? { deleteUnmergedBranch: options.deleteUnmergedBranch }
+          : {}),
+      }).pipe(
+        Effect.orElseSucceed(() => ({
+          worktreeRemoved: false,
+          branchDeleted: false,
+          notes: [] as ReadonlyArray<string>,
+        })),
+      );
+      if (result.worktreeRemoved) {
+        if (item.workerThreadId) {
+          yield* clearThreadWorktreePath(item.workerThreadId);
+        }
+        if (options?.clearItemRecord) {
+          yield* withLock(
+            Effect.gen(function* () {
+              const latest = yield* store.getItem(item.itemId);
+              if (Option.isNone(latest) || latest.value.worktreePath !== item.worktreePath) return;
+              yield* store.saveItem({
+                ...latest.value,
+                worktreePath: null,
+                updatedAt: yield* nowIso,
+              });
+            }),
+          ).pipe(Effect.ignoreCause({ log: false }));
+        }
+      }
+      return result;
+    });
 
   const withLock: VibeBoardsShape["withLock"] = (effect) => Semaphore.withPermits(lock, 1)(effect);
   const changed: VibeBoardsShape["changed"] = (projectId) =>
@@ -1029,6 +1180,9 @@ export const make = Effect.gen(function* () {
             : {}),
         })
         .pipe(Effect.mapError(storeFailure("recording the release")));
+      yield* store
+        .pruneOldReleases(release.projectId, VIBE_MAX_RELEASES_PER_PROJECT)
+        .pipe(Effect.ignoreCause({ log: false }));
     });
 
   const activationGate: VibeBoardsShape["activationGate"] = (projectId) =>
@@ -1282,7 +1436,11 @@ export const make = Effect.gen(function* () {
       ] = yield* Effect.all([
         store.listItems(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         store
-          .listRecentNotes(projectId, VIBE_SNAPSHOT_NOTES_PER_ITEM)
+          .listSnapshotNotes(
+            projectId,
+            VIBE_SNAPSHOT_NOTES_PER_ITEM,
+            VIBE_SNAPSHOT_DONE_NOTES_PER_ITEM,
+          )
           .pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listReviews(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listReleases(projectId, 20).pipe(Effect.mapError(storeFailure("reading the board"))),
@@ -1322,6 +1480,12 @@ export const make = Effect.gen(function* () {
             activeDeploys,
           })
         : [...releases, ...overflowHeld].map((release) => toVibeReleaseHistoryEntry(release));
+      const doneItemIds = new Set(
+        items.filter((entry) => entry.status === "done").map((entry) => entry.itemId),
+      );
+      const keptWorktreeCount = NonNegativeInt.make(
+        items.filter((entry) => entry.status === "done" && entry.worktreePath !== null).length,
+      );
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -1337,7 +1501,16 @@ export const make = Effect.gen(function* () {
         ...(unconfirmedInterruptThreadIds.length > 0 ? { unconfirmedInterruptThreadIds } : {}),
         deployHolds,
         notes,
-        reviews: reviews.map(toVibeReview),
+        reviews: reviews.map((review) => {
+          const dto = toVibeReview(review);
+          if (!doneItemIds.has(review.itemId)) return dto;
+          // Compact bulky findings text for historical Done items in the live
+          // stream; opening an item hydrates full findings via `vibe.item.detail`.
+          return {
+            ...dto,
+            grades: dto.grades.map((grade) => ({ ...grade, findings: "" })),
+          };
+        }),
         recentReleases: [
           ...enrichedReleases.slice(0, releases.length),
           ...enrichedReleases.slice(releases.length).map((release) => ({
@@ -1354,6 +1527,7 @@ export const make = Effect.gen(function* () {
         usesWorktrees,
         baseBranch,
         availableBranches,
+        keptWorktreeCount,
       } satisfies VibeBoardSnapshot;
     });
 
@@ -2049,6 +2223,21 @@ export const make = Effect.gen(function* () {
       catch: () => undefined,
     }).pipe(Effect.ignoreCause({ log: false }));
 
+  /** Unlinks only attachment files no longer referenced by any live Vibe item or intake thread. */
+  const removeUnreferencedAttachmentFiles = (
+    attachments: ReadonlyArray<ChatImageAttachment>,
+    excludeItemIds?: ReadonlyArray<VibeItemId>,
+  ) =>
+    Effect.gen(function* () {
+      if (attachments.length === 0) return;
+      const referenced = yield* store
+        .listReferencedAttachmentIds(excludeItemIds)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (referenced === null) return;
+      const unreferenced = attachments.filter((entry) => !referenced.has(entry.id));
+      yield* removeAttachmentFiles(unreferenced);
+    }).pipe(Effect.ignoreCause({ log: false }));
+
   const newQueuedItem = (
     input: Pick<
       VibeItemRecord,
@@ -2130,12 +2319,20 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(storeFailure("reading the queue")));
         const now = yield* nowIso;
         const itemId = VibeItemId.make(NodeCrypto.randomUUID());
-        const uploadedAttachments = yield* persistUploadedAttachments(itemId, input.attachments);
-        const referencedAttachments = resolveExistingAttachmentIds(input.attachmentIds);
-        const attachments = [...uploadedAttachments, ...referencedAttachments].slice(
+        const cappedUploads = input.attachments?.slice(0, VIBE_MAX_ITEM_ATTACHMENTS);
+        const uploadedAttachments = yield* persistUploadedAttachments(itemId, cappedUploads);
+        const remainingForRefs = Math.max(
           0,
-          VIBE_MAX_ITEM_ATTACHMENTS,
+          VIBE_MAX_ITEM_ATTACHMENTS - uploadedAttachments.length,
         );
+        const referencedAttachments =
+          remainingForRefs > 0
+            ? (yield* resolveExistingAttachmentIds(input.projectId, input.attachmentIds)).slice(
+                0,
+                remainingForRefs,
+              )
+            : [];
+        const attachments = [...uploadedAttachments, ...referencedAttachments];
         const item = newQueuedItem({
           itemId,
           projectId: input.projectId,
@@ -2151,7 +2348,10 @@ export const make = Effect.gen(function* () {
           createdAt: now,
           updatedAt: now,
         });
-        yield* store.insertItem(item).pipe(Effect.mapError(storeFailure("adding the item")));
+        yield* store.insertItem(item).pipe(
+          Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
+          Effect.mapError(storeFailure("adding the item")),
+        );
         return item;
       }),
     ).pipe(
@@ -2185,19 +2385,22 @@ export const make = Effect.gen(function* () {
         const removeIds = new Set(input.removeAttachmentIds ?? []);
         const removedAttachments = existingAttachments.filter((entry) => removeIds.has(entry.id));
         const keptAttachments = existingAttachments.filter((entry) => !removeIds.has(entry.id));
-        const uploadedAttachments = yield* persistUploadedAttachments(
-          item.itemId,
-          input.addAttachments,
-        );
-        const existingIds = new Set(keptAttachments.map((entry) => entry.id));
-        const referencedAttachments = resolveExistingAttachmentIds(input.addAttachmentIds).filter(
-          (entry) => !existingIds.has(entry.id),
-        );
+        const remainingSlots = Math.max(0, VIBE_MAX_ITEM_ATTACHMENTS - keptAttachments.length);
+        const cappedUploads = input.addAttachments?.slice(0, remainingSlots);
+        const uploadedAttachments = yield* persistUploadedAttachments(item.itemId, cappedUploads);
+        const existingIds = new Set([
+          ...keptAttachments.map((entry) => entry.id),
+          ...uploadedAttachments.map((entry) => entry.id),
+        ]);
+        const remainingRefSlots = Math.max(0, remainingSlots - uploadedAttachments.length);
+        const referencedAttachments =
+          remainingRefSlots > 0
+            ? (yield* resolveExistingAttachmentIds(item.projectId, input.addAttachmentIds))
+                .filter((entry) => !existingIds.has(entry.id))
+                .slice(0, remainingRefSlots)
+            : [];
         const addedAttachments = [...uploadedAttachments, ...referencedAttachments];
-        const nextAttachments = [...keptAttachments, ...addedAttachments].slice(
-          0,
-          VIBE_MAX_ITEM_ATTACHMENTS,
-        );
+        const nextAttachments = [...keptAttachments, ...addedAttachments];
 
         const now = yield* nowIso;
         const next: VibeItemRecord = {
@@ -2210,9 +2413,12 @@ export const make = Effect.gen(function* () {
           attachments: nextAttachments,
           updatedAt: now,
         };
-        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("saving the item")));
+        yield* store.saveItem(next).pipe(
+          Effect.tapError(() => removeAttachmentFiles(uploadedAttachments)),
+          Effect.mapError(storeFailure("saving the item")),
+        );
         if (removedAttachments.length > 0) {
-          yield* removeAttachmentFiles(removedAttachments);
+          yield* removeUnreferencedAttachmentFiles(removedAttachments);
         }
 
         const attachmentsChanged = addedAttachments.length > 0 || removedAttachments.length > 0;
@@ -3168,6 +3374,9 @@ export const make = Effect.gen(function* () {
             detail: "An agent is working on this item. Stop it in its chat first.",
           });
         }
+        const itemReviews = yield* store
+          .listItemReviews(itemId)
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
         yield* store
           .withTransaction(
             Effect.gen(function* () {
@@ -3179,9 +3388,18 @@ export const make = Effect.gen(function* () {
             }),
           )
           .pipe(Effect.mapError(storeFailure("deleting the item")));
-        return item;
+        return { item, itemReviews };
       }),
-    ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
+    ).pipe(
+      Effect.tap(({ item, itemReviews }) =>
+        Effect.gen(function* () {
+          yield* removeUnreferencedAttachmentFiles(item.attachments ?? []);
+          yield* cleanUpItemWorktreeBestEffort(item, { deleteUnmergedBranch: true });
+          yield* archiveDeletedItemThreads(item, itemReviews);
+        }),
+      ),
+      Effect.flatMap(({ item }) => finishChange(item.projectId)),
+    );
 
   // Called while holding the board lock so direct transitions and queue pickup
   // share the same capacity check.
@@ -3400,7 +3618,8 @@ export const make = Effect.gen(function* () {
           // either way the item starts a new chat in the same worktree.
           workerThreadId:
             item.attention.kind === "chat-deleted" ||
-            (item.attention.kind === "setup-failed" && item.promptSeq === 0)
+            ((item.attention.kind === "setup-failed" || item.attention.kind === "low-disk") &&
+              item.promptSeq === 0)
               ? null
               : item.workerThreadId,
           reviewRoundLimit:
@@ -3543,10 +3762,9 @@ export const make = Effect.gen(function* () {
         }
 
         // Resolve the target graded review (explicit reviewId, or latest graded review).
-        const allReviews = yield* store
-          .listReviews(item.projectId)
+        const itemReviews = yield* store
+          .listItemReviews(item.itemId)
           .pipe(Effect.mapError(storeFailure("listing reviews")));
-        const itemReviews = allReviews.filter((entry) => entry.itemId === item.itemId);
         let targetReview: VibeReviewRecord | null = null;
         if (input.reviewId !== undefined) {
           targetReview = itemReviews.find((entry) => entry.reviewId === input.reviewId) ?? null;
@@ -3625,6 +3843,7 @@ export const make = Effect.gen(function* () {
           releaseTargetBranch: shouldMergeNow ? releaseTargetBranch : null,
           completedAt: nextStatus === "done" ? now : item.completedAt,
           mergePriority: nextStatus === "done" ? false : item.mergePriority,
+          ...(nextStatus === "done" ? { resumeNote: null } : {}),
           updatedAt: now,
         };
         yield* (
@@ -3684,13 +3903,11 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const item = yield* requireItem(itemId);
       const reviews = yield* store
-        .listReviews(item.projectId)
+        .listItemReviews(itemId)
         .pipe(Effect.mapError(storeFailure("reading reviews")));
       const threadIds = [
         ...(item.workerThreadId ? [item.workerThreadId] : []),
-        ...reviews
-          .filter((review) => review.itemId === itemId)
-          .map((review) => review.reviewerThreadId),
+        ...reviews.map((review) => review.reviewerThreadId),
       ];
       const images = yield* store
         .listThreadImages({ threadIds, limit: ITEM_IMAGES_LIMIT })
@@ -3702,6 +3919,155 @@ export const make = Effect.gen(function* () {
           title: image.title,
           createdAt: image.createdAt,
         })),
+      };
+    });
+
+  const itemDetail: VibeBoardsShape["itemDetail"] = (itemId) =>
+    Effect.gen(function* () {
+      const item = yield* requireItem(itemId);
+      const context = yield* projectContext(item.projectId);
+      const [notes, reviews, repositoryRoot] = yield* Effect.all([
+        store
+          .listItemNotes(itemId, VIBE_MAX_NOTES_PER_ITEM)
+          .pipe(Effect.mapError(storeFailure("reading item notes"))),
+        store.listItemReviews(itemId).pipe(Effect.mapError(storeFailure("reading item reviews"))),
+        Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
+          ? itemRepositoryRoot(item, context.value)
+          : Effect.succeed(item.repositoryRoot ?? null),
+      ]);
+      return {
+        item: toVibeItem({ ...item, repositoryRoot }),
+        notes,
+        reviews: reviews.map(toVibeReview),
+      };
+    });
+
+  const clearDone: VibeBoardsShape["clearDone"] = (input) =>
+    withLock(
+      Effect.gen(function* () {
+        yield* requireProject(input.projectId);
+        const nowMs = yield* Clock.currentTimeMillis;
+        const completedBeforeIso =
+          input.olderThanDays !== undefined && input.olderThanDays > 0
+            ? DateTime.formatIso(
+                DateTime.makeUnsafe(nowMs - input.olderThanDays * 24 * 60 * 60 * 1_000),
+              )
+            : undefined;
+        const doneItems = yield* store
+          .listDoneItemsForClear(input.projectId, completedBeforeIso)
+          .pipe(Effect.mapError(storeFailure("listing done items")));
+        if (doneItems.length === 0) {
+          return {
+            deleted: [] as ReadonlyArray<{
+              readonly item: VibeItemRecord;
+              readonly reviews: ReadonlyArray<VibeReviewRecord>;
+            }>,
+          };
+        }
+        const withReviews = yield* Effect.forEach(doneItems, (item) =>
+          store.listItemReviews(item.itemId).pipe(
+            Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []),
+            Effect.map((reviews) => ({ item, reviews })),
+          ),
+        );
+        yield* store
+          .withTransaction(store.deleteItems(doneItems.map((entry) => entry.itemId)))
+          .pipe(Effect.mapError(storeFailure("clearing done items")));
+        return { deleted: withReviews };
+      }),
+    ).pipe(
+      Effect.tap(({ deleted }) =>
+        Effect.gen(function* () {
+          if (deleted.length === 0) return;
+          const allAttachments = deleted.flatMap((entry) => entry.item.attachments ?? []);
+          yield* removeUnreferencedAttachmentFiles(allAttachments);
+          for (const entry of deleted) {
+            yield* cleanUpItemWorktreeBestEffort(entry.item);
+            yield* archiveDeletedItemThreads(entry.item, entry.reviews);
+          }
+          yield* finishChange(input.projectId);
+        }),
+      ),
+      Effect.map(({ deleted }) => ({
+        deletedCount: NonNegativeInt.make(deleted.length),
+      })),
+    );
+
+  const cleanupStorage: VibeBoardsShape["cleanupStorage"] = (projectId) =>
+    Effect.gen(function* () {
+      const storedBoard = yield* ensureBoard(projectId);
+      const contextOpt = yield* projectContext(projectId, {
+        gitRepoPath: storedBoard.gitRepoPath ?? null,
+        deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
+      });
+      const doneWithWorktrees = yield* store
+        .listDoneItemsWithWorktrees(projectId)
+        .pipe(Effect.mapError(storeFailure("listing done items with worktrees")));
+
+      let removedWorktrees = 0;
+      let removedBranches = 0;
+      let keptWorktrees = 0;
+      const notes: Array<string> = [];
+
+      for (const item of doneWithWorktrees) {
+        const result = yield* cleanUpItemWorktreeBestEffort(item, { clearItemRecord: true });
+        if (result.worktreeRemoved) {
+          removedWorktrees += 1;
+          if (item.branch !== null && result.branchDeleted) removedBranches += 1;
+        } else {
+          keptWorktrees += 1;
+        }
+        notes.push(...result.notes);
+      }
+
+      if (
+        Option.isSome(contextOpt) &&
+        contextOpt.value.detection.kind === "worktree" &&
+        Option.isSome(serverConfig)
+      ) {
+        const activePaths = yield* store
+          .listAllActiveWorktreePaths()
+          .pipe(Effect.orElseSucceed(() => new Set<string>()));
+        // Also avoid treating still-kept done item worktrees as double-counted orphans.
+        const remainingDone = yield* store
+          .listDoneItemsWithWorktrees(projectId)
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
+        const protectedPaths = new Set<string>(activePaths);
+        for (const item of remainingDone) {
+          if (item.worktreePath !== null) protectedPaths.add(item.worktreePath);
+        }
+        const orphanResult = yield* pruneOrphanedVibeWorktrees(git, {
+          root: contextOpt.value.workspaceRoot,
+          worktreesDir: serverConfig.value.worktreesDir,
+          baseBranch: storedBoard.targetBranch ?? contextOpt.value.detection.baseBranch,
+          activeWorktreePaths: protectedPaths,
+        }).pipe(
+          Effect.orElseSucceed(() => ({
+            removedWorktrees: 0,
+            removedBranches: 0,
+            keptWorktrees: 0,
+            notes: [] as ReadonlyArray<string>,
+          })),
+        );
+        removedWorktrees += orphanResult.removedWorktrees;
+        removedBranches += orphanResult.removedBranches;
+        keptWorktrees += orphanResult.keptWorktrees;
+        notes.push(...orphanResult.notes);
+
+        yield* sweepVibeCrashTempDirs({
+          git,
+          repoRoots: [contextOpt.value.workspaceRoot],
+        }).pipe(Effect.ignoreCause({ log: false }));
+      }
+
+      if (removedWorktrees > 0 || removedBranches > 0) {
+        yield* changed(projectId);
+      }
+      return {
+        removedWorktrees: NonNegativeInt.make(removedWorktrees),
+        removedBranches: NonNegativeInt.make(removedBranches),
+        keptWorktrees: NonNegativeInt.make(keptWorktrees),
+        notes,
       };
     });
 
@@ -5275,6 +5641,9 @@ export const make = Effect.gen(function* () {
           : "Recovery has blocker priority."
       }${pauseSummary}`,
     });
+    // When reopening a finished recovery item with a fresh workspace, retire its
+    // previous done worktree after the transaction commits.
+    return prior?.status === "done" && prior.worktreePath !== null ? prior : null;
   });
 
   const reconcileSuccessfulDeploy = Effect.fn("vibe.reconcileSuccessfulDeploy")(function* (
@@ -5282,10 +5651,10 @@ export const make = Effect.gen(function* () {
     now: string,
   ) {
     const itemId = yield* store.getDeployHold(release.releaseId);
-    if (itemId === null) return;
+    if (itemId === null) return null;
     yield* store.deleteDeployHold(release.releaseId);
     const found = yield* store.getItem(itemId);
-    if (Option.isNone(found) || found.value.status === "done") return;
+    if (Option.isNone(found) || found.value.status === "done") return null;
     const item = found.value;
     const remaining = (yield* store.listDeployHolds(release.projectId)).filter(
       (hold) => hold.itemId === itemId,
@@ -5296,7 +5665,7 @@ export const make = Effect.gen(function* () {
         kind: "system",
         text: "A deploy retry succeeded. This board hold still has unresolved releases in Release History.",
       });
-      return;
+      return null;
     }
     const text = "Deploy retry succeeded and cleared this release’s recovery hold.";
     if (item.status === "working" || item.status === "reviewing") {
@@ -5307,18 +5676,31 @@ export const make = Effect.gen(function* () {
       });
     }
     const stopped = yield* store.getItem(itemId);
-    if (Option.isNone(stopped)) return;
+    if (Option.isNone(stopped)) return null;
+    const markingDone = item.status !== "merging";
     // A merge may already be executing a Git operation. It can finish in place.
-    yield* store.saveItem({
+    const savedItem: VibeItemRecord = {
       ...stopped.value,
-      ...(item.status === "merging" ? {} : { status: "done", completedAt: now }),
+      ...(markingDone
+        ? {
+            status: "done" as const,
+            completedAt: now,
+            promptText: null,
+            resumeNote: null,
+            releaseConflictFiles: [],
+            releaseAudit: null,
+            reviewAcknowledgment: null,
+          }
+        : {}),
       mergePriority: false,
       attention: null,
       updatedAt: now,
-    });
+    };
+    yield* store.saveItem(savedItem);
     if (item.status !== "working" && item.status !== "reviewing") {
       yield* writeNote({ item, kind: "system", text });
     }
+    return markingDone && savedItem.worktreePath !== null ? savedItem : null;
   });
 
   /** Saves the deploy result and its board changes under the board lock. */
@@ -5362,15 +5744,17 @@ export const make = Effect.gen(function* () {
             }),
           )?.deployWorkspaceRoot ?? null)
         : null);
-    yield* store
+    const retired = yield* store
       .withTransaction(
         Effect.gen(function* () {
           yield* store.saveRelease(updated);
           if (result.status === "succeeded") {
-            yield* reconcileSuccessfulDeploy(updated, now);
-            return;
+            const retiredItem = yield* reconcileSuccessfulDeploy(updated, now);
+            return retiredItem
+              ? [{ item: retiredItem, deleteUnmergedBranch: true, clearItemRecord: true }]
+              : [];
           }
-          if (board === null || Option.isNone(context)) return;
+          if (board === null || Option.isNone(context)) return [];
           const isStandaloneWorkspaceDeploy =
             release.baseBranch === null && release.itemIds.length === 0;
           const matchesActiveRepo =
@@ -5381,7 +5765,7 @@ export const make = Effect.gen(function* () {
           const targetBranch =
             release.baseBranch ??
             (matchesActiveRepo ? (board.targetBranch ?? context.value.detection.baseBranch) : null);
-          yield* createDeployResolution(
+          const retiredPrior = yield* createDeployResolution(
             updated,
             board,
             targetBranch,
@@ -5390,11 +5774,31 @@ export const make = Effect.gen(function* () {
             result.reason ?? deployFailureReasons.other,
             result.failureCategory,
           );
+          return retiredPrior
+            ? [{ item: retiredPrior, deleteUnmergedBranch: false, clearItemRecord: false }]
+            : [];
         }),
       )
       .pipe(Effect.mapError(storeFailure("completing the release deploy")));
-    return updated;
+    return { updated, retired };
   });
+
+  const cleanUpRetiredDeployWorktrees = (
+    retired: ReadonlyArray<{
+      readonly item: VibeItemRecord;
+      readonly deleteUnmergedBranch: boolean;
+      readonly clearItemRecord: boolean;
+    }>,
+  ) =>
+    Effect.forEach(
+      retired,
+      (entry) =>
+        cleanUpItemWorktreeBestEffort(entry.item, {
+          deleteUnmergedBranch: entry.deleteUnmergedBranch,
+          clearItemRecord: entry.clearItemRecord,
+        }),
+      { discard: true },
+    );
 
   const failDeploy: VibeBoardsShape["failDeploy"] = (observed, reason, detail) =>
     withLock(
@@ -5419,7 +5823,13 @@ export const make = Effect.gen(function* () {
         });
       }),
     ).pipe(
-      Effect.flatMap((record) => (record === null ? Effect.void : finishChange(record.projectId))),
+      Effect.flatMap((outcome) =>
+        outcome === null
+          ? Effect.void
+          : cleanUpRetiredDeployWorktrees(outcome.retired).pipe(
+              Effect.andThen(finishChange(outcome.updated.projectId)),
+            ),
+      ),
     );
 
   const clearInterruptHold: VibeBoardsShape["clearInterruptHold"] = (projectId) =>
@@ -5521,7 +5931,13 @@ export const make = Effect.gen(function* () {
             : {}),
         });
       }),
-    ).pipe(Effect.flatMap((record) => finishChange(record.projectId)));
+    ).pipe(
+      Effect.flatMap((outcome) =>
+        cleanUpRetiredDeployWorktrees(outcome.retired).pipe(
+          Effect.andThen(finishChange(outcome.updated.projectId)),
+        ),
+      ),
+    );
 
   return {
     withLock,
@@ -5557,6 +5973,10 @@ export const make = Effect.gen(function* () {
     startItem,
     acceptItem,
     itemImages,
+    itemDetail,
+    clearDone,
+    cleanupStorage,
+    clearThreadWorktreePath,
     autoIntake,
     autoTag,
     renameTag,

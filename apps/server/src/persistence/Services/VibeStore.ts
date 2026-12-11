@@ -1,5 +1,6 @@
 import type * as PubSub from "effect/PubSub";
 import {
+  type ChatImageAttachment,
   IsoDateTime,
   type CommandId,
   ModelSelection,
@@ -385,6 +386,46 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeItemRecord>,
     ProjectionRepositoryError
   >;
+  /**
+   * Done or ready-to-release items that still have at least one active,
+   * non-archived, non-settled top-level thread in `projection_threads`.
+   */
+  readonly listDoneItemsNeedingThreadSettle: () => Effect.Effect<
+    ReadonlyArray<VibeItemRecord>,
+    ProjectionRepositoryError
+  >;
+  /** Done items that still have a `worktree_path` recorded, optionally scoped to one project. */
+  readonly listDoneItemsWithWorktrees: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  /** Number of Done items on the board that still have a `worktree_path` recorded. */
+  readonly countDoneItemsWithWorktrees: (
+    projectId: ProjectId,
+  ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
+  /** All worktree paths currently held by non-done items across every board. */
+  readonly listAllActiveWorktreePaths: () => Effect.Effect<
+    ReadonlySet<string>,
+    ProjectionRepositoryError
+  >;
+  /** Done items eligible to clear on a board (never includes items holding active deploy holds). */
+  readonly listDoneItemsForClear: (
+    projectId: ProjectId,
+    completedBeforeIso?: string,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  /** Attachment IDs referenced by each project's live Vibe items (for Project Statistics). */
+  readonly listAllProjectAttachmentIds: () => Effect.Effect<
+    ReadonlyArray<{ readonly projectId: ProjectId; readonly attachmentIds: ReadonlyArray<string> }>,
+    ProjectionRepositoryError
+  >;
+  /** Attachment IDs still referenced by remaining Vibe items or live intake threads. */
+  readonly listReferencedAttachmentIds: (
+    excludeItemIds?: ReadonlyArray<VibeItemId>,
+  ) => Effect.Effect<ReadonlySet<string>, ProjectionRepositoryError>;
+  /** Restart-safe fallback resolving attachment metadata from persisted intake messages or items. */
+  readonly findIntakeAttachmentsByIds: (
+    projectId: ProjectId,
+    ids: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<ChatImageAttachment>, ProjectionRepositoryError>;
   readonly countItems: (projectId: ProjectId) => Effect.Effect<number, ProjectionRepositoryError>;
   /** Lowest and highest queue positions of the board's queued items. */
   readonly queuePositionBounds: (
@@ -396,6 +437,9 @@ export interface VibeStoreShape {
   readonly insertItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly saveItem: (item: VibeItemRecord) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly deleteItem: (itemId: VibeItemId) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteItems: (
+    itemIds: ReadonlyArray<VibeItemId>,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
 
   readonly insertNote: (note: VibeNote) => Effect.Effect<void, ProjectionRepositoryError>;
   /** Keeps the item's newest `keep` notes and deletes the rest. */
@@ -408,6 +452,20 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     perItem: number,
   ) => Effect.Effect<ReadonlyArray<VibeNote>, ProjectionRepositoryError>;
+  /**
+   * Snapshot notes: up to `perActiveItem` newest notes for active items and up to
+   * `perDoneItem` newest notes for done items, oldest first per item.
+   */
+  readonly listSnapshotNotes: (
+    projectId: ProjectId,
+    perActiveItem: number,
+    perDoneItem: number,
+  ) => Effect.Effect<ReadonlyArray<VibeNote>, ProjectionRepositoryError>;
+  /** Newest `limit` notes for a single item, oldest first. */
+  readonly listItemNotes: (
+    itemId: VibeItemId,
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<VibeNote>, ProjectionRepositoryError>;
 
   readonly getReview: (
     reviewId: VibeReviewId,
@@ -418,6 +476,18 @@ export interface VibeStoreShape {
   readonly listReviews: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeReviewRecord>, ProjectionRepositoryError>;
+  readonly listItemReviews: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<ReadonlyArray<VibeReviewRecord>, ProjectionRepositoryError>;
+  /** Closed reviews on fresh-chat boards whose reviewer thread is still unsettled. */
+  readonly listClosedReviewsNeedingSettle: () => Effect.Effect<
+    ReadonlyArray<{
+      readonly projectId: ProjectId;
+      readonly reuseChats: boolean;
+      readonly review: VibeReviewRecord;
+    }>,
+    ProjectionRepositoryError
+  >;
   readonly latestReview: (
     itemId: VibeItemId,
   ) => Effect.Effect<Option.Option<VibeReviewRecord>, ProjectionRepositoryError>;
@@ -496,6 +566,20 @@ export interface VibeStoreShape {
     ReadonlyArray<ThreadId>,
     ProjectionRepositoryError
   >;
+  /** Counts user prompt turns recorded on a thread (used to bound canonical Release thread length). */
+  readonly countThreadUserTurns: (
+    threadId: ThreadId,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  /**
+   * Settled top-level Vibe threads eligible for automatic archival once their
+   * grace window expires (`helperBeforeIso` for intake/tag helpers, `doneBeforeIso`
+   * for finished item/review/advisor/retired-release threads).
+   */
+  readonly listArchiveEligibleVibeThreads: (input: {
+    readonly helperSettledBeforeIso: string;
+    readonly doneSettledBeforeIso: string;
+    readonly limit: number;
+  }) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
 
   readonly getRelease: (
     releaseId: VibeReleaseId,
@@ -548,6 +632,16 @@ export interface VibeStoreShape {
   readonly saveRelease: (
     release: VibeReleaseRecord,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  /** Prunes oldest shipped releases beyond `keepCount`, preserving active/held/failed/latest-deployed releases. */
+  readonly pruneOldReleases: (
+    projectId: ProjectId,
+    keepCount: number,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  /** Prunes oldest archived deploy attempts for a release beyond `keepCount`, preserving latest succeeded. */
+  readonly pruneDeployAttempts: (
+    releaseId: VibeReleaseId,
+    keepCount: number,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
 }
 
 export class VibeStore extends Context.Service<VibeStore, VibeStoreShape>()(

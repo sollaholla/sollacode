@@ -156,4 +156,45 @@ describe("projectStorageCleanupRecipients", () => {
     expect(eligible.map((thread) => thread.id)).toEqual([activeParent.id, activeSideChat.id]);
     expect(skipped).toBe(10);
   });
+
+  it("excludes every Vibe role thread and side chat under a Vibe thread", () => {
+    const userChat = makeThread({ id: ThreadId.make("user-chat") });
+    const vibeWorker = makeThread({ id: ThreadId.make("vibe-item:item-1:abcd") });
+    const vibeReview = makeThread({
+      id: ThreadId.make("vibe-review:item-1:1"),
+      isSideChat: true,
+      sideChatParentThreadId: vibeWorker.id,
+    });
+    const vibeAdvisor = makeThread({
+      id: ThreadId.make("vibe-advisor:item-1:start"),
+      isSideChat: true,
+      sideChatParentThreadId: vibeWorker.id,
+    });
+    const vibeRelease = makeThread({ id: ThreadId.make("vibe-release:project-acme") });
+    const vibeDeploy = makeThread({ id: ThreadId.make("vibe-deploy:rel-1:abcd") });
+    const vibeIntake = makeThread({ id: ThreadId.make("vibe-intake:project-acme:abcd") });
+    const vibeTag = makeThread({ id: ThreadId.make("vibe-tag:project-acme:abcd") });
+    const childUnderVibe = makeThread({
+      id: ThreadId.make("custom-side-under-vibe"),
+      isSideChat: true,
+      sideChatParentThreadId: vibeWorker.id,
+    });
+
+    const { eligible } = projectStorageCleanupRecipients(
+      makeSnapshot([
+        userChat,
+        vibeWorker,
+        vibeReview,
+        vibeAdvisor,
+        vibeRelease,
+        vibeDeploy,
+        vibeIntake,
+        vibeTag,
+        childUnderVibe,
+      ]),
+      NOW,
+    );
+
+    expect(eligible.map((thread) => thread.id)).toEqual([userChat.id]);
+  });
 });
