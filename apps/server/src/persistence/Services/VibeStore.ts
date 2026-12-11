@@ -1,6 +1,6 @@
 import {
   IsoDateTime,
-  type ModelSelection,
+  ModelSelection,
   MessageId,
   NonNegativeInt,
   type ProjectId,
@@ -8,6 +8,7 @@ import {
   type TurnId,
   VibeAttention,
   VibeBoard,
+  VibeDeployWorkflowFile,
   VibeItem,
   VibeNote,
   VibeReleaseHistoryEntry,
@@ -74,9 +75,30 @@ export const VibeReviewRecord = Schema.Struct({
 });
 export type VibeReviewRecord = typeof VibeReviewRecord.Type;
 
+export const VibeWorkspaceSettings = Schema.Struct({
+  deployIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  targetBranch: VibeBoard.fields.targetBranch,
+  deployMode: VibeBoard.fields.deployMode,
+  deployWorkflowFiles: VibeBoard.fields.deployWorkflowFiles,
+  deployPrompt: VibeBoard.fields.deployPrompt,
+  deployModelSelection: VibeBoard.fields.deployModelSelection,
+});
+export type VibeWorkspaceSettings = typeof VibeWorkspaceSettings.Type;
+export type VibeStoredBoard = VibeBoard & { readonly scopedSettings?: boolean };
+
+export const VibeDeployExecution = Schema.Struct({
+  identity: Schema.String,
+  workflowFiles: Schema.Array(VibeDeployWorkflowFile),
+  customPrompt: Schema.NullOr(Schema.String),
+  modelSelection: ModelSelection,
+});
+export type VibeDeployExecution = typeof VibeDeployExecution.Type;
+
 /** A release history entry as stored, including Deploy Agent scheduler bookkeeping. */
 export const VibeReleaseRecord = Schema.Struct({
   ...VibeReleaseHistoryEntry.fields,
+  workspaceIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  deployExecution: Schema.optionalKey(Schema.NullOr(VibeDeployExecution)),
   deployPromptMessageId: Schema.NullOr(MessageId),
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   deployPromptAttempts: NonNegativeInt,
@@ -141,13 +163,29 @@ export interface VibeStoreShape {
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionRepositoryError>;
   readonly getBoard: (
     projectId: ProjectId,
-  ) => Effect.Effect<Option.Option<VibeBoard>, ProjectionRepositoryError>;
-  readonly listBoards: () => Effect.Effect<ReadonlyArray<VibeBoard>, ProjectionRepositoryError>;
+  ) => Effect.Effect<Option.Option<VibeStoredBoard>, ProjectionRepositoryError>;
+  readonly listBoards: () => Effect.Effect<
+    ReadonlyArray<VibeStoredBoard>,
+    ProjectionRepositoryError
+  >;
   /** Inserts the board, or leaves an existing one untouched. */
   readonly insertBoardIfMissing: (
     board: VibeBoard,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly saveBoard: (board: VibeBoard) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveBoard: (board: VibeStoredBoard) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly saveScopedBoard: (
+    board: VibeStoredBoard,
+    settings: ReadonlyMap<string, VibeWorkspaceSettings>,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly getWorkspaceSettings: (
+    projectId: ProjectId,
+    root: string,
+  ) => Effect.Effect<Option.Option<VibeWorkspaceSettings>, ProjectionRepositoryError>;
+  readonly saveWorkspaceSettings: (
+    projectId: ProjectId,
+    root: string,
+    settings: VibeWorkspaceSettings,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
 
   readonly getItem: (
     itemId: VibeItemId,

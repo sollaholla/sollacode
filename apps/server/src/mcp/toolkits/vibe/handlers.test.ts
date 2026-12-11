@@ -455,6 +455,7 @@ it.effect(
             Effect.succeed({
               releaseId: "releaseId" in input ? input.releaseId : ("workspace-deploy" as never),
               projectId,
+              workspaceRoot: "workspaceRoot" in input ? input.workspaceRoot : null,
               baseBranch: "main",
               releaseVersion: "v1.0.0" as never,
               status: "shipped" as const,
@@ -515,11 +516,13 @@ it.effect(
         },
       );
 
-      const release = yield* handleVibeBoard({ action: "ship_release" }).pipe(
-        Effect.provide(layer),
-      );
+      const release = yield* handleVibeBoard({
+        action: "ship_release",
+        expectedRepositoryRoot: "/workspace/repository",
+      }).pipe(Effect.provide(layer));
       assert.strictEqual(release.action, "ship_release");
       assert.strictEqual(shipped.length, 1);
+      assert.include(shipped[0] as object, { repositoryRoot: "/workspace/repository" });
 
       const deployed = yield* handleVibeBoard({
         action: "deploy_release",
@@ -527,9 +530,11 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.strictEqual(deployed.action, "deploy_release");
       assert.strictEqual(deployed.release?.deployStatus, "queued");
-      const standalone = yield* handleVibeBoard({ action: "deploy_release" }).pipe(
-        Effect.provide(layer),
-      );
+      const standalone = yield* handleVibeBoard({
+        action: "deploy_release",
+        expectedWorkspaceRoot: "/workspace/deploy",
+      }).pipe(Effect.provide(layer));
       assert.strictEqual(standalone.release?.releaseId, "workspace-deploy");
+      assert.strictEqual(standalone.release?.workspaceRoot, "/workspace/deploy");
     }),
 );

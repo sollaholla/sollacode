@@ -480,6 +480,15 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             : {}),
           ...(input.deployMode != null ? { deployMode: input.deployMode } : {}),
           ...(input.gitRepoPath !== undefined ? { gitRepoPath: input.gitRepoPath } : {}),
+          ...(input.deployWorkspacePath !== undefined
+            ? { deployWorkspacePath: input.deployWorkspacePath }
+            : {}),
+          ...(input.expectedWorkspaceRoot !== undefined
+            ? { expectedWorkspaceRoot: input.expectedWorkspaceRoot }
+            : {}),
+          ...(input.expectedRepositoryRoot !== undefined
+            ? { expectedRepositoryRoot: input.expectedRepositoryRoot }
+            : {}),
           ...(input.deployWorkflowFiles != null
             ? { deployWorkflowFiles: input.deployWorkflowFiles }
             : {}),
@@ -510,9 +519,18 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "ship_release": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const repositoryRoot =
+        input.expectedRepositoryRoot !== undefined
+          ? input.expectedRepositoryRoot
+          : Option.match(yield* boards.projectContext(projectId), {
+              onNone: () => null,
+              onSome: ({ detection }) =>
+                detection.kind === "worktree" ? detection.repositoryRoot : null,
+            });
       const releaseShip = yield* boards
         .shipRelease({
           projectId,
+          repositoryRoot,
           ...(input.itemIds != null && input.itemIds.length > 0 ? { itemIds: input.itemIds } : {}),
           ...(input.targetBranch != null ? { targetBranch: input.targetBranch } : {}),
           ...(input.releaseVersion != null ? { releaseVersion: input.releaseVersion } : {}),
@@ -539,10 +557,14 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       };
     }
     case "deploy_release": {
-      const target =
-        input.releaseId != null
-          ? { releaseId: input.releaseId }
-          : { projectId: yield* resolveBoardProjectId(threadId, input.projectId) };
+      const target = yield* Effect.gen(function* () {
+        if (input.releaseId != null) return { releaseId: input.releaseId };
+        const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+        const expected =
+          input.expectedWorkspaceRoot ??
+          Option.getOrUndefined(yield* boards.projectContext(projectId))?.deployWorkspaceRoot;
+        return { projectId, ...(expected ? { workspaceRoot: expected } : {}) };
+      });
       const release = yield* boards.deployRelease(target).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,

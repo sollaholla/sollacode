@@ -113,8 +113,20 @@ vi.mock("./VibeItemDetailPanel", () => ({
 }));
 
 vi.mock("./VibeReleaseDialog", () => ({
-  VibeReleaseDialog: ({ open }: { readonly open: boolean }) =>
-    open ? <div role="dialog" aria-label="Release & Deploy" /> : null,
+  VibeReleaseDialog: ({
+    open,
+    onOpenChange,
+  }: {
+    open: boolean;
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    open ? (
+      <div role="dialog" aria-label="Release & Deploy">
+        <button type="button" onClick={() => onOpenChange(false)}>
+          Close
+        </button>
+      </div>
+    ) : null,
 }));
 
 import { SidebarProvider } from "../ui/sidebar";
@@ -287,10 +299,12 @@ describe("VibeBoardPage", () => {
       expect(buttons).toHaveLength(2);
       expect(buttons[0]?.closest(".md\\:hidden")).toBeTruthy();
       expect(buttons[1]?.className).toContain("max-md:hidden");
-      await act(async () => buttons[0]?.click());
-      expect(
-        container.querySelector('[role="dialog"][aria-label="Release & Deploy"]'),
-      ).toBeTruthy();
+      for (const button of buttons) {
+        await act(async () => button.click());
+        const dialog = container.querySelector('[role="dialog"][aria-label="Release & Deploy"]');
+        expect(dialog).toBeTruthy();
+        await act(async () => dialog?.querySelector("button")?.click());
+      }
       expect(container.textContent).toContain("Runs release deploy workflows & verification");
     } finally {
       await unmount();

@@ -4,6 +4,7 @@ import type {
   EnvironmentId,
   ProjectId,
   ThreadId,
+  VibeBoardSnapshot,
   VibeDeployWorkflowFile,
   VibeItemId,
   VibeReleaseHistoryEntry,
@@ -11,7 +12,7 @@ import type {
   VibeReleasePreviewResult,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { AsyncResult, Atom } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -19,6 +20,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const fixture = vi.hoisted(() => ({
   previewAtom: { _tag: "vibe-release-preview" },
   previewResult: null as unknown,
+  browseRequest: vi.fn(),
+  localPickFolder: vi.fn(),
+  primaryEnvironment: null as string | null,
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   lastChatMarkdownProps: null as Record<string, unknown> | null,
 }));
@@ -38,6 +42,7 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
 vi.mock("../../state/vibe", () => ({
   vibeEnvironment: {
     releasePreview: () => fixture.previewAtom,
+    repositorySuggestions: () => Atom.make(AsyncResult.success([])),
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     updateBoard: { _tag: "updateBoard" },
@@ -46,7 +51,51 @@ vi.mock("../../state/vibe", () => ({
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => fixture.noopCommand,
+  useAtomCommand: (command: unknown) =>
+    command === "vibe-test-path-exists" ? fixture.browseRequest : fixture.noopCommand,
+}));
+
+vi.mock("../../state/filesystem", () => ({
+  filesystemEnvironment: {
+    browse: (input: unknown) => input,
+    browseNow: "vibe-test-browse-now",
+    pathsExistNow: "vibe-test-path-exists",
+  },
+}));
+
+vi.mock("../../state/query", () => ({
+  useEnvironmentQuery: (input: unknown) => ({
+    isPending: false,
+    error: null,
+    data: input
+      ? {
+          parentPath: "/Users/me/project",
+          entries: [
+            {
+              name: "configuration",
+              fullPath: "/Users/me/project/configuration",
+              kind: "directory",
+            },
+            {
+              name: "fixture@sample.test",
+              fullPath: "/Users/me/project/fixture@sample.test",
+              kind: "directory",
+            },
+          ],
+        }
+      : undefined,
+  }),
+}));
+
+vi.mock("../../state/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/environments")>()),
+  usePrimaryEnvironmentId: () => fixture.primaryEnvironment,
+}));
+
+vi.mock("../../localApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../localApi")>()),
+  readLocalApi: () =>
+    fixture.primaryEnvironment ? { dialogs: { pickFolder: fixture.localPickFolder } } : null,
 }));
 
 vi.mock("../ChatMarkdown", async (importOriginal) => {
@@ -61,6 +110,7 @@ vi.mock("../ChatMarkdown", async (importOriginal) => {
   };
 });
 
+import { CodeExternalFolderDialog } from "../code/CodeExternalFolderDialog";
 import { TooltipProvider } from "../ui/tooltip";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 
@@ -74,6 +124,9 @@ function makePreview(reviewSummary: string): VibeReleasePreviewResult {
     baseBranch: "main",
     targetBranch: "main",
     availableBranches: ["main"],
+    repositoryRoot: "/Users/me/acme",
+    workspaceRoot: "/Users/me/acme",
+    deployWorkspaceRoot: "/Users/me/acme",
     releaseApproval: "manual",
     autoReleaseReview: true,
     deployMode: "manual",
@@ -145,6 +198,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       gitRepoPath: null,
       repositoryRoot: null,
       workspaceRoot: "/Users/me/project",
+      deployWorkspaceRoot: "/Users/me/project",
       gitDetectionReason: "That directory is not inside a Git work tree.",
       repositorySuggestions: [nested],
       deployPrompt: "Run the workspace smoke check.",
@@ -174,9 +228,11 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       [...document.body.querySelectorAll("button")].find(
         (entry) => entry.textContent?.trim() === label,
       );
+    let revision = 0;
     const save = (path: string | null, branch: string | null) => {
       const update = {
         ...folderPreview,
+        board: { updatedAt: `2026-12-10T00:00:0${++revision}.000Z` },
         usesWorktrees: path !== null,
         gitRepoPath: path,
         repositoryRoot: path,
@@ -216,9 +272,12 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => button(nested)?.click());
       expect(fixture.noopCommand).toHaveBeenLastCalledWith({
         environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, gitRepoPath: nested },
+        input: { projectId: PROJECT_ID, gitRepoPath: nested, expectedRepositoryRoot: null },
       });
       expect(document.body.textContent).toContain("Linked repository · main");
+      expect(document.activeElement).toBe(
+        document.querySelector('[role="tabpanel"] input[aria-describedby$="-status"]'),
+      );
 
       const activeLabel = [...document.body.querySelectorAll("label")].find(
         (entry) => entry.textContent?.trim() === "Git repository / path",
@@ -241,7 +300,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => button("Use repository")?.click());
       expect(fixture.noopCommand).toHaveBeenLastCalledWith({
         environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, gitRepoPath: "../sibling" },
+        input: { projectId: PROJECT_ID, gitRepoPath: "../sibling", expectedRepositoryRoot: nested },
       });
       expect(document.body.textContent).toContain("Linked repository · stable");
       expect(input.hasAttribute("aria-invalid")).toBe(false);
@@ -250,10 +309,161 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => button("Use project default")?.click());
       expect(fixture.noopCommand).toHaveBeenLastCalledWith({
         environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, gitRepoPath: null },
+        input: { projectId: PROJECT_ID, gitRepoPath: null, expectedRepositoryRoot: external },
       });
       expect(document.body.textContent).toContain("not inside a Git work tree");
       expect(button("Use project default")).toBeUndefined();
+      expect(document.activeElement).toBe(input);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("keeps host browsing open after Git rejects a folder, redacts names, and announces the error", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const onOpenChange = vi.fn();
+    const validate = vi
+      .fn()
+      .mockResolvedValueOnce("That folder has no Git commits.")
+      .mockResolvedValueOnce(null);
+    fixture.browseRequest.mockResolvedValue({
+      _tag: "Success",
+      value: { entries: [{ kind: "directory" }] },
+    });
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <CodeExternalFolderDialog
+              open
+              purpose="git-repository"
+              environmentId={ENV_ID}
+              projectCwd="/Users/me/project"
+              projectName="Acme"
+              activeCwd="/Users/me/project"
+              isExternalRoot={false}
+              recentFolders={[]}
+              onOpenChange={onOpenChange}
+              onSelectFolder={validate}
+            />
+          </TooltipProvider>,
+        ),
+      );
+      expect(document.body.textContent).not.toContain("fixture@sample.test");
+      const pick = document.body.querySelector<HTMLButtonElement>(
+        '[aria-label="Select configuration"]',
+      )!;
+      expect(pick.className).toContain("min-h-11");
+      await act(async () => pick.click());
+      const field = document.querySelector<HTMLInputElement>(
+        '[aria-label="Workspace folder path"]',
+      )!;
+      const error = document.getElementById(field.getAttribute("aria-describedby")!);
+      expect(error?.getAttribute("role")).toBe("alert");
+      expect(error?.textContent).toContain("no Git commits");
+      expect(fixture.browseRequest).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { paths: ["/Users/me/project/configuration"] },
+      });
+      expect(onOpenChange).not.toHaveBeenCalled();
+      await act(async () => pick.click());
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("uses the Electron folder-picker bridge for the local connection", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const validate = vi.fn().mockResolvedValue(null);
+    fixture.primaryEnvironment = ENV_ID;
+    fixture.localPickFolder.mockResolvedValue("/Users/me/native-checkout");
+    try {
+      await act(async () =>
+        root.render(
+          <TooltipProvider>
+            <CodeExternalFolderDialog
+              open
+              purpose="deploy-workspace"
+              environmentId={ENV_ID}
+              projectCwd="/Users/me/project"
+              projectName="Acme"
+              activeCwd="/Users/me/project"
+              isExternalRoot={false}
+              recentFolders={[]}
+              onOpenChange={() => {}}
+              onSelectFolder={validate}
+            />
+          </TooltipProvider>,
+        ),
+      );
+      const browse = [...document.body.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Browse…",
+      );
+      await act(async () => browse?.click());
+      expect(fixture.localPickFolder).toHaveBeenCalledWith(
+        expect.objectContaining({ initialPath: "/Users/me/project" }),
+      );
+      expect(validate).toHaveBeenCalledWith("/Users/me/native-checkout");
+    } finally {
+      fixture.primaryEnvironment = null;
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("drops an unsaved Deploy draft when the remote board changes active directory", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const snapshot = (path: string, prompt: string) =>
+      ({
+        ...makePreview(""),
+        deployWorkspaceRoot: path,
+        board: { deployMode: "manual", deployWorkflowFiles: [], deployPrompt: prompt },
+      }) as unknown as VibeBoardSnapshot;
+    const render = (repositorySnapshot: VibeBoardSnapshot) =>
+      act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="deploy"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              repositorySnapshot={repositorySnapshot}
+            />
+          </TooltipProvider>,
+        );
+      });
+    fixture.noopCommand.mockClear();
+    try {
+      await render(snapshot("/Users/me/acme/first", "First folder"));
+      const prompt = document.body.querySelector("textarea")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          prompt,
+          "Unsaved first folder",
+        );
+        prompt.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await render(snapshot("/Users/me/acme/second", "Second folder"));
+      expect(prompt.value).toBe("Second folder");
+      expect(fixture.noopCommand).not.toHaveBeenCalled();
+      const save = [...document.body.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Save deploy instructions",
+      );
+      expect(save?.disabled).toBe(true);
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -396,7 +606,11 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       expect(fixture.noopCommand).toHaveBeenCalledWith({
         environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, deployMode: "auto" },
+        input: {
+          projectId: PROJECT_ID,
+          deployMode: "auto",
+          expectedWorkspaceRoot: "/Users/me/acme",
+        },
       });
 
       // Invalid workflow path announces alert & sets aria-invalid.
@@ -438,6 +652,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         environmentId: ENV_ID,
         input: {
           projectId: PROJECT_ID,
+          expectedWorkspaceRoot: "/Users/me/acme",
           deployWorkflowFiles: [".github/workflows/deploy.yml", "scripts/smoke.sh"],
           deployPrompt: "Run production smoke check.",
         },
@@ -464,6 +679,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         environmentId: ENV_ID,
         input: {
           projectId: PROJECT_ID,
+          expectedWorkspaceRoot: "/Users/me/acme",
           deployMode: "manual",
           deployWorkflowFiles: [],
           deployPrompt: null,

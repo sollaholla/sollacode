@@ -1,7 +1,7 @@
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { FolderOpenIcon, GitBranchIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { CodeExternalFolderDialog } from "../code/CodeExternalFolderDialog";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
@@ -20,6 +20,7 @@ export function VibeRepositoryPicker({
   stagedElsewhere,
   busy,
   onSelect,
+  purpose = "git-repository",
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectRoot: string | undefined;
@@ -31,9 +32,13 @@ export function VibeRepositoryPicker({
   readonly suggestions: ReadonlyArray<string>;
   readonly stagedElsewhere: number;
   readonly busy: boolean;
+  readonly purpose?: "git-repository" | "deploy-workspace";
   readonly onSelect: (path: string | null) => Promise<string | null>;
 }) {
   const id = useId();
+  const pathRef = useRef<HTMLInputElement>(null);
+  const browseRef = useRef<HTMLButtonElement>(null);
+  const deploy = purpose === "deploy-workspace";
   const [draft, setDraft] = useState("");
   const [browsing, setBrowsing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +48,7 @@ export function VibeRepositoryPicker({
     const failure = await onSelect(path);
     if (failure) setError(failure);
     else setDraft("");
+    return failure;
   };
 
   return (
@@ -58,7 +64,7 @@ export function VibeRepositoryPicker({
             className="flex items-center gap-1.5 text-sm font-semibold"
           >
             <GitBranchIcon aria-hidden="true" className="size-4 shrink-0" />
-            Git repository / path
+            {deploy ? "Deployment directory" : "Git repository / path"}
           </label>
           <div
             id={`${id}-status`}
@@ -68,7 +74,13 @@ export function VibeRepositoryPicker({
             {repositoryRoot ? (
               <>
                 <p>
-                  {gitRepoPath === null ? "Detected from project folder" : "Linked repository"}
+                  {deploy
+                    ? gitRepoPath === null
+                      ? "Follows Release repository or project folder"
+                      : "Selected deployment folder"
+                    : gitRepoPath === null
+                      ? "Detected from project folder"
+                      : "Linked repository"}
                   {baseBranch ? (
                     <>
                       {" "}
@@ -81,7 +93,11 @@ export function VibeRepositoryPicker({
                 </p>
               </>
             ) : (
-              <p>{reason ?? "Select a Git repository to enable worktree releases."}</p>
+              <p>
+                <RedactedInlineText
+                  text={reason ?? "Select a Git repository to enable worktree releases."}
+                />
+              </p>
             )}
           </div>
         </div>
@@ -92,12 +108,20 @@ export function VibeRepositoryPicker({
             variant="ghost"
             disabled={busy}
             className="max-sm:min-h-11 pointer-coarse:min-h-11"
-            onClick={() => void select(null)}
+            onClick={() => {
+              pathRef.current?.focus();
+              void select(null);
+            }}
           >
-            Use project default
+            {deploy ? "Use Release default" : "Use project default"}
           </Button>
         ) : null}
       </div>
+      <p className="mt-2 text-xs text-muted-foreground">
+        {deploy
+          ? "Each directory keeps its own deploy instructions, trigger and model."
+          : "Each repository keeps its merge target and deploy settings. A new repository starts with defaults."}
+      </p>
       <form
         className="mt-3 flex flex-wrap items-center gap-2 sm:flex-nowrap"
         onSubmit={(event) => {
@@ -107,6 +131,8 @@ export function VibeRepositoryPicker({
       >
         <Input
           id={id}
+          ref={pathRef}
+          type={redactSensitiveTextInline(draft) === draft ? "text" : "password"}
           value={draft}
           onChange={(event) => {
             setDraft(event.target.value);
@@ -114,19 +140,19 @@ export function VibeRepositoryPicker({
           }}
           aria-describedby={`${id}-status${error ? ` ${id}-error` : ""}`}
           aria-invalid={error ? true : undefined}
-          placeholder={
-            gitRepoPath ? redactSensitiveTextInline(gitRepoPath) : "e.g. ./app or ~/projects/app"
-          }
+          placeholder={deploy ? "e.g. ./deploy or ~/projects/site" : "e.g. ./app or ~/projects/app"}
+          autoComplete="off"
           autoCapitalize="none"
           autoCorrect="off"
           spellCheck={false}
           maxLength={4096}
-          disabled={busy}
+          readOnly={busy}
           className="min-h-10 min-w-0 basis-full font-mono text-base sm:flex-1 sm:text-xs"
         />
         {projectRoot ? (
           <Button
             type="button"
+            ref={browseRef}
             variant="outline"
             size="sm"
             disabled={busy}
@@ -143,7 +169,7 @@ export function VibeRepositoryPicker({
           disabled={busy || !draft.trim()}
           className="max-sm:min-h-11 pointer-coarse:min-h-11"
         >
-          {busy ? "Checking…" : "Use repository"}
+          {busy ? "Checking…" : deploy ? "Use directory" : "Use repository"}
         </Button>
       </form>
       {error ? (
@@ -172,7 +198,10 @@ export function VibeRepositoryPicker({
                   size="sm"
                   variant="outline"
                   disabled={busy}
-                  onClick={() => void select(path)}
+                  onClick={() => {
+                    pathRef.current?.focus();
+                    void select(path);
+                  }}
                   className="h-auto max-w-full min-h-11 whitespace-normal py-1.5 text-left font-mono text-xs leading-snug [overflow-wrap:anywhere] sm:h-auto sm:min-h-7 sm:text-xs pointer-coarse:min-h-11"
                 >
                   {redactSensitiveTextInline(path)}
@@ -191,9 +220,12 @@ export function VibeRepositoryPicker({
           activeCwd={repositoryRoot ?? projectRoot}
           isExternalRoot={false}
           recentFolders={[]}
-          purpose="git-repository"
-          onOpenChange={setBrowsing}
-          onSelectFolder={(path) => void select(path ?? projectRoot)}
+          purpose={purpose}
+          onOpenChange={(next) => {
+            setBrowsing(next);
+            if (!next) requestAnimationFrame(() => browseRef.current?.focus());
+          }}
+          onSelectFolder={(path) => onSelect(path ?? projectRoot)}
         />
       ) : null}
     </section>

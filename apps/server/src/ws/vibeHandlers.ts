@@ -89,6 +89,14 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeTagRename, boards.renameTag(input), {
           "rpc.aggregate": "vibe-board",
         }),
+      [WS_METHODS.vibeRepositorySuggestions]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeRepositorySuggestions,
+          boards.repositorySuggestions(input.projectId),
+          {
+            "rpc.aggregate": "vibe-repository",
+          },
+        ),
       [WS_METHODS.vibeReleasePreview]: (input) =>
         observeRpcEffect(WS_METHODS.vibeReleasePreview, boards.releasePreview(input.projectId), {
           "rpc.aggregate": "vibe-release",

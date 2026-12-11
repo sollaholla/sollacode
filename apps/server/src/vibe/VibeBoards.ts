@@ -102,6 +102,8 @@ import {
   type VibeReleaseRecord,
   type VibeReviewRecord,
   type VibeStoreShape,
+  type VibeStoredBoard,
+  type VibeWorkspaceSettings,
 } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
@@ -117,6 +119,8 @@ import {
   checkVibeRepository,
   findNestedVibeRepositories,
   validateVibeWorkflowContainment,
+  resolveVibeDirectory,
+  vibeDirectoryIdentity,
 } from "./vibeRepository.ts";
 import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 import {
@@ -138,7 +142,9 @@ export interface VibeProjectContext {
   readonly title: string;
   readonly projectRoot: string;
   readonly gitRepoPath: string | null;
-  /** Effective checkout root for branch operations and deploys. */
+  readonly deployWorkspacePath: string | null;
+  readonly deployWorkspaceRoot: string;
+  /** Effective checkout root for branch operations. */
   readonly workspaceRoot: string;
   readonly defaultModelSelection: ModelSelection | null;
   readonly detection: VibeWorkspaceDetection;
@@ -158,13 +164,27 @@ export interface VibeBoardsShape {
   /** The live project and whether it can give items worktrees; `None` for a removed project. */
   readonly projectContext: (
     projectId: ProjectId,
-    options?: { readonly fresh?: boolean; readonly gitRepoPath?: string | null },
+    options?: {
+      readonly fresh?: boolean;
+      readonly gitRepoPath?: string | null;
+      readonly deployWorkspacePath?: string | null;
+    },
   ) => Effect.Effect<Option.Option<VibeProjectContext>>;
   readonly itemRepositoryRoot: (
     item: VibeItemRecord,
     context: VibeProjectContext,
   ) => Effect.Effect<string | null>;
-  readonly ensureBoard: (projectId: ProjectId) => Effect.Effect<VibeBoard, VibeError>;
+  readonly ensureBoard: (projectId: ProjectId) => Effect.Effect<VibeStoredBoard, VibeError>;
+  readonly scopedBoard: (
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+  ) => Effect.Effect<VibeBoard, VibeError>;
+  readonly recordRelease: (
+    release: VibeReleaseRecord,
+    context: VibeProjectContext,
+    board: VibeStoredBoard,
+  ) => Effect.Effect<void, VibeError>;
+  readonly deployDirectoryIdentity: (root: string) => Effect.Effect<string | null>;
   readonly addNote: (input: {
     readonly item: VibeItemRecord;
     readonly kind: VibeNoteKind;
@@ -198,6 +218,9 @@ export interface VibeBoardsShape {
   /** Recently launched auto-tag thread IDs awaiting completion/settlement. */
   readonly listTrackedAutoTagThreads: () => Effect.Effect<ReadonlyArray<ThreadId>>;
   readonly untrackAutoTagThread: (threadId: ThreadId) => Effect.Effect<void>;
+  readonly repositorySuggestions: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<string>, VibeError>;
   readonly releasePreview: (
     projectId: ProjectId,
   ) => Effect.Effect<VibeReleasePreviewResult, VibeError>;
@@ -489,18 +512,31 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(project)) return Option.none();
       const projectRoot = project.value.workspaceRoot;
       let gitRepoPath = options?.gitRepoPath;
-      if (gitRepoPath === undefined) {
+      let deployWorkspacePath = options?.deployWorkspacePath;
+      if (gitRepoPath === undefined || deployWorkspacePath === undefined) {
         const board = yield* store.getBoard(projectId).pipe(Effect.result);
         if (board._tag === "Failure") return Option.none();
-        gitRepoPath = Option.getOrUndefined(board.success)?.gitRepoPath ?? null;
+        const stored = Option.getOrUndefined(board.success);
+        gitRepoPath = gitRepoPath === undefined ? (stored?.gitRepoPath ?? null) : gitRepoPath;
+        deployWorkspacePath =
+          deployWorkspacePath === undefined
+            ? (stored?.deployWorkspacePath ?? null)
+            : deployWorkspacePath;
       }
       const detection = yield* detectRepository(gitRepoPath ?? projectRoot, options?.fresh);
+      const workspaceRoot = detection.kind === "worktree" ? detection.repositoryRoot : projectRoot;
+      const deployWorkspaceRoot =
+        deployWorkspacePath ??
+        (yield* resolveVibeDirectory(workspaceRoot, isForbiddenRepository)) ??
+        workspaceRoot;
       return Option.some({
         projectId,
         title: project.value.title,
         projectRoot,
         gitRepoPath,
-        workspaceRoot: detection.kind === "worktree" ? detection.repositoryRoot : projectRoot,
+        workspaceRoot,
+        deployWorkspacePath,
+        deployWorkspaceRoot,
         defaultModelSelection: project.value.defaultModelSelection,
         detection,
       });
@@ -519,6 +555,8 @@ export const make = Effect.gen(function* () {
 
   const repositoryFields = (context: VibeProjectContext) => ({
     gitRepoPath: context.gitRepoPath,
+    deployWorkspacePath: context.deployWorkspacePath,
+    deployWorkspaceRoot: context.deployWorkspaceRoot,
     repositoryRoot: context.detection.kind === "worktree" ? context.detection.repositoryRoot : null,
     workspaceRoot: context.workspaceRoot,
     gitDetectionReason: context.detection.kind === "folder" ? context.detection.reason : null,
@@ -572,6 +610,109 @@ export const make = Effect.gen(function* () {
       return Option.getOrElse(stored, () => board);
     }).pipe(Effect.mapError(storeFailure("loading the board")));
 
+  const emptySettings: VibeWorkspaceSettings = {
+    targetBranch: null,
+    deployMode: "manual",
+    deployWorkflowFiles: [],
+    deployPrompt: null,
+    deployModelSelection: null,
+  };
+
+  const workspaceSettings = (board: VibeStoredBoard, context: VibeProjectContext, root: string) =>
+    store.getWorkspaceSettings(board.projectId, root).pipe(
+      Effect.map(
+        Option.getOrElse(
+          (): VibeWorkspaceSettings =>
+            !board.scopedSettings && root === context.deployWorkspaceRoot
+              ? {
+                  ...emptySettings,
+                  deployMode: board.deployMode,
+                  deployWorkflowFiles: board.deployWorkflowFiles,
+                  deployPrompt: board.deployPrompt,
+                  deployModelSelection: board.deployModelSelection,
+                  targetBranch: root === context.workspaceRoot ? board.targetBranch : null,
+                }
+              : !board.scopedSettings && root === context.workspaceRoot
+                ? { ...emptySettings, targetBranch: board.targetBranch }
+                : emptySettings,
+        ),
+      ),
+      Effect.mapError(storeFailure("reading workspace settings")),
+    );
+
+  const scopedBoard: VibeBoardsShape["scopedBoard"] = (board, context) =>
+    Effect.gen(function* () {
+      const deploy = yield* workspaceSettings(board, context, context.deployWorkspaceRoot);
+      const git =
+        context.workspaceRoot === context.deployWorkspaceRoot
+          ? deploy
+          : yield* workspaceSettings(board, context, context.workspaceRoot);
+      return { ...board, ...deploy, targetBranch: git.targetBranch };
+    });
+
+  const deployDirectoryIdentity = (root: string) =>
+    vibeDirectoryIdentity(root, isForbiddenRepository);
+
+  const approveDeploy = Effect.fn("VibeBoards.approveDeploy")(function* (
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+    root: string,
+    mode: "manual" | "auto",
+  ) {
+    const settings = yield* workspaceSettings(board, context, root);
+    if ((mode === "auto" && settings.deployMode !== "auto") || !hasVibeDeployConfig(settings))
+      return null;
+    const invalid = yield* validateVibeWorkflowContainment(root, settings.deployWorkflowFiles);
+    const identity = yield* deployDirectoryIdentity(root);
+    if (invalid || !identity || (settings.deployIdentity && settings.deployIdentity !== identity))
+      return yield* new VibeInvalidRequestError({
+        detail:
+          invalid ??
+          "The deploy directory is unavailable or has changed. Review and save its deployment instructions again.",
+      });
+    const modelSelection =
+      settings.deployModelSelection ??
+      board.releaseModelSelection ??
+      board.reviewerModelSelection ??
+      board.modelSelection ??
+      context.defaultModelSelection ??
+      Option.getOrNull(
+        yield* store
+          .latestProjectModelSelection(board.projectId)
+          .pipe(Effect.mapError(storeFailure("finding a deploy model"))),
+      );
+    if (!modelSelection)
+      return yield* new VibeInvalidRequestError({
+        detail: "Select a Deploy Agent model before deploying.",
+      });
+    return {
+      identity,
+      modelSelection,
+      workflowFiles: settings.deployWorkflowFiles,
+      customPrompt: settings.deployPrompt,
+    };
+  });
+
+  const recordRelease: VibeBoardsShape["recordRelease"] = (release, context, board) =>
+    Effect.gen(function* () {
+      const workspaceIdentity = release.workspaceRoot
+        ? yield* deployDirectoryIdentity(release.workspaceRoot)
+        : null;
+      const approval = release.workspaceRoot
+        ? yield* approveDeploy(board, context, release.workspaceRoot, "auto").pipe(Effect.result)
+        : null;
+      yield* store
+        .insertRelease({
+          ...release,
+          workspaceIdentity,
+          deployExecution: approval?._tag === "Success" ? approval.success : null,
+          ...(approval?._tag === "Failure"
+            ? { deployStatus: "failed" as const, deployError: approval.failure.message }
+            : {}),
+        })
+        .pipe(Effect.mapError(storeFailure("recording the release")));
+    });
+
   const requireItem = (itemId: VibeItemId) =>
     store.getItem(itemId).pipe(
       Effect.mapError(storeFailure("loading the item")),
@@ -598,10 +739,41 @@ export const make = Effect.gen(function* () {
       yield* store.pruneNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM);
     }).pipe(Effect.mapError(storeFailure("saving a progress note")));
 
+  const releaseHistory = (
+    releases: ReadonlyArray<VibeReleaseRecord>,
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+  ) =>
+    Effect.gen(function* () {
+      const original = releases.some((release) => !release.workspaceRoot)
+        ? yield* requireProject(board.projectId, { gitRepoPath: null, deployWorkspacePath: null })
+        : context;
+      const configs = new Map<string, boolean>();
+      for (const root of new Set(
+        releases.map((release) => release.workspaceRoot ?? original.deployWorkspaceRoot),
+      )) {
+        configs.set(root, hasVibeDeployConfig(yield* workspaceSettings(board, context, root)));
+      }
+      return releases.map((release) => {
+        const workspaceRoot = release.workspaceRoot ?? original.deployWorkspaceRoot;
+        return {
+          ...toVibeReleaseHistoryEntry(release),
+          workspaceRoot,
+          deployConfigured: configs.get(workspaceRoot) ?? false,
+        };
+      });
+    });
+
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
-      const board = yield* ensureBoard(projectId);
-      const context = yield* projectContext(projectId, { gitRepoPath: board.gitRepoPath ?? null });
+      const storedBoard = yield* ensureBoard(projectId);
+      const context = yield* projectContext(projectId, {
+        gitRepoPath: storedBoard.gitRepoPath ?? null,
+        deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
+      });
+      const board = Option.isSome(context)
+        ? yield* scopedBoard(storedBoard, context.value)
+        : storedBoard;
       const [items, notes, reviews, releases] = yield* Effect.all([
         store.listItems(projectId),
         store.listRecentNotes(projectId, VIBE_SNAPSHOT_NOTES_PER_ITEM),
@@ -620,10 +792,18 @@ export const make = Effect.gen(function* () {
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
-        items: items.map(toVibeItem),
+        items: yield* Effect.forEach(items, (item) =>
+          Option.isSome(context) && item.workspaceKind === "worktree" && !item.repositoryRoot
+            ? itemRepositoryRoot(item, context.value).pipe(
+                Effect.map((repositoryRoot) => toVibeItem({ ...item, repositoryRoot })),
+              )
+            : Effect.succeed(toVibeItem(item)),
+        ),
         notes,
         reviews: reviews.map(toVibeReview),
-        recentReleases: releases.map(toVibeReleaseHistoryEntry),
+        recentReleases: Option.isSome(context)
+          ? yield* releaseHistory(releases, storedBoard, context.value)
+          : releases.map(toVibeReleaseHistoryEntry),
         usesWorktrees,
         baseBranch,
         availableBranches,
@@ -737,10 +917,33 @@ export const make = Effect.gen(function* () {
   const updateBoard: VibeBoardsShape["updateBoard"] = (input) =>
     withLock(
       Effect.gen(function* () {
-        const current = yield* requireProject(input.projectId);
         const board = yield* ensureBoard(input.projectId);
-        let context = current;
-        let gitRepoPath = board.gitRepoPath ?? null;
+        const current = yield* requireProject(input.projectId, {
+          gitRepoPath: board.gitRepoPath ?? null,
+          deployWorkspacePath: board.deployWorkspacePath ?? null,
+          fresh:
+            input.expectedWorkspaceRoot !== undefined || input.expectedRepositoryRoot !== undefined,
+        });
+        if (
+          input.expectedWorkspaceRoot !== undefined &&
+          input.expectedWorkspaceRoot !== current.deployWorkspaceRoot
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "The deployment directory changed. Reopen Deploy and review the settings for that directory.",
+          });
+        }
+        if (
+          input.expectedRepositoryRoot !== undefined &&
+          input.expectedRepositoryRoot !== repositoryFields(current).repositoryRoot
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "The Git repository changed. Refresh Release and try again.",
+          });
+        }
+
+        let gitRepoPath = current.gitRepoPath;
+        let deployWorkspacePath = current.deployWorkspacePath;
         if (input.gitRepoPath !== undefined) {
           const rawPath = input.gitRepoPath?.trim();
           if (input.gitRepoPath !== null && (!rawPath || /\p{Cc}/u.test(rawPath))) {
@@ -751,14 +954,36 @@ export const make = Effect.gen(function* () {
           gitRepoPath = rawPath
             ? NodePath.resolve(current.projectRoot, expandHomePath(rawPath))
             : null;
-          const checked = yield* projectContext(input.projectId, { gitRepoPath, fresh: true });
-          if (Option.isNone(checked)) {
-            return yield* new VibeNotFoundError({ detail: "The project no longer exists." });
+        }
+        if (input.deployWorkspacePath !== undefined) {
+          const rawPath = input.deployWorkspacePath?.trim();
+          if (input.deployWorkspacePath === null) {
+            deployWorkspacePath = null;
+          } else {
+            const resolved =
+              rawPath && !/\p{Cc}/u.test(rawPath)
+                ? yield* resolveVibeDirectory(
+                    NodePath.resolve(current.projectRoot, expandHomePath(rawPath)),
+                    isForbiddenRepository,
+                  )
+                : null;
+            if (!resolved)
+              return yield* new VibeInvalidRequestError({
+                detail: "Choose an accessible deployment directory on this host.",
+              });
+            deployWorkspacePath = resolved;
           }
-          context = checked.value;
-          if (gitRepoPath !== null && context.detection.kind !== "worktree") {
-            return yield* new VibeInvalidRequestError({ detail: context.detection.reason });
-          }
+        }
+        const context =
+          input.gitRepoPath !== undefined || input.deployWorkspacePath !== undefined
+            ? yield* requireProject(input.projectId, {
+                gitRepoPath,
+                deployWorkspacePath,
+                fresh: true,
+              })
+            : current;
+        if (input.gitRepoPath != null && context.detection.kind !== "worktree") {
+          return yield* new VibeInvalidRequestError({ detail: context.detection.reason });
         }
         const repositoryChanged =
           context.workspaceRoot !== current.workspaceRoot ||
@@ -781,7 +1006,7 @@ export const make = Effect.gen(function* () {
         }
         if (nextDeployWorkflowFiles && nextDeployWorkflowFiles.length > 0) {
           const detail = yield* validateVibeWorkflowContainment(
-            context.workspaceRoot,
+            context.deployWorkspaceRoot,
             nextDeployWorkflowFiles,
           );
           if (detail) return yield* new VibeInvalidRequestError({ detail });
@@ -801,7 +1026,7 @@ export const make = Effect.gen(function* () {
           }
         }
         const now = yield* nowIso;
-        const next: VibeBoard = {
+        const next: VibeStoredBoard = {
           ...board,
           ...(input.status !== undefined ? { status: input.status } : {}),
           ...(input.maxConcurrentAgents !== undefined
@@ -825,28 +1050,67 @@ export const make = Effect.gen(function* () {
             ? { releaseApproval: input.releaseApproval }
             : {}),
           gitRepoPath,
-          ...(input.targetBranch !== undefined
-            ? { targetBranch: input.targetBranch }
-            : repositoryChanged
-              ? { targetBranch: null }
-              : {}),
+          deployWorkspacePath,
+          scopedSettings: true,
           ...(input.autoReleaseReview !== undefined
             ? { autoReleaseReview: input.autoReleaseReview }
-            : {}),
-          ...(input.deployMode !== undefined ? { deployMode: input.deployMode } : {}),
-          ...(nextDeployWorkflowFiles !== undefined
-            ? { deployWorkflowFiles: nextDeployWorkflowFiles }
-            : {}),
-          ...(nextDeployPrompt !== undefined ? { deployPrompt: nextDeployPrompt } : {}),
-          ...(input.deployModelSelection !== undefined
-            ? { deployModelSelection: input.deployModelSelection }
             : {}),
           ...(input.autoDequeue !== undefined ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats !== undefined ? { reuseChats: input.reuseChats } : {}),
           ...(input.tagStyles !== undefined ? { tagStyles: input.tagStyles } : {}),
           updatedAt: now,
         };
-        yield* store.saveBoard(next).pipe(Effect.mapError(storeFailure("saving the board")));
+        const settings = new Map<string, VibeWorkspaceSettings>();
+        const getSettings = (root: string) => {
+          const pending = settings.get(root);
+          return pending ? Effect.succeed(pending) : workspaceSettings(board, current, root);
+        };
+        if (!board.scopedSettings) {
+          // The old board columns apply only to the roots active before this update.
+          for (const root of new Set([current.workspaceRoot, current.deployWorkspaceRoot])) {
+            settings.set(root, yield* getSettings(root));
+          }
+        }
+        if (
+          input.deployMode !== undefined ||
+          nextDeployWorkflowFiles !== undefined ||
+          nextDeployPrompt !== undefined ||
+          input.deployModelSelection !== undefined
+        ) {
+          const deployIdentity =
+            nextDeployWorkflowFiles !== undefined || nextDeployPrompt !== undefined
+              ? yield* deployDirectoryIdentity(context.deployWorkspaceRoot)
+              : undefined;
+          if (
+            deployIdentity === null &&
+            ((nextDeployWorkflowFiles?.length ?? 0) > 0 || nextDeployPrompt)
+          ) {
+            return yield* new VibeInvalidRequestError({
+              detail: "The deployment directory is unavailable or disallowed.",
+            });
+          }
+          settings.set(context.deployWorkspaceRoot, {
+            ...(yield* getSettings(context.deployWorkspaceRoot)),
+            ...(deployIdentity !== undefined ? { deployIdentity } : {}),
+            ...(input.deployMode !== undefined ? { deployMode: input.deployMode } : {}),
+            ...(nextDeployWorkflowFiles !== undefined
+              ? { deployWorkflowFiles: nextDeployWorkflowFiles }
+              : {}),
+            ...(nextDeployPrompt !== undefined ? { deployPrompt: nextDeployPrompt } : {}),
+            ...(input.deployModelSelection !== undefined
+              ? { deployModelSelection: input.deployModelSelection }
+              : {}),
+          });
+        }
+        if (input.targetBranch !== undefined) {
+          settings.set(context.workspaceRoot, {
+            ...(yield* getSettings(context.workspaceRoot)),
+            targetBranch: input.targetBranch,
+          });
+        }
+        yield* (
+          settings.size === 0 ? store.saveBoard(next) : store.saveScopedBoard(next, settings)
+        ).pipe(Effect.mapError(storeFailure("saving board settings")));
 
         if (input.gitRepoPath !== undefined) {
           detections.delete(current.gitRepoPath ?? current.projectRoot);
@@ -854,7 +1118,10 @@ export const make = Effect.gen(function* () {
         }
 
         // Switching to auto-release ships items staged in the selected repository.
-        if (input.releaseApproval === "auto" && (board.releaseApproval ?? "manual") !== "auto") {
+        if (
+          next.releaseApproval === "auto" &&
+          (repositoryChanged || input.releaseApproval === "auto" || input.gitRepoPath !== undefined)
+        ) {
           const allItems = yield* store
             .listItems(input.projectId)
             .pipe(Effect.mapError(storeFailure("listing items")));
@@ -871,7 +1138,7 @@ export const make = Effect.gen(function* () {
               : [];
           if (staged.length > 0) {
             const effectiveBranch =
-              next.targetBranch ??
+              (yield* getSettings(context.workspaceRoot)).targetBranch ??
               staged[0]?.baseBranch ??
               (context.detection.kind === "worktree" ? context.detection.baseBranch : null);
             const releaseEntry = makeInitialReleaseRecord({
@@ -888,9 +1155,7 @@ export const make = Effect.gen(function* () {
               createdAt: now,
               shippedAt: null,
             });
-            yield* store
-              .insertRelease(releaseEntry)
-              .pipe(Effect.mapError(storeFailure("recording the release")));
+            yield* recordRelease(releaseEntry, context, next);
             for (const item of staged) {
               const promoted: VibeItemRecord = {
                 ...item,
@@ -1608,8 +1873,9 @@ export const make = Effect.gen(function* () {
                 : "This item is already merging into its base branch.",
           });
         }
-        const board = yield* ensureBoard(item.projectId);
+        const storedBoard = yield* ensureBoard(item.projectId);
         const context = yield* requireProject(item.projectId);
+        const board = yield* scopedBoard(storedBoard, context);
         const repositoryRoot = yield* itemRepositoryRoot(item, context);
         const releaseTargetBranch =
           item.releaseTargetBranch ??
@@ -1719,24 +1985,24 @@ export const make = Effect.gen(function* () {
         yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("accepting the item")));
 
         if (shouldMergeNow) {
-          yield* store
-            .insertRelease(
-              makeInitialReleaseRecord({
-                releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
-                projectId: item.projectId,
-                baseBranch: releaseTargetBranch,
-                workspaceRoot: repositoryRoot,
-                releaseVersion: null,
-                status: "shipping",
-                autoApproved: false,
-                itemIds: [item.itemId],
-                itemTitles: [item.title],
-                landedCommits: [],
-                createdAt: now,
-                shippedAt: null,
-              }),
-            )
-            .pipe(Effect.ignoreCause({ log: true }));
+          yield* recordRelease(
+            makeInitialReleaseRecord({
+              releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+              projectId: item.projectId,
+              baseBranch: releaseTargetBranch,
+              workspaceRoot: repositoryRoot,
+              releaseVersion: null,
+              status: "shipping",
+              autoApproved: false,
+              itemIds: [item.itemId],
+              itemTitles: [item.title],
+              landedCommits: [],
+              createdAt: now,
+              shippedAt: null,
+            }),
+            context,
+            storedBoard,
+          ).pipe(Effect.ignoreCause({ log: true }));
         }
 
         const gradeSummary =
@@ -2110,13 +2376,57 @@ export const make = Effect.gen(function* () {
       Effect.andThen(snapshot(input.projectId)),
     );
 
+  const suggestionCache = new Map<string, Effect.Effect<ReadonlyArray<string>>>();
+  const repositorySuggestions: VibeBoardsShape["repositorySuggestions"] = (projectId) =>
+    Effect.gen(function* () {
+      const project = yield* projections
+        .getProjectShellById(projectId)
+        .pipe(Effect.mapError(storeFailure("reading the project folder")));
+      if (Option.isNone(project)) return [];
+      const projectRoot = project.value.workspaceRoot;
+      const key = `${projectId}\0${projectRoot}`;
+      const cached = suggestionCache.get(key);
+      if (cached) return yield* cached;
+      const discover = Effect.gen(function* () {
+        const [nested, projects] = yield* Effect.all(
+          [
+            Effect.promise(() => findNestedVibeRepositories(projectRoot)),
+            store.listRecentProjectRoots(projectId).pipe(Effect.orElseSucceed(() => [])),
+          ],
+          { concurrency: 2 },
+        );
+        const candidates = [...new Set([...nested, ...projects.slice(0, 12)])].slice(0, 16);
+        const results = yield* Effect.forEach(candidates, (path) => detectRepository(path), {
+          concurrency: 4,
+        });
+        return [
+          ...new Set(
+            results.flatMap((result) =>
+              result.kind === "worktree" ? [result.repositoryRoot] : [],
+            ),
+          ),
+        ];
+      });
+      const query = yield* Effect.cachedWithTTL(discover, "1 minute");
+      // Another request may have populated the entry while the cached effect was created.
+      const existing = suggestionCache.get(key);
+      if (existing) return yield* existing;
+      if (suggestionCache.size >= 64) {
+        const first = suggestionCache.keys().next();
+        if (!first.done) suggestionCache.delete(first.value);
+      }
+      suggestionCache.set(key, query);
+      return yield* query;
+    });
+
   const releasePreview: VibeBoardsShape["releasePreview"] = (projectId) =>
     Effect.gen(function* () {
-      const board = yield* ensureBoard(projectId);
+      const storedBoard = yield* ensureBoard(projectId);
       const context = yield* requireProject(projectId, {
-        gitRepoPath: board.gitRepoPath ?? null,
-        fresh: true,
+        gitRepoPath: storedBoard.gitRepoPath ?? null,
+        deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
       });
+      const board = yield* scopedBoard(storedBoard, context);
       const [items, reviews, recentReleases] = yield* Effect.all([
         store.listItems(projectId),
         store.listReviews(projectId),
@@ -2221,26 +2531,13 @@ export const make = Effect.gen(function* () {
       const stagedRecords = allStaged.filter(
         (_, index) => usesWorktrees && stagedRoots[index] === context.workspaceRoot,
       );
-      const [nested, projectRoots] = yield* Effect.all(
-        [
-          Effect.promise(() => findNestedVibeRepositories(context.projectRoot)),
-          store.listRecentProjectRoots(projectId).pipe(Effect.orElseSucceed(() => [])),
-        ],
-        { concurrency: 2 },
-      );
-      const candidatePaths = [
-        ...new Set([...stagedRoots.filter((root) => root !== null), ...nested, ...projectRoots]),
-      ].slice(0, 24);
-      const suggestions = yield* Effect.forEach(candidatePaths, (path) => detectRepository(path), {
-        concurrency: 4,
-      });
       const repositorySuggestions = [
         ...new Set(
-          suggestions.flatMap((candidate) =>
-            candidate.kind === "worktree" ? [candidate.repositoryRoot] : [],
+          stagedRoots.filter(
+            (root): root is string => root !== null && root !== context.workspaceRoot,
           ),
         ),
-      ].filter((path) => !usesWorktrees || path !== context.workspaceRoot);
+      ];
       const shippingRecords = items.filter(
         (item) =>
           item.status === "merging" ||
@@ -2248,8 +2545,13 @@ export const make = Effect.gen(function* () {
             item.releaseApprovedAt != null),
       );
 
-      const stagedItems = yield* Effect.forEach(stagedRecords, inspectRecord);
-      const shippingItems = yield* Effect.forEach(shippingRecords, inspectRecord);
+      const inspected = yield* Effect.forEach(
+        [...stagedRecords, ...shippingRecords],
+        inspectRecord,
+        { concurrency: 4 },
+      );
+      const stagedItems = inspected.slice(0, stagedRecords.length);
+      const shippingItems = inspected.slice(stagedRecords.length);
 
       const fileCounts = new Map<string, number>();
       const uniqueFiles = new Set<string>();
@@ -2291,7 +2593,7 @@ export const make = Effect.gen(function* () {
         totalFiles: NonNegativeInt.make(uniqueFiles.size),
         totalAdditions: NonNegativeInt.make(totalAdditions),
         totalDeletions: NonNegativeInt.make(totalDeletions),
-        recentReleases: recentReleases.map(toVibeReleaseHistoryEntry),
+        recentReleases: yield* releaseHistory(recentReleases, storedBoard, context),
       } satisfies VibeReleasePreviewResult;
     });
 
@@ -2309,7 +2611,8 @@ export const make = Effect.gen(function* () {
             detail: "The board repository changed. Refresh the release preview and try again.",
           });
         }
-        const board = yield* ensureBoard(input.projectId);
+        const storedBoard = yield* ensureBoard(input.projectId);
+        const board = yield* scopedBoard(storedBoard, context);
         if (input.targetBranch !== undefined && !isValidVibeBranchName(input.targetBranch)) {
           return yield* new VibeInvalidRequestError({
             detail: `"${input.targetBranch}" is not a valid git branch name.`,
@@ -2340,11 +2643,11 @@ export const make = Effect.gen(function* () {
         }
         const now = yield* nowIso;
         if (input.targetBranch !== undefined && input.targetBranch !== board.targetBranch) {
+          const settings = yield* workspaceSettings(storedBoard, context, context.workspaceRoot);
           yield* store
-            .saveBoard({
-              ...board,
+            .saveWorkspaceSettings(input.projectId, context.workspaceRoot, {
+              ...settings,
               targetBranch: input.targetBranch,
-              updatedAt: now,
             })
             .pipe(Effect.mapError(storeFailure("saving target branch")));
         }
@@ -2369,9 +2672,7 @@ export const make = Effect.gen(function* () {
           createdAt: now,
           shippedAt: null,
         });
-        yield* store
-          .insertRelease(releaseEntry)
-          .pipe(Effect.mapError(storeFailure("recording the release")));
+        yield* recordRelease(releaseEntry, context, storedBoard);
         for (const item of targets) {
           const next: VibeItemRecord = {
             ...item,
@@ -2787,7 +3088,7 @@ export const make = Effect.gen(function* () {
         if (
           "workspaceRoot" in input &&
           input.workspaceRoot !== undefined &&
-          input.workspaceRoot !== context.workspaceRoot
+          input.workspaceRoot !== context.deployWorkspaceRoot
         ) {
           return yield* new VibeInvalidRequestError({
             detail: "The board working directory changed. Review the Deploy tab and try again.",
@@ -2795,6 +3096,7 @@ export const make = Effect.gen(function* () {
         }
         if (
           Option.isNone(existing) &&
+          context.deployWorkspacePath === null &&
           context.gitRepoPath !== null &&
           context.detection.kind !== "worktree"
         ) {
@@ -2815,8 +3117,12 @@ export const make = Effect.gen(function* () {
           makeInitialReleaseRecord({
             releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
             projectId,
-            workspaceRoot: context.workspaceRoot,
-            baseBranch: context.detection.kind === "worktree" ? context.detection.baseBranch : null,
+            workspaceRoot: context.deployWorkspaceRoot,
+            baseBranch:
+              context.detection.kind === "worktree" &&
+              context.workspaceRoot === context.deployWorkspaceRoot
+                ? context.detection.baseBranch
+                : null,
             releaseVersion: null,
             status: "shipped",
             autoApproved: false,
@@ -2833,12 +3139,6 @@ export const make = Effect.gen(function* () {
           });
         }
         const board = yield* ensureBoard(release.projectId);
-        if (!hasVibeDeployConfig(board)) {
-          return yield* new VibeInvalidRequestError({
-            detail:
-              "Configure at least one deploy workflow file or a custom deploy prompt before triggering a deploy.",
-          });
-        }
         if (release.deployStatus === "queued" || release.deployStatus === "running") {
           return yield* new VibeInvalidRequestError({
             detail: "A deploy is already queued or running for this release.",
@@ -2846,15 +3146,24 @@ export const make = Effect.gen(function* () {
         }
         const workspaceRoot =
           release.workspaceRoot ??
-          (yield* requireProject(projectId, { gitRepoPath: null })).workspaceRoot;
-        const detail = yield* validateVibeWorkflowContainment(
-          workspaceRoot,
-          board.deployWorkflowFiles ?? [],
-        );
-        if (detail) return yield* new VibeInvalidRequestError({ detail });
+          (yield* requireProject(projectId, { gitRepoPath: null, deployWorkspacePath: null }))
+            .deployWorkspaceRoot;
+        const deployExecution = yield* approveDeploy(board, context, workspaceRoot, "manual");
+        if (!deployExecution)
+          return yield* new VibeInvalidRequestError({
+            detail:
+              "Configure a deploy workflow file or custom prompt for this release’s working directory before deploying.",
+          });
+        if (release.workspaceIdentity && release.workspaceIdentity !== deployExecution.identity) {
+          return yield* new VibeInvalidRequestError({
+            detail: "The checkout for this release has moved or been replaced.",
+          });
+        }
         const next: VibeReleaseRecord = {
           ...release,
           workspaceRoot,
+          workspaceIdentity: deployExecution.identity,
+          deployExecution,
           deployStatus: "queued",
           deployThreadId: null,
           deploySummary: null,
@@ -2929,6 +3238,9 @@ export const make = Effect.gen(function* () {
     store,
     git,
     projectContext,
+    scopedBoard,
+    recordRelease,
+    deployDirectoryIdentity,
     itemRepositoryRoot,
     ensureBoard,
     addNote,
@@ -2950,6 +3262,7 @@ export const make = Effect.gen(function* () {
     renameTag,
     listTrackedAutoTagThreads,
     untrackAutoTagThread,
+    repositorySuggestions,
     releasePreview,
     shipRelease,
     rejectReleaseItem,

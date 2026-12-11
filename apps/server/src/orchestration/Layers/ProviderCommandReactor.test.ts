@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -1738,6 +1739,62 @@ describe("ProviderCommandReactor", () => {
     expect(thread?.session?.threadId).toBe("thread-1");
     expect(thread?.session?.status).toBe("ready");
     expect(thread?.session?.runtimeMode).toBe("approval-required");
+  });
+
+  it("starts the provider process in a Vibe deployment directory outside the project", async () => {
+    const directory = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-deploy-root-")),
+    );
+    const threadId = ThreadId.make("vibe-deploy:release-test:provider");
+    let startedCwd: string | undefined;
+    try {
+      const harness = await createHarness({
+        startSessionEffect: (session) =>
+          Effect.sync(() => {
+            if (session.threadId === threadId) {
+              startedCwd = NodeChildProcess.execFileSync("/bin/pwd", {
+                cwd: session.cwd,
+                encoding: "utf8",
+              }).trim();
+            }
+            return session;
+          }),
+      });
+      const now = "2026-01-01T00:00:01.000Z";
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+      await harness.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-vibe-deploy"),
+        threadId,
+        projectId: asProjectId("project-1"),
+        title: "Deploy workspace",
+        modelSelection,
+        interactionMode: "agent",
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: directory,
+        createdAt: now,
+      });
+      await harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("start-vibe-deploy"),
+        threadId,
+        message: {
+          messageId: asMessageId("vibe-deploy-message"),
+          role: "user",
+          text: "Check working directory",
+          attachments: [],
+        },
+        interactionMode: "agent",
+        runtimeMode: "full-access",
+        modelSelection,
+        createdAt: now,
+      });
+      await waitFor(() => startedCwd !== undefined && harness.sendTurn.mock.calls.length > 0);
+      expect(startedCwd).toBe(directory);
+    } finally {
+      NodeFS.rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("sends a message past the provider input ceiling instead of failing the turn", async () => {
@@ -16182,16 +16239,14 @@ describe("ProviderCommandReactor", () => {
     );
     expect(harness.respondToUserInput).not.toHaveBeenCalled();
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("cmd-solla-action-approval-respond-duplicate"),
-        threadId: ThreadId.make("thread-1"),
-        requestId,
-        answers: { t3_action_approval: "Approve" },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-solla-action-approval-respond-duplicate"),
+      threadId: ThreadId.make("thread-1"),
+      requestId,
+      answers: { t3_action_approval: "Approve" },
+      createdAt: now,
+    });
     await harness.drain();
     expect(harness.respondToUserInput).not.toHaveBeenCalled();
   });

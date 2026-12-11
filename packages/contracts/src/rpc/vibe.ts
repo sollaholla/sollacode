@@ -138,7 +138,13 @@ export const WsVibeTagRenameRpc = Rpc.make(WS_METHODS.vibeTagRename, {
   error: VibeRpcError,
 });
 
-/** Inspects staged and shipping worktree changes, repository selection and suggestions, and recent releases. */
+export const WsVibeRepositorySuggestionsRpc = Rpc.make(WS_METHODS.vibeRepositorySuggestions, {
+  payload: VibeBoardRef,
+  success: Schema.Array(Schema.String),
+  error: VibeRpcError,
+});
+
+/** Inspects staged and shipping worktree changes, repository selection, and recent releases. */
 export const WsVibeReleasePreviewRpc = Rpc.make(WS_METHODS.vibeReleasePreview, {
   payload: VibeBoardRef,
   success: VibeReleasePreviewResult,

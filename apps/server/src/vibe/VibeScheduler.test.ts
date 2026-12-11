@@ -101,6 +101,22 @@ const runGit = (cwd: string, args: ReadonlyArray<string>) => {
   return { exitCode: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 };
 
+const makeRepository = (root: string) => {
+  NodeFS.mkdirSync(root, { recursive: true });
+  NodeFS.writeFileSync(NodePath.join(root, "app.txt"), "initial");
+  for (const args of [
+    ["init", "--initial-branch=main"],
+    ["config", "user.name", "Test Author"],
+    ["config", "user.email", "work@example.com"],
+    ["config", "commit.gpgsign", "false"],
+    ["add", "."],
+    ["commit", "-m", "Initial"],
+  ]) {
+    const result = runGit(root, args);
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+  }
+};
+
 /** `real` runs git against the test's temp repository; otherwise every git call fails (a folder). */
 const gitLayer = (real: boolean) =>
   Layer.mock(GitVcsDriver)({
@@ -735,6 +751,151 @@ describe("VibeScheduler in a folder project", () => {
 
 describe("Vibe repository selection", () => {
   it.effect(
+    "previews and ships only the active repo, and auto-promotes migrated staged rows when relinking",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-staged-")),
+      );
+      const original = NodePath.join(scratch, "original");
+      const sibling = NodePath.join(scratch, "sibling");
+      world.workspaceRoot = original;
+      makeRepository(original);
+      makeRepository(sibling);
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const sql = yield* SqlClient.SqlClient;
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+        const legacy = yield* startItem(world, "Legacy staged");
+        yield* gradeAndSettle(
+          world,
+          yield* handInAndOpenReview(world, legacy.itemId),
+          passingGrades,
+        );
+        yield* sql`UPDATE vibe_items SET repository_root = NULL WHERE item_id = ${legacy.itemId}`;
+
+        yield* boards.updateBoard({ projectId, gitRepoPath: sibling });
+        const current = yield* startItem(world, "Sibling release");
+        yield* gradeAndSettle(
+          world,
+          yield* handInAndOpenReview(world, current.itemId),
+          passingGrades,
+        );
+        const preview = yield* boards.releasePreview(projectId);
+        assert.deepEqual(
+          preview.stagedItems.map((item) => item.itemId),
+          [current.itemId],
+        );
+        assert.strictEqual(preview.stagedInOtherRepositories, 1);
+        const snapshot = yield* boards.snapshot(projectId);
+        assert.strictEqual(
+          snapshot.items.find((item) => item.itemId === legacy.itemId)?.repositoryRoot,
+          original,
+        );
+        const shipped = yield* boards.shipRelease({
+          projectId,
+          repositoryRoot: sibling,
+          itemIds: [current.itemId],
+        });
+        assert.strictEqual(shipped.shippedCount, 1);
+        yield* boards.updateBoard({ projectId, releaseApproval: "auto" });
+        assert.strictEqual((yield* getItem(legacy.itemId)).status, "ready-to-release");
+        const relinked = yield* boards.updateBoard({ projectId, gitRepoPath: original });
+        assert.strictEqual(
+          relinked.items.find((item) => item.itemId === legacy.itemId)?.status,
+          "merging",
+        );
+        assert.strictEqual(
+          relinked.recentReleases.find((entry) => entry.itemIds.includes(legacy.itemId))
+            ?.autoApproved,
+          true,
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "preserves queued deploy instructions and rejects directory replacement or a workflow escape on retry",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-identity-")),
+      );
+      const deployRoot = NodePath.join(scratch, "deploy");
+      const other = NodePath.join(scratch, "other");
+      NodeFS.mkdirSync(deployRoot);
+      NodeFS.mkdirSync(other);
+      world.workspaceRoot = scratch;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          deployWorkspacePath: deployRoot,
+          deployPrompt: "Approved instructions",
+          deployWorkflowFiles: ["deploy.sh" as VibeDeployWorkflowFile],
+          status: "paused",
+        });
+        const queued = yield* boards.deployRelease({ projectId, workspaceRoot: deployRoot });
+        yield* boards.updateBoard({ projectId, deployPrompt: "Edited after approval" });
+        yield* boards.updateBoard({
+          projectId,
+          deployWorkspacePath: other,
+          deployPrompt: "Other folder",
+          status: "running",
+        });
+        yield* scheduler.drain;
+        const launched = lastTurnStart(world);
+        assert.include(launched.message.text, "Approved instructions");
+        assert.notInclude(launched.message.text, "Edited after approval");
+        assert.notInclude(launched.message.text, "Other folder");
+        assert.strictEqual(world.shells.get(launched.threadId)?.worktreePath, deployRoot);
+
+        NodeFS.symlinkSync(
+          NodePath.join(other, "unsafe.sh"),
+          NodePath.join(deployRoot, "deploy.sh"),
+        );
+        NodeFS.writeFileSync(NodePath.join(other, "unsafe.sh"), "outside");
+        yield* TestClock.adjust(Duration.millis(VIBE_PROMPT_START_STALL_MS + 1));
+        yield* scheduler.drain;
+        const failed = (yield* boards.snapshot(projectId)).recentReleases.find(
+          (entry) => entry.releaseId === queued.releaseId,
+        );
+        assert.strictEqual(failed?.deployStatus, "failed");
+        assert.include(failed?.deployError ?? "", "outside the working directory");
+        assert.strictEqual(
+          turnStarts(world).filter((turn) => turn.threadId === launched.threadId).length,
+          1,
+        );
+        NodeFS.unlinkSync(NodePath.join(deployRoot, "deploy.sh"));
+
+        yield* boards.updateBoard({ projectId, deployWorkspacePath: deployRoot, status: "paused" });
+        const pending = yield* boards.deployRelease({ projectId, workspaceRoot: deployRoot });
+        NodeFS.renameSync(deployRoot, NodePath.join(scratch, "moved"));
+        NodeFS.symlinkSync(other, deployRoot);
+        yield* boards.updateBoard({ projectId, status: "running" });
+        yield* scheduler.drain;
+        const rejected = (yield* boards.snapshot(projectId)).recentReleases.find(
+          (entry) => entry.releaseId === pending.releaseId,
+        );
+        assert.strictEqual(rejected?.deployStatus, "failed");
+        assert.isNull(rejected?.deployThreadId);
+        assert.include(rejected?.deployError ?? "", "changed identity");
+      }).pipe(
+        Effect.provide(makeLayer(world)),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "discovers, releases, and deploys a nested repo while preserving existing checkouts across switches",
     () => {
       const world = newWorld();
@@ -784,7 +945,7 @@ describe("Vibe repository selection", () => {
         `;
         const original = yield* boards.releasePreview(projectId);
         assert.isFalse(original.usesWorktrees);
-        assert.deepEqual(original.repositorySuggestions, [nested, sibling]);
+        assert.deepEqual(yield* boards.repositorySuggestions(projectId), [nested, sibling]);
 
         for (const [path, message] of [
           ["missing", "does not exist"],
@@ -875,6 +1036,11 @@ describe("Vibe repository selection", () => {
         assert.isNull(cleared.board.gitRepoPath);
         assert.isNull(cleared.board.targetBranch);
         assert.strictEqual(cleared.workspaceRoot, projectRoot);
+        yield* boards.updateBoard({
+          projectId,
+          gitRepoPath: sibling,
+          deployPrompt: "B instructions only",
+        });
         yield* scheduler.drain;
         const done = yield* getItem(item.itemId);
         assert.strictEqual(done.status, "done");
@@ -889,26 +1055,52 @@ describe("Vibe repository selection", () => {
         assert.strictEqual(world.shells.get(deployment.deployThreadId)?.worktreePath, nested);
         assert.include(lastTurnStart(world).message.text, nested);
         assert.include(lastTurnStart(world).message.text, "src/app.txt");
+        assert.notInclude(lastTurnStart(world).message.text, "B instructions only");
         yield* boards.submitDeployResult({
           threadId: deployment.deployThreadId,
           status: "succeeded",
           summary: "Verified.",
         });
 
+        const deployFolder = NodePath.join(scratch, "folder-deploy");
+        NodeFS.mkdirSync(deployFolder);
+        const restored = yield* boards.updateBoard({ projectId, gitRepoPath: nested });
+        assert.strictEqual(restored.board.targetBranch, "release");
+        assert.deepEqual(restored.board.deployWorkflowFiles, ["src/app.txt"]);
+        yield* boards.updateBoard({ projectId, deployWorkspacePath: "../folder-deploy" });
+        const stale = yield* boards
+          .updateBoard({
+            projectId,
+            expectedWorkspaceRoot: nested,
+            deployPrompt: "Stale browser draft",
+          })
+          .pipe(Effect.result);
+        assert.strictEqual(stale._tag, "Failure");
         yield* boards.updateBoard({
           projectId,
+          expectedWorkspaceRoot: deployFolder,
           deployWorkflowFiles: [],
           deployPrompt: "Run workspace check.",
         });
-        const folderDeploy = yield* boards.deployRelease({ projectId });
-        assert.strictEqual(folderDeploy.workspaceRoot, projectRoot);
+        const folderDeploy = yield* boards.deployRelease({
+          projectId,
+          workspaceRoot: deployFolder,
+        });
+        assert.strictEqual(folderDeploy.workspaceRoot, deployFolder);
         assert.isNull(folderDeploy.baseBranch);
         yield* scheduler.drain;
         assert.include(
           lastTurnStart(world).message.text,
           "A workspace deployment has been requested",
         );
-        assert.include(lastTurnStart(world).message.text, projectRoot);
+        assert.include(lastTurnStart(world).message.text, deployFolder);
+        git(nested, "switch", "--detach");
+        const changed = yield* boards.updateBoard({
+          projectId,
+          expectedRepositoryRoot: null,
+          gitRepoPath: sibling,
+        });
+        assert.strictEqual(changed.repositoryRoot, sibling);
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),
         Effect.ensuring(

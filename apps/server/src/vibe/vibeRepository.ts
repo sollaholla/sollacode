@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
@@ -51,7 +52,7 @@ const skippedDirectories = new Set([
   "vendor",
 ]);
 
-/** Read at most 96 directories, three levels down, without following symlinks. */
+/** Read at most 32 directories, three levels down, without following symlinks. */
 export async function findNestedVibeRepositories(root: string): Promise<ReadonlyArray<string>> {
   const pending = [{ directory: root, depth: 0 }];
   const candidates: string[] = [];
@@ -67,7 +68,7 @@ export async function findNestedVibeRepositories(root: string): Promise<Readonly
     if (gitEntry?.isDirectory() || gitEntry?.isFile()) candidates.push(directory);
     try {
       for await (const entry of entries) {
-        if (++count > 256 || depth >= 3 || pending.length >= 96) break;
+        if (++count > 64 || depth >= 3 || pending.length >= 32) break;
         if (
           entry.isDirectory() &&
           !entry.name.startsWith(".") &&
@@ -121,3 +122,59 @@ export const validateVibeWorkflowContainment = Effect.fn("validateVibeWorkflowCo
     );
   },
 );
+
+/** Resolve a host directory without requiring it to be a Git checkout. */
+export const resolveVibeDirectory = Effect.fn("resolveVibeDirectory")(function* (
+  path: string,
+  isForbidden: (path: string) => boolean,
+) {
+  if (isForbidden(path)) return null;
+  return yield* Effect.tryPromise(async () => {
+    const canonical = await NodeFSP.realpath(path);
+    if (isForbidden(canonical) || !(await NodeFSP.stat(canonical)).isDirectory()) return null;
+    return canonical;
+  }).pipe(Effect.orElseSucceed(() => null));
+});
+
+/** Pin the approved directory and its Git metadata entry across scheduling and retries. */
+export const vibeDirectoryIdentity = Effect.fn("vibeDirectoryIdentity")(function* (
+  path: string,
+  isForbidden: (path: string) => boolean,
+) {
+  if ((yield* resolveVibeDirectory(path, isForbidden)) !== path) return null;
+  return yield* Effect.tryPromise(async () => {
+    const root = await NodeFSP.lstat(path, { bigint: true });
+    if (!root.isDirectory()) return null;
+    const dotGit = NodePath.join(path, ".git");
+    const metadata = await NodeFSP.lstat(dotGit, { bigint: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return null;
+      },
+    );
+    if (metadata?.isSymbolicLink()) return null;
+    if (metadata?.isFile()) {
+      const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = NodeFS.constants;
+      const file = await NodeFSP.open(dotGit, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+      try {
+        const opened = await file.stat({ bigint: true });
+        if (!opened.isFile() || opened.dev !== metadata.dev || opened.ino !== metadata.ino)
+          return null;
+        const buffer = Buffer.alloc(4097);
+        const { bytesRead } = await file.read(buffer);
+        if (bytesRead >= buffer.length) return null;
+        const gitdir = /^gitdir: ([^\r\n]+)/u.exec(
+          buffer.subarray(0, bytesRead).toString("utf8"),
+        )?.[1];
+        if (!gitdir) return null;
+        const target = await NodeFSP.realpath(NodePath.resolve(path, gitdir));
+        const stat = await NodeFSP.stat(target, { bigint: true });
+        if (!stat.isDirectory()) return null;
+        return `${root.dev}:${root.ino}:${metadata.dev}:${metadata.ino}:${stat.dev}:${stat.ino}`;
+      } finally {
+        await file.close();
+      }
+    }
+    return `${root.dev}:${root.ino}:${metadata ? `${metadata.dev}:${metadata.ino}` : ""}`;
+  }).pipe(Effect.orElseSucceed(() => null));
+});

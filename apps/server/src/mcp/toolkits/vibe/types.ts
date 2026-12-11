@@ -277,6 +277,18 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For update_board: select an absolute, project-relative, or ~/ Git directory. Pass null to restore project detection.",
   }),
+  deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "For update_board: select a deployment directory, which may be outside Git. Pass null to follow the Release repository or project folder.",
+  }),
+  expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "Repository from your latest preview for ship_release or a repository settings update.",
+  }),
+  expectedWorkspaceRoot: Schema.optionalKey(VibeGitRepoPath).annotate({
+    description:
+      "Deploy workspace from your latest preview for deploy_release without releaseId or a deploy settings update.",
+  }),
   targetBranch: Schema.optional(Schema.NullOr(NonBlank(120))).annotate({
     description:
       "For update_board or ship_release: target git branch that Release merges Done items into (e.g. 'dev' or 'main'). Pass null in update_board to use the repository's current branch.",

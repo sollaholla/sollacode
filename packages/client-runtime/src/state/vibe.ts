@@ -39,10 +39,16 @@ export function createVibeEnvironmentAtoms<R, E>(
       staleTimeMs: VIBE_IMAGES_STALE_TIME_MS,
       idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
     }),
+    repositorySuggestions: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:vibe:repository-suggestions",
+      tag: WS_METHODS.vibeRepositorySuggestions,
+      staleTimeMs: 60_000,
+      idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
+    }),
     releasePreview: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:vibe:release-preview",
       tag: WS_METHODS.vibeReleasePreview,
-      staleTimeMs: VIBE_IMAGES_STALE_TIME_MS,
+      staleTimeMs: 0,
       idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
     }),
     updateBoard: createEnvironmentRpcCommand(runtime, {

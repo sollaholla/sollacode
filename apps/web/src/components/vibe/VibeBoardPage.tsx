@@ -1,3 +1,4 @@
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   DndContext,
@@ -1350,7 +1351,13 @@ export function VibeBoardPage({
     setApplyingModels(true);
     const result = await updateBoard({
       environmentId,
-      input: { projectId, ...patch },
+      input: {
+        projectId,
+        ...patch,
+        ...("deployModelSelection" in patch && snapshot?.deployWorkspaceRoot
+          ? { expectedWorkspaceRoot: snapshot.deployWorkspaceRoot }
+          : {}),
+      },
     });
     setApplyingModels(false);
     if (result._tag === "Success") {
@@ -1683,7 +1690,7 @@ export function VibeBoardPage({
       (snapshot?.items ?? []).filter(
         (item) =>
           item.status === "ready-to-release" &&
-          (!item.repositoryRoot || item.repositoryRoot === snapshot?.repositoryRoot),
+          Boolean(snapshot?.repositoryRoot && item.repositoryRoot === snapshot.repositoryRoot),
       ),
     [snapshot?.items, snapshot?.repositoryRoot],
   );
@@ -3264,7 +3271,9 @@ export function VibeBoardPage({
                           >
                             <GitBranchIcon className="size-2.5 shrink-0" />
                             <span className="truncate">
-                              {board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                              <RedactedInlineText
+                                text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                              />
                             </span>
                           </button>
                         </div>

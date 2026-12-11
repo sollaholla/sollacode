@@ -52,10 +52,23 @@ validating the path.
 Select **Use project default** to restore detection from the project folder.
 Existing worktrees stay with their original repository. If staged items belong
 to a different repository, select that repository again to review and ship them.
-Approved releases and queued deployments keep their original working directory.
+Each repository remembers its merge target. A repository you link for the first
+time uses its checked-out branch. Switching back restores the target you saved
+there. If the board is set to auto-approve, reconnecting a repository also
+queues its staged items for release.
 
-On the **Deploy** tab, save workflow files, instructions, or both, then select
-**Deploy workspace** to run a deployment directly from the active working
-directory. Workflow paths are relative to that directory. On a folder board the
-working directory is the project folder. Linking a repository also enables
-branch releases and the option to deploy automatically after a release ships.
+On **Deploy**, choose the **Deployment directory** or select **Use Release
+default** to follow the linked repository or project folder. You can choose a
+folder outside Git. An explicitly selected deployment directory stays selected
+when you change the Release repository. Workflow files are relative to the
+deployment directory. Each directory
+remembers its own workflow files, instructions, Deploy Agent model, and trigger
+mode.
+
+- **Deploy workspace** starts a standalone job in the selected deployment directory.
+- **Deploy** on a shipped release uses that release’s repository and its deploy
+  settings. **Auto** queues this job when a release ships. To configure it, set
+  the deployment directory to the Release repository.
+
+A queued deploy keeps the working directory, instructions, workflow paths, and
+model that were approved for that job.
