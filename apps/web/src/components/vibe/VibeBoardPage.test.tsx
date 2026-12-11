@@ -14,6 +14,11 @@ import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import {
+  expectSafeScrollport,
+  inBrowser,
+  simulateBottomSafeArea,
+} from "../../../test/browserGeometry";
 
 const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
@@ -51,7 +56,8 @@ vi.mock("@effect/atom-react", async (importOriginal) => ({
   useAtomRefresh: () => vi.fn(),
 }));
 
-vi.mock("@tanstack/react-router", () => ({
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   Link: ({ children, ...rest }: { readonly children?: ReactNode }) => <a {...rest}>{children}</a>,
   useNavigate: () => vi.fn(),
 }));
@@ -61,18 +67,21 @@ vi.mock("../../hooks/useNowMinute", () => ({
     select(new Date(fixture.nowMs).toISOString().slice(0, 16)),
 }));
 
-vi.mock("../../hooks/useSettings", () => ({
+vi.mock("../../hooks/useSettings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../hooks/useSettings")>()),
   useEnvironmentSettings: () => ({
     providers: {},
   }),
 }));
 
-vi.mock("../../state/entities", () => ({
+vi.mock("../../state/entities", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/entities")>()),
   useProjects: () => fixture.projects,
   useThreadShellsForProjectRefs: () => fixture.projectThreads,
 }));
 
-vi.mock("../../state/server", () => ({
+vi.mock("../../state/server", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/server")>()),
   environmentServerConfigsAtom: fixture.configsAtom,
   serverEnvironment: {
     refreshProviders: { _tag: "refreshProviders" },
@@ -206,7 +215,7 @@ function renderBoard(container: HTMLDivElement) {
       await act(async () =>
         root.render(
           <TooltipProvider>
-            <SidebarProvider>
+            <SidebarProvider className="h-full">
               <VibeBoardPage environmentId={ENV_ID} projectId={PROJECT_ID} />
             </SidebarProvider>
           </TooltipProvider>,
@@ -273,7 +282,7 @@ describe("VibeBoardPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("reserves mobile bottom safe-area clearance inside each column's scroll area", async () => {
+  it("reserves mobile bottom safe-area clearance outside all five column scroll areas", async () => {
     const items = [
       makeItem("queued", "queued"),
       makeItem("needs-you", "needs-you"),
@@ -303,10 +312,8 @@ describe("VibeBoardPage", () => {
         const scrollArea = buttons
           .find((button) => button.textContent?.startsWith(label))
           ?.closest(".overflow-y-auto");
-        expect(
-          scrollArea?.classList.contains("max-md:pb-[calc(0.625rem+env(safe-area-inset-bottom))]"),
-          label,
-        ).toBe(true);
+        expect(scrollArea?.parentElement?.closest('[class~="max-md:pb-safe"]'), label).toBeTruthy();
+        expect(scrollArea?.classList.contains("max-md:py-2.5")).toBe(true);
         expect(scrollArea?.classList.contains("md:p-3")).toBe(true);
         return scrollArea;
       });
@@ -314,6 +321,51 @@ describe("VibeBoardPage", () => {
     } finally {
       await unmount();
       container.remove();
+    }
+  });
+
+  it.runIf(inBrowser)("browser geometry clips cards in every column during scrolling", async () => {
+    const tabs = [
+      ["Queue", "queued"],
+      ["Needs you", "needs-you"],
+      ["In progress", "working"],
+      ["In review", "reviewing"],
+      ["Done", "done"],
+    ] as const;
+    const items = tabs.flatMap(([, status]) =>
+      Array.from({ length: 28 }, (_, index) => ({
+        ...makeItem(`${status}-${index}`, status),
+        description: "An example request with enough text to show where a card gets clipped.",
+        position: index,
+      })),
+    );
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items }));
+    const { page } = await import("vite-plus/test/browser");
+    await page.viewport(430, 932);
+    const restore = await simulateBottomSafeArea();
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      for (const [label, status] of tabs) {
+        const tab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
+          (button) => button.firstElementChild?.textContent === label,
+        );
+        if (!tab) throw new Error(`Missing ${label} tab`);
+        await act(async () => tab.click());
+        const target = Array.from(container.querySelectorAll("button")).find((button) =>
+          button.textContent.startsWith(`Item ${status}-15`),
+        );
+        const scrollport = target?.closest<HTMLElement>(".overflow-y-auto");
+        if (!target || !scrollport) throw new Error(`Missing ${label} scroll fixture`);
+        expectSafeScrollport(scrollport, target);
+      }
+    } finally {
+      await unmount();
+      container.remove();
+      restore();
     }
   });
 
@@ -940,7 +992,7 @@ describe("VibeBoardPage", () => {
 
       const dialogPopup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
       const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
-      expect(dialogPopup?.classList.contains("max-sm:pb-safe")).toBe(true);
+      expect(dialogPopup?.classList.contains("max-sm:pb-(--dialog-bottom-safe-area)")).toBe(true);
       expect(autoTextarea).not.toBeNull();
 
       // Wait for Base UI's rAF-scheduled initialFocus and assert focus lands directly on dialogPopup.

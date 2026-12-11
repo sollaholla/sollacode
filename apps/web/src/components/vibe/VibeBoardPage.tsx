@@ -223,7 +223,7 @@ const QUEUE_DROPPABLE_ID = "vibe-column-queue";
 const IN_PROGRESS_DROPPABLE_ID = "vibe-column-in-progress";
 const DONE_DROPPABLE_ID = "vibe-column-done";
 const COLUMN_SCROLL_CLASS =
-  "flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto max-md:px-3 max-md:pt-2.5 max-md:pb-[calc(0.625rem+env(safe-area-inset-bottom))] md:p-3";
+  "flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto max-md:px-3 max-md:py-2.5 md:p-3";
 
 function selectionSignature(selection: ModelSelection | null): string {
   if (selection === null) return "null";
@@ -1806,7 +1806,7 @@ export function VibeBoardPage({
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
         {/* Top bar */}
         <header className="flex flex-col gap-2 border-b border-border/80 bg-card/40 px-3 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-3 md:px-5 md:py-3">
           <div className="flex min-w-0 items-center justify-between gap-2 md:justify-start">

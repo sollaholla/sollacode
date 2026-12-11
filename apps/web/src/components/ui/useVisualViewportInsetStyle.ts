@@ -10,6 +10,10 @@ export interface VisualViewportSnapshot {
   readonly innerHeight: number;
 }
 
+type VisualViewportOverlayStyle = CSSProperties & {
+  readonly "--overlay-bottom-offset": string;
+};
+
 /**
  * Computes fixed-overlay geometry pinned to the visible viewport above a mobile
  * software keyboard. Returns `undefined` when no keyboard is open so desktop
@@ -17,7 +21,7 @@ export interface VisualViewportSnapshot {
  */
 export function computeVisualViewportOverlayStyle(
   snapshot: VisualViewportSnapshot,
-): CSSProperties | undefined {
+): VisualViewportOverlayStyle | undefined {
   if (
     !Number.isFinite(snapshot.height) ||
     !Number.isFinite(snapshot.offsetTop) ||
@@ -34,6 +38,7 @@ export function computeVisualViewportOverlayStyle(
     top: `${offsetTop}px`,
     height: `${height}px`,
     bottom: "auto",
+    "--overlay-bottom-offset": `${Math.max(0, snapshot.innerHeight - offsetTop - height)}px`,
   };
 }
 
@@ -54,10 +59,10 @@ export function isCoarsePointerDevice(): boolean {
  * letting the keyboard cover footer action buttons.
  */
 export function useVisualViewportOverlayStyle(): {
-  readonly style: CSSProperties | undefined;
+  readonly style: VisualViewportOverlayStyle | undefined;
   readonly keyboardOpen: boolean;
 } {
-  const [style, setStyle] = useState<CSSProperties | undefined>(() => {
+  const [style, setStyle] = useState<VisualViewportOverlayStyle | undefined>(() => {
     if (typeof window === "undefined" || !window.visualViewport) return undefined;
     return computeVisualViewportOverlayStyle({
       height: window.visualViewport.height,
@@ -87,7 +92,8 @@ export function useVisualViewportOverlayStyle(): {
           prev !== undefined &&
           next !== undefined &&
           prev.top === next.top &&
-          prev.height === next.height
+          prev.height === next.height &&
+          prev["--overlay-bottom-offset"] === next["--overlay-bottom-offset"]
         ) {
           return prev;
         }
