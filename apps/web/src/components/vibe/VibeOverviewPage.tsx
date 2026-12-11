@@ -37,12 +37,18 @@ import { useProjects } from "../../state/entities";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useVibeNavigationStore } from "../../vibeStore";
-import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS } from "../../workspaceTitlebar";
+import {
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+} from "../../workspaceTitlebar";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
+
+type RefreshAnnouncementPhase = "idle" | "requested" | "refreshing" | "completed";
+const REFRESH_START_FALLBACK_MS = 500;
 
 function MiniTokenSparkline({
   series,
@@ -436,15 +442,52 @@ export function VibeOverviewPage() {
     return entries;
   }, [boardsByEnv, generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
 
+  const hasProjects = totalProjects > 0;
   const isRefreshingStats = projectOverviews.isLoading;
   const refreshProjectOverviews = projectOverviews.refresh;
-  const [hasRequestedRefresh, setHasRequestedRefresh] = useState(false);
+  const [refreshPhase, setRefreshPhase] = useState<RefreshAnnouncementPhase>("idle");
+
   const handleRefreshStats = useCallback(() => {
     if (isRefreshingStats) return;
-    setHasRequestedRefresh(true);
+    setRefreshPhase("requested");
     refreshProjectOverviews();
   }, [isRefreshingStats, refreshProjectOverviews]);
-  const showRefreshStatus = hasRequestedRefresh && isRefreshingStats;
+
+  useEffect(() => {
+    if (!hasProjects) {
+      if (refreshPhase !== "idle") setRefreshPhase("idle");
+      return;
+    }
+    if (refreshPhase === "requested") {
+      if (isRefreshingStats) {
+        setRefreshPhase("refreshing");
+        return;
+      }
+      // If refresh() settles without ever toggling isLoading, disarm the pending
+      // announcement so a later background reload never announces as user-initiated.
+      const timeoutId = window.setTimeout(() => {
+        setRefreshPhase("idle");
+      }, REFRESH_START_FALLBACK_MS);
+      return () => window.clearTimeout(timeoutId);
+    }
+    if (refreshPhase === "refreshing" && !isRefreshingStats) {
+      setRefreshPhase("completed");
+      return;
+    }
+    if (refreshPhase === "completed" && isRefreshingStats) {
+      // A later background reload started without a user click; reset to silent idle.
+      setRefreshPhase("idle");
+    }
+  }, [hasProjects, isRefreshingStats, refreshPhase]);
+
+  const refreshStatusMessage =
+    (refreshPhase === "requested" || refreshPhase === "refreshing") && isRefreshingStats
+      ? "Refreshing project stats…"
+      : (refreshPhase === "refreshing" || refreshPhase === "completed") && !isRefreshingStats
+        ? projectOverviews.error
+          ? "Couldn't refresh project stats."
+          : "Project stats updated."
+        : "";
 
   return (
     <main
@@ -462,19 +505,21 @@ export function VibeOverviewPage() {
       <header
         data-slot="vibe-overview-header"
         className={cn(
-          "workspace-topbar border-b border-border/70 bg-background transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none",
-          "pl-[calc(env(safe-area-inset-left)+0.5rem)] pr-[var(--vibe-header-pad-right)] [--vibe-header-pad-right:calc(env(safe-area-inset-right)+0.5rem)] sm:pl-[calc(env(safe-area-inset-left)+1.5rem)] sm:[--vibe-header-pad-right:calc(env(safe-area-inset-right)+1.5rem)]",
-          COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+          "workspace-topbar border-b border-border/70 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none",
+          "pl-[calc(env(safe-area-inset-left)+0.5rem)] pr-[var(--vibe-header-pad-right)] [--vibe-header-pad-right:calc(env(safe-area-inset-right)+0.5rem)] sm:pl-[calc(env(safe-area-inset-left)+1rem)] sm:[--vibe-header-pad-right:calc(env(safe-area-inset-right)+1.5rem)] md:pl-[calc(env(safe-area-inset-left)+1.5rem)]",
           isElectron
-            ? "drag-region wco:[--vibe-header-pad-right:var(--workspace-native-controls-inset)]"
-            : "max-md:h-12 max-md:min-h-12",
+            ? cn(
+                "drag-region wco:[--vibe-header-pad-right:var(--workspace-native-controls-inset)]",
+                COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+              )
+            : cn("max-md:h-12 max-md:min-h-12", COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS),
         )}
       >
         <div className="flex w-full min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
             <SidebarTrigger
-              className="size-8 shrink-0 sm:size-8 md:hidden"
-              aria-label="Toggle sidebar"
+              className="size-8 shrink-0 sm:size-8 md:hidden [&_svg]:size-4!"
+              aria-label="Toggle main sidebar"
             />
             <div
               aria-hidden="true"
@@ -492,7 +537,7 @@ export function VibeOverviewPage() {
             </div>
           </div>
 
-          {vibeEnvironments.length > 0 && totalProjects > 0 ? (
+          {hasProjects ? (
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <div
                 data-testid="vibe-overview-summary"
@@ -521,7 +566,8 @@ export function VibeOverviewPage() {
                       aria-disabled={isRefreshingStats || undefined}
                       aria-label={isRefreshingStats ? "Refreshing stats" : "Refresh stats"}
                       aria-busy={isRefreshingStats || undefined}
-                      className="text-xs text-muted-foreground hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 max-sm:h-8 max-sm:w-8 max-sm:px-0"
+                      data-no-press-scale={isRefreshingStats ? "" : undefined}
+                      className="text-xs text-muted-foreground not-aria-disabled:hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 aria-disabled:hover:bg-transparent aria-disabled:data-pressed:bg-transparent aria-disabled:active:bg-transparent max-sm:h-8 max-sm:w-8 max-sm:px-0 sm:-mr-2.5"
                       onClick={handleRefreshStats}
                     />
                   }
@@ -540,7 +586,7 @@ export function VibeOverviewPage() {
                 </TooltipPopup>
               </Tooltip>
               <span role="status" aria-live="polite" className="sr-only">
-                {showRefreshStatus ? "Refreshing project stats…" : ""}
+                {refreshStatusMessage}
               </span>
             </div>
           ) : null}
@@ -552,7 +598,7 @@ export function VibeOverviewPage() {
         className="flex min-h-0 flex-1 flex-col overflow-y-auto"
       >
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 py-4 pl-[calc(env(safe-area-inset-left)+1rem)] pr-[calc(env(safe-area-inset-right)+1rem)] sm:gap-5 sm:py-6 sm:pl-[calc(env(safe-area-inset-left)+1.5rem)] sm:pr-[calc(env(safe-area-inset-right)+1.5rem)]">
-          {totalProjects > 0 ? (
+          {hasProjects ? (
             <div
               data-testid="vibe-overview-mobile-summary"
               className="flex items-center justify-between gap-2 text-xs text-muted-foreground sm:hidden"
