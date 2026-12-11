@@ -343,8 +343,13 @@ it("keeps ProviderUsageBadge popover auto-sized and scrollable without inner wid
     button.textContent?.includes("with a different login"),
   );
   expect(useButton?.className).toContain("w-full");
+  expect(useButton?.className).toContain("text-xs");
+  expect(useButton?.className).toContain("sm:text-xs");
+  expect(useButton?.className).not.toContain("sm:text-sm");
   expect(addButton?.className).toContain("w-full");
   expect(addButton?.className).toContain("text-xs");
+  expect(addButton?.className).toContain("sm:text-xs");
+  expect(addButton?.className).not.toContain("sm:text-sm");
   expect(reauthButton?.className).toContain("max-w-full");
   expect(reauthButton?.className).toContain("text-center");
 
