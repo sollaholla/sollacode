@@ -39,11 +39,11 @@ build that died is taken over automatically: when its process is gone, or after 
   builds go to `release/mac/` and Windows installers to `release/win/`. When
   `automaticStorageCleanupEnabled` is not disabled and retention is anchored to a verified Solla
   Code `release/` root, routine release retention keeps the newest five distinct versions per
-  architecture/format (low-disk pre-build recovery can tighten this progressively to `2` or `1`, as
-  described below; artifacts younger than 24 hours are never deleted) across direct files in
-  `release/` and across `release/mac/`, `release/win/`, and `release/linux/` plus their 1-level
-  child subdirectories (arbitrary subdirectories directly under `release/` are not scanned; installs
-  from outside a verified `release/` root stay strictly confined to the artifact directory).
+  architecture/format and never deletes artifacts younger than 24 hours; low-disk pre-build recovery
+  can tighten this progressively to `2` or `1`, as described below. Retention scans direct files in
+  `release/` and files under `release/mac/`, `release/win/`, and `release/linux/` plus their 1-level
+  child subdirectories; arbitrary subdirectories directly under `release/` are skipped, and installs
+  from outside a verified `release/` root stay confined to the artifact directory.
 - Source edits saved while a build is in its build phase may or may not ship. Edits saved after it
   logs `Build phase done` never do. Finish editing before you start a build.
 - `--skip-build` reuses whatever is in `apps/*/dist` without rebuilding (the release action does
@@ -82,12 +82,12 @@ and `automaticStorageCleanupEnabled` is not disabled, it runs progressive best-e
 retention against `release/` (`5` → `2` → `1` distinct versions per architecture/format, even if
 `release/mac/` does not exist yet), re-probing disk headroom after each pass that frees space and
 stopping as soon as headroom is satisfied or no further eligible artifacts exist, while keeping the
-24-hour age floor, open-file protection, and target/installed artifact intact. Routine post-install
-cleanup continues to retain five distinct versions per architecture/format. Set
+24-hour age floor, open-file protection, and target artifact intact. Routine post-install cleanup
+continues to retain five distinct versions per architecture/format. Set
 `T3CODE_MIN_RELEASE_DISK_BYTES` to override the threshold in bytes (or `0` to disable). The action
-always verifies internal version alignment
-across `apps/server/package.json`, `apps/desktop/package.json`, `apps/web/package.json`, and
-`packages/contracts/package.json`. Automated deploys can also enable these opt-in preflight guards:
+always verifies internal version alignment across `apps/server/package.json`,
+`apps/desktop/package.json`, `apps/web/package.json`, and `packages/contracts/package.json`.
+Automated deploys can also enable these opt-in preflight guards:
 
 - `T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1`: refuses dirty working trees.
 - `T3CODE_FORBID_VERSION_DOWNGRADE=1`: refuses installing a checkout whose semver is older than

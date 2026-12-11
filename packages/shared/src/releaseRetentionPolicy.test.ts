@@ -2,17 +2,26 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_KEEP_RELEASES,
   LOW_DISK_KEEP_RELEASES_TIERS,
+  RELEASE_CLEANUP_STATUSES,
   assertValidKeepReleases,
   assertValidKeepReleasesTiers,
+  isReleaseCleanupStatus,
   parseKeepReleasesOption,
 } from "./releaseRetentionPolicy.ts";
 
 describe("releaseRetentionPolicy", () => {
-  it("exports shared default and strictly descending low-disk retention tiers", () => {
+  it("exports shared defaults, strictly descending tiers, and runtime status guard", () => {
     expect(DEFAULT_KEEP_RELEASES).toBe(5);
     expect(LOW_DISK_KEEP_RELEASES_TIERS).toEqual([5, 2, 1]);
     expect(() => assertValidKeepReleasesTiers(LOW_DISK_KEEP_RELEASES_TIERS)).not.toThrow();
     expect(() => assertValidKeepReleasesTiers([])).not.toThrow();
+
+    for (const status of RELEASE_CLEANUP_STATUSES) {
+      expect(isReleaseCleanupStatus(status)).toBe(true);
+    }
+    for (const invalid of ["", "unknown", "missing_release_root", null, undefined, 42]) {
+      expect(isReleaseCleanupStatus(invalid)).toBe(false);
+    }
   });
 
   it("rejects invalid keepReleases counts and non-descending tier arrays", () => {

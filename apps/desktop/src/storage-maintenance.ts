@@ -84,12 +84,14 @@ async function maintainRelease() {
     const resolvedOutcome: ReleaseCleanupOutcome = outcome ?? {
       status: removed.length > 0 ? "cleaned" : "no_eligible_artifacts",
       canTightenRetention: false,
+      nextTighterKeepReleases: null,
     };
     process.stdout.write(
       `${JSON.stringify({
         event: "release storage cleanup",
         status: resolvedOutcome.status,
         canTightenRetention: resolvedOutcome.canTightenRetention,
+        nextTighterKeepReleases: resolvedOutcome.nextTighterKeepReleases,
         removed,
         availableBytesDelta: afterBytes - beforeBytes,
       })}\n`,

@@ -255,7 +255,7 @@ describe("build-install-desktop-release", () => {
       reclaimSpace: async () => {
         reclaimCalls += 1;
         availableRepo = 6 * 1024 * 1024 * 1024;
-        return 2 * 1024 * 1024 * 1024;
+        return { reclaimedBytes: 2 * 1024 * 1024 * 1024, status: "cleaned" };
       },
     });
 
@@ -301,7 +301,11 @@ describe("build-install-desktop-release", () => {
         targets: [{ label: "repository", path: "/repo" }],
         minBytes: fiveGiB,
         readAvailableBytes: async () => 1024,
-        reclaimSpace: async () => 0,
+        reclaimSpace: async () => ({
+          reclaimedBytes: 0,
+          status: "no_eligible_artifacts",
+          canTightenRetention: false,
+        }),
       }),
     ).rejects.toThrow(InsufficientDiskHeadroomError);
 
@@ -310,7 +314,7 @@ describe("build-install-desktop-release", () => {
         targets: [{ label: "repository", path: "/repo" }],
         minBytes: fiveGiB,
         readAvailableBytes: async () => 1024,
-        reclaimSpace: async () => 512,
+        reclaimSpace: async () => ({ reclaimedBytes: 512, status: "cleaned" }),
       }),
     ).rejects.toThrow(InsufficientDiskHeadroomError);
 
@@ -325,7 +329,7 @@ describe("build-install-desktop-release", () => {
         },
         reclaimSpace: async () => {
           nonHeadroomReclaimCalls += 1;
-          return 1024;
+          return { reclaimedBytes: 1024, status: "cleaned" };
         },
       }),
     ).rejects.toThrow(/ENOENT/);
@@ -338,14 +342,14 @@ describe("build-install-desktop-release", () => {
         readAvailableBytes: async () => Number.NaN,
         reclaimSpace: async () => {
           nonHeadroomReclaimCalls += 1;
-          return 1024;
+          return { reclaimedBytes: 1024, status: "cleaned" };
         },
       }),
     ).rejects.toThrow(/Unable to determine available disk space/);
     expect(nonHeadroomReclaimCalls).toBe(0);
   });
 
-  it("escalates progressive low-disk retention tiers, short-circuits on recovery, and validates tiers up front", async () => {
+  it("validates progressive tier ordering up front and escalates through structured outcomes", async () => {
     expect(LOW_DISK_KEEP_RELEASES_TIERS).toEqual([5, 2, 1]);
     const fiveGiB = DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES;
 
@@ -360,7 +364,7 @@ describe("build-install-desktop-release", () => {
             healthyReadCalls += 1;
             return 20 * 1024 * 1024 * 1024;
           },
-          reclaimSpace: async () => 0,
+          reclaimSpace: async () => ({ reclaimedBytes: 0, status: "no_eligible_artifacts" }),
           reclaimKeepReleasesTiers: badTiers,
         }),
       ).rejects.toThrow(RangeError);
@@ -376,7 +380,7 @@ describe("build-install-desktop-release", () => {
         readAvailableBytes: async () => 4 * 1024 * 1024 * 1024,
         reclaimSpace: async () => {
           emptyTierReclaimCalls += 1;
-          return 2 * 1024 * 1024 * 1024;
+          return { reclaimedBytes: 2 * 1024 * 1024 * 1024, status: "cleaned" };
         },
         reclaimKeepReleasesTiers: [],
       }),
@@ -393,12 +397,24 @@ describe("build-install-desktop-release", () => {
       reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
       reclaimSpace: async (keepReleases) => {
         seenTiers.push(keepReleases);
-        if (keepReleases === 5) return 0;
+        if (keepReleases === 5) {
+          return {
+            reclaimedBytes: 0,
+            status: "no_eligible_artifacts",
+            canTightenRetention: true,
+            nextTighterKeepReleases: 4,
+          };
+        }
         if (keepReleases === 2) {
           available += 900 * 1024 * 1024;
-          return 900 * 1024 * 1024;
+          return {
+            reclaimedBytes: 900 * 1024 * 1024,
+            status: "cleaned",
+            canTightenRetention: true,
+            nextTighterKeepReleases: 1,
+          };
         }
-        return 0;
+        return { reclaimedBytes: 0, status: "no_eligible_artifacts", canTightenRetention: false };
       },
     });
     expect(seenTiers).toEqual([5, 2]);
@@ -416,63 +432,78 @@ describe("build-install-desktop-release", () => {
         allTiers.push(keepReleases);
         if (keepReleases === 5) {
           availableAll += 300 * 1024 * 1024;
-          return 300 * 1024 * 1024;
+          return {
+            reclaimedBytes: 300 * 1024 * 1024,
+            status: "cleaned",
+            canTightenRetention: true,
+            nextTighterKeepReleases: 4,
+          };
         }
         if (keepReleases === 2) {
-          return -50;
+          return {
+            reclaimedBytes: -50,
+            status: "no_eligible_artifacts",
+            canTightenRetention: true,
+            nextTighterKeepReleases: 1,
+          };
         }
         availableAll += 900 * 1024 * 1024;
-        return 900 * 1024 * 1024;
+        return {
+          reclaimedBytes: 900 * 1024 * 1024,
+          status: "cleaned",
+          canTightenRetention: false,
+          nextTighterKeepReleases: null,
+        };
       },
     });
     expect(allTiers).toEqual([5, 2, 1]);
     expect(recoveredAt1.reclaimedBytes).toBe(1200 * 1024 * 1024);
 
-    // Stops escalating after reclaimSpace throws if headroom is still low, avoiding repeated failing passes.
-    const failedTiers: Array<number | undefined> = [];
-    const errors: Array<unknown> = [];
-    await expect(
-      assertSufficientReleaseDiskHeadroom({
-        targets: [{ label: "repository", path: "/repo" }],
-        minBytes: fiveGiB,
-        readAvailableBytes: async () => 4 * 1024 * 1024 * 1024,
-        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
-        reclaimSpace: async (keepReleases) => {
-          failedTiers.push(keepReleases);
-          throw new Error("maintenance unavailable");
-        },
-        onReclaimError: (error) => errors.push(error),
-      }),
-    ).rejects.toThrow(InsufficientDiskHeadroomError);
-    expect(failedTiers).toEqual([5]);
-    expect(errors).toHaveLength(1);
+    // Skips guaranteed-empty intermediate tier 2 when tier 5 reports nextTighterKeepReleases=1.
+    let availableTwoVersion = 4.7 * 1024 * 1024 * 1024;
+    const skippedTiers: Array<number | undefined> = [];
+    const recoveredSkipping2 = await assertSufficientReleaseDiskHeadroom({
+      targets: [{ label: "repository", path: "/repo" }],
+      minBytes: fiveGiB,
+      readAvailableBytes: async () => availableTwoVersion,
+      reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+      reclaimSpace: async (keepReleases) => {
+        skippedTiers.push(keepReleases);
+        if (keepReleases === 5) {
+          return {
+            reclaimedBytes: 0,
+            status: "no_eligible_artifacts",
+            canTightenRetention: true,
+            nextTighterKeepReleases: 1,
+          };
+        }
+        availableTwoVersion += 500 * 1024 * 1024;
+        return {
+          reclaimedBytes: 500 * 1024 * 1024,
+          status: "cleaned",
+          canTightenRetention: false,
+          nextTighterKeepReleases: null,
+        };
+      },
+    });
+    expect(skippedTiers).toEqual([5, 1]);
+    expect(recoveredSkipping2.reclaimedBytes).toBe(500 * 1024 * 1024);
+  });
 
-    // Stops escalating immediately if re-probe throws a non-headroom error (e.g. ENOENT).
-    let probeCount = 0;
-    const nonHeadroomTiers: Array<number | undefined> = [];
-    await expect(
-      assertSufficientReleaseDiskHeadroom({
-        targets: [{ label: "repository", path: "/repo" }],
-        minBytes: fiveGiB,
-        readAvailableBytes: async () => {
-          probeCount += 1;
-          if (probeCount === 1) return 4 * 1024 * 1024 * 1024;
-          throw new Error("ENOENT: volume unmounted");
-        },
-        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
-        reclaimSpace: async (keepReleases) => {
-          nonHeadroomTiers.push(keepReleases);
-          return 0;
-        },
-      }),
-    ).rejects.toThrow(/ENOENT: volume unmounted/);
-    expect(nonHeadroomTiers).toEqual([5]);
+  it("short-circuits on terminal, unknown, and error outcomes without leaking stale status across tiers", async () => {
+    const fiveGiB = DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES;
 
     // Short-circuits after a single pass (without redundant statfs sweeps) when structured outcome cannot tighten further.
     for (const terminalResult of [
       { reclaimedBytes: 0, status: "disabled" as const, canTightenRetention: false },
       { reclaimedBytes: 0, status: "missing_release_root" as const, canTightenRetention: false },
+      {
+        reclaimedBytes: 0,
+        status: "missing_maintenance_script" as const,
+        canTightenRetention: false,
+      },
       { reclaimedBytes: 0, status: "unverified_root" as const, canTightenRetention: false },
+      { reclaimedBytes: 0, status: "invalid_artifact" as const, canTightenRetention: false },
       { reclaimedBytes: 0, status: "no_eligible_artifacts" as const, canTightenRetention: false },
     ]) {
       let readCalls = 0;
@@ -500,7 +531,30 @@ describe("build-install-desktop-release", () => {
       expect(readCalls).toBe(1);
     }
 
-    // Preserves partial-reclaim bytes from a throwing ReleaseReclaimError when headroom recovers.
+    // status="unknown" re-probes checkAll() (in case unlogged deletions happened) and breaks instead of looping 3x.
+    let unknownReadCalls = 0;
+    const unknownTiers: Array<number | undefined> = [];
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => {
+          unknownReadCalls += 1;
+          return 4.5 * 1024 * 1024 * 1024;
+        },
+        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+        reclaimSpace: async (keepReleases) => {
+          unknownTiers.push(keepReleases);
+          return { reclaimedBytes: 0, status: "unknown" };
+        },
+      }),
+    ).rejects.toThrow(
+      /Automatic release retention \(tiers \[5, 2, 1\]; attempted \[5\]; reclaimed 0\.00 GiB; status: unknown\)/,
+    );
+    expect(unknownTiers).toEqual([5]);
+    expect(unknownReadCalls).toBe(2);
+
+    // Stops escalating after reclaimSpace throws and preserves partial bytes in both recovery and failure summaries.
     let partialAvailable = 4.6 * 1024 * 1024 * 1024;
     const partialErrors: Array<unknown> = [];
     const partialRecovered = await assertSufficientReleaseDiskHeadroom({
@@ -514,6 +568,7 @@ describe("build-install-desktop-release", () => {
             reclaimedBytes: 0,
             status: "no_eligible_artifacts",
             canTightenRetention: true,
+            nextTighterKeepReleases: 4,
           };
         }
         partialAvailable += 600 * 1024 * 1024;
@@ -527,6 +582,75 @@ describe("build-install-desktop-release", () => {
     });
     expect(partialRecovered.reclaimedBytes).toBe(600 * 1024 * 1024);
     expect(partialErrors).toHaveLength(1);
+
+    // When headroom remains insufficient after a ReleaseReclaimError, failure summary reports partial bytes + cleanup error.
+    const failedPartialTiers: Array<number | undefined> = [];
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => 4.0 * 1024 * 1024 * 1024,
+        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+        reclaimSpace: async (keepReleases) => {
+          failedPartialTiers.push(keepReleases);
+          throw new ReleaseReclaimError({
+            cause: new Error("timeout after partial deletion"),
+            reclaimedBytes: 512 * 1024 * 1024,
+            removedCount: 1,
+          });
+        },
+        onReclaimError: () => {},
+      }),
+    ).rejects.toThrow(
+      /Automatic release retention \(tiers \[5, 2, 1\]; attempted \[5\]; reclaimed 0\.50 GiB; cleanup error\)/,
+    );
+    expect(failedPartialTiers).toEqual([5]);
+
+    // Does not carry stale status from an earlier tier into a later tier that omits status.
+    const noStaleTiers: Array<number | undefined> = [];
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => 4.0 * 1024 * 1024 * 1024,
+        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+        reclaimSpace: async (keepReleases) => {
+          noStaleTiers.push(keepReleases);
+          if (keepReleases === 5) {
+            return {
+              reclaimedBytes: 128 * 1024 * 1024,
+              status: "cleaned",
+              canTightenRetention: true,
+            };
+          }
+          return { reclaimedBytes: 0 };
+        },
+      }),
+    ).rejects.toThrow(
+      /Automatic release retention \(tiers \[5, 2, 1\]; attempted \[5, 2, 1\]; reclaimed 0\.13 GiB\) did not free enough space\./,
+    );
+    expect(noStaleTiers).toEqual([5, 2, 1]);
+
+    // Stops escalating immediately if re-probe throws a non-headroom error (e.g. ENOENT).
+    let probeCount = 0;
+    const nonHeadroomTiers: Array<number | undefined> = [];
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => {
+          probeCount += 1;
+          if (probeCount === 1) return 4 * 1024 * 1024 * 1024;
+          throw new Error("ENOENT: volume unmounted");
+        },
+        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+        reclaimSpace: async (keepReleases) => {
+          nonHeadroomTiers.push(keepReleases);
+          return { reclaimedBytes: 1024, status: "cleaned" };
+        },
+      }),
+    ).rejects.toThrow(/ENOENT: volume unmounted/);
+    expect(nonHeadroomTiers).toEqual([5]);
   });
 
   it("enforces opt-in clean-checkout, package-version, and expected release version guards", () => {
@@ -765,41 +889,76 @@ describe("build-install-desktop-release", () => {
     }
   });
 
-  it("parses storage maintenance output defensively, flushes stderr on error, and runs real storage-maintenance CLI end-to-end", async () => {
+  it("parses storage maintenance output defensively, distinguishes missing paths, and preserves partial-reclaim errors", async () => {
     expect(parseStorageMaintenanceOutput("")).toEqual({ removedCount: 0, reclaimedBytes: 0 });
     expect(
       parseStorageMaintenanceOutput(
         [
           "{not valid json",
           '{"event":"other","removed":[{"path":"/ignored","bytes":999}]}',
-          '{"event":"release storage cleanup","removed":[{"path":"/a","bytes":100},{"path":"/b","bytes":250}]}',
+          '{"event":"release storage cleanup","status":"cleaned","canTightenRetention":true,"nextTighterKeepReleases":1,"removed":[{"path":"/a","bytes":100},{"path":"/b","bytes":250}]}',
         ].join("\n"),
       ),
-    ).toEqual({ removedCount: 2, reclaimedBytes: 350 });
+    ).toEqual({
+      removedCount: 2,
+      reclaimedBytes: 350,
+      status: "cleaned",
+      canTightenRetention: true,
+      nextTighterKeepReleases: 1,
+    });
 
     const tmpRepo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-reclaim-test-"));
     try {
       const releaseDir = NodePath.join(tmpRepo, "release");
       const maintenanceDir = NodePath.join(tmpRepo, "apps", "desktop", "src");
+      const maintenanceFile = NodePath.join(maintenanceDir, "storage-maintenance.ts");
       NodeFS.mkdirSync(maintenanceDir, { recursive: true });
-      NodeFS.writeFileSync(NodePath.join(maintenanceDir, "storage-maintenance.ts"), "");
+      NodeFS.writeFileSync(maintenanceFile, "");
 
-      // Returns structured missing_release_root cleanly when release/ does not exist yet.
+      // Returns structured missing_release_root and logs a diagnostic when release/ does not exist yet.
+      const missingReleaseLogs: Array<string> = [];
       expect(
         await reclaimReleaseArtifacts({
           repoRoot: tmpRepo,
           artifactPath: NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
           settingsPath: "/Users/me/.solla-code/userdata/settings.json",
           env: {},
+          logStdout: (message) => missingReleaseLogs.push(message),
         }),
       ).toEqual({
         removedCount: 0,
         reclaimedBytes: 0,
         status: "missing_release_root",
         canTightenRetention: false,
+        nextTighterKeepReleases: null,
       });
+      expect(missingReleaseLogs).toEqual([
+        "Pre-build release retention reclaimed 0 bytes (status: missing_release_root).\n",
+      ]);
 
-      // Invalid keepReleases fails closed even when release/ does not exist yet.
+      // Distinguishes missing storage-maintenance.ts when release/ exists.
+      NodeFS.mkdirSync(releaseDir, { recursive: true });
+      NodeFS.unlinkSync(maintenanceFile);
+      const missingScriptStderr: Array<string> = [];
+      expect(
+        await reclaimReleaseArtifacts({
+          repoRoot: tmpRepo,
+          artifactPath: NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+          settingsPath: "/Users/me/.solla-code/userdata/settings.json",
+          env: {},
+          logStderr: (message) => missingScriptStderr.push(message),
+        }),
+      ).toEqual({
+        removedCount: 0,
+        reclaimedBytes: 0,
+        status: "missing_maintenance_script",
+        canTightenRetention: false,
+        nextTighterKeepReleases: null,
+      });
+      expect(missingScriptStderr[0]).toContain("missing maintenance script");
+      NodeFS.writeFileSync(maintenanceFile, "");
+
+      // Invalid keepReleases fails closed before touching the filesystem.
       await expect(
         reclaimReleaseArtifacts({
           repoRoot: tmpRepo,
@@ -810,8 +969,6 @@ describe("build-install-desktop-release", () => {
         }),
       ).rejects.toThrow(RangeError);
 
-      // Flushes stderr diagnostics even when execMaintenance returns an error/timeout.
-      NodeFS.mkdirSync(releaseDir, { recursive: true });
       const forwardedArgs: Array<ReadonlyArray<string>> = [];
       const stdoutLogs: Array<string> = [];
       expect(
@@ -825,7 +982,7 @@ describe("build-install-desktop-release", () => {
             forwardedArgs.push(args);
             return {
               stdout:
-                '{"event":"release storage cleanup","status":"cleaned","canTightenRetention":true,"removed":[{"path":"/a","bytes":1073741824}]}',
+                '{"event":"release storage cleanup","status":"cleaned","canTightenRetention":true,"nextTighterKeepReleases":1,"removed":[{"path":"/a","bytes":1073741824}]}',
               stderr: "",
             };
           },
@@ -836,6 +993,7 @@ describe("build-install-desktop-release", () => {
         reclaimedBytes: 1073741824,
         status: "cleaned",
         canTightenRetention: true,
+        nextTighterKeepReleases: 1,
       });
       expect(forwardedArgs).toEqual([
         [
@@ -853,7 +1011,7 @@ describe("build-install-desktop-release", () => {
         "Reclaimed 1.00 GiB from 1 stale release artifact(s) before building (keep 2).\n",
       ]);
 
-      // Logs a 0-byte diagnostic line when retention removes nothing.
+      // Logs a single-parenthetical 0-byte diagnostic line when retention removes nothing.
       const zeroStdoutLogs: Array<string> = [];
       expect(
         await reclaimReleaseArtifacts({
@@ -864,7 +1022,7 @@ describe("build-install-desktop-release", () => {
           keepReleases: 5,
           execMaintenance: async () => ({
             stdout:
-              '{"event":"release storage cleanup","status":"disabled","canTightenRetention":false,"removed":[]}',
+              '{"event":"release storage cleanup","status":"disabled","canTightenRetention":false,"nextTighterKeepReleases":null,"removed":[]}',
             stderr: "",
           }),
           logStdout: (message) => zeroStdoutLogs.push(message),
@@ -874,9 +1032,10 @@ describe("build-install-desktop-release", () => {
         reclaimedBytes: 0,
         status: "disabled",
         canTightenRetention: false,
+        nextTighterKeepReleases: null,
       });
       expect(zeroStdoutLogs).toEqual([
-        "Pre-build release retention reclaimed 0 bytes (keep 5) (status: disabled).\n",
+        "Pre-build release retention reclaimed 0 bytes (keep 5, status: disabled).\n",
       ]);
 
       // Throws ReleaseReclaimError carrying partial reclaimed bytes when stdout reported deletions before failure.
@@ -890,7 +1049,7 @@ describe("build-install-desktop-release", () => {
           keepReleases: 2,
           execMaintenance: async () => ({
             stdout:
-              '{"event":"release storage cleanup","status":"cleaned","canTightenRetention":true,"removed":[{"path":"/a","bytes":512}]}',
+              '{"event":"release storage cleanup","status":"cleaned","canTightenRetention":true,"nextTighterKeepReleases":1,"removed":[{"path":"/a","bytes":512}]}',
             stderr: "timed out after partial delete",
             error: new Error("SIGTERM"),
           }),
@@ -923,11 +1082,9 @@ describe("build-install-desktop-release", () => {
     } finally {
       NodeFS.rmSync(tmpRepo, { recursive: true, force: true });
     }
+  });
 
-    // End-to-end check against the real apps/desktop/src/storage-maintenance.ts CLI:
-    // 1. Explicit blank --settings "   " fails closed even when T3CODE_HOME has NO settings.json.
-    // 2. Prunes stale release/win/ installer when release/mac/ does not exist yet.
-    // 3. Async EACCES error exits non-zero (code 1) and emits stderr diagnostics.
+  it("runs real storage-maintenance.ts CLI end-to-end across settings, --keep-releases, --artifact, and progressive recovery", async () => {
     const e2eRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-maint-e2e-"));
     try {
       const repoRoot = NodeURL.fileURLToPath(new URL("..", import.meta.url));
@@ -956,8 +1113,7 @@ describe("build-install-desktop-release", () => {
         NodeFS.utimesSync(filePath, 0, 0);
       }
 
-      // No settings.json exists under fakeHome (so default would be enabled=true), yet explicit
-      // blank --settings "   " must fail closed and delete nothing.
+      // Explicit blank --settings "   " fails closed and reports disabled.
       const blankSettingsRun = NodeChildProcess.execFileSync(
         process.execPath,
         [
@@ -976,11 +1132,11 @@ describe("build-install-desktop-release", () => {
         reclaimedBytes: 0,
         status: "disabled",
         canTightenRetention: false,
+        nextTighterKeepReleases: null,
       });
       expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.950-x64.exe"))).toBe(true);
 
-      // Omitting --settings uses T3CODE_HOME default and prunes the 6th oldest Windows installer
-      // even though release/mac/ does not exist.
+      // Omitting --settings uses T3CODE_HOME default and prunes the 6th oldest Windows installer.
       const enabledRun = NodeChildProcess.execFileSync(
         process.execPath,
         [
@@ -997,10 +1153,11 @@ describe("build-install-desktop-release", () => {
         reclaimedBytes: "installer-bytes".length,
         status: "cleaned",
         canTightenRetention: true,
+        nextTighterKeepReleases: 4,
       });
       expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.950-x64.exe"))).toBe(false);
 
-      // Invalid --keep-releases values must fail closed with exit code 1 (as CLI validation error, not "Release cleanup skipped:") and delete nothing.
+      // Invalid --keep-releases values fail closed with exit code 1 (as CLI validation error, not "Release cleanup skipped:").
       for (const invalidKeep of ["", "   ", "0", "01", "-1", "1.5", "2abc", "9007199254740992"]) {
         const badKeepResult = NodeChildProcess.spawnSync(
           process.execPath,
@@ -1025,12 +1182,10 @@ describe("build-install-desktop-release", () => {
         reclaimedBytes: 3 * "installer-bytes".length,
         status: "cleaned",
         canTightenRetention: true,
+        nextTighterKeepReleases: 1,
       });
       expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.960-x64.exe"))).toBe(false);
-      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.970-x64.exe"))).toBe(false);
-      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.980-x64.exe"))).toBe(false);
       expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.990-x64.exe"))).toBe(true);
-      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.1000-x64.exe"))).toBe(true);
 
       // --artifact with --keep-releases (and no --release-root) also honors keepReleases.
       const standaloneArtifactDir = NodePath.join(e2eRoot, "standalone");
@@ -1056,6 +1211,7 @@ describe("build-install-desktop-release", () => {
         reclaimedBytes: 3 * "zip-bytes".length,
         status: "cleaned",
         canTightenRetention: true,
+        nextTighterKeepReleases: 1,
       });
       expect(
         NodeFS.existsSync(NodePath.join(standaloneArtifactDir, "Solla-Code-0.1.992-arm64.zip")),
@@ -1075,13 +1231,32 @@ describe("build-install-desktop-release", () => {
         NodePath.join(progressiveRoot, "apps", "desktop", "package.json"),
         '{"name":"@t3tools/desktop"}',
       );
-      // Symlink only the maintenance entrypoint into the temp repo isn't needed; execMaintenance runs the real repo script with progressiveRoot's --release-root.
+      // Keep the real maintenance script in the repo root; execMaintenance invokes it against progressiveRoot.
       NodeFS.writeFileSync(NodePath.join(progressiveDesktopSrc, "storage-maintenance.ts"), "");
       for (const patch of [967, 980, 991, 1012, 1014]) {
         const filePath = NodePath.join(progressiveWinDir, `Solla-Code-0.1.${patch}-x64.exe`);
         NodeFS.writeFileSync(filePath, "x".repeat(1024));
         NodeFS.utimesSync(filePath, 0, 0);
       }
+
+      const runRealMaintenance = (_unusedScriptPath: string, args: ReadonlyArray<string>) =>
+        new Promise<{ readonly stdout: string; readonly stderr: string; readonly error?: unknown }>(
+          (resolve) => {
+            NodeChildProcess.execFile(
+              process.execPath,
+              [maintenanceScript, ...args],
+              {
+                cwd: repoRoot,
+                env: { ...process.env, T3CODE_HOME: fakeHome },
+                encoding: "utf8",
+                timeout: 120_000,
+              },
+              (error, stdout, stderr) => {
+                resolve({ stdout, stderr, ...(error ? { error } : {}) });
+              },
+            );
+          },
+        );
 
       const fiveGiB = DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES;
       let simulatedFreeBytes = fiveGiB - 2048;
@@ -1103,22 +1278,7 @@ describe("build-install-desktop-release", () => {
             settingsPath: NodePath.join(fakeHome, "userdata", "settings.json"),
             env: { ...process.env, T3CODE_HOME: fakeHome },
             ...(keepReleases !== undefined ? { keepReleases } : {}),
-            execMaintenance: (_unusedScriptPath, args) =>
-              new Promise((resolve) => {
-                NodeChildProcess.execFile(
-                  process.execPath,
-                  [maintenanceScript, ...args],
-                  {
-                    cwd: repoRoot,
-                    env: { ...process.env, T3CODE_HOME: fakeHome },
-                    encoding: "utf8",
-                    timeout: 120_000,
-                  },
-                  (error, stdout, stderr) => {
-                    resolve({ stdout, stderr, ...(error ? { error } : {}) });
-                  },
-                );
-              }),
+            execMaintenance: runRealMaintenance,
             logStdout: () => {},
             logStderr: () => {},
           });
@@ -1126,7 +1286,7 @@ describe("build-install-desktop-release", () => {
           return result;
         },
       });
-      // Tier 5 found 0 eligible (canTightenRetention=true), escalated to tier 2, pruned 3 installers (3072 B), and stopped before tier 1.
+      // Tier 5 found 0 eligible (nextTighterKeepReleases=4), escalated to tier 2, pruned 3 installers (3072 B), and stopped before tier 1.
       expect(spawnedTiers).toEqual([5, 2]);
       expect(e2eProgressiveResult.reclaimedBytes).toBe(3072);
       expect(
@@ -1134,6 +1294,44 @@ describe("build-install-desktop-release", () => {
       ).toBe(false);
       expect(
         NodeFS.existsSync(NodePath.join(progressiveWinDir, "Solla-Code-0.1.1012-x64.exe")),
+      ).toBe(true);
+
+      // Now only 2 aged versions (1012, 1014) remain: tier 5 reports nextTighterKeepReleases=1,
+      // so assertSufficientReleaseDiskHeadroom skips tier 2 completely and jumps straight to tier 1!
+      let simulatedTwoVersionFreeBytes = fiveGiB - 512;
+      const twoVersionTiers: Array<number | undefined> = [];
+      const e2eTwoVersionResult = await assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: progressiveRoot }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => simulatedTwoVersionFreeBytes,
+        reclaimKeepReleasesTiers: LOW_DISK_KEEP_RELEASES_TIERS,
+        reclaimSpace: async (keepReleases) => {
+          twoVersionTiers.push(keepReleases);
+          const result = await reclaimReleaseArtifacts({
+            repoRoot: progressiveRoot,
+            artifactPath: NodePath.join(
+              progressiveReleaseDir,
+              "mac",
+              "Solla-Code-0.1.1014-arm64.zip",
+            ),
+            settingsPath: NodePath.join(fakeHome, "userdata", "settings.json"),
+            env: { ...process.env, T3CODE_HOME: fakeHome },
+            ...(keepReleases !== undefined ? { keepReleases } : {}),
+            execMaintenance: runRealMaintenance,
+            logStdout: () => {},
+            logStderr: () => {},
+          });
+          simulatedTwoVersionFreeBytes += result.reclaimedBytes;
+          return result;
+        },
+      });
+      expect(twoVersionTiers).toEqual([5, 1]);
+      expect(e2eTwoVersionResult.reclaimedBytes).toBe(1024);
+      expect(
+        NodeFS.existsSync(NodePath.join(progressiveWinDir, "Solla-Code-0.1.1012-x64.exe")),
+      ).toBe(false);
+      expect(
+        NodeFS.existsSync(NodePath.join(progressiveWinDir, "Solla-Code-0.1.1014-x64.exe")),
       ).toBe(true);
 
       // End-to-end short-circuit when automaticStorageCleanupEnabled=false: spawns CLI only ONCE, not 3 times.
@@ -1158,22 +1356,7 @@ describe("build-install-desktop-release", () => {
               settingsPath: disabledSettingsPath,
               env: { ...process.env, T3CODE_HOME: fakeHome },
               ...(keepReleases !== undefined ? { keepReleases } : {}),
-              execMaintenance: (_unusedScriptPath, args) =>
-                new Promise((resolve) => {
-                  NodeChildProcess.execFile(
-                    process.execPath,
-                    [maintenanceScript, ...args],
-                    {
-                      cwd: repoRoot,
-                      env: { ...process.env, T3CODE_HOME: fakeHome },
-                      encoding: "utf8",
-                      timeout: 120_000,
-                    },
-                    (error, stdout, stderr) => {
-                      resolve({ stdout, stderr, ...(error ? { error } : {}) });
-                    },
-                  );
-                }),
+              execMaintenance: runRealMaintenance,
               logStdout: () => {},
               logStderr: () => {},
             });

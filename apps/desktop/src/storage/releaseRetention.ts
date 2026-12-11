@@ -52,13 +52,12 @@ function isTransientFsRaceError(error: unknown): boolean {
   );
 }
 
-/** Keep `keepReleases` distinct versions per architecture/format, plus the artifact just installed. */
-export function planReleaseCleanup<T extends ReleaseFile>(
+function planReleaseCleanupWithMeta<T extends ReleaseFile>(
   files: ReadonlyArray<T>,
   installedNameOrPath: string,
   nowMs: number,
-  keepReleases = DEFAULT_KEEP_RELEASES,
-): Array<T> {
+  keepReleases: number,
+): { readonly candidates: Array<T>; readonly nextTighterKeepReleases: number | null } {
   assertValidKeepReleases(keepReleases);
   const matchByPath = hasPathSeparator(installedNameOrPath);
   const installedBaseName = NodePath.posix.basename(installedNameOrPath.replaceAll("\\", "/"));
@@ -76,7 +75,10 @@ export function planReleaseCleanup<T extends ReleaseFile>(
     entries.push({ file, version: [Number(match[1]), Number(match[2]), Number(match[3])] });
     groups.set(group, entries);
   }
-  return [...groups.values()].flatMap((entries) => {
+
+  const candidates: Array<T> = [];
+  let maxNextTighter = 0;
+  for (const entries of groups.values()) {
     const sorted = entries.toSorted((a, b) => {
       const versionDiff =
         b.version[0]! - a.version[0]! ||
@@ -95,7 +97,6 @@ export function planReleaseCleanup<T extends ReleaseFile>(
     });
 
     const keptVersions = new Set<string>();
-    const candidates: Array<T> = [];
     for (const entry of sorted) {
       const versionKey = `${entry.version[0]}.${entry.version[1]}.${entry.version[2]}`;
       if (isInstalled(entry.file)) {
@@ -103,15 +104,32 @@ export function planReleaseCleanup<T extends ReleaseFile>(
         continue;
       }
       if (!keptVersions.has(versionKey) && keptVersions.size < keepReleases) {
+        const distinctRank = keptVersions.size + 1;
         keptVersions.add(versionKey);
+        if (distinctRank > 1 && entry.file.modifiedAtMs <= nowMs - MIN_AGE_MS) {
+          maxNextTighter = Math.max(maxNextTighter, distinctRank - 1);
+        }
         continue;
       }
       if (entry.file.modifiedAtMs <= nowMs - MIN_AGE_MS) {
         candidates.push(entry.file);
       }
     }
-    return candidates;
-  });
+  }
+  return {
+    candidates,
+    nextTighterKeepReleases: maxNextTighter > 0 ? maxNextTighter : null,
+  };
+}
+
+/** Keep `keepReleases` distinct versions per architecture/format, plus the artifact just installed. */
+export function planReleaseCleanup<T extends ReleaseFile>(
+  files: ReadonlyArray<T>,
+  installedNameOrPath: string,
+  nowMs: number,
+  keepReleases = DEFAULT_KEEP_RELEASES,
+): Array<T> {
+  return planReleaseCleanupWithMeta(files, installedNameOrPath, nowMs, keepReleases).candidates;
 }
 
 /**
@@ -343,12 +361,19 @@ async function cleanupReleaseTargets(input: {
   for (const target of input.scanTargets) {
     files.push(...(await collectReleaseFilesInDir(target.directory, target.includeChildDirs)));
   }
-  const candidates = planReleaseCleanup(files, input.preserveNameOrPath, input.nowMs, keepReleases);
-  const canTightenRetention =
-    keepReleases > 1 &&
-    planReleaseCleanup(files, input.preserveNameOrPath, input.nowMs, 1).length > candidates.length;
+  const { candidates, nextTighterKeepReleases } = planReleaseCleanupWithMeta(
+    files,
+    input.preserveNameOrPath,
+    input.nowMs,
+    keepReleases,
+  );
+  const canTightenRetention = nextTighterKeepReleases !== null;
   if (candidates.length === 0) {
-    input.onOutcome?.({ status: "no_eligible_artifacts", canTightenRetention });
+    input.onOutcome?.({
+      status: "no_eligible_artifacts",
+      canTightenRetention,
+      nextTighterKeepReleases,
+    });
     return removed;
   }
 
@@ -398,7 +423,11 @@ async function cleanupReleaseTargets(input: {
   }
 
   if (prepared.length === 0) {
-    input.onOutcome?.({ status: "no_eligible_artifacts", canTightenRetention });
+    input.onOutcome?.({
+      status: "no_eligible_artifacts",
+      canTightenRetention,
+      nextTighterKeepReleases,
+    });
     return removed;
   }
 
@@ -469,11 +498,16 @@ async function cleanupReleaseTargets(input: {
     }
   }
   if (disabledMidSweep) {
-    input.onOutcome?.({ status: "disabled", canTightenRetention: false });
+    input.onOutcome?.({
+      status: "disabled",
+      canTightenRetention: false,
+      nextTighterKeepReleases: null,
+    });
   } else {
     input.onOutcome?.({
       status: removed.length > 0 ? "cleaned" : "no_eligible_artifacts",
       canTightenRetention,
+      nextTighterKeepReleases,
     });
   }
   return removed;
@@ -492,11 +526,19 @@ export async function cleanupReleaseArtifacts(input: {
   const keepReleases = input.keepReleases ?? DEFAULT_KEEP_RELEASES;
   assertValidKeepReleases(keepReleases);
   if (!RELEASE_NAME.test(NodePath.basename(input.artifactPath))) {
-    input.onOutcome?.({ status: "unverified_root", canTightenRetention: false });
+    input.onOutcome?.({
+      status: "invalid_artifact",
+      canTightenRetention: false,
+      nextTighterKeepReleases: null,
+    });
     return [];
   }
   if (!(await input.isEnabled())) {
-    input.onOutcome?.({ status: "disabled", canTightenRetention: false });
+    input.onOutcome?.({
+      status: "disabled",
+      canTightenRetention: false,
+      nextTighterKeepReleases: null,
+    });
     return [];
   }
   const rawArtifactDir = NodePath.resolve(NodePath.dirname(input.artifactPath));
@@ -508,7 +550,11 @@ export async function cleanupReleaseArtifacts(input: {
     // Reject any symlink segment along release/ -> platform/ -> subdir/ before scanning.
     canonicalArtifactDir = await resolveNonSymlinkChain(candidateRoot, rawArtifactDir);
     if (!canonicalArtifactDir) {
-      input.onOutcome?.({ status: "unverified_root", canTightenRetention: false });
+      input.onOutcome?.({
+        status: "unverified_root",
+        canTightenRetention: false,
+        nextTighterKeepReleases: null,
+      });
       return [];
     }
     const verifiedTargets = await resolveVerifiedReleaseRootScanTargets(candidateRoot);
@@ -523,7 +569,11 @@ export async function cleanupReleaseArtifacts(input: {
   } else {
     canonicalArtifactDir = await resolveNonSymlinkDirectory(rawArtifactDir);
     if (!canonicalArtifactDir) {
-      input.onOutcome?.({ status: "unverified_root", canTightenRetention: false });
+      input.onOutcome?.({
+        status: "unverified_root",
+        canTightenRetention: false,
+        nextTighterKeepReleases: null,
+      });
       return [];
     }
     scanTargets = [{ directory: canonicalArtifactDir, includeChildDirs: false }];
@@ -560,12 +610,20 @@ export async function cleanupReleaseRoot(input: {
   const keepReleases = input.keepReleases ?? DEFAULT_KEEP_RELEASES;
   assertValidKeepReleases(keepReleases);
   if (!(await input.isEnabled())) {
-    input.onOutcome?.({ status: "disabled", canTightenRetention: false });
+    input.onOutcome?.({
+      status: "disabled",
+      canTightenRetention: false,
+      nextTighterKeepReleases: null,
+    });
     return [];
   }
   const scanTargets = await resolveVerifiedReleaseRootScanTargets(input.releaseRoot);
   if (scanTargets.length === 0) {
-    input.onOutcome?.({ status: "unverified_root", canTightenRetention: false });
+    input.onOutcome?.({
+      status: "unverified_root",
+      canTightenRetention: false,
+      nextTighterKeepReleases: null,
+    });
     return [];
   }
   const rawPreserve = input.preserveArtifactPath?.trim() ?? "";

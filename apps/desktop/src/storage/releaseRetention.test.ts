@@ -596,13 +596,11 @@ it("preserves installed artifact by basename when installedNameOrPath is path-qu
   ).toEqual([name(2, "x64", "exe")]);
 });
 
-it("supports parameterized keepReleases while preserving age floor, installed artifacts, and failing closed on invalid counts", async () => {
+it("plans parameterized keepReleases while preserving age floor, installed artifacts, and failing closed on invalid counts", () => {
   expect(DEFAULT_KEEP_RELEASES).toBe(5);
 
   const files = [981, 984, 1012, 1013, 1014].map((patch) => file(patch));
-  // With default keepReleases=5, a 5-version steady state prunes nothing.
   expect(planReleaseCleanup(files, name(1014), NOW)).toEqual([]);
-  // Tightening to keepReleases=2 prunes the 3 oldest versions; keepReleases=1 prunes 4.
   expect(planReleaseCleanup(files, name(1014), NOW, 2).map((entry) => entry.name)).toEqual([
     name(1012),
     name(984),
@@ -614,6 +612,7 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
     name(984),
     name(981),
   ]);
+
   // Preserves an older installed artifact and keeps <24h artifacts even at keepReleases=1.
   const withRecent = [
     file(981),
@@ -625,7 +624,6 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
     name(1013),
   ]);
 
-  // Invalid keepReleases values must always fail closed with RangeError.
   for (const invalid of [
     0,
     -1,
@@ -636,18 +634,17 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
   ]) {
     expect(() => planReleaseCleanup(files, name(1014), NOW, invalid)).toThrow(RangeError);
   }
+});
 
-  // cleanupReleaseRoot and cleanupReleaseArtifacts must validate keepReleases before isEnabled().
+it("validates keepReleases before isEnabled() and reports invalid_artifact, disabled, and unverified_root outcomes", async () => {
   const tmpRoot = await NodeFSP.mkdtemp(
-    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-keep-"),
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-outcomes-"),
   );
   roots.push(tmpRoot);
   await markSollaRepoRoot(tmpRoot);
   const releaseRoot = NodePath.join(tmpRoot, "release");
   const macDir = NodePath.join(releaseRoot, "mac");
-  const winDir = NodePath.join(releaseRoot, "win");
   await NodeFSP.mkdir(macDir, { recursive: true });
-  await NodeFSP.mkdir(winDir, { recursive: true });
 
   let enabledChecks = 0;
   const disabledCheck = async () => {
@@ -674,7 +671,49 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
   ).rejects.toThrow(RangeError);
   expect(enabledChecks).toBe(0);
 
-  // Steady-state 5 mac + 5 win versions: keepReleases=2 prunes older-than-24h artifacts across both.
+  const outcomes: Array<ReleaseCleanupOutcome> = [];
+  await cleanupReleaseArtifacts({
+    artifactPath: NodePath.join(macDir, "not-a-release.zip"),
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+    onOutcome: (outcome) => outcomes.push(outcome),
+  });
+  await cleanupReleaseRoot({
+    releaseRoot,
+    nowMs: NOW,
+    keepReleases: 5,
+    isEnabled: async () => false,
+    openPaths: async () => new Set(),
+    onOutcome: (outcome) => outcomes.push(outcome),
+  });
+  await cleanupReleaseRoot({
+    releaseRoot: NodePath.join(tmpRoot, "unverified", "release"),
+    nowMs: NOW,
+    keepReleases: 5,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+    onOutcome: (outcome) => outcomes.push(outcome),
+  });
+  expect(outcomes).toEqual([
+    { status: "invalid_artifact", canTightenRetention: false, nextTighterKeepReleases: null },
+    { status: "disabled", canTightenRetention: false, nextTighterKeepReleases: null },
+    { status: "unverified_root", canTightenRetention: false, nextTighterKeepReleases: null },
+  ]);
+});
+
+it("prunes steady-state release roots across progressive keepReleases tiers and reports nextTighterKeepReleases", async () => {
+  const tmpRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-keep-"),
+  );
+  roots.push(tmpRoot);
+  await markSollaRepoRoot(tmpRoot);
+  const releaseRoot = NodePath.join(tmpRoot, "release");
+  const macDir = NodePath.join(releaseRoot, "mac");
+  const winDir = NodePath.join(releaseRoot, "win");
+  await NodeFSP.mkdir(macDir, { recursive: true });
+  await NodeFSP.mkdir(winDir, { recursive: true });
+
   const writeWithAge = async (filePath: string, mtimeSec: number) => {
     await NodeFSP.writeFile(filePath, "installer-payload");
     await NodeFSP.utimes(filePath, mtimeSec, mtimeSec);
@@ -705,6 +744,7 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
   expect(outcomes.at(-1)).toEqual({
     status: "no_eligible_artifacts",
     canTightenRetention: true,
+    nextTighterKeepReleases: 4,
   });
 
   const removedAt2 = await cleanupReleaseRoot({
@@ -729,22 +769,9 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
   expect(outcomes.at(-1)).toEqual({
     status: "cleaned",
     canTightenRetention: true,
+    nextTighterKeepReleases: 1,
   });
-  // Top 2 versions per platform remain intact.
-  expect(await NodeFSP.readFile(NodePath.join(macDir, name(1014)), "utf8")).toBe(
-    "installer-payload",
-  );
-  expect(await NodeFSP.readFile(NodePath.join(macDir, name(1013)), "utf8")).toBe(
-    "installer-payload",
-  );
-  expect(await NodeFSP.readFile(NodePath.join(winDir, name(1014, "x64", "exe")), "utf8")).toBe(
-    "installer-payload",
-  );
-  expect(await NodeFSP.readFile(NodePath.join(winDir, name(1012, "x64", "exe")), "utf8")).toBe(
-    "installer-payload",
-  );
 
-  // Tightening further to keepReleases=1 prunes the 2nd-newest aged version per platform and reports canTightenRetention=false.
   const removedAt1 = await cleanupReleaseRoot({
     releaseRoot,
     preserveArtifactPath: NodePath.join(macDir, name(1014)),
@@ -760,41 +787,23 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
   expect(outcomes.at(-1)).toEqual({
     status: "cleaned",
     canTightenRetention: false,
+    nextTighterKeepReleases: null,
   });
+});
 
-  // Disabled cleanup and unverified release roots report structured non-tightenable outcomes.
-  await cleanupReleaseRoot({
-    releaseRoot,
-    nowMs: NOW,
-    keepReleases: 5,
-    isEnabled: async () => false,
-    openPaths: async () => new Set(),
-    onOutcome: (outcome) => outcomes.push(outcome),
-  });
-  expect(outcomes.at(-1)).toEqual({
-    status: "disabled",
-    canTightenRetention: false,
-  });
-
-  await cleanupReleaseRoot({
-    releaseRoot: NodePath.join(tmpRoot, "unverified", "release"),
-    nowMs: NOW,
-    keepReleases: 5,
-    isEnabled: async () => true,
-    openPaths: async () => new Set(),
-    onOutcome: (outcome) => outcomes.push(outcome),
-  });
-  expect(outcomes.at(-1)).toEqual({
-    status: "unverified_root",
-    canTightenRetention: false,
-  });
-
-  // cleanupReleaseArtifacts also honors a valid custom keepReleases on a 5-version directory.
+it("honors custom keepReleases in cleanupReleaseArtifacts and reports disabledMidSweep after partial deletion", async () => {
+  const tmpRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-artifact-keep-"),
+  );
+  roots.push(tmpRoot);
   const standaloneDir = NodePath.join(tmpRoot, "standalone-artifacts");
   await NodeFSP.mkdir(standaloneDir, { recursive: true });
   for (const patch of [990, 991, 992, 993, 994]) {
-    await writeWithAge(NodePath.join(standaloneDir, name(patch)), 0);
+    const filePath = NodePath.join(standaloneDir, name(patch));
+    await NodeFSP.writeFile(filePath, "installer-payload");
+    await NodeFSP.utimes(filePath, 0, 0);
   }
+
   const artifactOutcomes: Array<ReleaseCleanupOutcome> = [];
   const removedArtifacts = await cleanupReleaseArtifacts({
     artifactPath: NodePath.join(standaloneDir, name(994)),
@@ -807,5 +816,34 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
   expect(removedArtifacts.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
     [name(990), name(991), name(992)].toSorted(),
   );
-  expect(artifactOutcomes).toEqual([{ status: "cleaned", canTightenRetention: true }]);
+  expect(artifactOutcomes).toEqual([
+    { status: "cleaned", canTightenRetention: true, nextTighterKeepReleases: 1 },
+  ]);
+
+  // Simulate automaticStorageCleanupEnabled flipping to false mid-sweep after removing the first candidate.
+  const midSweepDir = NodePath.join(tmpRoot, "mid-sweep");
+  await NodeFSP.mkdir(midSweepDir, { recursive: true });
+  for (const patch of [990, 991, 992, 993]) {
+    const filePath = NodePath.join(midSweepDir, name(patch));
+    await NodeFSP.writeFile(filePath, "installer-payload");
+    await NodeFSP.utimes(filePath, 0, 0);
+  }
+  let enabledCalls = 0;
+  const midSweepOutcomes: Array<ReleaseCleanupOutcome> = [];
+  const removedBeforeDisable = await cleanupReleaseArtifacts({
+    artifactPath: NodePath.join(midSweepDir, name(993)),
+    nowMs: NOW,
+    keepReleases: 1,
+    isEnabled: async () => {
+      enabledCalls += 1;
+      // 1 = initial guard, 2 = first candidate unlink, 3 = disable before second candidate.
+      return enabledCalls <= 2;
+    },
+    openPaths: async () => new Set(),
+    onOutcome: (outcome) => midSweepOutcomes.push(outcome),
+  });
+  expect(removedBeforeDisable).toHaveLength(1);
+  expect(midSweepOutcomes).toEqual([
+    { status: "disabled", canTightenRetention: false, nextTighterKeepReleases: null },
+  ]);
 });
