@@ -1332,6 +1332,148 @@ describe("Vibe repository selection", () => {
       );
     },
   );
+
+  it.effect(
+    "isolates deploy recovery by repository, keeps standalone failures manual, and enriches overflow held releases",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-recovery-iso-")),
+      );
+      const repoA = NodePath.join(scratch, "repo-a");
+      const repoB = NodePath.join(scratch, "repo-b");
+      const deployFolder = NodePath.join(scratch, "deploy-folder");
+      NodeFS.mkdirSync(deployFolder, { recursive: true });
+      makeRepository(repoA);
+      makeRepository(repoB);
+      world.workspaceRoot = scratch;
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+
+        // Link Repo A as Release repo and configure deployFolder as standalone deploy directory.
+        yield* boards.updateBoard({
+          projectId,
+          gitRepoPath: repoA,
+          autoReleaseReview: false,
+          deployMode: "auto",
+          deployPrompt: "Deploy Repo A",
+        });
+        yield* boards.updateBoard({
+          projectId,
+          deployWorkspacePath: deployFolder,
+          deployPrompt: "Deploy static folder",
+        });
+
+        // 1. Failed standalone workspace deploy on a Git-linked board must NOT borrow Repo A's branch.
+        const standalone = yield* boards.deployRelease({
+          projectId,
+          workspaceRoot: deployFolder,
+        });
+        yield* scheduler.drain;
+        const standaloneThread = (yield* store.getRelease(standalone.releaseId)).pipe(
+          Option.getOrThrow,
+        ).deployThreadId;
+        assert.ok(standaloneThread);
+        yield* boards.submitDeployResult({
+          threadId: standaloneThread,
+          status: "failed",
+          summary: "Folder upload failed.",
+          error: "Permission denied",
+        });
+        const standaloneRecovery = (yield* boards.snapshot(projectId)).items.find(
+          (item) => item.deployRecovery?.releaseId === standalone.releaseId,
+        );
+        assert.ok(standaloneRecovery);
+        assert.strictEqual(standaloneRecovery.status, "needs-you");
+        assert.strictEqual(standaloneRecovery.deployRecovery?.manual, true);
+        assert.isNull(standaloneRecovery.deployRecovery?.targetBranch);
+        assert.strictEqual(standaloneRecovery.repositoryRoot, deployFolder);
+        // Clean up the standalone recovery item so the board is unblocked for Repo A.
+        yield* boards.deleteItem(standaloneRecovery.itemId);
+
+        // 2. Ship a release in Repo A, then switch board to Repo B before Repo A's deploy fails.
+        yield* boards.updateBoard({ projectId, deployWorkspacePath: null });
+        const item = yield* startItem(world, "Repo A feature");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "a.txt"), "hello\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        const shipped = yield* boards.shipRelease({ projectId, itemIds: [item.itemId] });
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const deployThreadA = (yield* store.getRelease(shipped.releaseId)).pipe(
+          Option.getOrThrow,
+        ).deployThreadId;
+        assert.ok(deployThreadA);
+
+        yield* boards.updateBoard({ projectId, gitRepoPath: repoB });
+        yield* boards.submitDeployResult({
+          threadId: deployThreadA,
+          status: "failed",
+          summary: "Repo A deploy failed.",
+          error: "Exit code 1",
+        });
+
+        // Scheduler runs while board points at Repo B -> recovery item must NOT create a worktree in Repo B.
+        yield* scheduler.drain;
+        const recoveryA = (yield* boards.snapshot(projectId)).items.find(
+          (entry) => entry.deployRecovery?.releaseId === shipped.releaseId,
+        );
+        assert.ok(recoveryA);
+        assert.strictEqual(recoveryA.status, "needs-you");
+        assert.strictEqual(recoveryA.repositoryRoot, repoA);
+        assert.isNull(recoveryA.worktreePath);
+        assert.include(
+          recoveryA.attention?.message ?? "",
+          "Select the failed release's repository",
+        );
+
+        // 3. Overflow held release (>20 newer releases) still gets enriched deployConfigured & workspaceRoot.
+        for (let i = 0; i < 20; i += 1) {
+          const ts = `2027-01-01T00:00:${String(i).padStart(2, "0")}.000Z`;
+          yield* store.insertRelease({
+            releaseId: VibeReleaseId.make(`overflow-newer-${i}`),
+            projectId,
+            workspaceRoot: repoB,
+            baseBranch: "main",
+            releaseVersion: null,
+            status: "shipped",
+            autoApproved: false,
+            itemIds: [],
+            itemTitles: [],
+            landedCommits: [],
+            createdAt: ts,
+            shippedAt: ts,
+            deployStatus: "succeeded",
+            deployThreadId: null,
+            deploySummary: null,
+            deployError: null,
+            deployStartedAt: null,
+            deployCompletedAt: ts,
+            deployFailureAcknowledgedAt: null,
+            deployPromptMessageId: null,
+            deployPromptDispatchedAt: null,
+            deployPromptAttempts: NonNegativeInt.make(0),
+            deployNudgedAt: null,
+          });
+        }
+        const overflowSnap = yield* boards.snapshot(projectId);
+        const heldEntry = overflowSnap.recentReleases.find(
+          (entry) => entry.releaseId === shipped.releaseId,
+        );
+        assert.ok(heldEntry);
+        assert.strictEqual(heldEntry.workspaceRoot, repoA);
+        assert.strictEqual(heldEntry.deployConfigured, true);
+        assert.deepStrictEqual(heldEntry.itemIds, []);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
 });
 
 const deployRecoveryFixture = <A, E>(

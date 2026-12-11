@@ -180,7 +180,11 @@ export function ReleaseHistoryRow({
     }
   };
   const effectiveDeployConfigured = entry.deployConfigured ?? deployConfigured;
-  const isWorkspaceDeploy = entry.itemIds.length === 0 && entry.itemTitles.length === 0;
+  const isWorkspaceDeploy =
+    entry.baseBranch === null &&
+    entry.releaseVersion === null &&
+    entry.itemIds.length === 0 &&
+    entry.itemTitles.length === 0;
   const unacknowledgedFailure = hasUnacknowledgedDeployFailure(entry);
   const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
   const deployBadge = deployStatusBadge(entry, effectiveDeployConfigured);
@@ -196,8 +200,9 @@ export function ReleaseHistoryRow({
     entry.deployStatus !== "queued" &&
     entry.deployStatus !== "running" &&
     onDeployRelease !== undefined;
-  const deployButtonLabel =
-    entry.deployStatus === "failed"
+  const deployButtonLabel = entry.deployApprovalRequired
+    ? "Approve deploy"
+    : entry.deployStatus === "failed"
       ? "Retry Deploy"
       : entry.deployStatus === "succeeded"
         ? "Redeploy"
@@ -264,9 +269,12 @@ export function ReleaseHistoryRow({
           {entry.baseBranch ? (
             <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
               <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 truncate">{entry.baseBranch}</span>
+              <span className="min-w-0 truncate">
+                <RedactedInlineText text={entry.baseBranch} />
+              </span>
             </span>
-          ) : entry.workspaceRoot ? (
+          ) : null}
+          {entry.workspaceRoot ? (
             <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
               <span className="min-w-0 truncate">
                 <RedactedInlineText text={entry.workspaceRoot} />

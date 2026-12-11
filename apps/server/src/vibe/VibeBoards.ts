@@ -637,8 +637,8 @@ export const make = Effect.gen(function* () {
   const itemRepositoryRoot: VibeBoardsShape["itemRepositoryRoot"] = Effect.fn(
     "VibeBoards.itemRepositoryRoot",
   )(function* (item, context) {
-    if (item.workspaceKind !== "worktree") return null;
     if (item.repositoryRoot) return item.repositoryRoot;
+    if (item.workspaceKind !== "worktree") return null;
     // Existing worktrees predate repository selection and belong to the original project repo.
     const original = yield* detectRepository(context.projectRoot);
     return original.repositoryRoot ?? null;
@@ -937,6 +937,12 @@ export const make = Effect.gen(function* () {
         usesWorktrees && Option.isSome(context)
           ? yield* listLocalBranches(git, context.value.workspaceRoot, baseBranch)
           : [];
+      const overflowHeld = heldReleases.filter(
+        (release) => !releases.some((recent) => recent.releaseId === release.releaseId),
+      );
+      const enrichedReleases = Option.isSome(context)
+        ? yield* enrichReleaseHistory([...releases, ...overflowHeld], storedBoard, context.value)
+        : [...releases, ...overflowHeld].map(toVibeReleaseHistoryEntry);
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -954,19 +960,15 @@ export const make = Effect.gen(function* () {
         notes,
         reviews: reviews.map(toVibeReview),
         recentReleases: [
-          ...(Option.isSome(context)
-            ? yield* enrichReleaseHistory(releases, storedBoard, context.value)
-            : releases.map(toVibeReleaseHistoryEntry)),
-          ...heldReleases
-            .filter((release) => !releases.some((recent) => recent.releaseId === release.releaseId))
-            .map((release) => ({
-              ...toVibeReleaseHistoryEntry(release),
-              itemIds: [],
-              itemTitles: [],
-              landedCommits: [],
-              deploySummary: null,
-              deployError: null,
-            })),
+          ...enrichedReleases.slice(0, releases.length),
+          ...enrichedReleases.slice(releases.length).map((release) => ({
+            ...release,
+            itemIds: [],
+            itemTitles: [],
+            landedCommits: [],
+            deploySummary: null,
+            deployError: null,
+          })),
         ],
         failedDeployCount,
         activeDeployCount,
@@ -3588,6 +3590,7 @@ export const make = Effect.gen(function* () {
     release: VibeReleaseRecord,
     board: VibeBoard,
     targetBranch: string | null,
+    releaseWorkspaceRoot: string | null,
     now: string,
     reason: string,
   ) {
@@ -3701,7 +3704,8 @@ export const make = Effect.gen(function* () {
         : undefined;
     const next: VibeItemRecord = {
       ...(retained ?? item),
-      repositoryRoot: release.workspaceRoot ?? retained?.repositoryRoot ?? null,
+      repositoryRoot:
+        releaseWorkspaceRoot ?? release.workspaceRoot ?? retained?.repositoryRoot ?? null,
       releaseTargetBranch: targetBranch,
       title: item.title,
       description,
@@ -3806,9 +3810,27 @@ export const make = Effect.gen(function* () {
       deployCompletedAt: now,
       deployFailureAcknowledgedAt: null,
     };
-    const context =
-      result.status === "failed" ? yield* projectContext(release.projectId) : Option.none();
-    const board = Option.isSome(context) ? yield* ensureBoard(release.projectId) : null;
+    const storedBoard = result.status === "failed" ? yield* ensureBoard(release.projectId) : null;
+    const context = storedBoard
+      ? yield* projectContext(release.projectId, {
+          gitRepoPath: storedBoard.gitRepoPath ?? null,
+          deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
+        })
+      : Option.none();
+    const board =
+      storedBoard !== null && Option.isSome(context)
+        ? yield* scopedBoard(storedBoard, context.value)
+        : null;
+    const releaseWorkspaceRoot =
+      release.workspaceRoot ??
+      (result.status === "failed"
+        ? (Option.getOrNull(
+            yield* projectContext(release.projectId, {
+              gitRepoPath: null,
+              deployWorkspacePath: null,
+            }),
+          )?.deployWorkspaceRoot ?? null)
+        : null);
     yield* store
       .withTransaction(
         Effect.gen(function* () {
@@ -3818,16 +3840,21 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (board === null || Option.isNone(context)) return;
+          const isStandaloneWorkspaceDeploy =
+            release.baseBranch === null && release.itemIds.length === 0;
+          const matchesActiveRepo =
+            !isStandaloneWorkspaceDeploy &&
+            releaseWorkspaceRoot !== null &&
+            releaseWorkspaceRoot === context.value.workspaceRoot &&
+            context.value.detection.kind === "worktree";
           const targetBranch =
             release.baseBranch ??
-            board.targetBranch ??
-            (context.value.detection.kind === "worktree"
-              ? context.value.detection.baseBranch
-              : null);
+            (matchesActiveRepo ? (board.targetBranch ?? context.value.detection.baseBranch) : null);
           yield* createDeployResolution(
             updated,
             board,
             targetBranch,
+            releaseWorkspaceRoot,
             now,
             result.reason ?? deployFailureReasons.other,
           );

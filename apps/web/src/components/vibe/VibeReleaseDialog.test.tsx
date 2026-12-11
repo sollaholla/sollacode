@@ -1500,4 +1500,92 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("redacts baseBranch, shows workspaceRoot on Git releases, distinguishes stripped held releases, and restores Approve deploy", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const approvalEntry: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-approval" as VibeReleaseId,
+      baseBranch: "release/ops@example.com",
+      workspaceRoot: "/Users/me/repo-a",
+      deployStatus: null,
+      deployApprovalRequired: true,
+      deployConfigured: true,
+      deployError: "Review the deployment instructions and approve deployment after the upgrade.",
+      itemIds: ["item-a" as VibeItemId],
+      itemTitles: ["Ship repo A"],
+    };
+    const strippedHeldEntry: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-held-stripped" as VibeReleaseId,
+      baseBranch: "main",
+      releaseVersion: "v1.4.0",
+      workspaceRoot: "/Users/me/repo-b",
+      deployStatus: "failed",
+      deployError: null,
+      deploySummary: null,
+      itemIds: [],
+      itemTitles: [],
+      landedCommits: [],
+    };
+    const workspaceEntry: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-workspace" as VibeReleaseId,
+      baseBranch: null,
+      releaseVersion: null,
+      workspaceRoot: "/Users/me/static-site",
+      deployStatus: "succeeded",
+      deployError: null,
+      deploySummary: "Uploaded.",
+      itemIds: [],
+      itemTitles: [],
+      landedCommits: [],
+    };
+    fixture.previewResult = AsyncResult.success(makePreview(""));
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              recentReleases={[approvalEntry, strippedHeldEntry, workspaceEntry]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+              deployPrompt="Run deploy"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
+      expect(panel.textContent).not.toContain("ops@example.com");
+      expect(panel.textContent).toContain("/Users/me/repo-a");
+      expect(panel.textContent).toContain("/Users/me/repo-b");
+      expect(panel.textContent).toContain("/Users/me/static-site");
+      expect(panel.textContent).toContain("Deploy approval required");
+      const approveButton = Array.from(panel.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === "Approve deploy",
+      );
+      expect(approveButton).toBeDefined();
+
+      // Stripped held Git release is labeled Released (not Workspace deploy), while standalone is Workspace deploy.
+      const rows = Array.from(panel.querySelectorAll<HTMLElement>(".rounded-xl"));
+      const heldRow = rows.find((row) => row.textContent?.includes("v1.4.0"))!;
+      expect(heldRow.textContent).toContain("Released");
+      expect(heldRow.textContent).not.toContain("Workspace deploy");
+      const workspaceRow = rows.find((row) => row.textContent?.includes("/Users/me/static-site"))!;
+      expect(workspaceRow.textContent).toContain("Workspace deploy");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

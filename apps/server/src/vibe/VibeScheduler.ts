@@ -979,6 +979,28 @@ export const make = Effect.gen(function* () {
           return;
         }
         if (context.detection.kind === "worktree") {
+          if (current.deployRecovery) {
+            if (current.deployRecovery.targetBranch === null) {
+              yield* needsYou(
+                current,
+                "setup-failed",
+                "Vibe requires a Git target branch before recovery can run.",
+              );
+              return;
+            }
+            if (
+              (current.repositoryRoot !== null &&
+                current.repositoryRoot !== context.workspaceRoot) ||
+              (current.repositoryRoot === null && context.gitRepoPath !== null)
+            ) {
+              yield* needsYou(
+                current,
+                "setup-failed",
+                "Select the failed release's repository before running deploy recovery.",
+              );
+              return;
+            }
+          }
           const recoveryTarget = current.deployRecovery?.targetBranch;
           const effectiveBaseBranch =
             vibeItemTargetBranch(current, board.targetBranch) ?? context.detection.baseBranch;
@@ -3332,7 +3354,13 @@ export const make = Effect.gen(function* () {
           execution,
           boards.deployDirectoryIdentity,
         );
-        if (detail) yield* failDeploy(release, detail);
+        if (detail) {
+          yield* failDeploy(
+            release,
+            "The approved deployment directory or workflow paths failed verification.",
+            detail,
+          );
+        }
         return detail === null;
       });
 
