@@ -72,11 +72,10 @@ Notes on what this script does:
 
 Error handling:
 
-- If the command exits non-zero **without** printing `Release install scheduled`, stop immediately and call `vibe_submit_deploy_result` with `status: "failed"`, using:
+- If the command exits non-zero **without** printing `Release install scheduled`, stop immediately and call `vibe_submit_deploy_result` with `status: "failed"`, the exact error output, and:
   - `failureCategory: "configuration"` for preflight guards (insufficient disk headroom, dirty checkout, package/expected version mismatch),
-  - `failureCategory: "artifact"` for bundle or code-signature preflight verification failures (`install-solla-code-update.sh --mode preflight`),
-  - `failureCategory: "build"` for compile or packaging failures,
-    along with the exact error output.
+  - `failureCategory: "artifact"` for bundle or code-signature preflight verification failures (`install-solla-code-update.sh --mode preflight`), or
+  - `failureCategory: "build"` for compile or packaging failures.
 - If the Windows SSH step failed **and** the macOS fallback still printed `Release install scheduled`, note the Windows error before handing off to Step 3 so you report the partial failure accurately after relaunch (use `failureCategory: "build"` if Windows packaging failed, `"rollout"` if SSH transfer/install/relaunch failed, or `"verification"` if Windows post-install health/version checks failed).
 
 ## 3. Hand Off Across the App Restart

@@ -106,6 +106,38 @@ export function planReleaseCleanup<T extends ReleaseFile>(
   });
 }
 
+/**
+ * Verify that `dirPath` itself is a real (non-symlink) directory and return its canonical path.
+ * Allows ancestor symlinks above `dirPath` (such as macOS `/var` -> `/private/var`), while
+ * rejecting symlinks at `dirPath` itself and TOCTOU symlink swaps between `lstat` and `realpath`.
+ */
+async function resolveNonSymlinkDirectory(dirPath: string): Promise<string | undefined> {
+  const resolved = NodePath.resolve(dirPath);
+  const stat = await NodeFSP.lstat(resolved).catch((error: unknown) => {
+    if (isTransientFsRaceError(error)) return undefined;
+    throw error;
+  });
+  if (!stat?.isDirectory()) return undefined;
+
+  const canonical = await NodeFSP.realpath(resolved).catch((error: unknown) => {
+    if (isTransientFsRaceError(error)) return undefined;
+    throw error;
+  });
+  if (!canonical) return undefined;
+
+  const parent = NodePath.dirname(resolved);
+  if (parent === resolved) return canonical;
+
+  const canonicalParent = await NodeFSP.realpath(parent).catch((error: unknown) => {
+    if (isTransientFsRaceError(error)) return undefined;
+    throw error;
+  });
+  if (!canonicalParent) return undefined;
+
+  const expected = NodePath.join(canonicalParent, NodePath.basename(resolved));
+  return canonical === expected ? canonical : undefined;
+}
+
 async function hasVerifiedMarker(
   canonicalMarkerPath: string,
   expectedType: "file" | "directory",
@@ -149,27 +181,8 @@ async function resolveVerifiedReleaseRootScanTargets(
   const resolvedRoot = NodePath.resolve(trimmed);
   if (NodePath.basename(resolvedRoot) !== RELEASE_ROOT_DIR_NAME) return [];
 
-  const rootStat = await NodeFSP.lstat(resolvedRoot).catch((error: unknown) => {
-    if (isTransientFsRaceError(error)) return undefined;
-    throw error;
-  });
-  if (!rootStat?.isDirectory()) return [];
-
-  const canonicalParent = await NodeFSP.realpath(NodePath.dirname(resolvedRoot)).catch(
-    (error: unknown) => {
-      if (isTransientFsRaceError(error)) return undefined;
-      throw error;
-    },
-  );
-  if (!canonicalParent) return [];
-
-  const canonicalReleaseRoot = await NodeFSP.realpath(resolvedRoot).catch((error: unknown) => {
-    if (isTransientFsRaceError(error)) return undefined;
-    throw error;
-  });
-  if (canonicalReleaseRoot !== NodePath.join(canonicalParent, RELEASE_ROOT_DIR_NAME)) {
-    return [];
-  }
+  const canonicalReleaseRoot = await resolveNonSymlinkDirectory(resolvedRoot);
+  if (!canonicalReleaseRoot) return [];
 
   if (!(await isVerifiedSollaReleaseRoot(canonicalReleaseRoot))) {
     return [];
@@ -178,26 +191,17 @@ async function resolveVerifiedReleaseRootScanTargets(
   const targets: Array<ScanTarget> = [{ directory: canonicalReleaseRoot, includeChildDirs: false }];
   for (const platformDir of PLATFORM_RELEASE_DIRS) {
     const expectedPath = NodePath.join(canonicalReleaseRoot, platformDir);
-    const stat = await NodeFSP.lstat(expectedPath).catch((error: unknown) => {
-      if (isTransientFsRaceError(error)) return undefined;
-      throw error;
-    });
-    if (!stat?.isDirectory()) continue;
-    const canonical = await NodeFSP.realpath(expectedPath).catch((error: unknown) => {
-      if (isTransientFsRaceError(error)) return undefined;
-      throw error;
-    });
-    // Guard against symlink swaps between lstat and realpath.
+    const canonical = await resolveNonSymlinkDirectory(expectedPath);
     if (canonical !== expectedPath) continue;
     targets.push({ directory: canonical, includeChildDirs: true });
   }
   return targets;
 }
 
-function findCandidateReleaseRoot(artifactDir: string): string | undefined {
-  const base = NodePath.basename(artifactDir);
-  if (base === RELEASE_ROOT_DIR_NAME) return artifactDir;
-  const parent = NodePath.dirname(artifactDir);
+function findCandidateReleaseRoot(dirPath: string): string | undefined {
+  const base = NodePath.basename(dirPath);
+  if (base === RELEASE_ROOT_DIR_NAME) return dirPath;
+  const parent = NodePath.dirname(dirPath);
   if (PLATFORM_RELEASE_DIR_SET.has(base) && NodePath.basename(parent) === RELEASE_ROOT_DIR_NAME) {
     return parent;
   }
@@ -211,15 +215,30 @@ function findCandidateReleaseRoot(artifactDir: string): string | undefined {
   return undefined;
 }
 
-async function resolveReleaseScanTargets(artifactDir: string): Promise<ReadonlyArray<ScanTarget>> {
-  const candidateRoot = findCandidateReleaseRoot(artifactDir);
-  if (candidateRoot) {
-    const verifiedTargets = await resolveVerifiedReleaseRootScanTargets(candidateRoot);
-    if (verifiedTargets.length > 0) return verifiedTargets;
+function isContainedWithin(childPath: string, rootPath: string): boolean {
+  return childPath === rootPath || childPath.startsWith(`${rootPath}${NodePath.sep}`);
+}
+
+/**
+ * Verify every directory segment from `rootDir` down to `leafDir` is a non-symlink directory,
+ * returning the canonical leaf directory (or `undefined` if any segment is a symlink/missing).
+ */
+async function resolveNonSymlinkChain(
+  rootDir: string,
+  leafDir: string,
+): Promise<string | undefined> {
+  const relative = NodePath.relative(rootDir, leafDir);
+  if (relative.startsWith("..") || NodePath.isAbsolute(relative)) return undefined;
+  let current = await resolveNonSymlinkDirectory(rootDir);
+  if (!current) return undefined;
+  const segments = relative.split(NodePath.sep).filter(Boolean);
+  for (const segment of segments) {
+    const next = NodePath.join(current, segment);
+    const canonicalNext = await resolveNonSymlinkDirectory(next);
+    if (canonicalNext !== next) return undefined;
+    current = canonicalNext;
   }
-  // Unanchored paths (e.g. ~/Downloads/mac or ~/Downloads/release/mac without repo markers)
-  // stay strictly confined to artifactDir.
-  return [{ directory: artifactDir, includeChildDirs: false }];
+  return current;
 }
 
 async function collectReleaseFilesInDir(
@@ -250,15 +269,53 @@ async function collectReleaseFilesInDir(
         modifiedAtMs: info.mtimeMs,
       });
     } else if (includeChildDirs && entry.isDirectory()) {
-      const canonicalChild = await NodeFSP.realpath(entryPath).catch((error: unknown) => {
-        if (isTransientFsRaceError(error)) return undefined;
-        throw error;
-      });
+      const canonicalChild = await resolveNonSymlinkDirectory(entryPath);
       if (canonicalChild !== entryPath) continue;
       files.push(...(await collectReleaseFilesInDir(canonicalChild, false)));
     }
   }
   return files;
+}
+
+function inodeKey(dev: number, ino: number): string {
+  return `${String(dev)}:${String(ino)}`;
+}
+
+async function buildOpenFileMatcher(open: ReadonlySet<string>): Promise<{
+  readonly isOpen: (filePath: string, dev: number, ino: number) => boolean;
+}> {
+  const canonicalPaths = new Set<string>();
+  const openInodes = new Set<string>();
+
+  await Promise.all(
+    [...open].map(async (entry) => {
+      canonicalPaths.add(entry);
+      const canonical = await NodeFSP.realpath(entry).catch(() => undefined);
+      if (canonical) canonicalPaths.add(canonical);
+      const stat = await NodeFSP.stat(entry).catch(() => undefined);
+      if (stat) openInodes.add(inodeKey(stat.dev, stat.ino));
+    }),
+  );
+
+  return {
+    isOpen: (filePath: string, dev: number, ino: number) =>
+      canonicalPaths.has(filePath) || openInodes.has(inodeKey(dev, ino)),
+  };
+}
+
+interface PreparedCandidate {
+  readonly path: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly blockmap?: {
+    readonly path: string;
+    readonly dev: number;
+    readonly ino: number;
+    readonly size: number;
+    readonly mtimeMs: number;
+  };
 }
 
 async function cleanupReleaseTargets(input: {
@@ -275,10 +332,14 @@ async function cleanupReleaseTargets(input: {
     files.push(...(await collectReleaseFilesInDir(target.directory, target.includeChildDirs)));
   }
   const candidates = planReleaseCleanup(files, input.preserveNameOrPath, input.nowMs);
+  if (candidates.length === 0) return removed;
+
+  // Pre-stat all candidates (and eligible companion blockmaps) so one batched scoped open-file
+  // query covers the entire sweep while per-unlink lstat checks preserve TOCTOU safety.
+  const prepared: Array<PreparedCandidate> = [];
+  const targetPaths: Array<string> = [];
   for (const candidate of candidates) {
-    if (!(await input.isEnabled())) break;
-    const path = candidate.path;
-    const preInfo = await NodeFSP.lstat(path).catch((error: unknown) => {
+    const preInfo = await NodeFSP.lstat(candidate.path).catch((error: unknown) => {
       if (isTransientFsRaceError(error)) return undefined;
       throw error;
     });
@@ -289,54 +350,96 @@ async function cleanupReleaseTargets(input: {
     ) {
       continue;
     }
-    const blockmapPath = `${path}.blockmap`;
+    targetPaths.push(candidate.path);
+    const blockmapPath = `${candidate.path}.blockmap`;
     const preBlockmap = await NodeFSP.lstat(blockmapPath).catch((error: unknown) => {
       if (isTransientFsRaceError(error)) return undefined;
       throw error;
     });
-    const targetPaths = preBlockmap?.isFile() ? [path, blockmapPath] : [path];
-    // Query a fresh scoped open-file inventory before every unlink to avoid TOCTOU races.
-    const open = await input.openPaths(targetPaths);
-    const matchingOpenPaths = [...open].filter(
-      (entry) =>
-        NodePath.basename(entry) === candidate.name ||
-        NodePath.basename(entry) === `${candidate.name}.blockmap`,
-    );
-    const canonicalOpenPaths = await Promise.all(
-      matchingOpenPaths.map((entry) => NodeFSP.realpath(entry).catch(() => entry)),
-    );
-    if (canonicalOpenPaths.includes(path) || canonicalOpenPaths.includes(blockmapPath)) continue;
-    const info = await NodeFSP.lstat(path).catch((error: unknown) => {
+    const eligibleBlockmap =
+      preBlockmap?.isFile() && preBlockmap.mtimeMs <= input.nowMs - MIN_AGE_MS
+        ? {
+            path: blockmapPath,
+            dev: preBlockmap.dev,
+            ino: preBlockmap.ino,
+            size: preBlockmap.size,
+            mtimeMs: preBlockmap.mtimeMs,
+          }
+        : undefined;
+    if (eligibleBlockmap) {
+      targetPaths.push(eligibleBlockmap.path);
+    }
+    prepared.push({
+      path: candidate.path,
+      dev: preInfo.dev,
+      ino: preInfo.ino,
+      size: preInfo.size,
+      mtimeMs: preInfo.mtimeMs,
+      ...(eligibleBlockmap ? { blockmap: eligibleBlockmap } : {}),
+    });
+  }
+
+  if (prepared.length === 0) return removed;
+
+  const open = await input.openPaths(targetPaths);
+  const openMatcher = await buildOpenFileMatcher(open);
+
+  for (const candidate of prepared) {
+    if (!(await input.isEnabled())) break;
+    if (
+      openMatcher.isOpen(candidate.path, candidate.dev, candidate.ino) ||
+      (candidate.blockmap &&
+        openMatcher.isOpen(candidate.blockmap.path, candidate.blockmap.dev, candidate.blockmap.ino))
+    ) {
+      continue;
+    }
+    const info = await NodeFSP.lstat(candidate.path).catch((error: unknown) => {
       if (isTransientFsRaceError(error)) return undefined;
       throw error;
     });
-    if (!info?.isFile() || info.size !== candidate.bytes || info.mtimeMs !== candidate.modifiedAtMs)
+    if (
+      !info?.isFile() ||
+      info.dev !== candidate.dev ||
+      info.ino !== candidate.ino ||
+      info.size !== candidate.size ||
+      info.mtimeMs !== candidate.mtimeMs
+    ) {
       continue;
-    const unlinked = await NodeFSP.unlink(path)
+    }
+    const unlinked = await NodeFSP.unlink(candidate.path)
       .then(() => true)
       .catch((error: unknown) => {
         if (isTransientFsRaceError(error)) return false;
         throw error;
       });
     if (!unlinked) continue;
-    const removedArtifact = { path, bytes: info.size };
+    const removedArtifact = { path: candidate.path, bytes: info.size };
     removed.push(removedArtifact);
     input.onRemoved?.(removedArtifact);
-    const blockmap = await NodeFSP.lstat(blockmapPath).catch((error: unknown) => {
-      if (isTransientFsRaceError(error)) return undefined;
-      throw error;
-    });
-    if (blockmap?.isFile() && blockmap.mtimeMs <= input.nowMs - MIN_AGE_MS) {
-      const blockmapUnlinked = await NodeFSP.unlink(blockmapPath)
-        .then(() => true)
-        .catch((error: unknown) => {
-          if (isTransientFsRaceError(error)) return false;
-          throw error;
-        });
-      if (blockmapUnlinked) {
-        const removedBlockmap = { path: blockmapPath, bytes: blockmap.size };
-        removed.push(removedBlockmap);
-        input.onRemoved?.(removedBlockmap);
+
+    if (candidate.blockmap) {
+      const blockmapInfo = await NodeFSP.lstat(candidate.blockmap.path).catch((error: unknown) => {
+        if (isTransientFsRaceError(error)) return undefined;
+        throw error;
+      });
+      if (
+        blockmapInfo?.isFile() &&
+        blockmapInfo.dev === candidate.blockmap.dev &&
+        blockmapInfo.ino === candidate.blockmap.ino &&
+        blockmapInfo.size === candidate.blockmap.size &&
+        blockmapInfo.mtimeMs === candidate.blockmap.mtimeMs
+      ) {
+        const blockmapUnlinked = await NodeFSP.unlink(candidate.blockmap.path)
+          .then(() => true)
+          .catch((error: unknown) => {
+            if (isTransientFsRaceError(error)) return false;
+            throw error;
+          });
+        if (blockmapUnlinked) {
+          const removedBlockmap = { path: candidate.blockmap.path, bytes: blockmapInfo.size };
+          removed.push(removedBlockmap);
+          input.onRemoved?.(removedBlockmap);
+        }
       }
     }
   }
@@ -354,9 +457,31 @@ export async function cleanupReleaseArtifacts(input: {
   if (!RELEASE_NAME.test(NodePath.basename(input.artifactPath)) || !(await input.isEnabled())) {
     return [];
   }
-  const artifactDir = await NodeFSP.realpath(NodePath.dirname(input.artifactPath));
-  const installedPath = NodePath.join(artifactDir, NodePath.basename(input.artifactPath));
-  const scanTargets = await resolveReleaseScanTargets(artifactDir);
+  const rawArtifactDir = NodePath.resolve(NodePath.dirname(input.artifactPath));
+  const candidateRoot = findCandidateReleaseRoot(rawArtifactDir);
+
+  let canonicalArtifactDir: string | undefined;
+  let scanTargets: ReadonlyArray<ScanTarget>;
+  if (candidateRoot) {
+    // Reject any symlink segment along release/ -> platform/ -> subdir/ before scanning.
+    canonicalArtifactDir = await resolveNonSymlinkChain(candidateRoot, rawArtifactDir);
+    if (!canonicalArtifactDir) return [];
+    const verifiedTargets = await resolveVerifiedReleaseRootScanTargets(candidateRoot);
+    if (
+      verifiedTargets.length > 0 &&
+      isContainedWithin(canonicalArtifactDir, verifiedTargets[0]!.directory)
+    ) {
+      scanTargets = verifiedTargets;
+    } else {
+      scanTargets = [{ directory: canonicalArtifactDir, includeChildDirs: false }];
+    }
+  } else {
+    canonicalArtifactDir = await resolveNonSymlinkDirectory(rawArtifactDir);
+    if (!canonicalArtifactDir) return [];
+    scanTargets = [{ directory: canonicalArtifactDir, includeChildDirs: false }];
+  }
+
+  const installedPath = NodePath.join(canonicalArtifactDir, NodePath.basename(input.artifactPath));
   return cleanupReleaseTargets({
     scanTargets,
     preserveNameOrPath: installedPath,

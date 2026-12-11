@@ -36,12 +36,13 @@ build that died is taken over automatically: when its process is gone, or after 
 
 - Give concurrent builds different `--output-dir`s. electron-builder writes its own files
   (`builder-debug.yml`, `*-unpacked`) into that folder. The local release flows already do: Mac
-  builds go to `release/mac/` and Windows installers to `release/win/`. When anchored to a verified
-  Solla Code `release/` root, release retention keeps the newest five distinct versions per
-  architecture/format across direct files in `release/` and across `release/mac/`, `release/win/`,
-  and `release/linux/` plus their 1-level child subdirectories (arbitrary subdirectories directly
-  under `release/` are not scanned; installs from outside a verified `release/` root stay strictly
-  confined to the artifact directory).
+  builds go to `release/mac/` and Windows installers to `release/win/`. When
+  `automaticStorageCleanupEnabled` is not disabled and retention is anchored to a verified Solla
+  Code `release/` root, release retention keeps the newest five distinct versions per
+  architecture/format (and never deletes artifacts younger than 24 hours) across direct files in
+  `release/` and across `release/mac/`, `release/win/`, and `release/linux/` plus their 1-level
+  child subdirectories (arbitrary subdirectories directly under `release/` are not scanned; installs
+  from outside a verified `release/` root stay strictly confined to the artifact directory).
 - Source edits saved while a build is in its build phase may or may not ship. Edits saved after it
   logs `Build phase done` never do. Finish editing before you start a build.
 - `--skip-build` reuses whatever is in `apps/*/dist` without rebuilding (the release action does
@@ -76,10 +77,12 @@ avoid repeating the download. The verified `pty.node` is also cached below `rele
 Before starting a build (after read-only checkout, package-version, and running-app checks pass,
 and again before macOS packaging), the action enforces a 5 GiB free-disk preflight across the
 repository, `os.tmpdir()`, and the install target's parent directory. Whenever a headroom check fails,
-it runs best-effort release retention once for that check against `release/` (even if `release/mac/`
-does not exist yet) and re-probes disk headroom before failing closed. Set
-`T3CODE_MIN_RELEASE_DISK_BYTES` to override the threshold in bytes (or `0` to disable). Automated
-deploys can also set `T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1` to refuse dirty working trees and
+it runs best-effort release retention once for that check against `release/` (pruning artifacts
+older than 24 hours beyond the newest five distinct versions per architecture/format when
+`automaticStorageCleanupEnabled` is not disabled, even if `release/mac/` does not exist yet) and
+re-probes disk headroom before failing closed. Set `T3CODE_MIN_RELEASE_DISK_BYTES` to override the
+threshold in bytes (or `0` to disable). Automated deploys can also set
+`T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1` to refuse dirty working trees and
 `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (optional leading `v` accepted) to guard against package
 version drift (the action also always verifies `apps/server/package.json` matches
 `apps/desktop/package.json`).

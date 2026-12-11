@@ -1,7 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads the checked-in t3.json action as a fixture.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 import { describe, expect, it } from "vite-plus/test";
 
@@ -448,11 +450,12 @@ describe("build-install-desktop-release", () => {
     }
 
     // End-to-end check against the real apps/desktop/src/storage-maintenance.ts CLI:
-    // 1. Prunes stale release/win/ installer when release/mac/ does not exist yet.
-    // 2. Empty --settings "" falls back to T3CODE_HOME settings.json (respecting automaticStorageCleanupEnabled: false).
+    // 1. Explicit blank --settings "   " fails closed even when T3CODE_HOME has NO settings.json.
+    // 2. Prunes stale release/win/ installer when release/mac/ does not exist yet.
+    // 3. Async EACCES error exits non-zero (code 1) and emits stderr diagnostics.
     const e2eRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-maint-e2e-"));
     try {
-      const repoRoot = NodePath.resolve(new URL("..", import.meta.url).pathname);
+      const repoRoot = NodeURL.fileURLToPath(new URL("..", import.meta.url));
       const maintenanceScript = NodePath.join(
         repoRoot,
         "apps",
@@ -464,10 +467,9 @@ describe("build-install-desktop-release", () => {
       const releaseDir = NodePath.join(e2eRoot, "release");
       const winDir = NodePath.join(releaseDir, "win");
       const fakeHome = NodePath.join(e2eRoot, "solla-home");
-      const userdataDir = NodePath.join(fakeHome, "userdata");
       NodeFS.mkdirSync(desktopPkgDir, { recursive: true });
       NodeFS.mkdirSync(winDir, { recursive: true });
-      NodeFS.mkdirSync(userdataDir, { recursive: true });
+      NodeFS.mkdirSync(fakeHome, { recursive: true });
       NodeFS.writeFileSync(
         NodePath.join(desktopPkgDir, "package.json"),
         '{"name":"@t3tools/desktop"}',
@@ -479,55 +481,59 @@ describe("build-install-desktop-release", () => {
         NodeFS.utimesSync(filePath, 0, 0);
       }
 
-      // Disabled in T3CODE_HOME settings.json; passing empty --settings "" must NOT fail open.
-      NodeFS.writeFileSync(
-        NodePath.join(userdataDir, "settings.json"),
-        '{"automaticStorageCleanupEnabled":false}',
+      // No settings.json exists under fakeHome (so default would be enabled=true), yet explicit
+      // blank --settings "   " must fail closed and delete nothing.
+      const blankSettingsRun = NodeChildProcess.execFileSync(
+        process.execPath,
+        [
+          maintenanceScript,
+          "--release-root",
+          releaseDir,
+          "--artifact",
+          NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+          "--settings",
+          "   ",
+        ],
+        { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
       );
-      const disabledRun = await import("node:child_process").then(({ execFileSync }) =>
-        execFileSync(
-          process.execPath,
-          [
-            maintenanceScript,
-            "--release-root",
-            releaseDir,
-            "--artifact",
-            NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
-            "--settings",
-            "   ",
-          ],
-          { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
-        ),
-      );
-      expect(parseStorageMaintenanceOutput(disabledRun)).toEqual({
+      expect(parseStorageMaintenanceOutput(blankSettingsRun)).toEqual({
         removedCount: 0,
         reclaimedBytes: 0,
       });
       expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.950-x64.exe"))).toBe(true);
 
-      // Re-enable cleanup: prunes the 6th oldest Windows installer even though release/mac/ does not exist.
-      NodeFS.writeFileSync(
-        NodePath.join(userdataDir, "settings.json"),
-        '{"automaticStorageCleanupEnabled":true}',
-      );
-      const enabledRun = await import("node:child_process").then(({ execFileSync }) =>
-        execFileSync(
-          process.execPath,
-          [
-            maintenanceScript,
-            "--release-root",
-            releaseDir,
-            "--artifact",
-            NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
-          ],
-          { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
-        ),
+      // Omitting --settings uses T3CODE_HOME default and prunes the 6th oldest Windows installer
+      // even though release/mac/ does not exist.
+      const enabledRun = NodeChildProcess.execFileSync(
+        process.execPath,
+        [
+          maintenanceScript,
+          "--release-root",
+          releaseDir,
+          "--artifact",
+          NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+        ],
+        { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
       );
       expect(parseStorageMaintenanceOutput(enabledRun)).toEqual({
         removedCount: 1,
         reclaimedBytes: "installer-bytes".length,
       });
       expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.950-x64.exe"))).toBe(false);
+
+      // Async EACCES error must exit non-zero (code 1) so programmatic callers observe the failure.
+      NodeFS.chmodSync(winDir, 0o000);
+      try {
+        const failedResult = NodeChildProcess.spawnSync(
+          process.execPath,
+          [maintenanceScript, "--release-root", releaseDir],
+          { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
+        );
+        expect(failedResult.status).toBe(1);
+        expect(failedResult.stderr).toContain("Release cleanup skipped:");
+      } finally {
+        NodeFS.chmodSync(winDir, 0o755);
+      }
     } finally {
       NodeFS.rmSync(e2eRoot, { recursive: true, force: true });
     }

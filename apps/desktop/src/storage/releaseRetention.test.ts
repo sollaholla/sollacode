@@ -180,8 +180,8 @@ it("prunes sibling platform directories, root release/ packages, and stale subdi
     },
   });
 
-  // Fresh open-file inventory is queried before every candidate unlink (3 obsolete artifacts).
-  expect(openPathCalls).toBe(3);
+  // One batched scoped open-file inventory covers all obsolete candidates.
+  expect(openPathCalls).toBe(1);
   expect(removed.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
     [
       name(900, "arm64", "dmg"),
@@ -344,7 +344,7 @@ it("stays confined to artifactDir when release/ lacks repo markers or parent is 
   );
 });
 
-it("re-queries openPaths per candidate, handles ENOENT races, and rejects symlinked directories", async () => {
+it("batches scoped openPaths, handles ENOENT races, rejects symlinked directories/roots, catches hardlinks, and guards blockmap TOCTOU", async () => {
   const tmpRoot = await NodeFSP.mkdtemp(
     NodePath.join(NodeOS.tmpdir(), "solla-release-retention-security-"),
   );
@@ -356,8 +356,8 @@ it("re-queries openPaths per candidate, handles ENOENT races, and rejects symlin
   await NodeFSP.mkdir(macDir, { recursive: true });
   await NodeFSP.mkdir(externalDir, { recursive: true });
 
-  const writeAged = async (filePath: string) => {
-    await NodeFSP.writeFile(filePath, "data");
+  const writeAged = async (filePath: string, content = "data") => {
+    await NodeFSP.writeFile(filePath, content);
     await NodeFSP.utimes(filePath, 0, 0);
   };
 
@@ -368,37 +368,57 @@ it("re-queries openPaths per candidate, handles ENOENT races, and rejects symlin
   await NodeFSP.symlink(externalDir, NodePath.join(macDir, "linked-subdir"));
 
   // 8 mac zips (1..8) => candidates are 3, 2, 1.
-  // Call 1 (for 3): returns empty -> 3 is deleted.
-  // Call 2 (for 2): reports 2 as now open -> 2 must be preserved (TOCTOU protection).
-  // Call 3 (for 1): deletes 1 concurrently before unlink -> ENOENT race is skipped cleanly.
+  // - 3 has a companion blockmap that gets modified during openPaths (blockmap TOCTOU -> blockmap preserved).
+  // - 2 has a differently-named hardlink reported as open in openPaths (no basename pre-filter -> 2 preserved).
+  // - 1 disappears concurrently during openPaths (ENOENT race -> skipped cleanly).
   for (const patch of [1, 2, 3, 4, 5, 6, 7, 8]) {
     await writeAged(NodePath.join(macDir, name(patch)));
   }
+  await writeAged(NodePath.join(macDir, `${name(3)}.blockmap`), "old-blockmap");
+  const aliasHardlink = NodePath.join(tmpRoot, "renamed-open-copy.bin");
+  await NodeFSP.link(NodePath.join(macDir, name(2)), aliasHardlink);
 
-  let call = 0;
+  const onRemovedEntries: Array<{ path: string; bytes: number }> = [];
+  let receivedTargetPaths: ReadonlyArray<string> | undefined;
   const removed = await cleanupReleaseArtifacts({
     artifactPath: NodePath.join(macDir, name(8)),
     nowMs: NOW,
     isEnabled: async () => true,
-    openPaths: async () => {
-      call += 1;
-      if (call === 2) {
-        return new Set([NodePath.join(macDir, name(2))]);
-      }
-      if (call === 3) {
-        await NodeFSP.unlink(NodePath.join(macDir, name(1)));
-      }
-      return new Set();
+    onRemoved: (entry) => onRemovedEntries.push(entry),
+    openPaths: async (targetPaths) => {
+      receivedTargetPaths = targetPaths;
+      // Mutate 3's blockmap after pre-lstat (TOCTOU) and delete 1 concurrently (ENOENT race).
+      await writeAged(NodePath.join(macDir, `${name(3)}.blockmap`), "mutated-blockmap");
+      await NodeFSP.unlink(NodePath.join(macDir, name(1)));
+      // Report differently-named hardlink for 2 as open.
+      return new Set([aliasHardlink]);
     },
   });
 
-  expect(call).toBe(3);
+  expect(receivedTargetPaths?.length).toBe(4); // 3 zips + 3's blockmap
   expect(removed.map((entry) => NodePath.basename(entry.path))).toEqual([name(3)]);
+  expect(onRemovedEntries).toEqual(removed);
+  expect(await NodeFSP.readFile(NodePath.join(macDir, `${name(3)}.blockmap`), "utf8")).toBe(
+    "mutated-blockmap",
+  );
   expect(await NodeFSP.readFile(NodePath.join(macDir, name(2)), "utf8")).toBe("data");
   expect(await NodeFSP.readFile(NodePath.join(externalDir, name(900, "x64", "exe")), "utf8")).toBe(
     "data",
   );
   expect(await NodeFSP.readFile(NodePath.join(externalDir, name(901)), "utf8")).toBe("data");
+
+  // Symlinked <repo>/release passed to cleanupReleaseArtifacts must also be rejected (even if target has markers).
+  const symlinkRepo = NodePath.join(tmpRoot, "symlink-repo");
+  await markSollaRepoRoot(symlinkRepo);
+  await NodeFSP.symlink(releaseRoot, NodePath.join(symlinkRepo, "release"));
+  expect(
+    await cleanupReleaseArtifacts({
+      artifactPath: NodePath.join(symlinkRepo, "release", "mac", name(8)),
+      nowMs: NOW,
+      isEnabled: async () => true,
+      openPaths: async () => new Set(),
+    }),
+  ).toEqual([]);
 });
 
 it("prunes stale release/win and root release/ artifacts via cleanupReleaseRoot even before release/mac exists", async () => {
