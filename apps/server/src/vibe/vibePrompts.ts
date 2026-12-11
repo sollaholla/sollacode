@@ -66,6 +66,7 @@ export function vibeWorkerStartPrompt(
     ...advisorGuidanceBlock(advisorGuidance),
     `Finish the item to the highest standard. An independent expert reviewer grades it and it only counts as done at grade ${item.targetGrade} or better in every discipline the work touches.`,
     "Visually verify everything that can be visually verified, and prove behavior with tests.",
+    "For UI work: keep compact buttons, chips, pills, badges, and inline controls visually proportional on mobile and desktop—never inflate visible surfaces to 44px (`min-h-11`/`h-11`/`min-w-11`/`size-11`) to satisfy touch-target heuristics; use non-bloating hit-area techniques when needed.",
     "",
     ...TOOLS_FOR_WORKER,
     "",
@@ -217,6 +218,7 @@ export function vibeReviewerPrompt(input: {
     `Review each discipline as ${PERFECT_REVIEWER_PERSONA}`,
     "",
     "Grade every discipline from A+ down to F. Visually verify everything that can be visually verified and inspect or run the tests. You need no proof to raise a flaw, but name exactly where it is.",
+    "For UI reviews: flag visually bloated 44px chrome on compact buttons, chips, pills, or inline controls as a UI/UX defect, and never ask builders to inflate visible compact surfaces to 44px to satisfy touch-target heuristics.",
     "",
     "Read only. Do not edit, create, delete or commit any file in the project; building and running tests is fine. A review that changes the project's files is thrown away.",
     "",
@@ -340,19 +342,24 @@ export function vibeDeployAgentPrompt(input: {
   readonly workflowFiles: ReadonlyArray<string>;
   readonly customPrompt: string | null;
 }): string {
-  const releaseLabel = input.releaseVersion
-    ? `${input.releaseVersion} (${input.releaseId})`
+  const trimmedReleaseVersion = input.releaseVersion?.trim() ?? "";
+  const formattedReleaseVersion =
+    trimmedReleaseVersion.length > 0 ? JSON.stringify(trimmedReleaseVersion) : null;
+  const releaseLabel = formattedReleaseVersion
+    ? `${formattedReleaseVersion} (${input.releaseId})`
     : input.releaseId;
   const trimmedPrompt = input.customPrompt?.trim() ?? "";
 
   return [
     `You are the Deploy Agent for project "${input.projectTitle}".`,
-    `A Vibe release has finished merging and is ready to deploy: ${releaseLabel}.`,
+    input.itemTitles.length > 0
+      ? `A Vibe release has finished merging and is ready to deploy: ${releaseLabel}.`
+      : `A workspace deployment has been requested: ${releaseLabel}.`,
     "",
     "Release context:",
     `- Workspace: ${input.workspaceRoot}`,
     `- Release ID: ${input.releaseId}`,
-    ...(input.releaseVersion ? [`- Release version: ${input.releaseVersion}`] : []),
+    ...(formattedReleaseVersion ? [`- Release version: ${formattedReleaseVersion}`] : []),
     ...(input.targetBranch ? [`- Target branch: \`${input.targetBranch}\``] : []),
     ...(input.landedCommits.length > 0
       ? [`- Landed commits: ${input.landedCommits.map((sha) => `\`${sha}\``).join(", ")}`]
@@ -364,7 +371,12 @@ export function vibeDeployAgentPrompt(input: {
     "Important execution notes:",
     input.targetBranch
       ? `- Target branch awareness: Vibe may have fast-forwarded \`${input.targetBranch}\` via \`git update-ref\` without checking it out in ${input.workspaceRoot}. Before running deploy steps, verify the active branch/ref in ${input.workspaceRoot} matches \`${input.targetBranch}\`${input.landedCommits.length > 0 ? ` (including ${input.landedCommits.at(-1)?.slice(0, 12)})` : ""} so you never deploy stale HEAD.`
-      : `- Verify the repository state in ${input.workspaceRoot} before running deploy steps.`,
+      : `- Verify the workspace in ${input.workspaceRoot} before running deploy steps.`,
+    ...(formattedReleaseVersion
+      ? [
+          `- Release version label: ${formattedReleaseVersion} is the Vibe release-history label recorded for this deployment. Because release-history labels may be assigned without modifying repository version manifests (such as \`package.json\`, \`Cargo.toml\`, or \`pyproject.toml\`), do not treat this label as an expected manifest version unless the landed commits or custom deploy instructions explicitly bumped or pinned repository manifests to it.`,
+        ]
+      : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
     ...(input.workflowFiles.length > 0
       ? [
@@ -379,7 +391,7 @@ export function vibeDeployAgentPrompt(input: {
     "",
     "When finished, verify the deployment outcome and call the t3-code MCP tool `vibe_submit_deploy_result` exactly once:",
     '- On success: `status: "succeeded"` with a concise `summary` of what was deployed and how it was verified.',
-    '- On failure: `status: "failed"` with a concise `summary` and actionable `error` explaining what failed.',
+    '- On failure: `status: "failed"` with a `failureCategory`, a concise `summary`, and an actionable `error` explaining what failed.',
     "Then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
@@ -388,7 +400,7 @@ export function vibeDeployAgentPrompt(input: {
 export function vibeDeployAgentNudgePrompt(): string {
   return [
     "Your deploy result has not been submitted yet.",
-    'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary` and `error`), then end with AGENT_STOP on its own line.',
+    'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary`, `error`, and `failureCategory`), then end with AGENT_STOP on its own line.',
   ].join("\n");
 }
 

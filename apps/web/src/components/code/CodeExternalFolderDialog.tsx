@@ -6,9 +6,11 @@ import {
   inferProjectTitleFromPath,
 } from "@t3tools/client-runtime/state/projects";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
+import { RedactedInlineText } from "~/components/settings/RedactedSensitiveText";
 import { isExplicitRelativePath } from "@t3tools/shared/path";
 import { ArrowUp, Check, Folder, FolderOpen, History, LoaderCircle, RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import {
@@ -34,6 +36,7 @@ import { useLatestRef } from "~/hooks/useLatestRef";
 
 export interface CodeExternalFolderDialogProps {
   readonly open: boolean;
+  readonly purpose?: "git-repository" | "deploy-workspace";
   readonly environmentId: EnvironmentId;
   readonly projectCwd: string;
   readonly projectName: string;
@@ -41,7 +44,7 @@ export interface CodeExternalFolderDialogProps {
   readonly isExternalRoot: boolean;
   readonly recentFolders: ReadonlyArray<string>;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onSelectFolder: (folderPath: string | null) => void;
+  readonly onSelectFolder: (folderPath: string | null) => void | Promise<string | null>;
 }
 
 function needsHostResolution(candidate: string): boolean {
@@ -55,6 +58,7 @@ function needsHostResolution(candidate: string): boolean {
 
 export function CodeExternalFolderDialog({
   open,
+  purpose,
   environmentId,
   projectCwd,
   projectName,
@@ -86,7 +90,9 @@ export function CodeExternalFolderDialog({
     localApi !== null &&
     (environmentId === primaryEnvironmentId || (isDesktopLocal && desktopInstanceId !== null));
 
-  const [pathInput, setPathInput] = useState(activeCwd);
+  const errorId = useId();
+  const [pathInput, setPathInput] = useState("");
+  const [directory, setDirectory] = useState(activeCwd);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [pickingNative, setPickingNative] = useState(false);
@@ -104,7 +110,8 @@ export function CodeExternalFolderDialog({
   useEffect(() => {
     requestSeqRef.current += 1;
     if (open) {
-      setPathInput(activeCwd);
+      setPathInput("");
+      setDirectory(activeCwd);
       setErrorMessage(null);
       setVerifying(false);
       setPickingNative(false);
@@ -116,9 +123,9 @@ export function CodeExternalFolderDialog({
 
   const browseQueryPath = useMemo(() => {
     const trimmed = pathInput.trim();
-    if (!trimmed) return ensureBrowseDirectoryPath(activeCwd);
+    if (!trimmed) return ensureBrowseDirectoryPath(directory);
     return ensureBrowseDirectoryPath(trimmed);
-  }, [activeCwd, pathInput]);
+  }, [directory, pathInput]);
 
   const browseQuery = useEnvironmentQuery(
     open && browseQueryPath.length > 0
@@ -154,6 +161,16 @@ export function CodeExternalFolderDialog({
 
       setVerifying(true);
       setErrorMessage(null);
+      const select = async (path: string | null) => {
+        const error = await onSelectFolder(path);
+        if (!isCurrent()) return;
+        setVerifying(false);
+        if (error) {
+          setErrorMessage(error);
+        } else {
+          onOpenChange(false);
+        }
+      };
 
       let resolvedCandidate = normalized;
       if (needsHostResolution(normalized)) {
@@ -174,9 +191,7 @@ export function CodeExternalFolderDialog({
       }
 
       if (isSameWorkspaceRoot(resolvedCandidate, projectCwd)) {
-        setVerifying(false);
-        onSelectFolder(null);
-        onOpenChange(false);
+        await select(null);
         return;
       }
 
@@ -185,15 +200,13 @@ export function CodeExternalFolderDialog({
         input: { paths: [resolvedCandidate] },
       });
       if (!isCurrent()) return;
-      setVerifying(false);
-
       if (probe._tag === "Success") {
         const result = probe.value.entries[0];
         if (result?.kind === "directory") {
-          onSelectFolder(resolvedCandidate);
-          onOpenChange(false);
+          await select(resolvedCandidate);
           return;
         }
+        setVerifying(false);
         if (result?.kind === "file") {
           setErrorMessage("That path is a file. Select its parent folder instead.");
           return;
@@ -203,6 +216,7 @@ export function CodeExternalFolderDialog({
           return;
         }
       }
+      setVerifying(false);
       setErrorMessage("Could not verify that folder on this environment.");
     },
     [
@@ -247,10 +261,14 @@ export function CodeExternalFolderDialog({
         const wslParsed = isLinuxEnvironment ? parseWslUncPath(picked) : null;
         const normalizedPicked = normalizeExternalFolderPath(wslParsed?.linuxPath ?? picked);
         if (normalizedPicked) {
-          onSelectFolder(
+          setPathInput("");
+          setDirectory(normalizedPicked);
+          const error = await onSelectFolder(
             isSameWorkspaceRoot(normalizedPicked, projectCwd) ? null : normalizedPicked,
           );
-          onOpenChange(false);
+          if (!isCurrent()) return;
+          if (error) setErrorMessage(error);
+          else onOpenChange(false);
         }
       }
     } catch {
@@ -286,11 +304,18 @@ export function CodeExternalFolderDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FolderOpen className="size-4 text-gold-600 dark:text-gold-400" />
-            Code Folder for This Thread
+            {purpose === "git-repository"
+              ? "Browse for a Git repository"
+              : purpose === "deploy-workspace"
+                ? "Browse for a deployment directory"
+                : "Code Folder for This Thread"}
           </DialogTitle>
           <DialogDescription>
-            Browse or enter any folder on this environment. Saved independently for this chat thread
-            without changing the project workspace.
+            {purpose === "git-repository"
+              ? "Choose a folder on this environment. Vibe checks Git and resolves the repository root."
+              : purpose === "deploy-workspace"
+                ? "Choose the host folder where the Deploy Agent will run."
+                : "Browse or enter any folder on this environment. Saved independently for this chat thread without changing the project workspace."}
           </DialogDescription>
         </DialogHeader>
 
@@ -298,12 +323,15 @@ export function CodeExternalFolderDialog({
           className="flex min-h-0 flex-1 flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            void confirmFolder(pathInput);
+            void confirmFolder(pathInput.trim() || currentParentPath);
           }}
         >
           <div className="flex items-center gap-1.5">
             <Input
               value={pathInput}
+              type={redactSensitiveTextInline(pathInput) === pathInput ? "text" : "password"}
+              aria-describedby={errorMessage ? errorId : undefined}
+              aria-invalid={errorMessage ? true : undefined}
               disabled={busy}
               aria-label="Workspace folder path"
               onChange={(event) => {
@@ -311,6 +339,7 @@ export function CodeExternalFolderDialog({
                 setErrorMessage(null);
               }}
               placeholder="/path/to/folder or D:/path/to/folder"
+              autoComplete="off"
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
@@ -330,8 +359,12 @@ export function CodeExternalFolderDialog({
           </div>
 
           {errorMessage ? (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
-              {errorMessage}
+            <div
+              id={errorId}
+              role="alert"
+              className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+            >
+              <RedactedInlineText text={errorMessage} />
             </div>
           ) : null}
 
@@ -342,7 +375,7 @@ export function CodeExternalFolderDialog({
                   Using external folder
                 </div>
                 <div className="truncate font-mono text-[11px] text-muted-foreground">
-                  {activeCwd}
+                  <RedactedInlineText text={activeCwd} />
                 </div>
               </div>
               <Button
@@ -375,13 +408,13 @@ export function CodeExternalFolderDialog({
                       key={folder}
                       type="button"
                       disabled={busy}
-                      title={folder}
+                      title={redactSensitiveTextInline(folder)}
                       onClick={() => void confirmFolder(folder)}
                       className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-left text-xs hover:bg-accent disabled:opacity-50"
                     >
                       <Folder className="size-3 shrink-0 text-gold-600 dark:text-gold-400" />
                       <span className="truncate font-medium">
-                        {inferProjectTitleFromPath(folder)}
+                        {redactSensitiveTextInline(inferProjectTitleFromPath(folder))}
                       </span>
                       {selected ? (
                         <Check className="size-3 shrink-0 text-emerald-700 dark:text-emerald-400" />
@@ -397,7 +430,7 @@ export function CodeExternalFolderDialog({
           <div className="flex min-h-48 max-h-64 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card/30">
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card/60 px-2.5 py-1.5 text-[11px]">
               <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">
-                {currentParentPath}
+                <RedactedInlineText text={currentParentPath} />
               </span>
               {showUpButton && upParentPath ? (
                 <Button
@@ -406,7 +439,8 @@ export function CodeExternalFolderDialog({
                   variant="ghost"
                   disabled={busy}
                   onClick={() => {
-                    setPathInput(upParentPath);
+                    setPathInput("");
+                    setDirectory(upParentPath);
                     setErrorMessage(null);
                   }}
                 >
@@ -436,14 +470,15 @@ export function CodeExternalFolderDialog({
                       type="button"
                       disabled={busy}
                       onClick={() => {
-                        setPathInput(entry.fullPath);
+                        setPathInput("");
+                        setDirectory(entry.fullPath);
                         setErrorMessage(null);
                       }}
                       className="flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs disabled:opacity-50"
                     >
                       <Folder className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                        {entry.name}
+                        {redactSensitiveTextInline(entry.name)}
                       </span>
                     </button>
                     <Button
@@ -452,7 +487,8 @@ export function CodeExternalFolderDialog({
                       variant="ghost"
                       disabled={busy}
                       onClick={() => void confirmFolder(entry.fullPath)}
-                      className="h-6 shrink-0 px-2 text-[11px] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                      aria-label={`Select ${redactSensitiveTextInline(entry.name)}`}
+                      className="min-h-6 shrink-0 px-2 text-[11px] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
                     >
                       Select
                     </Button>
@@ -466,7 +502,11 @@ export function CodeExternalFolderDialog({
             <DialogClose render={<Button type="button" variant="ghost" size="sm" />}>
               Cancel
             </DialogClose>
-            <Button type="submit" size="sm" disabled={busy || pathInput.trim().length === 0}>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={busy || !(pathInput.trim() || currentParentPath)}
+            >
               {verifying ? (
                 <>
                   <LoaderCircle className="mr-1.5 size-3.5 animate-spin" />

@@ -4,9 +4,13 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
+import { ServerConfig } from "../config.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
   cleanUpVibeItem,
   commitVibeWorktreeLeftovers,
@@ -21,6 +25,7 @@ import {
   workspaceFingerprint,
   type VibeGitRunner,
 } from "./vibeGit.ts";
+import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 
 // Real git against a throwaway repository: these paths only ever touch the
 // temp directory each test creates.
@@ -231,6 +236,114 @@ describe("landVibeItem", () => {
       expect(result.kind).toBe("blocked");
       expect(read(repo, "app.txt")).toBe("person's unsaved edit\nline two\n");
       expect(git(repo, "rev-parse", "main")).toBe(baseHead);
+    }),
+  );
+
+  it.effect(
+    "reports target-moved when a checked-out target branch diverges before fast-forward",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        write(worktree, "feature.txt", "feature\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "feature");
+
+        // Advance checked-out main after the worktree branched.
+        write(repo, "other.txt", "main moved\n");
+        git(repo, "add", "--all");
+        git(repo, "commit", "--message", "advance main");
+
+        const result = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree,
+          targetBranch: "main",
+        });
+
+        expect(result.kind).toBe("target-moved");
+        if (result.kind === "target-moved") {
+          expect(result.detail).not.toContain("hint:");
+        }
+      }),
+  );
+
+  it.effect(
+    "reports target-moved when an unchecked-out target branch diverges before fast-forward",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        git(repo, "switch", "--create", "elsewhere");
+        const worktree = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/item-diverge",
+        });
+        write(worktree, "feature.txt", "feature\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "feature");
+
+        // Advance main while another branch is checked out in repo.
+        const otherWorktree = addWorktree({
+          cwd: repo,
+          baseBranch: "main",
+          branch: "vibe/other-advance",
+        });
+        write(otherWorktree, "other.txt", "other\n");
+        git(otherWorktree, "add", "--all");
+        git(otherWorktree, "commit", "--message", "other");
+        const otherHead = git(otherWorktree, "rev-parse", "HEAD");
+        git(repo, "update-ref", "refs/heads/main", otherHead);
+
+        const result = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree,
+          targetBranch: "main",
+        });
+
+        expect(result.kind).toBe("target-moved");
+      }),
+  );
+
+  it.effect("strips git hint noise from blocked merge errors", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "feature.txt", "feature\n");
+      git(worktree, "add", "--all");
+      git(worktree, "commit", "--message", "feature");
+
+      const hintyRunner: VibeGitRunner = {
+        run: (cwd, args, options) =>
+          Effect.sync(() => {
+            if (args[0] === "read-tree" || (args.includes("merge") && args.includes("--ff-only"))) {
+              return {
+                exitCode: 128,
+                stdout: "",
+                stderr: [
+                  "hint: Diverging branches can't be fast-forwarded, you need to either:",
+                  "hint: ",
+                  "hint: \tgit merge --no-ff",
+                  'hint: Disable this message with "git config set advice.diverging false"',
+                  "fatal: Not possible to fast-forward, aborting.",
+                ].join("\n"),
+              };
+            }
+            return runGit(cwd, args, options?.env);
+          }),
+        createWorktree: runner.createWorktree,
+      };
+
+      const result = yield* fastForwardTargetToWorktree(hintyRunner, {
+        root: repo,
+        worktree,
+        targetBranch: "main",
+      });
+
+      expect(result.kind).toBe("blocked");
+      if (result.kind === "blocked") {
+        expect(result.detail).not.toContain("hint:");
+        expect(result.detail).toContain("fatal: Not possible to fast-forward, aborting.");
+      }
     }),
   );
 
@@ -504,7 +617,7 @@ describe("fastForwardTargetToWorktree", () => {
           expectedItemCommit: candidate,
           expectedTargetCommit: initial,
         });
-        expect(result).toMatchObject({ kind: "blocked", reason: "target-moved" });
+        expect(result).toMatchObject({ kind: "target-moved" });
         expect(git(repo, "rev-parse", "main", "other")).toBe(`${initial}\n${initial}`);
         expect(git(repo, "status", "--short")).toBe("");
         expect(read(repo, "app.txt")).toBe("line one\nline two\n");
@@ -661,6 +774,88 @@ describe("inspectVibeItemChanges", () => {
       expect(conflicted.mergeStatus).toBe("conflict");
       expect(conflicted.conflictFiles).toContain("app.txt");
       expect(git(worktree, "status", "--porcelain=v1")).toBe("");
+    }),
+  );
+
+  it.effect(
+    "truncates diffs exceeding 240 KB cleanly via makeVibeGitRunner instead of failing preview",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        // > 260 KB unified diff exceeds the 240,000-byte preview cap.
+        const largeBody = Array.from(
+          { length: 4_000 },
+          (_, index) => `line-${String(index).padStart(4, "0")}-${"x".repeat(60)}`,
+        ).join("\n");
+        write(worktree, "large.txt", `${largeBody}\n`);
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "add large generated file");
+
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const productionRunner = makeVibeGitRunner(driver);
+        const inspected = yield* inspectVibeItemChanges(productionRunner, {
+          worktree,
+          baseBranch: "main",
+        });
+
+        expect(inspected.commits).toHaveLength(1);
+        expect(inspected.commits[0]?.subject).toBe("add large generated file");
+        expect(inspected.files).toEqual([
+          expect.objectContaining({
+            path: "large.txt",
+            status: "added",
+            additions: 4_000,
+            deletions: 0,
+          }),
+        ]);
+        expect(inspected.totalAdditions).toBe(4_000);
+        expect(inspected.totalDeletions).toBe(0);
+        expect(inspected.mergeStatus).toBe("clean");
+        expect(inspected.diffTruncated).toBe(true);
+        expect(inspected.diff.length).toBeGreaterThan(0);
+        expect(inspected.diff.length).toBeLessThanOrEqual(120_000);
+      }).pipe(
+        Effect.provide(
+          GitVcsDriver.layer.pipe(
+            Layer.provide(
+              ServerConfig.layerTest(process.cwd(), { prefix: "vibe-git-preview-test-" }),
+            ),
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      ),
+  );
+
+  it.effect("marks diffTruncated when stdoutTruncated is reported for shorter UTF-8 output", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "app.txt", "line one\nupdated\n");
+      git(worktree, "add", "--all");
+      git(worktree, "commit", "--message", "update app");
+
+      let sawAllowTruncation = false;
+      const truncatingRunner: VibeGitRunner = {
+        run: (cwd, args, options) =>
+          Effect.sync(() => {
+            const result = runGit(cwd, args);
+            if (args[0] === "diff" && args.includes("--no-color")) {
+              sawAllowTruncation = options?.allowTruncation === true;
+              return { ...result, stdoutTruncated: true };
+            }
+            return result;
+          }),
+        createWorktree: runner.createWorktree,
+      };
+
+      const inspected = yield* inspectVibeItemChanges(truncatingRunner, {
+        worktree,
+        baseBranch: "main",
+      });
+      expect(sawAllowTruncation).toBe(true);
+      expect(inspected.diffTruncated).toBe(true);
+      expect(inspected.files).toHaveLength(1);
     }),
   );
 });

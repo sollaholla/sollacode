@@ -24,13 +24,14 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
           allowNonZeroExit: true,
           timeoutMs: options?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           maxOutputBytes: options?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
+          ...(options?.allowTruncation === true ? { appendTruncationMarker: true } : {}),
         })
         .pipe(
           Effect.map((result) => ({
             exitCode: Number(result.exitCode),
             stdout: result.stdout,
-            stdoutTruncated: result.stdoutTruncated,
             stderr: result.stderr,
+            ...(result.stdoutTruncated ? { stdoutTruncated: true } : {}),
           })),
           Effect.mapError(
             (error) =>

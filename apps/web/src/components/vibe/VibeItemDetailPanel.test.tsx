@@ -13,10 +13,12 @@ import type {
   VibeNoteId,
   VibeReview,
   VibeReviewId,
+  VibeTag,
+  VibeTagStylesMap,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/unstable/reactivity";
 import * as Cause from "effect/Cause";
-import { act, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -108,10 +110,13 @@ vi.mock("../../state/use-atom-command", () => ({
           : fixture.noopCommand,
 }));
 
-vi.mock("../../hooks/useMediaQuery", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../hooks/useMediaQuery")>()),
-  useIsMobile: () => fixture.narrow,
-}));
+vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../hooks/useMediaQuery")>();
+  return {
+    ...original,
+    useIsMobile: () => fixture.narrow || original.useIsMobile(),
+  };
+});
 
 import { TooltipProvider } from "../ui/tooltip";
 import { selectVibeAttentionItem, stripMarkdownPreview } from "./VibeBoardPage";
@@ -198,12 +203,20 @@ async function renderPanel({
   reviews = [],
   onClose = () => {},
   fallbackFocus,
+  onOpenRelease,
+  onOpenDeployHistory,
+  activationHold,
+  tagStyles,
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly onClose?: () => void;
   readonly fallbackFocus?: { current: HTMLElement | null };
+  readonly onOpenRelease?: ComponentProps<typeof VibeItemDetailPanel>["onOpenRelease"];
+  readonly onOpenDeployHistory?: ComponentProps<typeof VibeItemDetailPanel>["onOpenDeployHistory"];
+  readonly activationHold?: string | null;
+  readonly tagStyles?: VibeTagStylesMap;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -224,6 +237,10 @@ async function renderPanel({
             reviews={next.reviews ?? reviews}
             {...(fallbackFocus ? { fallbackFocus } : {})}
             onClose={onClose}
+            onOpenRelease={onOpenRelease}
+            onOpenDeployHistory={onOpenDeployHistory}
+            activationHold={activationHold ?? null}
+            tagStyles={tagStyles}
           />
         </TooltipProvider>,
       );
@@ -726,7 +743,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
       expect(dialog).not.toBeNull();
       await vi.waitFor(() => expect(dialog?.contains(document.activeElement)).toBe(true));
-      expect(document.activeElement?.tagName).toBe("H2");
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Close");
     } finally {
       await unmount();
       fixture.narrow = false;
@@ -808,6 +825,104 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
+  });
+
+  it("resolves the detail close button when the Release action disappears", async () => {
+    const onOpenRelease = vi.fn<(resolveTarget: () => HTMLButtonElement | null) => void>();
+    const { container, rerender, unmount } = await renderPanel({
+      item: makeItem({ status: "ready-to-release" }),
+      onOpenRelease,
+    });
+    try {
+      const inspect = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Inspect diff in Release",
+      );
+      expect(inspect).toBeDefined();
+      await act(async () => inspect?.click());
+      const resolveTarget = onOpenRelease.mock.calls[0]?.[0];
+      expect(resolveTarget?.()).toBe(inspect);
+
+      await rerender({ item: makeItem({ status: "done" }) });
+      expect(inspect?.isConnected).toBe(false);
+      expect(resolveTarget?.()).toBe(container.querySelector('button[aria-label="Close"]'));
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("bounds long worktree and customized metadata labels while keeping the tag field editable", async () => {
+    const branch = `vibe/${"responsive-worktree".repeat(12)}`;
+    const baseBranch = `release/${"integration-branch".repeat(12)}`;
+    const typeLabel = "CustomizedTypeWithALongLabel" as VibeTag;
+    const priorityLabel = "CustomizedHighPriorityLabel" as VibeTag;
+    const item = makeItem({
+      status: "ready-to-release",
+      branch,
+      baseBranch,
+      itemType: "bug",
+      priority: "high",
+      tags: ["road", "props"],
+    });
+    const { container, unmount } = await renderPanel({
+      item,
+      tagStyles: { "type:bug": { label: typeLabel }, "priority:high": { label: priorityLabel } },
+    });
+    try {
+      expect(container.querySelector(`[title="${branch}"]`)?.classList.contains("truncate")).toBe(
+        true,
+      );
+      const branchReferences = Array.from(container.querySelectorAll("code")).filter(
+        (code) => code.textContent === branch || code.textContent === baseBranch,
+      );
+      expect(branchReferences.map((code) => code.textContent)).toEqual([branch, baseBranch]);
+      expect(branchReferences.every((code) => code.classList.contains("wrap-anywhere"))).toBe(true);
+      for (const [name, label] of [
+        ["Item type", typeLabel],
+        ["Item priority", priorityLabel],
+      ]) {
+        const trigger = container.querySelector(`[aria-label="${name}"]`);
+        expect(trigger?.classList.contains("min-h-11")).toBe(false);
+        expect(trigger?.classList.contains("h-11")).toBe(false);
+        expect(trigger?.querySelector(".truncate")?.textContent).toBe(label);
+      }
+      const removeRoadBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove tag road"]',
+      );
+      expect(removeRoadBtn).not.toBeNull();
+      expect(removeRoadBtn?.classList.contains("size-4")).toBe(true);
+      expect(removeRoadBtn?.classList.contains("size-11")).toBe(false);
+      for (const label of ["Add image", "Delete item", "Approve & Ship"]) {
+        const btn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((el) =>
+          el.textContent?.includes(label),
+        );
+        expect(btn).toBeDefined();
+        expect(btn?.className).not.toMatch(
+          /\b(min-h-11|h-11|max-md:min-h-11|pointer-coarse:min-h-11)\b/,
+        );
+      }
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Add custom tag"]',
+      )!;
+      expect(input.classList.contains("text-base")).toBe(true);
+      expect(input.classList.contains("h-7")).toBe(true);
+      expect(input.classList.contains("h-11")).toBe(false);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          "phone",
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () =>
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+      );
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, tags: ["road", "props", "phone"] },
+      });
+    } finally {
+      await unmount();
+    }
   });
 
   it("renders headings (at h4+ under h3 sections), emphasis, nested lists, inline code, code blocks, links, file:// links, tables, hr, and details", async () => {
@@ -1735,10 +1850,11 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     ];
 
     const onClose = vi.fn();
-    const { container, unmount } = await renderInAppRoot({ onClose });
+    const { unmount } = await renderInAppRoot({ onClose });
 
     try {
-      const tileButton = container.querySelector<HTMLButtonElement>(
+      const panel = document.querySelector('[role="dialog"][aria-label="Item details"]')!;
+      const tileButton = panel.querySelector<HTMLButtonElement>(
         'button[aria-label="Preview Downtown view"]',
       )!;
       expect(tileButton).not.toBeNull();
@@ -1888,10 +2004,11 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
         },
       ],
     });
-    const { container, rerender, unmount } = await renderInAppRoot({ item: itemA, notes: [] });
+    const { rerender, unmount } = await renderInAppRoot({ item: itemA, notes: [] });
 
     try {
-      const tileButton = container.querySelector<HTMLButtonElement>(
+      const panel = document.querySelector('[role="dialog"][aria-label="Item details"]')!;
+      const tileButton = panel.querySelector<HTMLButtonElement>(
         'button[aria-label="Preview shot.png"]',
       )!;
       await act(async () => {
@@ -1928,6 +2045,141 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
       addListenerSpy.mockRestore();
       historyBackSpy.mockRestore();
       await unmount();
+    }
+  });
+});
+
+describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
+  it("shows readable failure reason, routes to Release History without a deploy chat, and disables Accept as-is under a hold", async () => {
+    const onOpenDeployHistory = vi.fn();
+    const reason = "The Deploy Agent prompt state was lost.";
+    const recovery = await renderPanel({
+      item: makeItem({
+        title: "Resolve failed deploy for v1.4.0",
+        description: `${reason}\n\nUse the matching Release History entry to diagnose the failure.`,
+        deployRecovery: {
+          releaseId: "release-v1.4.0" as never,
+          targetBranch: "release/1.4",
+          deployThreadId: null,
+          failedAt: "2026-12-10T10:10:00.000Z",
+          reason,
+          manual: false,
+        },
+      }),
+      onOpenDeployHistory,
+    });
+    try {
+      const recoverySection = recovery.container.querySelector(
+        'section[aria-label="Deploy recovery"]',
+      );
+      expect(recoverySection?.textContent).toContain(reason);
+      expect(recoverySection?.textContent).not.toContain("Open Deploy chat");
+      const historyButton = Array.from(
+        recoverySection?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+      ).find((button) => button.textContent?.includes("Open Release History"));
+      expect(historyButton).toBeDefined();
+      await act(async () => {
+        historyButton!.click();
+      });
+      expect(onOpenDeployHistory).toHaveBeenCalledTimes(1);
+    } finally {
+      await recovery.unmount();
+    }
+
+    const capacity = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        deployRecovery: {
+          releaseId: "release-v1.5.0" as never,
+          targetBranch: "main",
+          deployThreadId: "thread-deploy-1" as ThreadId,
+          failedAt: "2026-12-10T10:15:00.000Z",
+          reason: "The release build failed.",
+          manual: true,
+          capacityHold: true,
+        },
+      }),
+      onOpenDeployHistory,
+    });
+    try {
+      const recoverySection = capacity.container.querySelector(
+        'section[aria-label="Deploy recovery"]',
+      );
+      expect(recoverySection?.textContent).toContain("View unresolved releases");
+      expect(recoverySection?.textContent).not.toContain("Open Deploy chat");
+    } finally {
+      await capacity.unmount();
+    }
+
+    const heldNeedsYou = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "turn-failed",
+          message: "Provider error",
+          at: "2026-12-10T10:20:00.000Z",
+        },
+      }),
+      activationHold: "Resolve the priority blocker before starting other work on this board.",
+    });
+    try {
+      const acceptButton = Array.from(
+        heldNeedsYou.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Accept as Done"));
+      expect(acceptButton).toBeDefined();
+      expect(acceptButton!.disabled).toBe(true);
+      expect(heldNeedsYou.container.textContent).toContain("Resolve the priority blocker");
+      const shortErrorToggle = Array.from(
+        heldNeedsYou.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Show full error"));
+      expect(shortErrorToggle).toBeUndefined();
+    } finally {
+      await heldNeedsYou.unmount();
+    }
+
+    const longAttentionMessage = [
+      "Could not fast-forward main because local changes in the base checkout overlap:",
+      "- apps/server/src/vibe/VibeScheduler.ts",
+      "- apps/server/src/vibe/vibeGit.ts",
+      "- apps/web/src/components/vibe/VibeItemDetailPanel.tsx",
+      "Please commit or stash those edits before retrying.",
+    ].join("\n");
+    const longAttentionPanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "merge-blocked",
+          message: longAttentionMessage,
+          at: "2026-12-10T10:25:00.000Z",
+        },
+      }),
+    });
+    try {
+      const toggleButton = Array.from(
+        longAttentionPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.trim() === "Show full error");
+      expect(toggleButton).toBeDefined();
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
+      const clampedBody = toggleButton?.previousElementSibling;
+      expect(clampedBody?.className).toContain("line-clamp-3");
+      expect(clampedBody?.className).toContain("whitespace-pre-wrap");
+
+      await act(async () => {
+        toggleButton!.click();
+      });
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("true");
+      expect(toggleButton?.textContent?.trim()).toBe("Show less");
+      expect(clampedBody?.className).not.toContain("line-clamp-3");
+      expect(clampedBody?.className).toContain("overflow-y-auto");
+
+      await act(async () => {
+        toggleButton!.click();
+      });
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
+      expect(toggleButton?.textContent?.trim()).toBe("Show full error");
+      expect(clampedBody?.className).toContain("line-clamp-3");
+    } finally {
+      await longAttentionPanel.unmount();
     }
   });
 });

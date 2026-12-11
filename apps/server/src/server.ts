@@ -292,17 +292,22 @@ const PlatformServicesLive = Layer.unwrap(
   }),
 );
 
-const ProviderCommandReactorWithActionApprovalLive = Layer.mergeAll(
-  ActionApprovalBroker.layer,
-  ProviderCommandReactorLive.pipe(Layer.provide(ActionApprovalBroker.layer)),
-);
-
 // A compaction scheduled from Settings runs first: it needs the database file
 // to itself, before the SQLite client below opens it. The HTTP listener is
 // already up by then and labels its "starting" page while it runs.
 const PersistenceLayerLive = Layer.empty.pipe(
   Layer.provideMerge(SqlitePersistenceLayerLive),
   Layer.provideMerge(DatabaseCompaction.startupLayer),
+);
+
+const VibePersistenceLive = VibeStoreLive.pipe(Layer.provide(PersistenceLayerLive));
+
+const ProviderCommandReactorWithActionApprovalLive = Layer.mergeAll(
+  ActionApprovalBroker.layer,
+  ProviderCommandReactorLive.pipe(
+    Layer.provide(ActionApprovalBroker.layer),
+    Layer.provide(VibePersistenceLive),
+  ),
 );
 
 const ThreadArtifactLayerLive = ThreadArtifactService.layer.pipe(
@@ -337,6 +342,7 @@ const ProviderSessionDirectoryLayerLive = ProviderSessionDirectoryLive.pipe(
 // NDJSON writers and is provided at the outer runtime layer so both
 // `ProviderService` and the per-instance drivers read the same logger pair.
 const ProviderLayerLive = ProviderServiceLive.pipe(
+  Layer.provide(VibePersistenceLive),
   Layer.provide(ProviderAdapterRegistryLive),
   Layer.provideMerge(ProviderSessionDirectoryLayerLive),
 );
@@ -467,9 +473,8 @@ const VmAgentTaskSchedulerLayerLive = VmAgentTaskSchedulerLive.pipe(
 // stays small enough for the compiler to resolve.
 const VibeLayerLive = VibeSchedulerLive.pipe(
   Layer.provideMerge(VibeBoardsLive),
-  Layer.provideMerge(VibeStoreLive),
+  Layer.provideMerge(VibePersistenceLive),
   Layer.provide(Layer.mergeAll(OrchestrationLayerLive, GitVcsDriver.layer)),
-  Layer.provide(PersistenceLayerLive),
 );
 
 const WorkspaceEntriesLayerLive = WorkspaceEntries.layer.pipe(Layer.provide(WorkspacePaths.layer));

@@ -9,7 +9,9 @@ import { useModalInertBackground } from "./modalInert";
 import {
   DIALOG_BACKDROP_CLASS,
   DIALOG_MOBILE_SHEET_CLASS,
+  DIALOG_MOBILE_SHEET_VIEWPORT_CLASS,
   DIALOG_POPUP_CLASS,
+  DIALOG_VIEWPORT_CLASS,
 } from "~/components/ui/dialog-styles";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import {
@@ -46,11 +48,7 @@ function DialogViewport({ className, style, ...props }: DialogPrimitive.Viewport
   const { style: viewportStyle, keyboardOpen } = useVisualViewportOverlayStyle();
   return (
     <DialogPrimitive.Viewport
-      className={cn(
-        "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4",
-        className,
-        keyboardOpen && "max-sm:pt-2",
-      )}
+      className={cn(DIALOG_VIEWPORT_CLASS, className, keyboardOpen && "max-sm:pt-2")}
       data-keyboard-open={keyboardOpen ? "true" : undefined}
       data-slot="dialog-viewport"
       style={viewportStyle ? { ...viewportStyle, ...style } : style}
@@ -97,9 +95,7 @@ function DialogPopup({
   return (
     <DialogPortal>
       <DialogBackdrop />
-      <DialogViewport
-        className={cn(bottomStickOnMobile && "max-sm:grid-rows-[1fr_auto] max-sm:p-0 max-sm:pt-12")}
-      >
+      <DialogViewport className={cn(bottomStickOnMobile && DIALOG_MOBILE_SHEET_VIEWPORT_CLASS)}>
         <DialogPrimitive.Popup
           ref={mergedRef}
           aria-modal="true"

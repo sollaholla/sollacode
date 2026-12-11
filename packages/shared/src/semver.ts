@@ -140,6 +140,110 @@ export function compareSemverVersions(left: string, right: string): number {
   return 0;
 }
 
+export interface ParsedStrictSemver {
+  readonly major: bigint;
+  readonly minor: bigint;
+  readonly patch: bigint;
+  readonly prerelease: ReadonlyArray<string>;
+}
+
+const STRICT_SEMVER_PATTERN =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+
+/**
+ * Parses a strict SemVer 2.0.0 string (with an optional leading `v`/`V`),
+ * rejecting leading zeroes in numeric identifiers and empty dot-separated
+ * prerelease or build-metadata segments. Uses BigInt for core `major`, `minor`,
+ * and `patch` fields while keeping prerelease segments as raw strings (numeric
+ * prerelease identifiers are compared as BigInt by `compareParsedStrictSemver`).
+ */
+export function parseStrictSemver(raw: string): ParsedStrictSemver | null {
+  const trimmed = raw.trim().replace(/^v/i, "");
+  const match = STRICT_SEMVER_PATTERN.exec(trimmed);
+  if (!match) {
+    return null;
+  }
+  const majorSegment = match[1];
+  const minorSegment = match[2];
+  const patchSegment = match[3];
+  if (majorSegment === undefined || minorSegment === undefined || patchSegment === undefined) {
+    return null;
+  }
+  const prerelease = match[4] ? match[4].split(".") : [];
+  return {
+    major: BigInt(majorSegment),
+    minor: BigInt(minorSegment),
+    patch: BigInt(patchSegment),
+    prerelease,
+  };
+}
+
+/**
+ * Compares two already-parsed strict SemVer 2.0.0 values, comparing numeric
+ * prerelease identifiers as BigInt to avoid IEEE-754 precision loss.
+ */
+export function compareParsedStrictSemver(
+  left: ParsedStrictSemver,
+  right: ParsedStrictSemver,
+): number {
+  if (left.major !== right.major) {
+    return left.major < right.major ? -1 : 1;
+  }
+  if (left.minor !== right.minor) {
+    return left.minor < right.minor ? -1 : 1;
+  }
+  if (left.patch !== right.patch) {
+    return left.patch < right.patch ? -1 : 1;
+  }
+  if (left.prerelease.length === 0 && right.prerelease.length === 0) {
+    return 0;
+  }
+  if (left.prerelease.length === 0) {
+    return 1;
+  }
+  if (right.prerelease.length === 0) {
+    return -1;
+  }
+  const maxLength = Math.max(left.prerelease.length, right.prerelease.length);
+  for (let index = 0; index < maxLength; index += 1) {
+    const leftId = left.prerelease[index];
+    const rightId = right.prerelease[index];
+    if (leftId === undefined) return -1;
+    if (rightId === undefined) return 1;
+    if (leftId === rightId) continue;
+    const leftNumeric = SEMVER_NUMBER_SEGMENT.test(leftId);
+    const rightNumeric = SEMVER_NUMBER_SEGMENT.test(rightId);
+    if (leftNumeric && rightNumeric) {
+      const leftBig = BigInt(leftId);
+      const rightBig = BigInt(rightId);
+      if (leftBig !== rightBig) return leftBig < rightBig ? -1 : 1;
+    } else if (leftNumeric) {
+      return -1;
+    } else if (rightNumeric) {
+      return 1;
+    } else {
+      return leftId < rightId ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Compares two strict SemVer 2.0.0 strings and fails closed (throws) if either
+ * operand is not a valid SemVer 2.0.0 version.
+ */
+export function compareStrictSemverVersions(left: string, right: string): number {
+  const parsedLeft = parseStrictSemver(left);
+  if (!parsedLeft) {
+    throw new Error(`Invalid semantic version: ${JSON.stringify(left)}`);
+  }
+  const parsedRight = parseStrictSemver(right);
+  if (!parsedRight) {
+    throw new Error(`Invalid semantic version: ${JSON.stringify(right)}`);
+  }
+  return compareParsedStrictSemver(parsedLeft, parsedRight);
+}
+
 /**
  * Small semver range checker for CLI/runtime gates.
  *

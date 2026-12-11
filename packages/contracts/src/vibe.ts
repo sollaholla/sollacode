@@ -202,6 +202,17 @@ export type VibeAttention = typeof VibeAttention.Type;
 export const VibeWorkspaceKind = Schema.Literals(["worktree", "folder"]);
 export type VibeWorkspaceKind = typeof VibeWorkspaceKind.Type;
 
+export const VibeGitRepoPath = Schema.String.check(Schema.isMaxLength(4096));
+
+const VibeRepositoryFields = {
+  deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  deployWorkspaceRoot: Schema.optionalKey(Schema.String),
+  gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  workspaceRoot: Schema.optionalKey(Schema.String),
+  gitDetectionReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+};
+
 export const VibeBoard = Schema.Struct({
   projectId: ProjectId,
   status: VibeBoardStatus,
@@ -224,6 +235,9 @@ export const VibeBoard = Schema.Struct({
   ),
   /** Whether passed worktree items wait in Done/Release for approval or auto-merge on pass. */
   releaseApproval: Schema.optionalKey(VibeReleaseApprovalMode),
+  /** Explicit host path. Null uses project-folder detection. */
+  gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
   /** Target branch that Release merges Done items into; `null` uses the repository's current base branch. */
   targetBranch: Schema.NullOr(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
@@ -257,7 +271,32 @@ export const VibeBoard = Schema.Struct({
 });
 export type VibeBoard = typeof VibeBoard.Type;
 
+export const VibeDeployFailureCategory = Schema.Literals([
+  "build",
+  "tests",
+  "configuration",
+  "authentication",
+  "artifact",
+  "rollout",
+  "verification",
+  "other",
+]);
+export type VibeDeployFailureCategory = typeof VibeDeployFailureCategory.Type;
+
+export const VibeDeployRecovery = Schema.Struct({
+  releaseId: VibeReleaseId,
+  targetBranch: Schema.NullOr(Schema.String),
+  deployThreadId: Schema.NullOr(ThreadId),
+  failedAt: IsoDateTime,
+  reason: Schema.optionalKey(Schema.String),
+  /** A person must decide whether to retry the recovery or handle the deploy separately. */
+  manual: Schema.Boolean,
+  capacityHold: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeDeployRecovery = typeof VibeDeployRecovery.Type;
+
 export const VibeItem = Schema.Struct({
+  repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   itemId: VibeItemId,
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
@@ -297,6 +336,7 @@ export const VibeItem = Schema.Struct({
   mergePriority: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** True while an acknowledged reviewer-edit checkout is still awaiting scheduler handoff/commit. */
   pendingCheckoutHandoff: Schema.optionalKey(Schema.Boolean),
+  deployRecovery: Schema.optionalKey(VibeDeployRecovery),
   itemType: Schema.optionalKey(Schema.NullOr(VibeItemType)),
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   tags: Schema.optionalKey(Schema.Array(VibeTag)),
@@ -364,6 +404,10 @@ export const VibeReleaseMemberOutcome = Schema.Union([
 export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 
 export const VibeReleaseHistoryEntry = Schema.Struct({
+  pendingAutoDeploy: Schema.optionalKey(Schema.Boolean),
+  deployApprovalRequired: Schema.optionalKey(Schema.Boolean),
+  deployConfigured: Schema.optionalKey(Schema.Boolean),
+  workspaceRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   releaseId: VibeReleaseId,
   projectId: ProjectId,
   baseBranch: Schema.NullOr(Schema.String),
@@ -397,12 +441,79 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   deployCompletedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  hasPreviousDeployAttempts: Schema.optionalKey(Schema.Boolean),
+  /** Latest archived attempt, used to refresh open deploy history. */
+  latestArchivedDeployAttemptId: Schema.optionalKey(NonNegativeInt),
+  /** When the current failed deploy was acknowledged, if it has been. */
+  deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** True when a strictly newer release in the same workspace and branch has already deployed successfully. */
+  supersededByDeploy: Schema.optionalKey(Schema.Boolean),
+  /** True when a strictly newer release in the same workspace and branch is currently queued or running a deploy. */
+  blockedByNewerDeploy: Schema.optionalKey(Schema.Boolean),
 });
 export type VibeReleaseHistoryEntry = typeof VibeReleaseHistoryEntry.Type;
 
+export const VibeReleaseHistoryCursor = Schema.Struct({
+  createdAt: IsoDateTime,
+  releaseId: VibeReleaseId,
+});
+export type VibeReleaseHistoryCursor = typeof VibeReleaseHistoryCursor.Type;
+
+export const VibeReleaseHistoryInput = Schema.Struct({
+  projectId: ProjectId,
+  before: Schema.optionalKey(VibeReleaseHistoryCursor),
+  failuresOnly: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeReleaseHistoryInput = typeof VibeReleaseHistoryInput.Type;
+
+export const VibeReleaseHistoryPage = Schema.Struct({
+  releases: Schema.Array(VibeReleaseHistoryEntry),
+  next: Schema.NullOr(VibeReleaseHistoryCursor),
+});
+export type VibeReleaseHistoryPage = typeof VibeReleaseHistoryPage.Type;
+
+export const VibeDeployAttempt = Schema.Struct({
+  attemptId: NonNegativeInt,
+  deployStatus: Schema.Literals(["succeeded", "failed"]),
+  deployThreadId: VibeReleaseHistoryEntry.fields.deployThreadId,
+  deploySummary: VibeReleaseHistoryEntry.fields.deploySummary,
+  deployError: VibeReleaseHistoryEntry.fields.deployError,
+  deployStartedAt: VibeReleaseHistoryEntry.fields.deployStartedAt,
+  deployCompletedAt: VibeReleaseHistoryEntry.fields.deployCompletedAt,
+  deployFailureAcknowledgedAt: VibeReleaseHistoryEntry.fields.deployFailureAcknowledgedAt,
+});
+export type VibeDeployAttempt = typeof VibeDeployAttempt.Type;
+
+export const VibeDeployAttemptsInput = Schema.Struct({
+  projectId: ProjectId,
+  releaseId: VibeReleaseId,
+  beforeAttemptId: Schema.optionalKey(NonNegativeInt),
+});
+export type VibeDeployAttemptsInput = typeof VibeDeployAttemptsInput.Type;
+
+export const VibeDeployAttemptsPage = Schema.Struct({
+  attempts: Schema.Array(VibeDeployAttempt),
+  nextBeforeAttemptId: Schema.NullOr(NonNegativeInt),
+});
+export type VibeDeployAttemptsPage = typeof VibeDeployAttemptsPage.Type;
+
 export const VibeBoardSnapshot = Schema.Struct({
   board: VibeBoard,
+  ...VibeRepositoryFields,
   items: Schema.Array(VibeItem),
+  pendingInterrupts: Schema.optionalKey(Schema.Boolean),
+  interruptStopUnconfirmed: Schema.optionalKey(Schema.Boolean),
+  unconfirmedInterruptThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
+  deployHolds: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        releaseId: VibeReleaseId,
+        itemId: VibeItemId,
+      }),
+    ),
+  ),
   /** The newest notes of each item, at most `VIBE_SNAPSHOT_NOTES_PER_ITEM` per item, oldest first. */
   notes: Schema.Array(VibeNote),
   reviews: Schema.Array(VibeReview),
@@ -410,6 +521,10 @@ export const VibeBoardSnapshot = Schema.Struct({
   recentReleases: Schema.Array(VibeReleaseHistoryEntry).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /** Current deploy failures requiring attention across the whole board. */
+  failedDeployCount: Schema.optionalKey(NonNegativeInt),
+  /** Queued or running deploys across the whole board. */
+  activeDeployCount: Schema.optionalKey(NonNegativeInt),
   /** Whether items get their own git worktree; `false` for a folder that is not a git repository. */
   usesWorktrees: Schema.Boolean,
   /** Repository's detected base branch, or `null` for non-worktree boards. */
@@ -563,6 +678,11 @@ export const VibeBoardUpdateInput = Schema.Struct({
   releaseModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   releaseApproval: Schema.optional(VibeReleaseApprovalMode),
   targetBranch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
+  expectedWorkspaceRoot: Schema.optionalKey(Schema.String),
+  expectedGitRepoPath: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   autoReleaseReview: Schema.optional(Schema.Boolean),
   deployMode: Schema.optional(VibeDeployMode),
   deployWorkflowFiles: Schema.optional(
@@ -708,6 +828,7 @@ export const VibeReleaseMergeStatus = Schema.Literals(["clean", "conflict", "unk
 export type VibeReleaseMergeStatus = typeof VibeReleaseMergeStatus.Type;
 
 export const VibeReleasePreviewItem = Schema.Struct({
+  repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   itemId: VibeItemId,
   title: TrimmedNonEmptyString,
   status: VibeItemStatus,
@@ -731,7 +852,16 @@ export const VibeReleasePreviewItem = Schema.Struct({
 });
 export type VibeReleasePreviewItem = typeof VibeReleasePreviewItem.Type;
 
+export const VibeReleasePreviewInput = Schema.Struct({
+  projectId: ProjectId,
+  releaseId: Schema.optionalKey(VibeReleaseId),
+});
+
 export const VibeReleasePreviewResult = Schema.Struct({
+  ...VibeRepositoryFields,
+  boardUpdatedAt: Schema.optionalKey(IsoDateTime),
+  repositorySuggestions: Schema.optionalKey(Schema.Array(Schema.String)),
+  stagedInOtherRepositories: Schema.optionalKey(NonNegativeInt),
   projectId: ProjectId,
   usesWorktrees: Schema.Boolean,
   baseBranch: Schema.NullOr(Schema.String),
@@ -759,11 +889,13 @@ export const VibeReleasePreviewResult = Schema.Struct({
   totalAdditions: NonNegativeInt,
   totalDeletions: NonNegativeInt,
   recentReleases: Schema.Array(VibeReleaseHistoryEntry),
+  focusedRelease: Schema.optionalKey(Schema.NullOr(VibeReleaseHistoryEntry)),
 });
 export type VibeReleasePreviewResult = typeof VibeReleasePreviewResult.Type;
 
 export const VibeReleaseShipInput = Schema.Struct({
   projectId: ProjectId,
+  repositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** When omitted, approves and ships every item currently staged in `ready-to-release`. */
   itemIds: Schema.optional(Schema.Array(VibeItemId)),
   /** Optional explicit target branch override for this release. */
@@ -785,10 +917,24 @@ export const VibeReleaseRejectInput = Schema.Struct({
 });
 export type VibeReleaseRejectInput = typeof VibeReleaseRejectInput.Type;
 
-export const VibeReleaseDeployInput = Schema.Struct({
-  releaseId: VibeReleaseId,
-});
+export const VibeReleaseDeployInput = Schema.Union([
+  Schema.Struct({
+    releaseId: VibeReleaseId,
+    cancelPending: Schema.optionalKey(Schema.Literal(true)),
+  }),
+  Schema.Struct({ projectId: ProjectId, workspaceRoot: Schema.optionalKey(Schema.String) }),
+]);
 export type VibeReleaseDeployInput = typeof VibeReleaseDeployInput.Type;
+
+export const VibeReleaseAcknowledgeDeployFailureInput = Schema.Struct({
+  projectId: Schema.optionalKey(ProjectId),
+  releaseId: VibeReleaseId,
+  /** Identify the failed attempt shown to the caller. */
+  deployCompletedAt: Schema.NullOr(IsoDateTime),
+  deployThreadId: Schema.NullOr(ThreadId),
+});
+export type VibeReleaseAcknowledgeDeployFailureInput =
+  typeof VibeReleaseAcknowledgeDeployFailureInput.Type;
 
 // ---------------------------------------------------------------------------
 // Errors

@@ -4,13 +4,22 @@ import type { EnvironmentId, ProjectId, VibeBoardSummary } from "@t3tools/contra
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
+import {
+  expectSafeScrollport,
+  inBrowser,
+  simulateBottomSafeArea,
+} from "../../../test/browserGeometry";
 
 const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
   overviewAtom: { _tag: "overview" },
   overviewResult: null as unknown,
   navigate: vi.fn(),
+  refresh: vi.fn(),
+  isLoading: false,
+  error: null as string | null,
+  isElectron: false,
   configs: new Map<
     string,
     { readonly vibeBoards?: boolean; readonly environment: { readonly label: string } }
@@ -58,11 +67,19 @@ vi.mock("../../state/vibe", () => ({
   },
 }));
 
+vi.mock("../../env", () => ({
+  get isElectron() {
+    return fixture.isElectron;
+  },
+}));
+
 vi.mock("../../lib/projectStatisticsState", () => ({
   useProjectOverviews: () => ({
     overviews: fixture.projectOverviews,
     environments: [{ result: { generatedAt: "2026-12-10T12:00:00.000Z" } }],
-    refresh: vi.fn(),
+    isLoading: fixture.isLoading,
+    error: fixture.error,
+    refresh: fixture.refresh,
   }),
 }));
 
@@ -70,8 +87,12 @@ vi.mock("../ProjectFavicon", () => ({
   ProjectFavicon: () => null,
 }));
 
+import {
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+} from "../../workspaceTitlebar";
 import { SidebarProvider } from "../ui/sidebar";
-import { VibeOverviewPage } from "./VibeOverviewPage";
+import { getVibeOverviewHeaderClassName, VibeOverviewPage } from "./VibeOverviewPage";
 
 function makeBoardSummary(
   projectId: string,
@@ -98,9 +119,14 @@ function makeBoardSummary(
 }
 
 describe("VibeOverviewPage", () => {
+  const it = defineTest.skipIf(inBrowser);
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     fixture.navigate.mockReset();
+    fixture.refresh.mockReset();
+    fixture.isLoading = false;
+    fixture.error = null;
+    fixture.isElectron = false;
     fixture.configs = new Map([
       ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
     ]);
@@ -112,6 +138,614 @@ describe("VibeOverviewPage", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("bounds long project and environment labels and opens the same scoped board", async () => {
+    const environmentId = "env-1" as EnvironmentId;
+    const projectId = "proj-long-name" as ProjectId;
+    const title = "LongProjectIdentifier".repeat(8);
+    const environmentLabel = "LongEnvironmentIdentifier".repeat(6);
+    fixture.configs = new Map([
+      [environmentId, { vibeBoards: true, environment: { label: environmentLabel } }],
+      ["env-2", { vibeBoards: true, environment: { label: "Second studio" } }],
+    ]);
+    fixture.projects = [{ environmentId, id: projectId, title, workspaceRoot: "/Users/me/acme" }];
+    fixture.overviewResult = AsyncResult.success({ boards: [makeBoardSummary(projectId)] });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const titleElement = container.querySelector('[data-testid="vibe-overview-project-title"]')!;
+      expect(titleElement.textContent).toBe(title);
+      expect(titleElement.classList.contains("wrap-anywhere")).toBe(true);
+      const card = titleElement.closest("button")!;
+      expect(card.textContent).toContain(environmentLabel);
+      expect(card.querySelector("button, [tabindex]")).toBeNull();
+      await act(async () => card.click());
+      expect(fixture.navigate).toHaveBeenCalledWith({
+        to: "/vibe/$environmentId/$projectId",
+        params: { environmentId, projectId },
+      });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("pins a single-row workspace top bar with accessible refresh loading guard, safe-area parity, and zero-project handling", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      // Zero-project state omits summary strips and the no-op Refresh action.
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[data-testid="vibe-overview-summary"]')).toBeNull();
+      expect(container.querySelector('[data-testid="vibe-overview-mobile-summary"]')).toBeNull();
+      expect(container.querySelector('button[aria-label="Refresh stats"]')).toBeNull();
+
+      // Initial load with projects should not announce a user-initiated refresh.
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-1" as ProjectId,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+        },
+      ];
+      fixture.projectOverviews = [
+        {
+          project: { environmentId: "env-1" as EnvironmentId, id: "proj-1" as ProjectId },
+          statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 12_500 }] } },
+        },
+      ];
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      const main = container.querySelector<HTMLElement>("main#main-content");
+      const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]');
+      const scrollport = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-overview-scrollport"]',
+      );
+      expect(main).not.toBeNull();
+      expect(header).not.toBeNull();
+      expect(scrollport).not.toBeNull();
+      expect(main?.classList.contains("max-md:pb-safe")).toBe(true);
+      expect(main?.classList.contains("surface-grain")).toBe(true);
+      expect(header?.parentElement).toBe(main);
+      expect(scrollport?.parentElement).toBe(main);
+      expect(header?.classList.contains("workspace-topbar")).toBe(true);
+      expect(header?.className).not.toContain("safe-area-inset-top");
+      expect(header?.className).toContain("safe-area-inset-left");
+      expect(header?.className).toContain("safe-area-inset-right");
+      expect(header?.textContent).toContain(
+        "Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.",
+      );
+
+      const content = scrollport?.querySelector(".max-w-6xl");
+      expect(content?.className).toContain("safe-area-inset-left");
+      expect(content?.className).toContain("safe-area-inset-right");
+
+      const refreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh stats"]',
+      );
+      expect(refreshButton).not.toBeNull();
+      expect(refreshButton?.hasAttribute("title")).toBe(false);
+      expect(refreshButton?.querySelector(".sr-only")).toBeNull();
+      expect(refreshButton?.disabled).toBe(false);
+      expect(refreshButton?.getAttribute("aria-disabled")).toBeNull();
+      expect(refreshButton?.getAttribute("aria-busy")).toBeNull();
+
+      await act(async () => {
+        refreshButton?.focus();
+        refreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      expect(
+        container.querySelector('[data-testid="vibe-overview-summary"]')?.textContent,
+      ).toContain("1 project");
+      expect(
+        container.querySelector('[data-testid="vibe-overview-mobile-summary"]')?.textContent,
+      ).toContain("12.5K tokens (30d)");
+
+      // Loading state uses aria-disabled (preserving keyboard focus & tooltip reachability),
+      // suppresses press-scale, announces status for user-initiated refreshes, and blocks duplicate clicks.
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const loadingRefreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refreshing stats"]',
+      );
+      expect(loadingRefreshButton).not.toBeNull();
+      expect(loadingRefreshButton?.disabled).toBe(false);
+      expect(loadingRefreshButton?.getAttribute("aria-disabled")).toBe("true");
+      expect(loadingRefreshButton?.getAttribute("aria-busy")).toBe("true");
+      expect(loadingRefreshButton?.hasAttribute("data-no-press-scale")).toBe(true);
+      expect(document.activeElement).toBe(loadingRefreshButton);
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe(
+        "Refreshing project stats…",
+      );
+      await act(async () => {
+        loadingRefreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      // Completing the user-initiated refresh announces completion.
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe("Project stats updated.");
+
+      // A subsequent background reload (without a user click) resets to silent and stays silent.
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe("");
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe("");
+
+      // Error completion on a second user-initiated refresh announces the failure cleanly.
+      const retryRefreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh stats"]',
+      );
+      await act(async () => {
+        retryRefreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(2);
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      fixture.isLoading = false;
+      fixture.error = "Network timeout";
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(header?.querySelector('[role="status"]')?.textContent).toBe(
+        "Couldn't refresh project stats.",
+      );
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("guards repeat clicks during requested, disarms without isLoading, and auto-clears completion status", async () => {
+    vi.useFakeTimers();
+    fixture.projects = [
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-1" as ProjectId,
+        title: "Acme",
+        workspaceRoot: "/Users/me/acme",
+      },
+    ];
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const refreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh stats"]',
+      );
+      await act(async () => {
+        refreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      // A second click while still in the requested phase (before isLoading flips true) is ignored.
+      await act(async () => {
+        refreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      // If refresh() settles without toggling isLoading, disarm after fallback timeout.
+      await act(async () => {
+        vi.advanceTimersByTime(600);
+      });
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+
+      // After a completed user-initiated refresh, the completion message auto-clears so it does not linger.
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Refresh stats"]')?.click();
+      });
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      fixture.isLoading = false;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        "Project stats updated.",
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(4100);
+      });
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves workspace-topbar height and md-only collapsed sidebar inset in Electron", async () => {
+    fixture.isElectron = true;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]');
+      expect(header?.classList.contains("workspace-topbar")).toBe(true);
+      expect(header?.classList.contains("drag-region")).toBe(true);
+      // Electron keeps workspace-topbar height on narrow WCO windows, clears --workspace-controls-left below md,
+      // and applies collapsed-sidebar inset only from md up where SidebarControl exists.
+      expect(header?.classList.contains("max-md:h-12")).toBe(false);
+      expect(header?.classList.contains("pl-[var(--workspace-controls-left)]")).toBe(true);
+      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS)).toBe(true);
+      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS)).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the top bar single-row, exact height, non-truncating, and full-width across mobile and desktop viewports",
+    async () => {
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-1" as ProjectId,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+        },
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-2" as ProjectId,
+          title: "Studio",
+          workspaceRoot: "/Users/me/studio",
+        },
+      ];
+      fixture.projectOverviews = [
+        {
+          project: { environmentId: "env-1" as EnvironmentId, id: "proj-1" as ProjectId },
+          statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 25_000 }] } },
+        },
+      ];
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        // 1. Mobile 375x812: exact 48px single-row bar, compact 32x32 controls, no heading truncation.
+        await page.viewport(375, 812);
+        await act(async () =>
+          root.render(
+            <SidebarProvider className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          ),
+        );
+
+        const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]')!;
+        const sidebarToggle = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle main sidebar"]',
+        )!;
+        const sidebarToggleIcon = sidebarToggle.querySelector<SVGSVGElement>("svg")!;
+        const heading = header.querySelector<HTMLElement>("h1")!;
+        const subtitle = header.querySelector<HTMLElement>("p")!;
+        const refreshButton = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        const refreshIcon = refreshButton.querySelector<SVGSVGElement>("svg")!;
+        const desktopSummary = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-overview-summary"]',
+        )!;
+        const mobileSummary = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-overview-mobile-summary"]',
+        )!;
+
+        const headerRect = header.getBoundingClientRect();
+        const toggleRect = sidebarToggle.getBoundingClientRect();
+        const toggleIconRect = sidebarToggleIcon.getBoundingClientRect();
+        const headingRect = heading.getBoundingClientRect();
+        const refreshRect = refreshButton.getBoundingClientRect();
+        const refreshIconRect = refreshIcon.getBoundingClientRect();
+
+        expect(headerRect.height).toBeCloseTo(48, 0);
+        // Header stays transparent so <main>'s surface-grain renders continuously across the top bar.
+        expect(getComputedStyle(header).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
+        expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
+        const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
+        expect(Math.abs(centerY(toggleRect) - centerY(headingRect))).toBeLessThanOrEqual(4);
+        expect(Math.abs(centerY(refreshRect) - centerY(headingRect))).toBeLessThanOrEqual(4);
+        expect(refreshRect.left).toBeGreaterThan(headingRect.right);
+        expect(toggleRect.width).toBeCloseTo(32, 0);
+        expect(toggleRect.height).toBeCloseTo(32, 0);
+        expect(refreshRect.width).toBeCloseTo(32, 0);
+        expect(refreshRect.height).toBeCloseTo(32, 0);
+        // Balanced 16x16 mobile edge icon weight on both left and right ghost buttons.
+        expect(toggleIconRect.width).toBeCloseTo(16, 0);
+        expect(refreshIconRect.width).toBeCloseTo(16, 0);
+        // Refresh icon inherits current button text color so hover brightens both icon and label.
+        expect(getComputedStyle(refreshIcon).color).toBe(getComputedStyle(refreshButton).color);
+        expect(getComputedStyle(desktopSummary).display).toBe("none");
+        expect(getComputedStyle(mobileSummary).display).not.toBe("none");
+
+        // 2. Tablet / sm breakpoint 680x800: mobile SidebarTrigger and desktop summary + Refresh coexist on one row.
+        header.style.transition = "none";
+        await act(async () => {
+          await page.viewport(680, 800);
+        });
+        const smHeaderRect = header.getBoundingClientRect();
+        const smToggleRect = sidebarToggle.getBoundingClientRect();
+        const smToggleIconRect = sidebarToggleIcon.getBoundingClientRect();
+        const smHeadingRect = heading.getBoundingClientRect();
+        const smRefreshRect = refreshButton.getBoundingClientRect();
+        expect(smHeaderRect.height).toBeCloseTo(48, 0);
+        // SidebarTrigger glyph optically aligns with the 24px (sm:pl-6) scrollport card edge below.
+        expect(smToggleIconRect.left).toBeCloseTo(24, 0);
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
+        expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
+        expect(getComputedStyle(sidebarToggle).display).not.toBe("none");
+        expect(getComputedStyle(desktopSummary).display).not.toBe("none");
+        expect(getComputedStyle(mobileSummary).display).toBe("none");
+        expect(Math.abs(centerY(smToggleRect) - centerY(smHeadingRect))).toBeLessThanOrEqual(4);
+        expect(Math.abs(centerY(smRefreshRect) - centerY(smHeadingRect))).toBeLessThanOrEqual(4);
+        expect(smRefreshRect.height).toBeCloseTo(28, 0);
+        // Refresh label renders at 12px (matching the 12px summary strip, not Button's 14px sm:text-sm).
+        expect(getComputedStyle(refreshButton).fontSize).toBe("12px");
+        expect(getComputedStyle(desktopSummary).fontSize).toBe("12px");
+
+        // 3. Narrow desktop 1024x800 with 288px sidebar open (736px main pane): exact 52px height, no "Vi..." truncation.
+        await act(async () => {
+          await page.viewport(1024, 800);
+          container.style.width = "736px";
+        });
+        const lgHeaderRect = header.getBoundingClientRect();
+        const lgHeadingRect = heading.getBoundingClientRect();
+        const lgRefreshRect = refreshButton.getBoundingClientRect();
+        expect(lgHeaderRect.height).toBeCloseTo(52, 0);
+        expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
+        expect(lgHeadingRect.width).toBeGreaterThanOrEqual(30);
+        expect(getComputedStyle(subtitle).display).toBe("none");
+        expect(Math.abs(centerY(lgRefreshRect) - centerY(lgHeadingRect))).toBeLessThanOrEqual(4);
+        expect(lgRefreshRect.height).toBeCloseTo(28, 0);
+
+        // 4. Wide desktop 1600x900: full-width 52px header, visible xl subtitle without truncating <h1>.
+        await act(async () => {
+          container.style.width = "";
+          await page.viewport(1600, 900);
+        });
+        const wideHeaderRect = header.getBoundingClientRect();
+        const wideContainerRect = container.getBoundingClientRect();
+        const wideRefreshRect = refreshButton.getBoundingClientRect();
+        const wideHeadingRect = heading.getBoundingClientRect();
+        expect(wideHeaderRect.height).toBeCloseTo(52, 0);
+        expect(wideHeaderRect.width).toBeCloseTo(wideContainerRect.width, 0);
+        expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
+        expect(getComputedStyle(subtitle).display).not.toBe("none");
+        expect(Math.abs(centerY(wideRefreshRect) - centerY(wideHeadingRect))).toBeLessThanOrEqual(
+          4,
+        );
+        expect(wideRefreshRect.width).toBeGreaterThan(56);
+        expect(wideRefreshRect.height).toBeCloseTo(28, 0);
+        expect(getComputedStyle(desktopSummary).display).not.toBe("none");
+        expect(getComputedStyle(mobileSummary).display).toBe("none");
+
+        // 5. Collapsed desktop sidebar (1280x800): header shifts left padding to clear SidebarControl while staying full-width 52px.
+        await act(async () => {
+          await page.viewport(1280, 800);
+          root.render(
+            <SidebarProvider key="collapsed" open={false} className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          );
+        });
+        const collapsedHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        const collapsedHeaderRect = collapsedHeader.getBoundingClientRect();
+        const collapsedContainerRect = container.getBoundingClientRect();
+        expect(collapsedHeaderRect.height).toBeCloseTo(52, 0);
+        expect(collapsedHeaderRect.width).toBeCloseTo(collapsedContainerRect.width, 0);
+        expect(Number.parseFloat(getComputedStyle(collapsedHeader).paddingLeft)).toBeGreaterThan(
+          80,
+        );
+        const collapsedRefreshButton = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        expect(getComputedStyle(collapsedRefreshButton).fontSize).toBe("12px");
+
+        // 6. Busy aria-disabled Refresh button suppresses pressed/hover accent fill even when data-pressed is set.
+        fixture.isLoading = true;
+        await act(async () => {
+          root.render(
+            <SidebarProvider key="collapsed" open={false} className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          );
+        });
+        const busyRefreshButton = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refreshing stats"]',
+        )!;
+        busyRefreshButton.setAttribute("data-pressed", "");
+        expect(getComputedStyle(busyRefreshButton).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        busyRefreshButton.removeAttribute("data-pressed");
+
+        // 7. Narrow Electron (< md) clears only --workspace-controls-left (no double inset),
+        //    and .wco resets sm:-mr-2.5 to preserve full right-edge native window control clearance.
+        fixture.isLoading = false;
+        container.classList.add("wco");
+        container.style.setProperty("--workspace-controls-left", "90px");
+        container.style.setProperty("--workspace-native-controls-inset", "140px");
+        await act(async () => {
+          await page.viewport(680, 800);
+          root.render(
+            <SidebarProvider key="electron-narrow" open={false} className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          );
+        });
+        const electronHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        electronHeader.style.transition = "none";
+        electronHeader.className = getVibeOverviewHeaderClassName(true);
+        const electronRefresh = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        const electronHeaderRect = electronHeader.getBoundingClientRect();
+        const electronRefreshRect = electronRefresh.getBoundingClientRect();
+        expect(Number.parseFloat(getComputedStyle(electronHeader).paddingLeft)).toBeCloseTo(90, 0);
+        expect(Number.parseFloat(getComputedStyle(electronHeader).paddingRight)).toBeCloseTo(
+          140,
+          0,
+        );
+        expect(Number.parseFloat(getComputedStyle(electronRefresh).marginRight)).toBeCloseTo(0, 0);
+        expect(electronHeaderRect.right - electronRefreshRect.right).toBeGreaterThanOrEqual(139);
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
+
+  defineTest.runIf(inBrowser)("browser geometry clips project links during scrolling", async () => {
+    fixture.projects = Array.from({ length: 24 }, (_, index) => ({
+      environmentId: "env-1" as EnvironmentId,
+      id: `proj-${index}` as ProjectId,
+      title: `Sample project ${index.toString().padStart(2, "0")}`,
+      workspaceRoot: `/Users/me/example-${index}`,
+    }));
+    const { page } = await import("vite-plus/test/browser");
+    await page.viewport(430, 932);
+    const restore = await simulateBottomSafeArea();
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider className="h-full">
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const target = Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent.includes("Sample project 12"),
+      );
+      const scrollport = target?.closest<HTMLElement>(".overflow-y-auto");
+      if (!target || !scrollport) throw new Error("Missing overview scroll fixture");
+      expectSafeScrollport(scrollport, target);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      restore();
+    }
   });
 
   it("renders a loading state instead of Idle before the environment overview hydrates", async () => {

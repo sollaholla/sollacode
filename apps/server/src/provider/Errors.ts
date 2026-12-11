@@ -86,6 +86,8 @@ export class ProviderAdapterProcessError extends Schema.TaggedErrorClass<Provide
   }
 }
 
+export const VIBE_DEPLOY_ADMISSION_OPERATION = "ProviderService.validateVibeDeploy";
+
 /**
  * ProviderValidationError - Invalid provider API input.
  */
