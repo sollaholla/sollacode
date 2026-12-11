@@ -37,13 +37,11 @@ import { useProjects } from "../../state/entities";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useVibeNavigationStore } from "../../vibeStore";
-import {
-  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
-} from "../../workspaceTitlebar";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS } from "../../workspaceTitlebar";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 
 function MiniTokenSparkline({
@@ -438,6 +436,13 @@ export function VibeOverviewPage() {
     return entries;
   }, [boardsByEnv, generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
 
+  const isRefreshingStats = projectOverviews.isLoading;
+  const refreshProjectOverviews = projectOverviews.refresh;
+  const handleRefreshStats = useCallback(() => {
+    if (isRefreshingStats) return;
+    refreshProjectOverviews();
+  }, [isRefreshingStats, refreshProjectOverviews]);
+
   return (
     <main
       id="main-content"
@@ -454,17 +459,15 @@ export function VibeOverviewPage() {
       <header
         data-slot="vibe-overview-header"
         className={cn(
-          "shrink-0 border-b border-border/70 bg-background transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none",
+          "workspace-topbar border-b border-border/70 bg-background transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none",
           "pl-[calc(env(safe-area-inset-left)+0.5rem)] pr-[calc(env(safe-area-inset-right)+0.5rem)] sm:pl-[calc(env(safe-area-inset-left)+1.5rem)] sm:pr-[calc(env(safe-area-inset-right)+1.5rem)]",
+          COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
           isElectron
-            ? cn(
-                "drag-region wco:pr-[var(--workspace-native-controls-inset)]",
-                COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
-              )
-            : COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+            ? "drag-region wco:pr-[var(--workspace-native-controls-inset)]"
+            : "max-md:h-12 max-md:min-h-12",
         )}
       >
-        <div className="mx-auto flex h-12 w-full max-w-6xl items-center justify-between gap-2 md:h-[var(--workspace-topbar-height)]">
+        <div className="flex w-full min-w-0 items-center justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
             <SidebarTrigger
               className="size-8 shrink-0 sm:size-8 md:hidden"
@@ -477,11 +480,11 @@ export function VibeOverviewPage() {
               <KanbanSquareIcon className="size-3.5 sm:size-4" />
             </div>
             <div className="flex min-w-0 items-baseline gap-2.5">
-              <h1 className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
+              <h1 className="shrink-0 text-sm font-semibold tracking-tight text-foreground sm:text-base">
                 Vibe
               </h1>
-              <p className="hidden truncate text-xs text-muted-foreground lg:block">
-                Autonomous Kanban boards with Builder, Advisor, and Reviewer models
+              <p className="hidden min-w-0 truncate text-xs text-muted-foreground xl:block">
+                Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.
               </p>
             </div>
           </div>
@@ -506,25 +509,37 @@ export function VibeOverviewPage() {
                 <span aria-hidden="true" className="ml-0.5 h-3.5 w-px bg-border/70" />
               </div>
             ) : null}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-label="Refresh stats"
-              aria-busy={projectOverviews.isLoading || undefined}
-              title="Refresh stats"
-              className="h-8 w-8 shrink-0 gap-1.5 px-0 text-xs text-muted-foreground hover:text-foreground sm:h-7 sm:w-auto sm:px-2.5"
-              onClick={() => projectOverviews.refresh()}
-            >
-              <RefreshCwIcon
-                className={cn(
-                  "size-3.5",
-                  projectOverviews.isLoading && "animate-spin motion-reduce:animate-none",
-                )}
-                aria-hidden="true"
-              />
-              <span className="sr-only sm:not-sr-only">Refresh</span>
-            </Button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={isRefreshingStats}
+                    aria-label={isRefreshingStats ? "Refreshing stats" : "Refresh stats"}
+                    aria-busy={isRefreshingStats || undefined}
+                    className="h-8 w-8 px-0 text-xs text-muted-foreground hover:text-foreground sm:w-auto sm:px-2.5"
+                    onClick={handleRefreshStats}
+                  />
+                }
+              >
+                <RefreshCwIcon
+                  className={cn(
+                    "size-3.5 text-current",
+                    isRefreshingStats && "animate-spin motion-reduce:animate-none",
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="hidden sm:inline">Refresh</span>
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">
+                {isRefreshingStats ? "Refreshing stats…" : "Refresh stats"}
+              </TooltipPopup>
+            </Tooltip>
+            <span role="status" aria-live="polite" className="sr-only">
+              {isRefreshingStats ? "Refreshing project stats…" : ""}
+            </span>
           </div>
         </div>
       </header>
@@ -533,7 +548,7 @@ export function VibeOverviewPage() {
         data-slot="vibe-overview-scrollport"
         className="flex min-h-0 flex-1 flex-col overflow-y-auto"
       >
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 px-4 py-4 sm:gap-5 sm:px-6 sm:py-6">
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 py-4 pl-[calc(env(safe-area-inset-left)+1rem)] pr-[calc(env(safe-area-inset-right)+1rem)] sm:gap-5 sm:py-6 sm:pl-[calc(env(safe-area-inset-left)+1.5rem)] sm:pr-[calc(env(safe-area-inset-right)+1.5rem)]">
           {totalProjects > 0 ? (
             <div
               data-testid="vibe-overview-mobile-summary"
