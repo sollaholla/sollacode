@@ -295,6 +295,8 @@ export const VibeItem = Schema.Struct({
   ),
   /** True when the Release Agent sent this item back as a priority merge fix. */
   mergePriority: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** True while an acknowledged reviewer-edit checkout is still awaiting scheduler handoff/commit. */
+  pendingCheckoutHandoff: Schema.optionalKey(Schema.Boolean),
   itemType: Schema.optionalKey(Schema.NullOr(VibeItemType)),
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   tags: Schema.optionalKey(Schema.Array(VibeTag)),

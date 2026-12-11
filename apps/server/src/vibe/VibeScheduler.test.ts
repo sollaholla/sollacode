@@ -1073,6 +1073,11 @@ describe("VibeScheduler reviewer-edited decisions", () => {
         const requeued = yield* boards.retryItem(item.itemId, "end");
         assert.strictEqual(requeued.status, "queued");
         assert.isNull(requeued.attention);
+        const store = yield* VibeStore;
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+          "invalid",
+        );
         yield* scheduler.drain;
         assert.strictEqual((yield* getItem(next.itemId)).status, "working");
       }),

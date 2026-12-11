@@ -602,6 +602,7 @@ export const make = Effect.gen(function* () {
                 );
                 if (
                   review?.status !== "running" &&
+                  review?.status !== "paused" &&
                   review?.status !== "passed" &&
                   review?.status !== "failed" &&
                   !(
@@ -1171,13 +1172,18 @@ export const make = Effect.gen(function* () {
         );
         reviewedCommit = head as VibeReviewRecord["reviewedCommit"];
       }
-      const fingerprint =
-        context.detection.kind === "worktree"
-          ? yield* workspaceFingerprint(boards.git, checkout, { persistObjects: true }).pipe(
-              Effect.orElseSucceed(() => null),
-            )
-          : null;
-      if (context.detection.kind === "worktree" && fingerprint === null) {
+      const isGitCheckout =
+        context.detection.kind === "worktree" ||
+        (yield* boards.git.run(checkout, ["rev-parse", "--is-inside-work-tree"]).pipe(
+          Effect.map((result) => result.exitCode === 0 && result.stdout.trim() === "true"),
+          Effect.orElseSucceed(() => false),
+        ));
+      const fingerprint = isGitCheckout
+        ? yield* workspaceFingerprint(boards.git, checkout, { persistObjects: true }).pipe(
+            Effect.orElseSucceed(() => null),
+          )
+        : null;
+      if (isGitCheckout && fingerprint === null) {
         yield* needsYou(
           item,
           "review-not-submitted",
@@ -1876,7 +1882,8 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const passed =
         review.status === "passed" ||
-        (review.status === "running" && vibeReviewPasses(review.grades, review.targetGrade));
+        ((review.status === "running" || review.status === "paused") &&
+          vibeReviewPasses(review.grades, review.targetGrade));
       const lowest = lowestVibeGrade(review.grades) ?? "no grade";
       if (passed) {
         const isWorktree = item.workspaceKind === "worktree";
@@ -1896,17 +1903,50 @@ export const make = Effect.gen(function* () {
             return;
           }
           if (checked._tag === "Failure" || checked.success.kind === "blocked") {
-            if (review.status === "running") {
-              const closed = yield* closeReview(review, "passed");
-              if (closed === null) return;
-            }
             const detail =
               checked._tag === "Failure" ? checked.failure.detail : checked.success.detail;
-            yield* needsYou(
-              item,
-              "review-commit-blocked",
-              `Could not save the reviewed checkout: ${detail}`,
-            );
+            const blockedMessage = `Could not save the reviewed checkout: ${detail}`;
+            const savedBlocked = yield* boards
+              .withLock(
+                store.withTransaction(
+                  Effect.gen(function* () {
+                    const currentOpt = yield* store.getItem(item.itemId);
+                    if (
+                      Option.isNone(currentOpt) ||
+                      currentOpt.value.status !== "reviewing" ||
+                      currentOpt.value.activeReviewId !== review.reviewId
+                    ) {
+                      return null;
+                    }
+                    const latestReview = yield* store.getReview(review.reviewId);
+                    if (Option.isSome(latestReview) && latestReview.value.status === "running") {
+                      yield* store.saveReview({
+                        ...latestReview.value,
+                        status: "paused",
+                        completedAt: null,
+                      });
+                    }
+                    const now = yield* nowIso;
+                    const blockedItem: VibeItemRecord = {
+                      ...currentOpt.value,
+                      status: "needs-you",
+                      attention: {
+                        kind: "review-commit-blocked",
+                        message: blockedMessage,
+                        at: now,
+                      },
+                      updatedAt: now,
+                    };
+                    yield* store.saveItem(blockedItem);
+                    return blockedItem;
+                  }),
+                ),
+              )
+              .pipe(Effect.orElseSucceed(() => null));
+            if (savedBlocked !== null) {
+              yield* note(savedBlocked, blockedMessage);
+              yield* boards.changed(item.projectId);
+            }
             return;
           }
           if (checked.success.kind === "changed") {
@@ -1919,39 +1959,57 @@ export const make = Effect.gen(function* () {
           yield* pauseForReviewerEdit(item, "review", false);
           return;
         }
-        if (review.status === "running") {
-          const closed = yield* closeReview(review, "passed");
-          if (closed === null) return;
-        }
-        if (committedSha !== null && committedSha !== review.reviewedCommit) {
-          const nextCommit = committedSha as VibeReviewRecord["reviewedCommit"];
-          yield* boards
+        const finalizePassedReview = (
+          buildNextItem: (latest: VibeItemRecord, now: string) => VibeItemRecord,
+        ) =>
+          boards
             .withLock(
-              Effect.gen(function* () {
-                const latest = yield* store.getReview(review.reviewId);
-                if (Option.isNone(latest) || latest.value.reviewedCommit === nextCommit) return;
-                yield* store.saveReview({ ...latest.value, reviewedCommit: nextCommit });
-              }),
+              store.withTransaction(
+                Effect.gen(function* () {
+                  const currentOpt = yield* store.getItem(item.itemId);
+                  if (
+                    Option.isNone(currentOpt) ||
+                    currentOpt.value.status !== "reviewing" ||
+                    currentOpt.value.activeReviewId !== review.reviewId
+                  ) {
+                    return null;
+                  }
+                  const now = yield* nowIso;
+                  const latestReview = yield* store.getReview(review.reviewId);
+                  if (Option.isSome(latestReview)) {
+                    const nextCommit =
+                      isWorktree && committedSha !== null
+                        ? (committedSha as VibeReviewRecord["reviewedCommit"])
+                        : latestReview.value.reviewedCommit;
+                    yield* store.saveReview({
+                      ...latestReview.value,
+                      status: "passed",
+                      completedAt: latestReview.value.completedAt ?? now,
+                      reviewedCommit: nextCommit,
+                    });
+                  }
+                  const nextItem = buildNextItem(currentOpt.value, now);
+                  yield* store.saveItem(nextItem);
+                  return nextItem;
+                }),
+              ),
             )
-            .pipe(Effect.ignoreCause({ log: true }));
-        }
+            .pipe(Effect.orElseSucceed(() => null));
         if (!isWorktree) {
-          const saved = yield* patchItem(item, (latest, now) =>
-            latest.status === "reviewing"
-              ? {
-                  ...latest,
-                  status: "done",
-                  reviewAcknowledgment: null,
-                  completedAt: now,
-                  updatedAt: now,
-                }
-              : null,
-          );
-          yield* note(
-            item,
-            `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}).`,
-          );
+          const saved = yield* finalizePassedReview((latest, now) => ({
+            ...latest,
+            status: "done",
+            reviewAcknowledgment: null,
+            activeReviewId: null,
+            completedAt: now,
+            updatedAt: now,
+          }));
           if (saved !== null) {
+            yield* boards.changed(item.projectId);
+            yield* note(
+              item,
+              `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}).`,
+            );
             yield* settleDoneItemThreads(saved);
           }
           return;
@@ -1962,28 +2020,25 @@ export const make = Effect.gen(function* () {
         const shouldMergeNow = autoRelease || alreadyApproved || item.mergePriority;
         const effectiveTargetBranch = board.targetBranch ?? item.baseBranch;
 
-        const saved = yield* patchItem(item, (latest, now) =>
-          latest.status === "reviewing"
-            ? {
-                ...latest,
-                status: shouldMergeNow ? "merging" : "ready-to-release",
-                reviewAcknowledgment: null,
-                activeReviewId: null,
-                releaseApprovedAt: shouldMergeNow ? (latest.releaseApprovedAt ?? now) : null,
-                releaseThreadId: null,
-                releaseDecision: null,
-                releasePromptMessageId: null,
-                releasePromptDispatchedAt: null,
-                releasePromptAttempts: 0,
-                releaseWorkspaceFingerprint: null,
-                releaseAudit: null,
-                releaseNudgedAt: null,
-                releaseConflictFiles: [],
-                updatedAt: now,
-              }
-            : null,
-        );
-        if (saved !== null && autoRelease && !alreadyApproved && !item.mergePriority) {
+        const saved = yield* finalizePassedReview((latest, now) => ({
+          ...latest,
+          status: shouldMergeNow ? "merging" : "ready-to-release",
+          reviewAcknowledgment: null,
+          activeReviewId: null,
+          releaseApprovedAt: shouldMergeNow ? (latest.releaseApprovedAt ?? now) : null,
+          releaseThreadId: null,
+          releaseDecision: null,
+          releasePromptMessageId: null,
+          releasePromptDispatchedAt: null,
+          releasePromptAttempts: 0,
+          releaseWorkspaceFingerprint: null,
+          releaseAudit: null,
+          releaseNudgedAt: null,
+          releaseConflictFiles: [],
+          updatedAt: now,
+        }));
+        if (saved === null) return;
+        if (autoRelease && !alreadyApproved && !item.mergePriority) {
           const now = saved.updatedAt;
           yield* store
             .insertRelease(
@@ -2003,6 +2058,7 @@ export const make = Effect.gen(function* () {
             )
             .pipe(Effect.ignoreCause({ log: true }));
         }
+        yield* boards.changed(item.projectId);
         yield* note(
           item,
           shouldMergeNow
@@ -2011,11 +2067,46 @@ export const make = Effect.gen(function* () {
               : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Auto-approved — starting release into ${effectiveTargetBranch ?? "base branch"}.`
             : `Passed review round ${review.round} (lowest grade ${lowest}, target ${review.targetGrade}). Moved to Done on its worktree — ready for Release.`,
         );
-        if (saved !== null && saved.status === "ready-to-release") {
+        if (saved.status === "ready-to-release") {
           yield* settleDoneItemThreads(saved);
         }
         return;
       }
+      const finalizeFailedReview = (
+        buildNextItem: (latest: VibeItemRecord, now: string) => VibeItemRecord,
+      ) =>
+        boards
+          .withLock(
+            store.withTransaction(
+              Effect.gen(function* () {
+                const currentOpt = yield* store.getItem(item.itemId);
+                if (
+                  Option.isNone(currentOpt) ||
+                  currentOpt.value.status !== "reviewing" ||
+                  currentOpt.value.activeReviewId !== review.reviewId
+                ) {
+                  return null;
+                }
+                const now = yield* nowIso;
+                const latestReview = yield* store.getReview(review.reviewId);
+                if (
+                  Option.isSome(latestReview) &&
+                  (latestReview.value.status === "running" ||
+                    latestReview.value.status === "paused")
+                ) {
+                  yield* store.saveReview({
+                    ...latestReview.value,
+                    status: "failed",
+                    completedAt: latestReview.value.completedAt ?? now,
+                  });
+                }
+                const nextItem = buildNextItem(currentOpt.value, now);
+                yield* store.saveItem(nextItem);
+                return nextItem;
+              }),
+            ),
+          )
+          .pipe(Effect.orElseSucceed(() => null));
       const latestLowest = lowestVibeGrade(review.grades);
       const previousFailed =
         board.advisorModelSelection !== null
@@ -2031,28 +2122,27 @@ export const make = Effect.gen(function* () {
         vibeGradeRank(latestLowest) >= vibeGradeRank(previousLowest);
       if (gradeStalled) {
         const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "stuck", review.round);
-        yield* patchItem(item, (latest, now) =>
-          latest.status === "reviewing"
-            ? {
-                ...latest,
-                status: "working",
-                activeReviewId: null,
-                reviewAcknowledgment: null,
-                promptText: null,
-                promptMessageId: null,
-                advisorThreadId,
-                advisorPromptMessageId: null,
-                advisorPromptDispatchedAt: null,
-                advisorPromptAttempts: 0,
-                advisorReason: "stuck",
-                updatedAt: now,
-              }
-            : null,
-        );
-        yield* note(
-          item,
-          `Grade did not improve in round ${review.round} (lowest grade ${previousLowest} → ${latestLowest}, target ${review.targetGrade}). Consulting advisor before the next revision.`,
-        );
+        const saved = yield* finalizeFailedReview((latest, now) => ({
+          ...latest,
+          status: "working",
+          activeReviewId: null,
+          reviewAcknowledgment: null,
+          promptText: null,
+          promptMessageId: null,
+          advisorThreadId,
+          advisorPromptMessageId: null,
+          advisorPromptDispatchedAt: null,
+          advisorPromptAttempts: 0,
+          advisorReason: "stuck",
+          updatedAt: now,
+        }));
+        if (saved !== null) {
+          yield* boards.changed(item.projectId);
+          yield* note(
+            item,
+            `Grade did not improve in round ${review.round} (lowest grade ${previousLowest} → ${latestLowest}, target ${review.targetGrade}). Consulting advisor before the next revision.`,
+          );
+        }
         return;
       }
       const prompt = vibeWorkerRevisionPrompt({
@@ -2060,22 +2150,21 @@ export const make = Effect.gen(function* () {
         grades: review.grades,
         summary: review.summary,
       });
-      yield* patchItem(item, (latest, now) =>
-        latest.status === "reviewing"
-          ? {
-              ...latest,
-              status: "working",
-              activeReviewId: latest.reviewAcknowledgment ? latest.activeReviewId : null,
-              promptText: prompt,
-              promptMessageId: null,
-              updatedAt: now,
-            }
-          : null,
-      );
-      yield* note(
-        item,
-        `Review round ${review.round} failed (lowest grade ${lowest}, target ${review.targetGrade}). Back to work on the findings.`,
-      );
+      const saved = yield* finalizeFailedReview((latest, now) => ({
+        ...latest,
+        status: "working",
+        activeReviewId: latest.reviewAcknowledgment ? latest.activeReviewId : null,
+        promptText: prompt,
+        promptMessageId: null,
+        updatedAt: now,
+      }));
+      if (saved !== null) {
+        yield* boards.changed(item.projectId);
+        yield* note(
+          item,
+          `Review round ${review.round} failed (lowest grade ${lowest}, target ${review.targetGrade}). Back to work on the findings.`,
+        );
+      }
     });
 
   const stepReviewing = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
@@ -2088,9 +2177,11 @@ export const make = Effect.gen(function* () {
               .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
       if (
         Option.isSome(reviewOption) &&
-        (reviewOption.value.status === "passed" || reviewOption.value.status === "failed")
+        (reviewOption.value.status === "passed" ||
+          reviewOption.value.status === "failed" ||
+          (reviewOption.value.status === "paused" && reviewOption.value.grades.length > 0))
       ) {
-        // The verdict was saved but the item never moved on (a restart in between).
+        // The verdict was saved (or resumed from a reviewer-edited pause) and needs to be applied.
         yield* applyVerdict(item, reviewOption.value, board, context);
         return;
       }

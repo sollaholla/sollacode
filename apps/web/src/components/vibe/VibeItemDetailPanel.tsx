@@ -712,6 +712,7 @@ export function VibeItemDetailPanel({
   }, [currentDiff?.stale, saving]);
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   const commitBlocked = vibeItemHasBlockedCheckoutCommit(item);
+  const mergeBlocked = item.status === "needs-you" && item.attention?.kind === "merge-blocked";
   useEffect(() => {
     const pending = pendingDecision.current;
     if (pending === null || pending.pauseId === pauseId) return;
@@ -719,10 +720,11 @@ export function VibeItemDetailPanel({
     const awaitingResumeOutcome =
       pending.decision === "resume" &&
       item.attention === null &&
-      (pending.source === "release"
-        ? item.status === "merging" && item.releaseDecision === "approved"
-        : (item.status === "reviewing" || item.status === "working") &&
-          item.reviewRound === pending.reviewRound);
+      (item.pendingCheckoutHandoff === true ||
+        (item.pendingCheckoutHandoff === undefined &&
+          (pending.source === "release"
+            ? item.status === "merging" && item.releaseDecision === "approved"
+            : item.status === "reviewing" && item.reviewRound === pending.reviewRound)));
     if (awaitingResumeOutcome) {
       if (!pending.announcedResumed) {
         pending.announcedResumed = true;
@@ -740,6 +742,11 @@ export function VibeItemDetailPanel({
         "Could not commit the accepted checkout. Fix the issue and retry, or move the item to the end of the queue.",
       );
       retryButton.current?.focus();
+    } else if (mergeBlocked) {
+      setDecisionStatus(
+        "The accepted changes were saved, but the merge could not finish. Review the error and choose Retry merge.",
+      );
+      retryButton.current?.focus();
     } else if (pauseId) {
       setDecisionStatus("The checkout changed again. Review the new pause before continuing.");
       (inspectButton.current ?? titleFocus.current)?.focus();
@@ -751,9 +758,11 @@ export function VibeItemDetailPanel({
     cancelled,
     commitBlocked,
     item.attention,
+    item.pendingCheckoutHandoff,
     item.releaseDecision,
     item.reviewRound,
     item.status,
+    mergeBlocked,
     pauseId,
   ]);
   const canAcceptAsIs =
@@ -1013,18 +1022,23 @@ export function VibeItemDetailPanel({
   }
 
   useEffect(() => {
-    if (!editPause || editPause.cancelling === false) {
+    if (
+      !editPause ||
+      !editPause.cancelling ||
+      (inFlightPauseId !== null && editPause.id !== inFlightPauseId)
+    ) {
       decisionInFlight.current = null;
       setInFlightPauseId(null);
     }
-  }, [editPause?.id, editPause?.cancelling]);
+  }, [editPause?.id, editPause?.cancelling, inFlightPauseId]);
 
   async function handleReviewerEditDecision(decision: "resume" | "cancel") {
     if (editPause === null || saving || decisionInFlight.current === editPause.id) return;
     const checkoutToken = currentDiff?.result?.checkoutToken;
     if (decision === "resume" && checkoutToken === undefined) return;
     const pauseId = editPause.id;
-    const itemRef = { itemId: item.itemId, pauseId };
+    const targetItemId = item.itemId;
+    const itemRef = { itemId: targetItemId, pauseId };
     decisionInFlight.current = pauseId;
     setInFlightPauseId(pauseId);
     pendingDecision.current = {
@@ -1045,6 +1059,7 @@ export function VibeItemDetailPanel({
             ? { ...itemRef, decision, checkoutToken }
             : { ...itemRef, decision: "cancel" },
       });
+      if (!mountedRef.current || activeItemIdRef.current !== targetItemId) return;
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
         const stale = isReviewerEditStaleError(failure);
@@ -1067,7 +1082,9 @@ export function VibeItemDetailPanel({
         pendingDecision.current = null;
       }
     } finally {
-      setSaving(false);
+      if (mountedRef.current && activeItemIdRef.current === targetItemId) {
+        setSaving(false);
+      }
     }
   }
 
@@ -1183,9 +1200,9 @@ export function VibeItemDetailPanel({
             <h2
               ref={titleFocus}
               tabIndex={-1}
-              className="line-clamp-2 text-sm font-semibold leading-snug text-foreground"
+              className="text-sm font-semibold leading-snug text-foreground focus:outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {item.title}
+              <span className="line-clamp-2">{item.title}</span>
             </h2>
           </div>
           <Button
@@ -1292,7 +1309,7 @@ export function VibeItemDetailPanel({
             >
               <div
                 className={cn(
-                  "flex items-start gap-2 font-medium leading-relaxed",
+                  "flex items-start gap-2 leading-relaxed",
                   cancelled ? "text-muted-foreground" : "text-amber-800 dark:text-amber-300",
                 )}
               >
@@ -1307,21 +1324,25 @@ export function VibeItemDetailPanel({
                       </h3>
                       <p>
                         {editPause.verificationFailed === false
-                          ? `Files changed during the ${editPause.source === "release" ? "release audit" : "review"}.`
+                          ? `Files changed during the ${editPause.source === "release" ? "release audit" : "review"}. This item keeps its slot while you decide.`
                           : editPause.verificationFailed
-                            ? `The checkout could not be verified after the ${editPause.source === "release" ? "release audit" : "review"}.`
-                            : "The checkout changed or could not be verified."}
+                            ? `The checkout could not be verified after the ${editPause.source === "release" ? "release audit" : "review"}. This item keeps its slot while you decide.`
+                            : "The checkout changed or could not be verified. This item keeps its slot while you decide."}
                       </p>
-                      {!editPause.cancelling ? (
+                      {editPause.cancelling ? (
+                        <p className="text-foreground">
+                          Stopping the release turn before freeing the slot…
+                        </p>
+                      ) : (
                         <p id={`vibe-resume-hint-${item.itemId}`} className="text-foreground">
                           {currentDiff?.result
                             ? "Resume anyway accepts the inspected checkout. Cancel keeps the checkout and frees the slot."
                             : "Inspect checkout changes first to enable Resume anyway. Cancel keeps the checkout and frees the slot."}
                         </p>
-                      ) : null}
+                      )}
                     </>
                   ) : (
-                    item.attention.message
+                    <span className="font-medium">{item.attention.message}</span>
                   )}
                 </div>
               </div>
@@ -1333,6 +1354,7 @@ export function VibeItemDetailPanel({
                       size="xs"
                       variant="outline"
                       ref={inspectButton}
+                      disabled={editPause.cancelling}
                       aria-expanded={diffExpanded}
                       aria-controls={`vibe-diff-panel-${item.itemId}`}
                       onClick={() => {
@@ -1349,7 +1371,7 @@ export function VibeItemDetailPanel({
                         size="xs"
                         variant="outline"
                         ref={refreshButton}
-                        disabled={diffPending || saving}
+                        disabled={diffPending || saving || editPause.cancelling}
                         onClick={() => void handleInspectReviewerEdit()}
                       >
                         Refresh changes
@@ -1437,7 +1459,6 @@ export function VibeItemDetailPanel({
                       )
                     ) : null}
                   </div>
-                  {editPause.cancelling ? <p>Stopping the release turn…</p> : null}
                   <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
@@ -1465,7 +1486,8 @@ export function VibeItemDetailPanel({
                       Cancel
                     </Button>
                   </div>
-                  {decisionError?.pauseId === editPause.id && !currentDiff?.stale ? (
+                  {decisionError?.pauseId === editPause.id &&
+                  (!currentDiff?.stale || !diffExpanded) ? (
                     <p role="alert" className="text-destructive">
                       {decisionError.message}
                     </p>

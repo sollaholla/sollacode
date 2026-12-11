@@ -85,7 +85,6 @@ import {
   vibeItemHoldsAgentSlot,
   vibeItemHasBlockedCheckoutCommit,
   vibeItemReservesAgentCapacity,
-  vibeReviewPasses,
 } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -312,6 +311,9 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
     releaseSummary: record.releaseSummary ?? null,
     releaseVersion: record.releaseVersion ?? null,
     mergePriority: record.mergePriority ?? false,
+    ...(record.reviewAcknowledgment != null || record.releaseAudit?.acknowledgedCheckout != null
+      ? { pendingCheckoutHandoff: true }
+      : {}),
     itemType: record.itemType ?? null,
     priority: record.priority ?? null,
     tags: record.tags ?? [],
@@ -1362,8 +1364,16 @@ export const make = Effect.gen(function* () {
             const activeReview = yield* store
               .getReview(VibeReviewId.make(item.activeReviewId))
               .pipe(Effect.orElseSucceed(() => Option.none()));
-            if (Option.isSome(activeReview) && activeReview.value.status === "running") {
-              threadsToInterrupt.push(activeReview.value.reviewerThreadId);
+            if (
+              Option.isSome(activeReview) &&
+              activeReview.value.itemId === item.itemId &&
+              (activeReview.value.status === "running" ||
+                activeReview.value.status === "paused" ||
+                item.reviewAcknowledgment != null)
+            ) {
+              if (activeReview.value.status === "running") {
+                threadsToInterrupt.push(activeReview.value.reviewerThreadId);
+              }
               yield* store
                 .saveReview({
                   ...activeReview.value,
@@ -1481,7 +1491,7 @@ export const make = Effect.gen(function* () {
       Effect.map(({ next }) => toVibeItem(next)),
     );
 
-  const abandonReviewerEdit = Effect.fn("VibeBoards.abandonReviewerEdit")(function* (
+  const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
     item: VibeItemRecord,
     now: string,
   ) {
@@ -1490,7 +1500,9 @@ export const make = Effect.gen(function* () {
       if (
         Option.isSome(review) &&
         review.value.itemId === item.itemId &&
-        (review.value.status === "running" || review.value.status === "paused")
+        (review.value.status === "running" ||
+          review.value.status === "paused" ||
+          item.reviewAcknowledgment != null)
       ) {
         yield* store.saveReview({ ...review.value, status: "invalid", completedAt: now });
       }
@@ -1558,7 +1570,7 @@ export const make = Effect.gen(function* () {
       ? Effect.succeed(pause)
       : Effect.fail(
           new VibeInvalidRequestError({
-            detail: "This pause has changed. Open the item again to see its current state.",
+            detail: "This pause has changed. Open the item again.",
           }),
         );
   };
@@ -1682,7 +1694,7 @@ export const make = Effect.gen(function* () {
             Effect.gen(function* () {
               const updated = { ...item, attention: null, updatedAt: now };
               if (acknowledgment === null) {
-                yield* abandonReviewerEdit(item, now);
+                yield* abandonActiveReview(item, now);
                 yield* recordReleaseMember(item, { itemId: item.itemId, status: "cancelled" }, now);
                 const cancelled: VibeItemRecord = {
                   ...updated,
@@ -1691,7 +1703,7 @@ export const make = Effect.gen(function* () {
                   reviewRoundLimit: Math.max(item.reviewRoundLimit, item.reviewRound + 1),
                   attention: {
                     kind: "reviewer-edit-cancelled",
-                    message: `You cancelled the paused ${pause.source}. Retry now to start a fresh attempt in the same checkout.`,
+                    message: `You cancelled the paused ${pause.source}. Choose Retry now to start a fresh attempt in the same checkout.`,
                     at: now,
                   },
                 };
@@ -1718,17 +1730,13 @@ export const make = Effect.gen(function* () {
                   : yield* store.getReview(VibeReviewId.make(item.activeReviewId));
               const review = Option.getOrNull(linked);
               if (review?.itemId === item.itemId && review.round === item.reviewRound) {
-                yield* store.saveReview({
-                  ...review,
-                  status:
-                    review.grades.length === 0
-                      ? "invalid"
-                      : vibeReviewPasses(review.grades, review.targetGrade)
-                        ? "passed"
-                        : "failed",
-                  completedAt: now,
-                });
                 if (review.grades.length > 0) {
+                  // Keep the review paused until VibeScheduler commits the checkout and updates reviewedCommit.
+                  yield* store.saveReview({
+                    ...review,
+                    status: "paused",
+                    completedAt: null,
+                  });
                   const resumed: VibeItemRecord = {
                     ...updated,
                     status: "reviewing",
@@ -1737,6 +1745,11 @@ export const make = Effect.gen(function* () {
                   yield* store.saveItem(resumed);
                   return resumed;
                 }
+                yield* store.saveReview({
+                  ...review,
+                  status: "invalid",
+                  completedAt: now,
+                });
               }
               const resumed: VibeItemRecord = {
                 ...updated,
@@ -1886,7 +1899,7 @@ export const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               if (vibeItemAwaitsReviewerEditDecision(item)) {
-                yield* abandonReviewerEdit(item, yield* nowIso);
+                yield* abandonActiveReview(item, yield* nowIso);
               }
               yield* store.deleteItem(itemId);
               yield* recordReleaseMember(item, { itemId, status: "removed" }, yield* nowIso);
@@ -1899,7 +1912,12 @@ export const make = Effect.gen(function* () {
 
   // Called while holding the board lock so direct transitions and queue pickup
   // share the same capacity check.
-  const requirePickupCapacity = (item: VibeItemRecord, board: VibeBoard, usesWorktrees: boolean) =>
+  const requirePickupCapacity = (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    usesWorktrees: boolean,
+    options?: { readonly ignoreMergePriority?: boolean },
+  ) =>
     Effect.gen(function* () {
       const capacity = usesWorktrees ? Math.max(1, board.maxConcurrentAgents) : 1;
       const reserved = yield* store.listCapacityItems().pipe(
@@ -1909,7 +1927,7 @@ export const make = Effect.gen(function* () {
       const boardItems = reserved.filter(
         (entry) => entry.projectId === item.projectId && vibeItemReservesAgentCapacity(entry),
       );
-      if (boardItems.some((entry) => entry.mergePriority)) {
+      if (!options?.ignoreMergePriority && boardItems.some((entry) => entry.mergePriority)) {
         return yield* new VibeInvalidRequestError({
           detail: "Resolve the priority merge item before starting more work on this board.",
         });
@@ -1961,7 +1979,9 @@ export const make = Effect.gen(function* () {
           (vibeItemHasBlockedCheckoutCommit(item) && placement !== "end")
         ) {
           const retryReview = item.attention.kind === "review-commit-blocked";
-          yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree");
+          yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree", {
+            ignoreMergePriority: vibeItemHasBlockedCheckoutCommit(item),
+          });
           // Keep the existing verdict and retry the failed Git step.
           const next: VibeItemRecord = {
             ...item,
@@ -2024,6 +2044,9 @@ export const make = Effect.gen(function* () {
         yield* store
           .withTransaction(
             Effect.gen(function* () {
+              if (wasCommitBlocked) {
+                yield* abandonActiveReview(item, now);
+              }
               yield* store.saveItem(next);
               if (wasReleaseCommitBlocked) {
                 yield* recordReleaseMember(next, { itemId: item.itemId, status: "cancelled" }, now);

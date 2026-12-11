@@ -294,13 +294,19 @@ const snapshotVibeCheckoutInScope = (
   Effect.gen(function* () {
     const status = yield* git.run(
       worktree,
-      ["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"],
+      ["status", "--porcelain=v2", "--untracked-files=normal", "--ignore-submodules=none"],
       { env: { GIT_OPTIONAL_LOCKS: "0" } },
     );
     if (status.exitCode !== 0) {
       return yield* new VibeGitError({
         operation: "Check checkout status",
         detail: brief(status),
+      });
+    }
+    if (/^[12] [^\s]+ S[C.](?:M.|.U) /mu.test(status.stdout)) {
+      return yield* new VibeGitError({
+        operation: "Snapshot worktree",
+        detail: "A submodule has uncommitted changes that cannot be snapshotted.",
       });
     }
     if (status.stdout.length === 0) {

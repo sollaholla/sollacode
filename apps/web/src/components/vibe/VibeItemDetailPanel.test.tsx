@@ -568,11 +568,18 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       expect(resume.disabled).toBe(true);
       expect(container.querySelector("pre")).toBeNull();
       expect(container.textContent).toContain("The previous diff is out of date.");
+      // Collapsing the diff after a stale error must keep a visible role="alert" explaining why Resume is disabled.
+      await act(async () => button(container, "Hide changes").click());
+      expect(
+        [...container.querySelectorAll('[role="alert"]')].some(
+          (node) => !node.closest("[hidden]") && (node.textContent?.length ?? 0) > 0,
+        ),
+      ).toBe(true);
       fixture.inspectReviewerEdit.mockResolvedValueOnce({
         _tag: "Success",
         value: { ...inspection, checkoutToken: newToken, diff: "+fresh changes" },
       });
-      await act(async () => button(container, "Refresh changes").click());
+      await act(async () => button(container, "Inspect checkout changes").click());
       expect(container.querySelector("pre")?.textContent).toBe("+fresh changes");
       await act(async () => resume.click());
       expect(fixture.decideReviewerEdit).toHaveBeenLastCalledWith({
