@@ -60,10 +60,10 @@ describe("VibeInlineTagAdder", () => {
       const trigger = container.querySelector<HTMLButtonElement>('button[aria-label="Add tag"]');
       expect(trigger).not.toBeNull();
       expect(trigger?.textContent?.trim()).toBe("Add tag");
-      expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+      expect(trigger?.hasAttribute("aria-expanded")).toBe(false);
       expect(trigger?.classList.contains("rounded-full")).toBe(true);
       expect(trigger?.classList.contains("border-dashed")).toBe(true);
-      expect(trigger?.classList.contains("text-[10px]")).toBe(true);
+      expect(trigger?.classList.contains("text-[10px]/4")).toBe(true);
       expect(trigger?.classList.contains("text-base")).toBe(false);
       expect(trigger?.className).not.toMatch(/\b(min-h-11|h-11|min-w-11|size-11)\b/);
       expect(container.querySelector("input")).toBeNull();
@@ -74,7 +74,7 @@ describe("VibeInlineTagAdder", () => {
         inputAriaLabel: "Add tag",
       });
       const smTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Add tag"]');
-      expect(smTrigger?.classList.contains("text-[11px]")).toBe(true);
+      expect(smTrigger?.classList.contains("text-[11px]/4")).toBe(true);
       expect(smTrigger?.classList.contains("text-base")).toBe(false);
     } finally {
       await unmount();
@@ -296,6 +296,134 @@ describe("VibeInlineTagAdder", () => {
       expect(onAddTag).toHaveBeenCalledTimes(1);
     } finally {
       outsideButton.remove();
+      await unmount();
+    }
+  });
+
+  it("defers pointer-triggered blur collapse until after click on a sibling control completes", async () => {
+    vi.useFakeTimers();
+    const onAddTag = vi.fn();
+    const onSiblingClick = vi.fn();
+    const siblingButton = document.createElement("button");
+    siblingButton.type = "button";
+    siblingButton.textContent = "+ ux";
+    siblingButton.addEventListener("click", onSiblingClick);
+    document.body.append(siblingButton);
+
+    const { container, unmount } = await renderAdder({
+      onAddTag,
+      inputAriaLabel: "Add custom tag",
+    });
+
+    try {
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Add tag"]')!.click();
+      });
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Add custom tag"]',
+      )!;
+      expect(input).not.toBeNull();
+
+      // Pointerdown/mousedown on sibling control followed by blur must NOT collapse synchronously
+      // before mouseup/click (otherwise layout shifts upward and swallows the click).
+      await act(async () => {
+        siblingButton.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        input.blur();
+      });
+      expect(container.querySelector('input[aria-label="Add custom tag"]')).not.toBeNull();
+
+      // Mouseup + click complete on the unshifted sibling button, then the editor collapses.
+      await act(async () => {
+        siblingButton.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        siblingButton.click();
+      });
+      expect(onSiblingClick).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.runOnlyPendingTimers();
+      });
+      expect(container.querySelector('input[aria-label="Add custom tag"]')).toBeNull();
+      expect(onAddTag).not.toHaveBeenCalled();
+
+      // With a non-empty draft, deferred blur still commits once after the click finishes.
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Add tag"]')!.click();
+      });
+      const input2 = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Add custom tag"]',
+      )!;
+      await act(async () => {
+        setInputValue(input2, "typed-tag");
+      });
+      await act(async () => {
+        siblingButton.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        input2.blur();
+      });
+      expect(container.querySelector('input[aria-label="Add custom tag"]')).not.toBeNull();
+      expect(onAddTag).not.toHaveBeenCalled();
+
+      await act(async () => {
+        siblingButton.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+        siblingButton.click();
+      });
+      expect(onSiblingClick).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        vi.runOnlyPendingTimers();
+      });
+      expect(onAddTag).toHaveBeenCalledTimes(1);
+      expect(onAddTag).toHaveBeenCalledWith("typed-tag");
+      expect(container.querySelector('input[aria-label="Add custom tag"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      siblingButton.remove();
+      await unmount();
+    }
+  });
+
+  it("guards touch cancellation when input blur precedes click and ignores Enter during IME composition", async () => {
+    const onAddTag = vi.fn();
+    const { container, unmount } = await renderAdder({
+      onAddTag,
+      inputAriaLabel: "Add custom tag",
+    });
+
+    try {
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('button[aria-label="Add tag"]')!.click();
+      });
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Add custom tag"]',
+      )!;
+      await act(async () => {
+        setInputValue(input, "nihongo");
+      });
+
+      // IME composing Enter must not commit or close the editor.
+      await act(async () => {
+        const composingEvent = new KeyboardEvent("keydown", {
+          key: "Enter",
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(composingEvent, "isComposing", { value: true });
+        input.dispatchEvent(composingEvent);
+      });
+      expect(onAddTag).not.toHaveBeenCalled();
+      expect(container.querySelector('input[aria-label="Add custom tag"]')).not.toBeNull();
+
+      // Touch tap on Cancel: pointerdown guards against an iOS blur with relatedTarget=null
+      // firing before click so the draft is never committed.
+      const cancelBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Cancel adding tag"]',
+      )!;
+      await act(async () => {
+        cancelBtn.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, cancelable: true }));
+        input.blur();
+        cancelBtn.click();
+      });
+      expect(onAddTag).not.toHaveBeenCalled();
+      expect(container.querySelector('input[aria-label="Add custom tag"]')).toBeNull();
+    } finally {
       await unmount();
     }
   });

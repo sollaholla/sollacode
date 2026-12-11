@@ -66,21 +66,134 @@ export function VibeInlineTagAdder({
 }: VibeInlineTagAdderProps) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const onAddTagRef = useRef(onAddTag);
+  onAddTagRef.current = onAddTag;
   const suppressBlurCommitRef = useRef(false);
+  const outsidePointerActiveRef = useRef(false);
+  const pendingOutsideBlurRef = useRef(false);
+  const deferredBlurTimerRef = useRef<number | null>(null);
+  const cancelPointerGuardTimerRef = useRef<number | null>(null);
+
+  const clearDeferredBlur = useCallback(() => {
+    outsidePointerActiveRef.current = false;
+    pendingOutsideBlurRef.current = false;
+    if (deferredBlurTimerRef.current !== null) {
+      window.clearTimeout(deferredBlurTimerRef.current);
+      deferredBlurTimerRef.current = null;
+    }
+    if (cancelPointerGuardTimerRef.current !== null) {
+      window.clearTimeout(cancelPointerGuardTimerRef.current);
+      cancelPointerGuardTimerRef.current = null;
+    }
+  }, []);
+
+  const finalizeDeferredBlur = useCallback(() => {
+    deferredBlurTimerRef.current = null;
+    const hadPendingBlur = pendingOutsideBlurRef.current;
+    pendingOutsideBlurRef.current = false;
+    outsidePointerActiveRef.current = false;
+    if (!hadPendingBlur || suppressBlurCommitRef.current) return;
+    const container = containerRef.current;
+    if (container && container.contains(container.ownerDocument.activeElement)) return;
+    const trimmed = draftRef.current.trim();
+    setDraft("");
+    setEditing(false);
+    if (trimmed) {
+      void onAddTagRef.current(trimmed);
+    }
+  }, []);
 
   useEffect(() => {
+    clearDeferredBlur();
+    suppressBlurCommitRef.current = false;
     setEditing(false);
     setDraft("");
-  }, [resetKey]);
+  }, [clearDeferredBlur, resetKey]);
+
+  useEffect(() => {
+    if (!editing) {
+      clearDeferredBlur();
+      return;
+    }
+    const container = containerRef.current;
+    const doc = container?.ownerDocument ?? document;
+    const win = doc.defaultView ?? window;
+
+    const scheduleDeferredBlur = () => {
+      if (!pendingOutsideBlurRef.current) return;
+      if (deferredBlurTimerRef.current !== null) {
+        win.clearTimeout(deferredBlurTimerRef.current);
+      }
+      deferredBlurTimerRef.current = win.setTimeout(finalizeDeferredBlur, 0);
+    };
+
+    const handlePointerDown = (event: Event) => {
+      const target = event.target as Node | null;
+      if (containerRef.current && !containerRef.current.contains(target)) {
+        outsidePointerActiveRef.current = true;
+      }
+    };
+
+    const handlePointerFinish = () => {
+      outsidePointerActiveRef.current = false;
+      if (pendingOutsideBlurRef.current) {
+        scheduleDeferredBlur();
+      }
+      if (suppressBlurCommitRef.current) {
+        if (cancelPointerGuardTimerRef.current !== null) {
+          win.clearTimeout(cancelPointerGuardTimerRef.current);
+        }
+        cancelPointerGuardTimerRef.current = win.setTimeout(() => {
+          cancelPointerGuardTimerRef.current = null;
+          suppressBlurCommitRef.current = false;
+        }, 0);
+      }
+    };
+
+    const handleDocumentClick = () => {
+      if (pendingOutsideBlurRef.current) {
+        scheduleDeferredBlur();
+      }
+    };
+
+    doc.addEventListener("pointerdown", handlePointerDown, true);
+    doc.addEventListener("mousedown", handlePointerDown, true);
+    win.addEventListener("pointerup", handlePointerFinish, true);
+    win.addEventListener("mouseup", handlePointerFinish, true);
+    win.addEventListener("pointercancel", handlePointerFinish, true);
+    win.addEventListener("blur", handlePointerFinish);
+    doc.addEventListener("click", handleDocumentClick);
+
+    return () => {
+      doc.removeEventListener("pointerdown", handlePointerDown, true);
+      doc.removeEventListener("mousedown", handlePointerDown, true);
+      win.removeEventListener("pointerup", handlePointerFinish, true);
+      win.removeEventListener("mouseup", handlePointerFinish, true);
+      win.removeEventListener("pointercancel", handlePointerFinish, true);
+      win.removeEventListener("blur", handlePointerFinish);
+      doc.removeEventListener("click", handleDocumentClick);
+      clearDeferredBlur();
+    };
+  }, [clearDeferredBlur, editing, finalizeDeferredBlur]);
 
   const attachInputRef = useCallback((node: HTMLInputElement | null) => {
     inputRef.current = node;
-    return observeFocusedTagInputVisibility(node);
+    const disconnectObserver = observeFocusedTagInputVisibility(node);
+    return () => {
+      disconnectObserver?.();
+      if (inputRef.current === node) {
+        inputRef.current = null;
+      }
+    };
   }, []);
 
   function openEditor() {
+    clearDeferredBlur();
     suppressBlurCommitRef.current = false;
     flushSync(() => {
       setEditing(true);
@@ -89,6 +202,7 @@ export function VibeInlineTagAdder({
   }
 
   function closeEditor(options?: { readonly returnFocus?: boolean }) {
+    clearDeferredBlur();
     suppressBlurCommitRef.current = true;
     flushSync(() => {
       setDraft("");
@@ -116,6 +230,7 @@ export function VibeInlineTagAdder({
       return;
     }
 
+    clearDeferredBlur();
     suppressBlurCommitRef.current = true;
     flushSync(() => {
       setDraft("");
@@ -142,6 +257,7 @@ export function VibeInlineTagAdder({
   }
 
   function handleInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
       commitTag({ keepOpen: false, returnFocus: true });
@@ -165,6 +281,11 @@ export function VibeInlineTagAdder({
   function handleContainerBlur(event: FocusEvent<HTMLDivElement>) {
     if (suppressBlurCommitRef.current) return;
     if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    if (outsidePointerActiveRef.current) {
+      // Defer collapsing until pointerup/click finishes so controls below do not shift mid-click.
+      pendingOutsideBlurRef.current = true;
+      return;
+    }
     const trimmed = draft.trim();
     setDraft("");
     setEditing(false);
@@ -179,11 +300,10 @@ export function VibeInlineTagAdder({
         ref={triggerRef}
         type="button"
         aria-label={triggerAriaLabel}
-        aria-expanded={false}
         onClick={openEditor}
         className={cn(
-          "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-dashed border-muted-foreground/40 bg-background/50 px-2 py-0.5 leading-4 font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:bg-accent/60 hover:text-foreground focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-          pillSize === "sm" ? "text-[11px]" : "text-[10px]",
+          "inline-flex shrink-0 items-center gap-0.5 rounded-full border border-dashed border-muted-foreground/40 bg-background/50 px-2 py-0.5 font-medium text-muted-foreground transition-colors hover:border-primary/60 hover:bg-accent/60 hover:text-foreground focus-visible:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+          pillSize === "sm" ? "text-[11px]/4" : "text-[10px]/4",
         )}
       >
         <PlusIcon className="size-2.5 shrink-0 opacity-75" aria-hidden="true" />
@@ -194,6 +314,7 @@ export function VibeInlineTagAdder({
 
   return (
     <div
+      ref={containerRef}
       data-vibe-tag-editor=""
       onBlur={handleContainerBlur}
       onKeyDown={handleContainerKeyDown}
@@ -217,6 +338,7 @@ export function VibeInlineTagAdder({
       <button
         type="button"
         disabled={draft.trim().length === 0}
+        onPointerDown={(event) => event.preventDefault()}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => commitTag({ keepOpen: false, returnFocus: true })}
         className="inline-flex h-8 shrink-0 items-center justify-center rounded-lg border border-border/80 bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-45 md:pointer-fine:h-7"
@@ -226,7 +348,17 @@ export function VibeInlineTagAdder({
       <button
         type="button"
         aria-label="Cancel adding tag"
-        onMouseDown={(event) => event.preventDefault()}
+        onPointerDown={(event) => {
+          event.preventDefault();
+          suppressBlurCommitRef.current = true;
+        }}
+        onMouseDown={(event) => {
+          event.preventDefault();
+          suppressBlurCommitRef.current = true;
+        }}
+        onPointerCancel={() => {
+          suppressBlurCommitRef.current = false;
+        }}
         onClick={() => closeEditor({ returnFocus: true })}
         className="grid size-8 shrink-0 place-items-center rounded-lg border border-transparent text-muted-foreground transition-colors hover:border-border/70 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 md:pointer-fine:size-7"
       >
