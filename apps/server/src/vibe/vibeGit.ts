@@ -1190,6 +1190,49 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
 });
 
 /**
+ * True when `worktree` is completely clean, its HEAD equals `reviewedCommit`,
+ * and `targetBranch` is still an ancestor of `reviewedCommit` (meaning zero new
+ * commits landed on `targetBranch` and zero files changed since the passed review).
+ */
+export const isCleanZeroDriftReviewedWorktree = Effect.fn(
+  "vibeGit.isCleanZeroDriftReviewedWorktree",
+)(function* (
+  git: VibeGitRunner,
+  input: {
+    readonly root: string;
+    readonly worktree: string;
+    readonly targetBranch: string;
+    readonly reviewedCommit: string;
+  },
+): Effect.fn.Return<boolean, VibeGitError> {
+  const head = yield* git.run(input.worktree, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+  if (head.exitCode !== 0 || firstLine(head.stdout) !== input.reviewedCommit) {
+    return false;
+  }
+  const status = yield* git.run(input.worktree, [
+    "status",
+    "--porcelain=v1",
+    "--untracked-files=all",
+  ]);
+  if (status.exitCode !== 0 || status.stdout.trim().length > 0) {
+    return false;
+  }
+  const baseRef = `refs/heads/${input.targetBranch}`;
+  const baseHead = yield* git.run(input.root, ["rev-parse", "--verify", "--quiet", baseRef]);
+  const baseSha = firstLine(baseHead.stdout);
+  if (baseHead.exitCode !== 0 || baseSha.length === 0) {
+    return false;
+  }
+  const ancestor = yield* git.run(input.root, [
+    "merge-base",
+    "--is-ancestor",
+    baseSha,
+    input.reviewedCommit,
+  ]);
+  return ancestor.exitCode === 0;
+});
+
+/**
  * Phase 2 of a Release Agent merge: fast-forwards `targetBranch` to the already-prepared
  * and Release-Agent-approved commit in `worktree`.
  */
@@ -1202,12 +1245,19 @@ export const fastForwardTargetToWorktree = Effect.fn("vibeGit.fastForwardTargetT
       readonly targetBranch: string;
       readonly expectedTargetCommit?: string;
       readonly expectedItemCommit?: string;
+      readonly expectedHead?: string;
     },
   ): Effect.fn.Return<VibeLandResult, VibeGitError> {
     const head = yield* git.run(input.worktree, ["rev-parse", "HEAD"]);
     const itemHead = firstLine(head.stdout);
     if (head.exitCode !== 0 || itemHead.length === 0) {
       return { kind: "blocked", detail: `Could not read the item's commit: ${brief(head)}` };
+    }
+    if (input.expectedHead !== undefined && itemHead !== input.expectedHead) {
+      return {
+        kind: "target-moved",
+        detail: "The item's worktree HEAD changed before fast-forwarding.",
+      };
     }
 
     if (input.expectedItemCommit !== undefined && itemHead !== input.expectedItemCommit) {

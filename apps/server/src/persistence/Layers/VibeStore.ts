@@ -926,7 +926,9 @@ const makeVibeStore = Effect.gen(function* () {
         AND release_id IN (
           SELECT hold.release_id FROM vibe_deploy_holds AS hold
           JOIN vibe_items AS item ON item.item_id = hold.item_id
-          WHERE item.project_id = ${projectId} AND item.merge_priority = 1 AND item.status <> 'done'
+          WHERE item.project_id = ${projectId}
+            AND item.deploy_recovery_json IS NOT NULL
+            AND item.status <> 'done'
         )
       ORDER BY created_at DESC, release_id
     `,
@@ -1764,7 +1766,9 @@ const makeVibeStore = Effect.gen(function* () {
       sql<{ releaseId: VibeReleaseId; itemId: VibeItemId }>`
         SELECT hold.release_id AS "releaseId", item.item_id AS "itemId"
         FROM vibe_deploy_holds AS hold JOIN vibe_items AS item ON hold.item_id = item.item_id
-        WHERE item.project_id = ${projectId} AND item.merge_priority = 1 AND item.status <> 'done'
+        WHERE item.project_id = ${projectId}
+          AND item.deploy_recovery_json IS NOT NULL
+          AND item.status <> 'done'
       `.pipe(Effect.mapError(mapStoreError("VibeStore.listDeployHolds"))),
     listHeldReleases: (projectId) =>
       listHeldReleaseRows(projectId).pipe(
