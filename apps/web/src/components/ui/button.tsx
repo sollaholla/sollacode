@@ -59,7 +59,7 @@ function Button({ className, variant, size, render, ...props }: ButtonProps) {
     : "button";
 
   const defaultProps = {
-    className: cn(buttonVariants({ className, size, variant })),
+    className: cn(buttonVariants({ size, variant }), className),
     "data-slot": "button",
     type: typeValue,
   };

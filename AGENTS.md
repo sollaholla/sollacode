@@ -124,6 +124,7 @@ Full glossary with file links: `docs/reference/encyclopedia.md`
 - Inferred types over annotations. `any` is the enemy.
 - Comments describe how a thing is used, and move when the code moves. To be used mostly to describe functions, not to annotate every line of behavior.
 - Our users drive agents all day and notice a dropped frame, a lying spinner, and a stale label. No continuously repainting animations; they peg the GPU on high-refresh displays.
+- **Keep compact controls visually proportional on mobile and touch.** Never inflate the visible border, background, or layout box of compact buttons, tag chips, removable pills, badges, or inline controls to 44px (`min-h-11`, `h-11`, `min-w-11`, `size-11`) to satisfy a touch-target or accessibility check. Keep visual chrome crisp and aligned with adjacent badges/controls; when a tiny standalone icon needs a larger hit area on coarse pointers, use a non-bloating pseudo-element hit target (as `Button` already does via `pointer-coarse:after:`) without distorting layout or crowding neighboring controls.
 - If a rule here fights the task in front of you, say so loudly and get a human sign-off before breaking it.
 
 ## Additional tips

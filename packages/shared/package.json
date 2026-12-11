@@ -550,6 +550,10 @@
     "./workspaceHtmlArtifact": {
       "types": "./src/workspaceHtmlArtifact.ts",
       "import": "./src/workspaceHtmlArtifact.ts"
+    },
+    "./releaseRetentionPolicy": {
+      "types": "./src/releaseRetentionPolicy.ts",
+      "import": "./src/releaseRetentionPolicy.ts"
     }
   },
   "scripts": {

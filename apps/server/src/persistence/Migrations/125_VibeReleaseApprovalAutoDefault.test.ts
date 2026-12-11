@@ -8,14 +8,14 @@ import * as NodeSqliteClient from "../NodeSqliteClient.ts";
 
 const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layerMemory()));
 
-layer("117_VibeReleaseApprovalAutoDefault", (it) => {
+layer("125_VibeReleaseApprovalAutoDefault", (it) => {
   it.effect(
     "updates vibe_boards.release_approval schema default and existing rows to auto while preserving staged items and manual opt-back",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`PRAGMA foreign_keys = ON`;
-        yield* runMigrations({ toMigrationInclusive: 116 });
+        yield* runMigrations({ toMigrationInclusive: 124 });
 
         const beforeColumns = yield* sql<{
           readonly name: string;

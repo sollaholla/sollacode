@@ -61,6 +61,62 @@ layer("NodeSqliteClient", (it) => {
       assert.equal(error.reason.operation, "prepare");
     }),
   );
+
+  it.effect("preserves the SQLite error when a full database rolls back automatically", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE capacity_entries(value BLOB)`;
+      yield* sql`PRAGMA max_page_count = 3`;
+
+      const error = yield* sql
+        .withTransaction(sql`INSERT INTO capacity_entries VALUES (zeroblob(65536))`)
+        .pipe(
+          Effect.flip,
+          Effect.ensuring(sql`PRAGMA max_page_count = 1073741823`.pipe(Effect.orDie)),
+        );
+      assert.equal(error.reason.operation, "execute");
+      assert.match(String(error.reason.cause), /database or disk is full/);
+      assert.deepEqual(yield* sql.withTransaction(sql`SELECT value FROM capacity_entries`), []);
+    }),
+  );
+
+  it.effect("rolls back a failed nested transaction without discarding outer writes", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`CREATE TABLE savepoint_entries(value TEXT)`;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`INSERT INTO savepoint_entries VALUES ('outer')`;
+          yield* sql
+            .withTransaction(
+              sql`INSERT INTO savepoint_entries VALUES ('nested')`.pipe(
+                Effect.andThen(Effect.fail("discard nested")),
+              ),
+            )
+            .pipe(Effect.flip);
+          yield* sql.withTransaction(sql`INSERT INTO savepoint_entries VALUES ('next nested')`);
+        }),
+      );
+      assert.deepEqual(yield* sql`SELECT value FROM savepoint_entries ORDER BY rowid`, [
+        { value: "outer" },
+        { value: "next nested" },
+      ]);
+    }),
+  );
+
+  it.effect("rolls back a failed commit before returning the connection", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA foreign_keys = ON`;
+      yield* sql`CREATE TABLE parents(id INTEGER PRIMARY KEY)`;
+      yield* sql`CREATE TABLE children(parent INTEGER REFERENCES parents(id)
+        DEFERRABLE INITIALLY DEFERRED)`;
+
+      const error = yield* Effect.flip(sql.withTransaction(sql`INSERT INTO children VALUES (1)`));
+      assert.match(String(error.reason.cause), /FOREIGN KEY constraint failed/);
+      assert.deepEqual(yield* sql.withTransaction(sql`SELECT parent FROM children`), []);
+    }),
+  );
 });
 
 it.effect("returns a typed failure when the database cannot be opened", () =>

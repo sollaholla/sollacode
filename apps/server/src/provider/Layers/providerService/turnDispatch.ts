@@ -83,6 +83,7 @@ export function makeProviderTurnDispatch(
     withContextRecoveryLock,
     withLiveSteerLock,
     boundAgentRules,
+    validateDeployAdmission,
     recordPendingTurnAnalytics,
     attachPendingTurnAnalyticsTurnId,
     clearPendingTurnAnalyticsIfCurrent,
@@ -455,6 +456,10 @@ export function makeProviderTurnDispatch(
                 adeInjection,
                 ...(autoChip !== null ? { automatedKind: autoChip.kind } : {}),
               };
+              yield* validateDeployAdmission(
+                input.threadId,
+                readPersistedCwd(bindingBeforeNativeDispatch.runtimePayload),
+              );
               // Record before sendTurn so adapters that emit `turn.completed`
               // synchronously or before sendTurn resolves never drop ADE metrics.
               recordPendingTurnAnalytics(input.threadId, undefined, pendingAnalyticsEntry);

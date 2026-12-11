@@ -18,6 +18,7 @@ import {
   type ThreadWorkExecutionOutcome,
   type ThreadWorkHandler,
 } from "../../Services/ThreadWorkScheduler.ts";
+import { VIBE_DEPLOY_ADMISSION_OPERATION } from "../../../provider/Errors.ts";
 import { classifyDeferredRecoveryFailure } from "../../deferredRecovery.ts";
 import {
   activeTurnMessageIdFromSourceTurnId,
@@ -36,6 +37,7 @@ import {
   BLOCKING_TURN_STILL_LISTED_RETRY_SECONDS,
   findProviderAdapterRequestError,
   isProviderRequestValidationFailure,
+  isProviderValidationError,
   isRetryableUpstreamFailure,
   isLocalProviderControlPlaneTimeout,
   isLocalProviderResumeTimeout,
@@ -853,6 +855,28 @@ export function makeActiveTurnRecovery(
     }).pipe(
       Effect.catchCause((cause) => {
         const messageId = activeTurnMessageIdFromSourceTurnId(obligation.sourceTurnId);
+        for (const reason of cause.reasons) {
+          if (
+            Cause.isFailReason(reason) &&
+            isProviderValidationError(reason.error) &&
+            reason.error.operation === VIBE_DEPLOY_ADMISSION_OPERATION
+          ) {
+            const detail = reason.error.issue;
+            return nowIso.pipe(
+              Effect.flatMap((createdAt) =>
+                recordActiveTurnFailure({
+                  threadId: obligation.threadId,
+                  ...(messageId !== null ? { messageId } : {}),
+                  deliveryCancelled: true,
+                  detail,
+                  failureKind: null,
+                  createdAt,
+                }),
+              ),
+              Effect.as({ state: "cancelled" as const, reason: detail }),
+            );
+          }
+        }
         if (messageId === null)
           return recoverThreadWorkFailure(obligation.threadId, cause, obligation.attempt);
         return getPersistedTurnStartContext(obligation.threadId, messageId).pipe(

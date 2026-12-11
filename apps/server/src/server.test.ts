@@ -46,6 +46,7 @@ import {
   WEB_PAGE_LIFECYCLE_MAX_BODY_BYTES,
   WEB_PAGE_LIFECYCLE_PATH,
   type WebPageLifecycleReport,
+  VibeReleaseId,
   WS_METHODS,
   WsRpcGroup,
   EditorId,
@@ -57,6 +58,8 @@ import {
 } from "@t3tools/shared/dpop";
 import { assert, it } from "@effect/vitest";
 import { assertFailure, assertInclude, assertTrue } from "@effect/vitest/utils";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -68,6 +71,7 @@ import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcessSpawner } from "effect/unstable/process";
@@ -163,7 +167,13 @@ import * as DeviceManager from "./devices/DeviceManager.ts";
 import * as RelayedEnvironments from "./relay/RelayedEnvironments.ts";
 import * as AgentCalls from "./vm/AgentCalls.ts";
 import { AgentMessages } from "./messages/AgentMessages.ts";
-import { VibeBoards, type VibeBoardsShape } from "./vibe/VibeBoards.ts";
+import {
+  VibeBoards,
+  VibeBoardsLive,
+  makeInitialReleaseRecord,
+  type VibeBoardsShape,
+} from "./vibe/VibeBoards.ts";
+import { VibeStoreLive } from "./persistence/Layers/VibeStore.ts";
 import { ThreadWorkObligationRepository } from "./persistence/Services/ThreadWorkObligations.ts";
 import * as ImageThumbnails from "./assets/ImageThumbnails.ts";
 import * as ProjectFolderRemoval from "./project/ProjectFolderRemoval.ts";
@@ -392,6 +402,7 @@ const makeBrowserOtlpPayload = (spanName: string) =>
 
 const buildAppUnderTest = (options?: {
   config?: Partial<ServerConfig.ServerConfig["Service"]>;
+  vibeBoards?: VibeBoardsShape;
   layers?: {
     keybindings?: Partial<Keybindings.Keybindings["Service"]>;
     providerRegistry?: Partial<ProviderRegistry.ProviderRegistry["Service"]>;
@@ -947,11 +958,12 @@ const buildAppUnderTest = (options?: {
               changes: Stream.make({ type: "snapshot" as const, calls: [] }),
             }),
             Layer.mock(AgentMessages)({}),
-            // The HTTP routes under test never reach the Vibe board service.
-            Layer.mock(VibeBoards)({
-              store: {} as VibeBoardsShape["store"],
-              git: {} as VibeBoardsShape["git"],
-            }),
+            options?.vibeBoards
+              ? Layer.succeed(VibeBoards, options.vibeBoards)
+              : Layer.mock(VibeBoards)({
+                  store: {} as VibeBoardsShape["store"],
+                  git: {} as VibeBoardsShape["git"],
+                }),
             // Agent-call voice routes read message delivery state.
             Layer.mock(ThreadWorkObligationRepository)({}),
           ),
@@ -2858,6 +2870,187 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         ),
       );
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect(
+    "streams acknowledgment and retry of an older deploy failure to two WebSocket clients",
+    () =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("project-release-history");
+        const releaseId = VibeReleaseId.make("legacy-failed-release");
+        const createdAt = "2026-01-01T00:00:00.000Z";
+        const context = yield* Layer.build(
+          VibeBoardsLive.pipe(
+            Layer.provide(VibeStoreLive.pipe(Layer.provide(SqlitePersistenceMemory))),
+            Layer.provide(
+              Layer.mock(ProjectionSnapshotQuery.ProjectionSnapshotQuery)({
+                getProjectShellById: (id) =>
+                  Effect.succeed(
+                    id === projectId
+                      ? Option.some({
+                          id: projectId,
+                          title: "Release test",
+                          workspaceRoot: "/Users/me/release-test",
+                          defaultModelSelection: null,
+                          scripts: [],
+                          createdAt,
+                          updatedAt: createdAt,
+                        })
+                      : Option.none(),
+                  ),
+              }),
+            ),
+            Layer.provide(
+              Layer.mock(GitVcsDriver.GitVcsDriver)({
+                execute: () =>
+                  Effect.succeed({
+                    exitCode: ChildProcessSpawner.ExitCode(1),
+                    stdout: "",
+                    stderr: "No git repository",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                  }),
+              }),
+            ),
+          ),
+        );
+        const boards = Context.get(context, VibeBoards);
+        yield* boards.updateBoard({ projectId, deployPrompt: "Verify the shipped release." });
+        const release = makeInitialReleaseRecord({
+          projectId,
+          releaseId,
+          releaseVersion: null,
+          baseBranch: "main",
+          status: "shipped",
+          autoApproved: false,
+          itemIds: [],
+          itemTitles: [],
+          landedCommits: [],
+          createdAt,
+          shippedAt: createdAt,
+        });
+        yield* boards.store.insertRelease({
+          ...release,
+          deployStatus: "failed",
+          deployError: "Timed out",
+        });
+        for (let index = 0; index < 20; index += 1) {
+          // Identical timestamps also exercise the tie breaker in the history cursor.
+          yield* boards.store.insertRelease({
+            ...release,
+            releaseId: VibeReleaseId.make(`newer-${index}`),
+            createdAt: "2026-02-01T00:00:00.000Z",
+          });
+        }
+
+        yield* buildAppUnderTest({ vibeBoards: boards });
+        const wsUrl = yield* getWsServerUrl("/ws");
+        yield* withWsRpcClient(wsUrl, (first) =>
+          withWsRpcClient(wsUrl, (second) =>
+            Effect.gen(function* () {
+              const history = (
+                input: Parameters<(typeof first)[typeof WS_METHODS.vibeReleaseHistorySubscribe]>[0],
+              ) =>
+                first[WS_METHODS.vibeReleaseHistorySubscribe](input).pipe(
+                  Stream.runHead,
+                  Effect.map(Option.getOrThrow),
+                );
+              const initialHistory = yield* history({ projectId });
+              assert.equal(initialHistory.releases.length, 20);
+              assert.ok(initialHistory.next);
+              const olderHistory = yield* first[WS_METHODS.vibeReleaseHistorySubscribe]({
+                projectId,
+                before: initialHistory.next,
+              }).pipe(Stream.toQueue({ capacity: 4 }));
+              const failures = yield* second[WS_METHODS.vibeReleaseHistorySubscribe]({
+                projectId,
+                failuresOnly: true,
+              }).pipe(Stream.toQueue({ capacity: 4 }));
+              assert.deepEqual(
+                (yield* Queue.take(olderHistory)).releases.map((entry) => entry.releaseId),
+                [releaseId],
+              );
+              assert.deepEqual(
+                (yield* Queue.take(failures)).releases.map((entry) => entry.releaseId),
+                [releaseId],
+              );
+
+              const subscribe = (client: WsRpcClient) =>
+                client[WS_METHODS.vibeBoardSubscribe]({ projectId }).pipe(
+                  Stream.map((event) => event.snapshot),
+                  Stream.toQueue({ capacity: 4 }),
+                );
+              const boardUpdates = yield* Effect.all([subscribe(first), subscribe(second)]);
+              for (const updates of boardUpdates) {
+                const snapshot = yield* Queue.take(updates);
+                assert.equal(snapshot.failedDeployCount, 1);
+                assert.equal(snapshot.activeDeployCount, 0);
+                assert.isFalse(
+                  snapshot.recentReleases.some((entry) => entry.releaseId === releaseId),
+                );
+              }
+              const attempt = {
+                projectId,
+                releaseId,
+                deployCompletedAt: null,
+                deployThreadId: null,
+              };
+              const mismatch = yield* Effect.flip(
+                first[WS_METHODS.vibeReleaseAcknowledgeDeployFailure]({
+                  ...attempt,
+                  projectId: ProjectId.make("another-project"),
+                }),
+              );
+              assert.equal(mismatch._tag, "VibeNotFoundError");
+
+              const result = yield* first[WS_METHODS.vibeReleaseAcknowledgeDeployFailure](attempt);
+              assert.ok(result.deployFailureAcknowledgedAt);
+              for (const updates of boardUpdates) {
+                assert.equal((yield* Queue.take(updates)).failedDeployCount, 0);
+              }
+              assert.deepEqual((yield* Queue.take(failures)).releases, []);
+              const preserved = (yield* Queue.take(olderHistory)).releases[0];
+              assert.equal(preserved?.deployError, "Timed out");
+              assert.equal(
+                preserved?.deployFailureAcknowledgedAt,
+                result.deployFailureAcknowledgedAt,
+              );
+
+              const queued = yield* first[WS_METHODS.vibeReleaseDeploy]({ releaseId });
+              assert.equal(queued.deployStatus, "queued");
+              assert.isDefined(queued.latestArchivedDeployAttemptId);
+              for (const updates of boardUpdates) {
+                const snapshot = yield* Queue.take(updates);
+                assert.equal(snapshot.failedDeployCount, 0);
+                assert.equal(snapshot.activeDeployCount, 1);
+                assert.isFalse(
+                  snapshot.recentReleases.some((entry) => entry.releaseId === releaseId),
+                );
+              }
+              assert.deepEqual((yield* Queue.take(failures)).releases, []);
+              const retry = (yield* Queue.take(olderHistory)).releases[0];
+              assert.equal(retry?.deployStatus, "queued");
+              assert.equal(
+                retry?.latestArchivedDeployAttemptId,
+                queued.latestArchivedDeployAttemptId,
+              );
+              const archived = yield* second[WS_METHODS.vibeReleaseDeployAttempts]({
+                projectId,
+                releaseId,
+              });
+              assert.equal(archived.attempts[0]?.attemptId, queued.latestArchivedDeployAttemptId);
+              assert.equal(archived.attempts[0]?.deployError, "Timed out");
+              assert.equal(
+                archived.attempts[0]?.deployFailureAcknowledgedAt,
+                result.deployFailureAcknowledgedAt,
+              );
+            }),
+          ),
+        );
+      }).pipe(
+        Effect.provide(NodeHttpServer.layerTest),
+        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+      ),
   );
 
   it.effect("accepts websocket rpc handshake with a bootstrapped browser session cookie", () =>

@@ -277,6 +277,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeOverviewSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeBoardSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeItemImages]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeRepositorySuggestions]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeReleasePreview]: AuthOrchestrationReadScope,
   // Board changes start, stop and steer agent chats in the project, the same
   // reach as dispatching orchestration commands.
@@ -293,8 +294,12 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeAutoTag]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeTagRename]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeReleaseShip]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseAcknowledgeDeployFailure]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeReleaseReject]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseHistorySubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeReleaseDeployAttempts]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeReleaseDeploy]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeClearInterruptHold]: AuthOrchestrationOperateScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 
 const PRIVILEGED_PROVIDER_PATCH_KEYS = new Set<string>([
