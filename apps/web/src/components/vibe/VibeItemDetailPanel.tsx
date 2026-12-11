@@ -13,6 +13,7 @@ import {
   type VibeItemPriority,
   type VibeItemType,
   type VibeNote,
+  type VibeReleaseApprovalMode,
   type VibeReview,
   type VibeReviewerEditDiff,
   VibeReviewerEditStaleError,
@@ -20,6 +21,9 @@ import {
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import {
+  canAcceptVibeItem,
+  describeVibeAcceptOutcome,
+  isVibeItemAcceptHeld,
   isVibeMergeBlockedByLocalChanges,
   isVibeReviewAcceptable,
   isVibeReviewInvalidatedForAccept,
@@ -54,6 +58,7 @@ import {
   PlusIcon,
   RocketIcon,
   RotateCcwIcon,
+  ShieldCheckIcon,
   SparklesIcon,
   TagIcon,
   Trash2Icon,
@@ -417,6 +422,8 @@ function VibeReviewCard({
   review,
   defaultExpanded,
   canAccept,
+  acceptDisabledReason,
+  acceptTooltip,
   onAcceptReview,
 }: {
   readonly environmentId: EnvironmentId;
@@ -424,6 +431,8 @@ function VibeReviewCard({
   readonly review: VibeReview;
   readonly defaultExpanded: boolean;
   readonly canAccept: boolean;
+  readonly acceptDisabledReason?: string | null | undefined;
+  readonly acceptTooltip?: string | undefined;
   readonly onAcceptReview?: ((review: VibeReview) => void) | undefined;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -495,16 +504,27 @@ function VibeReviewCard({
         )}
         <div className="flex shrink-0 items-center gap-2">
           {acceptEligible ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="secondary"
-              className={cn(detailActionPrimaryEmeraldClass, "h-6 px-2 text-[11px] sm:text-[11px]")}
-              onClick={() => onAcceptReview(review)}
-            >
-              <CheckCircle2Icon className="size-3" aria-hidden="true" />
-              Accept
-            </Button>
+            <Tooltip>
+              <TooltipTrigger render={<span className="inline-flex" />}>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  disabled={Boolean(acceptDisabledReason)}
+                  className={cn(
+                    detailActionPrimaryEmeraldClass,
+                    "h-6 px-2 text-[11px] sm:text-[11px]",
+                  )}
+                  onClick={() => onAcceptReview(review)}
+                >
+                  <CheckCircle2Icon className="size-3" aria-hidden="true" />
+                  Accept
+                </Button>
+              </TooltipTrigger>
+              {acceptDisabledReason || acceptTooltip ? (
+                <TooltipPopup>{acceptDisabledReason ?? acceptTooltip}</TooltipPopup>
+              ) : null}
+            </Tooltip>
           ) : null}
           <Link
             to="/$environmentId/$threadId"
@@ -597,6 +617,10 @@ export function VibeItemDetailPanel({
   workspaceRoot,
   item,
   activationHold,
+  releaseApproval = "auto",
+  targetBranch,
+  activeMergeCount = 0,
+  activeDeployCount = 0,
   notes: snapshotNotes,
   reviews: snapshotReviews,
   tagStyles,
@@ -613,6 +637,10 @@ export function VibeItemDetailPanel({
   readonly workspaceRoot?: string | undefined;
   readonly item: VibeItem;
   readonly activationHold?: string | null;
+  readonly releaseApproval?: VibeReleaseApprovalMode | undefined;
+  readonly targetBranch?: string | null | undefined;
+  readonly activeMergeCount?: number | undefined;
+  readonly activeDeployCount?: number | undefined;
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
   readonly tagStyles?: VibeTagStylesMap | undefined;
@@ -960,14 +988,8 @@ export function VibeItemDetailPanel({
             ? "Resume anyway accepts the inspected checkout and advances the passing review."
             : "Resume anyway accepts the inspected checkout and sends the review findings to the Builder."
           : "Resume anyway accepts the inspected checkout and returns to the Builder to verify the work again before a fresh review.";
-  const canAcceptAsIs =
-    !awaitsReviewerEdit &&
-    !cancelled &&
-    !vibeItemHasBlockedCheckoutCommit(item) &&
-    !item.deployRecovery?.manual &&
-    (item.status === "working" || item.status === "reviewing" || item.status === "needs-you");
-  const acceptHeld =
-    activationHold != null && (item.status === "needs-you" || item.workspaceKind === "worktree");
+  const canAcceptAsIs = canAcceptVibeItem(item);
+  const acceptHeld = isVibeItemAcceptHeld(item, activationHold);
   const recoveryReason = item.deployRecovery?.reason;
   const displayBrief =
     recoveryReason && item.description.startsWith(recoveryReason + "\n\n")
@@ -978,6 +1000,25 @@ export function VibeItemDetailPanel({
   const latestAcceptableReview = useMemo(
     () => latestAcceptableVibeReview(item, reviews),
     [item, reviews],
+  );
+  const topAcceptOutcome = useMemo(
+    () =>
+      describeVibeAcceptOutcome({
+        item,
+        targetReview: latestAcceptableReview,
+        releaseApproval,
+        targetBranch,
+        activeMergeCount,
+        activeDeployCount,
+      }),
+    [
+      activeDeployCount,
+      activeMergeCount,
+      item,
+      latestAcceptableReview,
+      releaseApproval,
+      targetBranch,
+    ],
   );
   const hasInvalidatedGradedReview = useMemo(
     () =>
@@ -1881,19 +1922,26 @@ export function VibeItemDetailPanel({
                         </Button>
                       ) : null}
                       {canAcceptAsIs ? (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="secondary"
-                          disabled={saving || acceptHeld}
-                          className={detailActionPrimaryEmeraldClass}
-                          onClick={() => setPendingAcceptReview("latest")}
-                        >
-                          <CheckCircle2Icon className="size-3" aria-hidden="true" />
-                          {latestAcceptableReview
-                            ? `Accept Round ${latestAcceptableReview.round} (${lowestVibeGrade(latestAcceptableReview.grades) ?? "graded"})`
-                            : "Accept as Done"}
-                        </Button>
+                        <Tooltip>
+                          <TooltipTrigger render={<span className="inline-flex" />}>
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="secondary"
+                              disabled={saving || acceptHeld}
+                              className={detailActionPrimaryEmeraldClass}
+                              onClick={() => setPendingAcceptReview("latest")}
+                            >
+                              <CheckCircle2Icon className="size-3" aria-hidden="true" />
+                              {latestAcceptableReview
+                                ? `Accept Round ${latestAcceptableReview.round} (${lowestVibeGrade(latestAcceptableReview.grades) ?? "graded"})`
+                                : "Accept as Done"}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipPopup>
+                            {acceptHeld ? activationHold : topAcceptOutcome.buttonTooltip}
+                          </TooltipPopup>
+                        </Tooltip>
                       ) : null}
                       {canReturnToQueue ? (
                         <Button
@@ -2534,17 +2582,32 @@ export function VibeItemDetailPanel({
               </p>
             ) : (
               <div className="flex flex-col gap-2.5">
-                {orderedReviews.map((review, index) => (
-                  <VibeReviewCard
-                    key={review.reviewId}
-                    environmentId={environmentId}
-                    markdownCwd={markdownCwd}
-                    review={review}
-                    defaultExpanded={index === 0}
-                    canAccept={canAcceptAsIs && !acceptHeld && isVibeReviewAcceptable(item, review)}
-                    onAcceptReview={(selected) => setPendingAcceptReview(selected)}
-                  />
-                ))}
+                {orderedReviews.map((review, index) => {
+                  const reviewAcceptable = canAcceptAsIs && isVibeReviewAcceptable(item, review);
+                  const reviewAcceptOutcome = reviewAcceptable
+                    ? describeVibeAcceptOutcome({
+                        item,
+                        targetReview: review,
+                        releaseApproval,
+                        targetBranch,
+                        activeMergeCount,
+                        activeDeployCount,
+                      })
+                    : null;
+                  return (
+                    <VibeReviewCard
+                      key={review.reviewId}
+                      environmentId={environmentId}
+                      markdownCwd={markdownCwd}
+                      review={review}
+                      defaultExpanded={index === 0}
+                      canAccept={reviewAcceptable}
+                      acceptDisabledReason={acceptHeld ? activationHold : null}
+                      acceptTooltip={reviewAcceptOutcome?.buttonTooltip}
+                      onAcceptReview={(selected) => setPendingAcceptReview(selected)}
+                    />
+                  );
+                })}
               </div>
             )}
           </section>
@@ -2688,30 +2751,54 @@ export function VibeItemDetailPanel({
             const target =
               pendingAcceptReview === "latest" ? latestAcceptableReview : pendingAcceptReview;
             const lowest = target ? lowestVibeGrade(target.grades) : null;
-            const hasInProgressWork = item.status === "working" || item.status === "reviewing";
-            const willResetWorktree =
-              item.workspaceKind === "worktree" && Boolean(target?.reviewedCommit);
+            const outcome = describeVibeAcceptOutcome({
+              item,
+              targetReview: target,
+              releaseApproval,
+              targetBranch,
+              activeMergeCount,
+              activeDeployCount,
+            });
+            const needsCaution = outcome.willStopActiveTurn || outcome.willResetWorktree;
             return (
               <>
                 <DialogHeader>
                   <DialogTitle className="flex items-center gap-2 pr-8 text-base">
-                    <AlertTriangleIcon className="size-4 shrink-0 text-amber-500" />
+                    {needsCaution ? (
+                      <AlertTriangleIcon
+                        className="size-4 shrink-0 text-amber-500"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <CheckCircle2Icon
+                        className="size-4 shrink-0 text-emerald-500"
+                        aria-hidden="true"
+                      />
+                    )}
                     {target
                       ? `Accept Round ${target.round}${lowest ? ` (min ${lowest})` : ""}?`
-                      : "Accept current work as-is?"}
+                      : "Accept current work as Done?"}
                   </DialogTitle>
                   <DialogDescription className="text-xs leading-relaxed">
-                    {hasInProgressWork || willResetWorktree
-                      ? `Warning: You are going to lose all in-progress work if you approve this right now.${
-                          willResetWorktree && target?.reviewedCommit
-                            ? ` The worktree will be reset back to Round ${target.round}'s reviewed commit (${target.reviewedCommit.slice(0, 8)}) and any active agent turn will be stopped.`
-                            : " Any active agent turn will be stopped immediately."
-                        }`
-                      : target
-                        ? `Accept Round ${target.round}${lowest ? ` (lowest grade ${lowest})` : ""} without waiting for the target grade.`
-                        : "Accept the item's current state without further review rounds."}
+                    {outcome.snapshotSummary}
                   </DialogDescription>
                 </DialogHeader>
+                <div className="space-y-2 rounded-xl border border-border/75 bg-muted/30 p-3 text-xs leading-relaxed">
+                  <div className="flex items-start gap-2 text-foreground">
+                    <RocketIcon
+                      className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0">{outcome.destinationSummary}</span>
+                  </div>
+                  <div className="flex items-start gap-2 text-muted-foreground">
+                    <ShieldCheckIcon
+                      className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0">{outcome.pipelineSafetySummary}</span>
+                  </div>
+                </div>
                 <DialogFooter>
                   <Button
                     type="button"
@@ -2730,8 +2817,12 @@ export function VibeItemDetailPanel({
                       pendingAcceptReview !== null && void handleConfirmAccept(pendingAcceptReview)
                     }
                   >
-                    <CheckCircle2Icon className="size-3.5" />
-                    {saving ? "Accepting…" : willResetWorktree ? "Reset & Accept" : "Accept"}
+                    <CheckCircle2Icon className="size-3.5" aria-hidden="true" />
+                    {saving
+                      ? "Accepting…"
+                      : outcome.willResetWorktree
+                        ? "Reset & Accept"
+                        : "Accept"}
                   </Button>
                 </DialogFooter>
               </>

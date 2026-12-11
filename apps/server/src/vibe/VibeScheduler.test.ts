@@ -8375,4 +8375,137 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         }),
       ),
   );
+
+  it.effect(
+    "cleanupStorage supports dryRun inspection and explicit forceRemoveItemIds while protecting active/merging worktrees and acceptItem rejects ineligible states",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-cleanup-inspect-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "base.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const scheduler = yield* VibeScheduler;
+
+        yield* boards.updateBoard({
+          projectId,
+          autoReleaseReview: false,
+          reuseChats: false,
+        });
+
+        // 1. Queued item cannot be accepted before starting.
+        const queuedItem = yield* boards.createItem({
+          projectId,
+          title: "Not started yet",
+          description: "Still queued.",
+        });
+        const queuedErr = yield* Effect.flip(boards.acceptItem({ itemId: queuedItem.itemId }));
+        assert.strictEqual(queuedErr._tag, "VibeInvalidRequestError");
+        assert.include(queuedErr.detail, "Queued items have not started yet");
+        yield* boards.deleteItem(queuedItem.itemId);
+
+        // 2. Finish one item and attach a kept dirty worktree on disk.
+        const doneItem = yield* startItem(world, "Shipped with dirty leftover");
+        assert.ok(doneItem.worktreePath);
+        NodeFS.writeFileSync(NodePath.join(doneItem.worktreePath, "shipped.txt"), "ok\n");
+        const review = yield* handInAndOpenReview(world, doneItem.itemId);
+        yield* gradeAndSettle(world, review, [
+          { discipline: "Engineering", grade: "A", findings: "Clean." },
+        ]);
+        yield* scheduler.drain;
+
+        const keptPath = NodePath.join(
+          scratch,
+          "worktrees",
+          NodePath.basename(repo),
+          "vibe-kept-dirty",
+        );
+        NodeFS.mkdirSync(NodePath.dirname(keptPath), { recursive: true });
+        git(repo, "worktree", "add", "-b", "vibe/kept-dirty", keptPath, "main");
+        NodeFS.writeFileSync(NodePath.join(keptPath, "artifact.tmp"), "leftover\n");
+        const storedDone = Option.getOrThrow(yield* store.getItem(doneItem.itemId));
+        assert.strictEqual(storedDone.status, "done");
+        yield* store.saveItem({
+          ...storedDone,
+          worktreePath: keptPath,
+          branch: "vibe/kept-dirty",
+        });
+
+        // Also create an active working item whose worktree must never be touched.
+        const activeItem = yield* startItem(world, "Active in-flight item");
+        assert.ok(activeItem.worktreePath);
+
+        // dryRun inspects without removing anything and reports dirtyFiles.
+        const inspected = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(inspected.removedWorktrees, 0);
+        assert.strictEqual(inspected.cleanRemovableCount, 0);
+        assert.strictEqual(inspected.keptWorktrees, 1);
+        assert.lengthOf(inspected.keptDetails ?? [], 1);
+        assert.strictEqual(inspected.keptDetails?.[0]?.itemId, doneItem.itemId);
+        assert.strictEqual(inspected.keptDetails?.[0]?.reason, "uncommitted-changes");
+        assert.include(inspected.keptDetails?.[0]?.dirtyFiles ?? [], "artifact.tmp");
+        assert.isTrue(NodeFS.existsSync(keptPath));
+
+        // Explicit forceRemoveItemIds removes ONLY the confirmed Done item worktree and ignores active items.
+        const forced = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [doneItem.itemId, activeItem.itemId],
+        });
+        assert.strictEqual(forced.removedWorktrees, 1);
+        assert.strictEqual(forced.keptWorktrees, 0);
+        assert.isFalse(NodeFS.existsSync(keptPath));
+        assert.isTrue(NodeFS.existsSync(activeItem.worktreePath));
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getItem(doneItem.itemId)).worktreePath,
+          null,
+        );
+
+        // 3. merge-blocked and ready-to-release items cannot be accepted via acceptItem.
+        const activeStored = Option.getOrThrow(yield* store.getItem(activeItem.itemId));
+        yield* store.saveItem({
+          ...activeStored,
+          status: "needs-you",
+          attention: {
+            kind: "merge-blocked",
+            message: "Conflict on target checkout.",
+            at: "2026-12-10T10:30:00.000Z",
+          },
+        });
+        const mergeBlockedErr = yield* Effect.flip(
+          boards.acceptItem({ itemId: activeItem.itemId }),
+        );
+        assert.strictEqual(mergeBlockedErr._tag, "VibeInvalidRequestError");
+        assert.include(mergeBlockedErr.detail, "Retry merge");
+
+        yield* store.saveItem({
+          ...activeStored,
+          status: "ready-to-release",
+          attention: null,
+        });
+        const stagedErr = yield* Effect.flip(boards.acceptItem({ itemId: activeItem.itemId }));
+        assert.strictEqual(stagedErr._tag, "VibeInvalidRequestError");
+        assert.include(stagedErr.detail, "Release");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
 });

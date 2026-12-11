@@ -225,6 +225,10 @@ async function renderPanel({
   onOpenRelease,
   onOpenDeployHistory,
   activationHold,
+  releaseApproval,
+  targetBranch,
+  activeMergeCount,
+  activeDeployCount,
   tagStyles,
   allowedTags,
 }: {
@@ -236,6 +240,10 @@ async function renderPanel({
   readonly onOpenRelease?: ComponentProps<typeof VibeItemDetailPanel>["onOpenRelease"];
   readonly onOpenDeployHistory?: ComponentProps<typeof VibeItemDetailPanel>["onOpenDeployHistory"];
   readonly activationHold?: string | null;
+  readonly releaseApproval?: ComponentProps<typeof VibeItemDetailPanel>["releaseApproval"];
+  readonly targetBranch?: string | null;
+  readonly activeMergeCount?: number;
+  readonly activeDeployCount?: number;
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
 }) {
@@ -261,6 +269,10 @@ async function renderPanel({
             onOpenRelease={onOpenRelease}
             onOpenDeployHistory={onOpenDeployHistory}
             activationHold={activationHold ?? null}
+            releaseApproval={releaseApproval}
+            targetBranch={targetBranch}
+            activeMergeCount={activeMergeCount}
+            activeDeployCount={activeDeployCount}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
           />
@@ -3042,6 +3054,198 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       expectUnifiedCompactButtonControl(deployChatLink!);
     } finally {
       await unmount();
+    }
+  });
+
+  it("hides Accept on irrelevant or blocked error states and disables both top-level and review-card Accept under board holds", async () => {
+    const gradedReview = makeReview({
+      reviewId: "review-b-plus" as VibeReviewId,
+      round: 1,
+      status: "failed",
+      grades: [{ discipline: "Engineering", grade: "B+", findings: "Nearly there." }],
+      reviewedCommit: "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+    });
+
+    const hiddenCases: ReadonlyArray<Partial<VibeItem>> = [
+      { status: "queued" },
+      { status: "ready-to-release" },
+      { status: "merging" },
+      { status: "done" },
+      {
+        status: "needs-you",
+        attention: {
+          kind: "merge-blocked",
+          message: "Merge conflict on target branch.",
+          at: "2026-12-10T10:30:00.000Z",
+        },
+      },
+      {
+        status: "needs-you",
+        worktreePath: null,
+        attention: {
+          kind: "setup-failed",
+          message: "Could not create worktree.",
+          at: "2026-12-10T10:30:00.000Z",
+        },
+      },
+      {
+        status: "needs-you",
+        worktreePath: null,
+        attention: {
+          kind: "low-disk",
+          message: "Low disk space.",
+          at: "2026-12-10T10:30:00.000Z",
+        },
+      },
+      {
+        status: "needs-you",
+        deployRecovery: {
+          releaseId: "release-cap" as never,
+          targetBranch: null,
+          deployThreadId: null,
+          failedAt: "2026-12-10T10:30:00.000Z",
+          reason: "At item limit.",
+          manual: false,
+          capacityHold: true,
+        },
+        attention: {
+          kind: "turn-failed",
+          message: "Held due to board capacity.",
+          at: "2026-12-10T10:30:00.000Z",
+        },
+      },
+    ];
+
+    for (const overrides of hiddenCases) {
+      const panel = await renderPanel({
+        item: makeItem(overrides),
+        reviews: [gradedReview],
+      });
+      try {
+        const acceptButtons = Array.from(
+          panel.container.querySelectorAll<HTMLButtonElement>("button"),
+        ).filter((btn) => btn.textContent?.includes("Accept"));
+        expect(acceptButtons, JSON.stringify(overrides)).toHaveLength(0);
+      } finally {
+        await panel.unmount();
+      }
+    }
+
+    // Under a board-level activation hold, both top-level and review-card Accept stay disabled with the hold reason shown.
+    const heldPanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "review-cap",
+          message: "Reached max review rounds.",
+          at: "2026-12-10T10:30:00.000Z",
+        },
+      }),
+      reviews: [gradedReview],
+      activationHold: "Other board work is paused until the blocker is resolved.",
+    });
+    try {
+      const topAccept = Array.from(
+        heldPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Accept Round 1"));
+      const reviewAccept = Array.from(
+        findReviewsSection(heldPanel.container).querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Accept");
+      expect(topAccept?.disabled).toBe(true);
+      expect(reviewAccept?.disabled).toBe(true);
+      expect(heldPanel.container.textContent).toContain(
+        "Other board work is paused until the blocker is resolved.",
+      );
+    } finally {
+      await heldPanel.unmount();
+    }
+  });
+
+  it("explains snapshot reset, Auto-merge vs Manual release destination, and active merge/deploy safety in Accept confirmation", async () => {
+    const gradedReview = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      status: "failed",
+      grades: [{ discipline: "UX", grade: "B+", findings: "Minor copy polish." }],
+      reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+    });
+
+    const autoPanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        workspaceKind: "worktree",
+        branch: "vibe/demo-feature",
+        baseBranch: "main",
+        attention: {
+          kind: "review-cap",
+          message: "Reached max review rounds.",
+          at: "2026-12-10T10:30:00.000Z",
+        },
+      }),
+      reviews: [gradedReview],
+      releaseApproval: "auto",
+      targetBranch: "main",
+      activeMergeCount: 1,
+      activeDeployCount: 1,
+    });
+    try {
+      const topAccept = Array.from(
+        autoPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Accept Round 2"));
+      expect(topAccept).toBeDefined();
+      await act(async () => {
+        topAccept!.click();
+      });
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Accept Round 2"),
+      );
+      expect(dialog).toBeDefined();
+      expect(dialog!.textContent).toContain("12345678");
+      expect(dialog!.textContent).toContain(
+        "Safely queues behind the active merge to auto-merge into main.",
+      );
+      expect(dialog!.textContent).toContain(
+        "Safe for the board: the active merge, the active deployment, and other queued items will not be interrupted.",
+      );
+      expect(dialog!.textContent).not.toContain("You are going to lose all in-progress work");
+    } finally {
+      await autoPanel.unmount();
+    }
+
+    const manualPanel = await renderPanel({
+      item: makeItem({
+        status: "working",
+        workspaceKind: "worktree",
+        branch: "vibe/demo-feature",
+        baseBranch: "release/v2",
+      }),
+      reviews: [],
+      releaseApproval: "manual",
+      targetBranch: "release/v2",
+      activeMergeCount: 0,
+      activeDeployCount: 2,
+    });
+    try {
+      const topAccept = Array.from(
+        manualPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Accept as Done"));
+      expect(topAccept).toBeDefined();
+      await act(async () => {
+        topAccept!.click();
+      });
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Accept current work as Done?"),
+      );
+      expect(dialog).toBeDefined();
+      expect(dialog!.textContent).toContain("Stops this item's active Builder turn");
+      expect(dialog!.textContent).toContain(
+        "Stages on vibe/demo-feature in Done (Ready to release) until you ship into release/v2 from Release.",
+      );
+      expect(dialog!.textContent).toContain(
+        "Safe for the board: 2 active deployments and other queued items will not be interrupted.",
+      );
+    } finally {
+      await manualPanel.unmount();
     }
   });
 });

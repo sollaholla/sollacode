@@ -11,6 +11,7 @@ import {
   VibeBoardSnapshot,
   VibeBoardStreamItem,
   VibeBoardUpdateInput,
+  VibeCleanupStorageInput,
   VibeClearDoneInput,
   VibeClearDoneResult,
   VibeDeployAttemptsInput,
@@ -159,7 +160,7 @@ export const WsVibeClearDoneRpc = Rpc.make(WS_METHODS.vibeClearDone, {
 
 /** Cleans up kept and orphaned Vibe worktrees/branches for a project safely. */
 export const WsVibeCleanupStorageRpc = Rpc.make(WS_METHODS.vibeCleanupStorage, {
-  payload: VibeBoardRef,
+  payload: VibeCleanupStorageInput,
   success: VibeStorageCleanupResult,
   error: VibeRpcError,
 });

@@ -9,13 +9,17 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildLatestActiveDeployByScope,
   buildLatestDeployedByScope,
+  canAcceptVibeItem,
   compareVibeReleaseOrder,
+  describeVibeAcceptOutcome,
   findNewerActiveDeploy,
   findNewerActiveDeployFromMap,
   findSupersedingDeployedRelease,
   findSupersedingDeployedReleaseFromMap,
+  getVibeItemAcceptIneligibilityReason,
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
+  isVibeItemAcceptHeld,
   isVibeItemInShippedArchive,
   isVibeMergeBlockedByLocalChanges,
   isVibeReleaseSupersededByDeploy,
@@ -641,5 +645,121 @@ describe("Vibe review accept cutoff", () => {
     expect(isVibeReviewAcceptable(item, r2)).toBe(false);
     expect(isVibeReviewAcceptable(item, r3)).toBe(false);
     expect(latestAcceptableVibeReview(item, [r1, r2, r3])).toBe(r1);
+  });
+});
+
+describe("Vibe item accept gating and outcome descriptions", () => {
+  const baseItem = {
+    status: "working" as const,
+    attention: null,
+    reviewRound: 1,
+    submittedSummary: null,
+    worktreePath: "/Users/me/worktrees/acme/vibe-demo",
+    workspaceKind: "worktree" as const,
+    branch: "vibe/demo",
+    baseBranch: "main",
+  };
+
+  it("gates ineligible statuses, error states, and holds consistently", () => {
+    expect(canAcceptVibeItem(baseItem)).toBe(true);
+    expect(canAcceptVibeItem({ ...baseItem, status: "reviewing" })).toBe(true);
+    expect(
+      canAcceptVibeItem({
+        ...baseItem,
+        status: "needs-you",
+        attention: { kind: "review-cap", message: "Reached limit", at: "2026-12-10T10:00:00.000Z" },
+      }),
+    ).toBe(true);
+
+    for (const ineligible of [
+      { ...baseItem, status: "queued" as const },
+      { ...baseItem, status: "ready-to-release" as const },
+      { ...baseItem, status: "merging" as const },
+      { ...baseItem, status: "done" as const },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        attention: {
+          kind: "merge-blocked" as const,
+          message: "Merge conflict",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        worktreePath: null,
+        attention: {
+          kind: "setup-failed" as const,
+          message: "Setup failed",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        worktreePath: null,
+        attention: {
+          kind: "low-disk" as const,
+          message: "Low disk",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+      {
+        ...baseItem,
+        status: "needs-you" as const,
+        reviewRound: 0,
+        submittedSummary: null,
+        worktreePath: null,
+        attention: {
+          kind: "dispatch-failed" as const,
+          message: "Dispatch failed",
+          at: "2026-12-10T10:00:00.000Z",
+        },
+      },
+    ]) {
+      expect(canAcceptVibeItem(ineligible)).toBe(false);
+      expect(getVibeItemAcceptIneligibilityReason(ineligible)).toBeTruthy();
+    }
+
+    expect(isVibeItemAcceptHeld(baseItem, "Blocker active")).toBe(true);
+    expect(isVibeItemAcceptHeld({ status: "working", workspaceKind: "folder" }, "Blocker")).toBe(
+      false,
+    );
+    expect(isVibeItemAcceptHeld({ status: "needs-you", workspaceKind: "folder" }, "Blocker")).toBe(
+      true,
+    );
+  });
+
+  it("describes snapshot reset, release destination, and live merge/deploy pipeline safety accurately", () => {
+    const autoOutcome = describeVibeAcceptOutcome({
+      item: baseItem,
+      targetReview: {
+        round: 2,
+        reviewedCommit: "abcdef1234567890",
+        grades: [{ discipline: "Code", grade: "B+", findings: "" }],
+      },
+      releaseApproval: "auto",
+      targetBranch: "main",
+      activeMergeCount: 2,
+      activeDeployCount: 1,
+    });
+    expect(autoOutcome.willResetWorktree).toBe(true);
+    expect(autoOutcome.willStopActiveTurn).toBe(true);
+    expect(autoOutcome.snapshotSummary).toContain("abcdef12");
+    expect(autoOutcome.destinationSummary).toContain("Safely queues behind 2 active merges");
+    expect(autoOutcome.pipelineSafetySummary).toContain("2 active merges");
+    expect(autoOutcome.pipelineSafetySummary).toContain("the active deployment");
+
+    const manualOutcome = describeVibeAcceptOutcome({
+      item: { ...baseItem, status: "needs-you" },
+      targetReview: null,
+      releaseApproval: "manual",
+      targetBranch: "release/v1",
+    });
+    expect(manualOutcome.willResetWorktree).toBe(false);
+    expect(manualOutcome.willStopActiveTurn).toBe(false);
+    expect(manualOutcome.destinationSummary).toContain("Stages on vibe/demo");
+    expect(manualOutcome.destinationSummary).toContain("release/v1");
   });
 });

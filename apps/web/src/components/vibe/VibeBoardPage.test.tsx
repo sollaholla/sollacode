@@ -3522,13 +3522,62 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("shows compact Clear done confirmation and kept-worktree cleanup controls without 44px button bloat", async () => {
+  it("consolidates Done cleanup and archive into one compact control without competing Clear buttons or 44px bloat", async () => {
     fixture.clearDone.mockClear();
     fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const input = (args as { readonly input?: { readonly dryRun?: boolean } })?.input;
+      if (input?.dryRun) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: 0,
+            removedBranches: 0,
+            keptWorktrees: 0,
+            cleanRemovableCount: 2,
+            notes: [],
+            keptDetails: [
+              {
+                itemId: "item-shipped-1",
+                title: "Landed storage feature",
+                worktreePath: "/Users/me/worktrees/acme/vibe-shipped-1",
+                branch: "vibe/shipped-1",
+                mergedCommit: "abcdef123456",
+                reason: null,
+                detail: "Clean and safe to remove.",
+                removableCleanly: true,
+              },
+              {
+                itemId: "item-shipped-2",
+                title: "Second landed feature",
+                worktreePath: "/Users/me/worktrees/acme/vibe-shipped-2",
+                branch: "vibe/shipped-2",
+                mergedCommit: "fedcba654321",
+                reason: null,
+                detail: "Clean and safe to remove.",
+                removableCleanly: true,
+              },
+            ],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 2,
+          removedBranches: 2,
+          keptWorktrees: 0,
+          cleanRemovableCount: 0,
+          notes: [],
+          keptDetails: [],
+        },
+      };
+    });
     const shippedItem: VibeItem = {
       ...makeItem("item-shipped-1", "done"),
       title: "Landed storage feature",
       workspaceKind: "worktree",
+      worktreePath: "/Users/me/worktrees/acme/vibe-shipped-1",
       mergedCommit: "abcdef123456",
       completedAt: "2026-12-10T11:00:00.000Z",
     };
@@ -3544,50 +3593,427 @@ describe("VibeBoardPage", () => {
     const { render, unmount } = renderBoard(container);
     try {
       await render();
-      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-        (btn) => btn.textContent?.trim() === "Clean up",
-      );
-      expect(cleanupBtn).toBeDefined();
-      expect(cleanupBtn!.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
-      expect(container.textContent).toContain("2 kept worktrees");
+      // Only one compact cleanup button exists in the Done column — no competing "Clear" button alongside it.
+      const cleanupButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).filter((btn) => btn.textContent?.trim() === "Clean up");
+      expect(cleanupButtons).toHaveLength(1);
+      expect(cleanupButtons[0]!.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      const legacyClearBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Clear");
+      expect(legacyClearBtn).toBeUndefined();
+      expect(container.textContent).toContain("2 kept worktrees on disk");
 
       await act(async () => {
-        cleanupBtn!.click();
+        cleanupButtons[0]!.click();
+      });
+      // Opening the dialog runs a read-only dryRun inspection first.
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, dryRun: true },
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Done cleanup & archive"),
+      );
+      expect(dialog).toBeDefined();
+      expect(dialog!.textContent).toContain(
+        "never touches active merges, deployments, queued or in-progress worktrees",
+      );
+
+      const removeCleanBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Remove 2 clean worktrees"),
+      );
+      expect(removeCleanBtn).toBeDefined();
+      await act(async () => {
+        removeCleanBtn!.click();
       });
       expect(fixture.cleanupStorage).toHaveBeenCalledWith({
         environmentId: ENV_ID,
         input: { projectId: PROJECT_ID },
       });
 
-      const clearBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-        (btn) => btn.textContent?.trim() === "Clear",
+      const clearDoneBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Clear 1 done"),
       );
-      expect(clearBtn).toBeDefined();
-      expect(clearBtn!.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
-
+      expect(clearDoneBtn).toBeDefined();
       await act(async () => {
-        clearBtn!.click();
-      });
-      const confirmDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
-        el.textContent?.includes("Clear finished items?"),
-      );
-      expect(confirmDialog).toBeDefined();
-      const confirmBtn = Array.from(
-        confirmDialog!.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((btn) => btn.textContent?.includes("Clear 1 done"));
-      expect(confirmBtn).toBeDefined();
-      await act(async () => {
-        confirmBtn!.click();
+        clearDoneBtn!.click();
       });
       expect(fixture.clearDone).toHaveBeenCalledWith({
         environmentId: ENV_ID,
         input: { projectId: PROJECT_ID },
       });
     } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
       await unmount();
       container.remove();
     }
   });
+
+  it("avoids dead-end Clean up when 0 clean worktrees are removable, explains kept dirty worktrees, supports discard, and communicates active merge/deploy protection", async () => {
+    fixture.clearDone.mockClear();
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const input = (
+        args as {
+          readonly input?: { readonly dryRun?: boolean; readonly forceRemoveItemIds?: string[] };
+        }
+      )?.input;
+      if (input?.forceRemoveItemIds && input.forceRemoveItemIds.length > 0) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: input.forceRemoveItemIds.length,
+            removedBranches: input.forceRemoveItemIds.length,
+            keptWorktrees: 0,
+            cleanRemovableCount: 0,
+            notes: [],
+            keptDetails: [],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 2,
+          cleanRemovableCount: 0,
+          notes: [],
+          keptDetails: [
+            {
+              itemId: "item-dirty-1",
+              title: "Shipped feature A",
+              worktreePath: "/Users/me/worktrees/acme/vibe-dirty-1",
+              branch: "vibe/dirty-1",
+              mergedCommit: "aaaa1111bbbb",
+              reason: "uncommitted-changes",
+              detail: "2 uncommitted or untracked changes in worktree.",
+              removableCleanly: false,
+              dirtyFiles: ["dist/app.js", "scratch.log"],
+            },
+            {
+              itemId: "item-dirty-2",
+              title: "Shipped feature B",
+              worktreePath: "/Users/me/worktrees/acme/vibe-dirty-2",
+              branch: "vibe/dirty-2",
+              mergedCommit: "cccc2222dddd",
+              reason: "uncommitted-changes",
+              detail: "1 uncommitted or untracked change in worktree.",
+              removableCleanly: false,
+              dirtyFiles: ["build/cache.json"],
+            },
+          ],
+        },
+      };
+    });
+
+    const dirtyDone1: VibeItem = {
+      ...makeItem("item-dirty-1", "done"),
+      title: "Shipped feature A",
+      workspaceKind: "worktree",
+      worktreePath: "/Users/me/worktrees/acme/vibe-dirty-1",
+      mergedCommit: "aaaa1111bbbb",
+      completedAt: "2026-12-10T11:00:00.000Z",
+    };
+    const dirtyDone2: VibeItem = {
+      ...makeItem("item-dirty-2", "done"),
+      title: "Shipped feature B",
+      workspaceKind: "worktree",
+      worktreePath: "/Users/me/worktrees/acme/vibe-dirty-2",
+      mergedCommit: "cccc2222dddd",
+      completedAt: "2026-12-10T11:05:00.000Z",
+    };
+    const heldDone: VibeItem = {
+      ...makeItem("item-held-done", "done"),
+      title: "Deploy-held done item",
+      workspaceKind: "worktree",
+      mergedCommit: "eeee3333ffff",
+      completedAt: "2026-12-10T11:10:00.000Z",
+    };
+    const mergingItem: VibeItem = {
+      ...makeItem("item-merging", "merging"),
+      title: "Currently merging item",
+      workspaceKind: "worktree",
+    };
+    const snapshot: VibeBoardSnapshot = {
+      ...makeSnapshot({ items: [dirtyDone1, dirtyDone2, heldDone, mergingItem] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 2,
+      activeDeployCount: 1,
+      deployHolds: [
+        {
+          releaseId: "release-hold-1" as VibeReleaseHistoryEntry["releaseId"],
+          itemId: heldDone.itemId,
+        },
+      ],
+    };
+    fixture.boardResult = AsyncResult.success(snapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Done cleanup & archive"),
+      );
+      expect(dialog).toBeDefined();
+      // Active merge, active deploy, and deploy-held item are explicitly called out as protected.
+      expect(dialog!.textContent).toContain("1 active merge");
+      expect(dialog!.textContent).toContain("1 active deploy");
+      expect(dialog!.textContent).toContain("1 deploy-held item");
+      // Clearable done count excludes the deploy-held done item (2 clearable, not 3).
+      expect(dialog!.textContent).toContain("Clear 2 done");
+      expect(dialog!.textContent).toContain(
+        "1 done item linked to an active deploy hold will be kept.",
+      );
+
+      // No dead-end "Remove ... clean worktrees" button when 0 clean worktrees are removable.
+      expect(
+        Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).some((btn) =>
+          btn.textContent?.includes("clean worktree"),
+        ),
+      ).toBe(false);
+      expect(dialog!.textContent).toContain(
+        "No clean worktrees to auto-remove — 2 worktrees were kept because of uncommitted or unmerged changes.",
+      );
+      expect(dialog!.textContent).toContain("Shipped feature A");
+      expect(dialog!.textContent).toContain("dist/app.js");
+      expect(dialog!.textContent).toContain("scratch.log");
+
+      // Batch discard requires explicit confirmation and passes forceRemoveItemIds.
+      const batchBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Discard all 2 shipped worktrees"),
+      );
+      expect(batchBtn).toBeDefined();
+      await act(async () => {
+        batchBtn!.click();
+      });
+      const confirmBatchBtn = Array.from(
+        dialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Discard 2 shipped"));
+      expect(confirmBatchBtn).toBeDefined();
+      await act(async () => {
+        confirmBatchBtn!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          forceRemoveItemIds: ["item-dirty-1", "item-dirty-2"],
+        },
+      });
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "renders unified Done cleanup dialog and pipeline-safe Accept dialog cleanly across mobile (375px), desktop (1280px), and light/dark themes without overflow or 44px button bloat",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 1,
+          cleanRemovableCount: 0,
+          notes: [],
+          keptDetails: [
+            {
+              itemId: "item-done-vis",
+              title: "Shipped feature with dirty build output",
+              worktreePath: "/Users/me/worktrees/acme/vibe-done-vis",
+              branch: "vibe/done-vis",
+              mergedCommit: "abcdef123456",
+              reason: "uncommitted-changes",
+              detail: "2 uncommitted or untracked changes in worktree.",
+              removableCleanly: false,
+              dirtyFiles: ["dist/bundle.js", "coverage/summary.json"],
+            },
+          ],
+        },
+      }));
+
+      const shippedItem: VibeItem = {
+        ...makeItem("item-done-vis", "done"),
+        title: "Shipped feature with dirty build output",
+        workspaceKind: "worktree",
+        worktreePath: "/Users/me/worktrees/acme/vibe-done-vis",
+        mergedCommit: "abcdef123456",
+        completedAt: "2026-12-10T11:00:00.000Z",
+      };
+      const needsYouItem: VibeItem = {
+        ...makeItem("item-review-cap", "needs-you"),
+        title: "Polish archive controls",
+        workspaceKind: "worktree",
+        branch: "vibe/polish-archive",
+        baseBranch: "main",
+        worktreePath: "/Users/me/worktrees/acme/vibe-polish",
+        reviewRound: 2,
+        attention: {
+          kind: "review-cap",
+          message: "Reached max review rounds.",
+          at: "2026-12-10T11:30:00.000Z",
+        },
+      };
+      const mergingItem: VibeItem = {
+        ...makeItem("item-merging-vis", "merging"),
+        title: "Active merge item",
+        workspaceKind: "worktree",
+      };
+      const review: VibeReview = {
+        reviewId: "review-vis-2" as VibeReview["reviewId"],
+        itemId: needsYouItem.itemId,
+        round: 2,
+        reviewerThreadId: "vibe-review:vis:2" as ThreadId,
+        status: "failed",
+        targetGrade: "A",
+        grades: [{ discipline: "UX", grade: "B+", findings: "Looks good." }],
+        summary: "Solid implementation.",
+        reviewedCommit: "1234567890abcdef1234567890abcdef12345678",
+        createdAt: "2026-12-10T11:20:00.000Z",
+        completedAt: "2026-12-10T11:25:00.000Z",
+      };
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({
+          items: [shippedItem, needsYouItem, mergingItem],
+          reviews: [review],
+        }),
+        usesWorktrees: true,
+        keptWorktreeCount: 1,
+        activeDeployCount: 1,
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+      const hadDark = document.documentElement.classList.contains("dark");
+      try {
+        for (const [width, height, dark] of [
+          [1280, 800, false],
+          [375, 812, true],
+        ] as const) {
+          document.documentElement.classList.toggle("dark", dark);
+          await page.viewport(width, height);
+          await render();
+
+          if (width < 768) {
+            const doneTab = Array.from(
+              container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+            ).find((btn) => btn.firstElementChild?.textContent === "Done");
+            expect(doneTab).toBeDefined();
+            await act(async () => doneTab!.click());
+          }
+
+          const cleanupBtn = Array.from(
+            container.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Clean up");
+          expect(cleanupBtn).toBeDefined();
+          const btnRect = cleanupBtn!.getBoundingClientRect();
+          expect(btnRect.height).toBeGreaterThan(0);
+          expect(btnRect.height).toBeLessThan(36);
+
+          await act(async () => cleanupBtn!.click());
+          const cleanupDialog = Array.from(
+            document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+          ).find((el) => el.textContent?.includes("Done cleanup & archive"));
+          expect(cleanupDialog).toBeDefined();
+          const dialogRect = cleanupDialog!.getBoundingClientRect();
+          expect(dialogRect.right).toBeLessThanOrEqual(width + 1);
+          expect(dialogRect.left).toBeGreaterThanOrEqual(-1);
+
+          const discardBtn = Array.from(
+            cleanupDialog!.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Discard worktree");
+          expect(discardBtn).toBeDefined();
+          expect(discardBtn!.getBoundingClientRect().height).toBeLessThan(36);
+          await act(async () => discardBtn!.click());
+          expect(cleanupDialog!.textContent).toContain("Confirm discard");
+          const confirmDiscardRect = cleanupDialog!.getBoundingClientRect();
+          expect(confirmDiscardRect.right).toBeLessThanOrEqual(width + 1);
+
+          const closeBtn = Array.from(
+            cleanupDialog!.querySelectorAll<HTMLButtonElement>("button"),
+          ).find((btn) => btn.textContent?.trim() === "Close");
+          expect(closeBtn).toBeDefined();
+          await act(async () => closeBtn!.click());
+
+          if (width < 768) {
+            const needsTab = Array.from(
+              container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+            ).find((btn) => btn.firstElementChild?.textContent === "Needs you");
+            expect(needsTab).toBeDefined();
+            await act(async () => needsTab!.click());
+
+            const actionsMenuBtn = Array.from(
+              container.querySelectorAll<HTMLButtonElement>("button"),
+            ).find(
+              (btn) => btn.getAttribute("aria-label") === "Reorder or move Polish archive controls",
+            );
+            expect(actionsMenuBtn).toBeDefined();
+            await act(async () => actionsMenuBtn!.click());
+
+            const acceptMenuItem = Array.from(
+              document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+            ).find((el) => el.textContent?.includes("Accept as Done"));
+            expect(acceptMenuItem).toBeDefined();
+            await act(async () => acceptMenuItem!.click());
+
+            const acceptDialog = Array.from(
+              document.querySelectorAll<HTMLElement>('[role="dialog"]'),
+            ).find((el) => el.textContent?.includes("Accept Round 2"));
+            expect(acceptDialog).toBeDefined();
+            expect(acceptDialog!.textContent).toContain("Safely queues behind the active merge");
+            expect(acceptDialog!.textContent).toContain("active deployment");
+            const acceptRect = acceptDialog!.getBoundingClientRect();
+            expect(acceptRect.right).toBeLessThanOrEqual(width + 1);
+            expect(acceptRect.left).toBeGreaterThanOrEqual(-1);
+
+            const cancelAccept = Array.from(
+              acceptDialog!.querySelectorAll<HTMLButtonElement>("button"),
+            ).find((btn) => btn.textContent?.trim() === "Cancel");
+            expect(cancelAccept).toBeDefined();
+            await act(async () => cancelAccept!.click());
+          }
+        }
+      } finally {
+        document.documentElement.classList.toggle("dark", hadDark);
+        fixture.cleanupStorage.mockReset();
+        fixture.cleanupStorage.mockImplementation(async () => ({
+          _tag: "Success" as const,
+          value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+        }));
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 
   defineTest.runIf(inBrowser)(
     "renders a compact two-row mobile header across 375px-430px widths without inflated controls or overflow, while preserving desktop layout",

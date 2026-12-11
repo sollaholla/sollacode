@@ -100,7 +100,7 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           "rpc.aggregate": "vibe-board",
         }),
       [WS_METHODS.vibeCleanupStorage]: (input) =>
-        observeRpcEffect(WS_METHODS.vibeCleanupStorage, boards.cleanupStorage(input.projectId), {
+        observeRpcEffect(WS_METHODS.vibeCleanupStorage, boards.cleanupStorage(input), {
           "rpc.aggregate": "vibe-board",
         }),
       [WS_METHODS.vibeAutoIntake]: (input) =>
