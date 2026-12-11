@@ -3309,4 +3309,97 @@ describe("VibeBoards", () => {
       );
     },
   );
+
+  it.effect(
+    "rejects deploying releases older than the latest deployed release on the same branch while allowing redeploy, newer releases, and other branches",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const boards = yield* VibeBoards;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({
+          projectId,
+          deployMode: "manual",
+          deployPrompt: "Deploy to production.",
+        });
+
+        const makeRelease = (
+          id: string,
+          version: string,
+          timestamp: string,
+          options: {
+            readonly baseBranch?: string | null;
+            readonly deployStatus?: "succeeded" | "failed" | null;
+          } = {},
+        ) => ({
+          ...makeInitialReleaseRecord({
+            releaseId: VibeReleaseId.make(id),
+            projectId,
+            baseBranch: options.baseBranch === undefined ? "main" : options.baseBranch,
+            releaseVersion: version as never,
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [],
+            itemTitles: [`Item for ${version}`],
+            landedCommits: [],
+            createdAt: timestamp,
+            shippedAt: timestamp,
+          }),
+          deployStatus: options.deployStatus ?? null,
+        });
+
+        // Older releases on main (awaiting deploy, previously failed, previously succeeded)
+        const olderAwaiting = makeRelease("rel-1", "v1.0.1", "2026-12-10T14:00:00.000Z");
+        const olderFailed = makeRelease("rel-2", "v1.0.2", "2026-12-10T14:30:00.000Z", {
+          deployStatus: "failed",
+        });
+        const olderDeployed = makeRelease("rel-3", "v1.0.3", "2026-12-10T15:00:00.000Z", {
+          deployStatus: "succeeded",
+        });
+        // Latest deployed release on main
+        const latestDeployed = makeRelease("rel-4", "v1.0.4", "2026-12-10T15:30:00.000Z", {
+          deployStatus: "succeeded",
+        });
+        // Newer release on main (not yet deployed)
+        const newerAwaiting = makeRelease("rel-5", "v1.0.5", "2026-12-10T16:00:00.000Z");
+        // Older release on a different branch
+        const stagingOlder = makeRelease("rel-6", "v1.0.0-staging", "2026-12-10T13:00:00.000Z", {
+          baseBranch: "staging",
+        });
+
+        for (const release of [
+          olderAwaiting,
+          olderFailed,
+          olderDeployed,
+          latestDeployed,
+          newerAwaiting,
+          stagingOlder,
+        ]) {
+          yield* store.insertRelease(release);
+        }
+
+        // Deploying any release older than latestDeployed on main fails with VibeInvalidRequestError.
+        for (const older of [olderAwaiting, olderFailed, olderDeployed]) {
+          const err = yield* Effect.flip(boards.deployRelease({ releaseId: older.releaseId }));
+          assert.strictEqual(err._tag, "VibeInvalidRequestError");
+          assert.include(err.detail, "v1.0.4");
+        }
+
+        // Deploying a release on a different branch is unaffected.
+        const queuedStaging = yield* boards.deployRelease({ releaseId: stagingOlder.releaseId });
+        assert.strictEqual(queuedStaging.deployStatus, "queued");
+
+        // Deploying a release newer than latestDeployed succeeds.
+        const queuedNewer = yield* boards.deployRelease({ releaseId: newerAwaiting.releaseId });
+        assert.strictEqual(queuedNewer.deployStatus, "queued");
+
+        // Redeploying the latest deployed release itself is still allowed.
+        const queuedRedeploy = yield* boards.deployRelease({
+          releaseId: latestDeployed.releaseId,
+        });
+        assert.strictEqual(queuedRedeploy.deployStatus, "queued");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

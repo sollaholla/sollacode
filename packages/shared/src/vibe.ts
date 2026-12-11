@@ -17,6 +17,71 @@ export function hasUnacknowledgedDeployFailure(
   return entry.deployStatus === "failed" && entry.deployFailureAcknowledgedAt == null;
 }
 
+export type VibeReleaseDeployOrderEntry = Pick<
+  VibeReleaseHistoryEntry,
+  "releaseId" | "baseBranch" | "status" | "createdAt" | "shippedAt" | "deployStatus"
+>;
+
+function compareIsoTimestamps(a: string, b: string): number {
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return aMs < bMs ? -1 : 1;
+    return 0;
+  }
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
+/**
+ * Orders two releases chronologically by effective ship time (`shippedAt ?? createdAt`),
+ * breaking ties by `createdAt` and then `releaseId` to match release history ordering.
+ * Returns `< 0` when `a` is older than `b`, `0` when equal, and `> 0` when `a` is newer.
+ */
+export function compareVibeReleaseOrder(
+  a: Pick<VibeReleaseHistoryEntry, "releaseId" | "createdAt" | "shippedAt">,
+  b: Pick<VibeReleaseHistoryEntry, "releaseId" | "createdAt" | "shippedAt">,
+): number {
+  const effectiveCompare = compareIsoTimestamps(
+    a.shippedAt ?? a.createdAt,
+    b.shippedAt ?? b.createdAt,
+  );
+  if (effectiveCompare !== 0) return effectiveCompare;
+  const createdCompare = compareIsoTimestamps(a.createdAt, b.createdAt);
+  if (createdCompare !== 0) return createdCompare;
+  return a.releaseId === b.releaseId ? 0 : a.releaseId < b.releaseId ? -1 : 1;
+}
+
+/**
+ * Returns the newest successfully deployed release on the same branch that is strictly newer
+ * than `target`, or `null` when `target` is the latest deployed release, newer than it, or no
+ * release has deployed on that branch yet.
+ */
+export function findSupersedingDeployedRelease<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt">,
+  releases: ReadonlyArray<T>,
+): T | null {
+  const targetBranch = target.baseBranch ?? null;
+  let latest: T | null = null;
+  for (const candidate of releases) {
+    if (candidate.status !== "shipped" || candidate.deployStatus !== "succeeded") continue;
+    if ((candidate.baseBranch ?? null) !== targetBranch) continue;
+    if (candidate.releaseId === target.releaseId) continue;
+    if (compareVibeReleaseOrder(target, candidate) >= 0) continue;
+    if (latest === null || compareVibeReleaseOrder(candidate, latest) > 0) {
+      latest = candidate;
+    }
+  }
+  return latest;
+}
+
+/** True when a strictly newer release on the same branch has already deployed successfully. */
+export function isVibeReleaseSupersededByDeploy(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt">,
+  releases: ReadonlyArray<VibeReleaseDeployOrderEntry>,
+): boolean {
+  return findSupersedingDeployedRelease(target, releases) !== null;
+}
+
 /** Rank of a grade: 0 is the best (`A+`). */
 export function vibeGradeRank(grade: VibeGrade): number {
   return VIBE_GRADES.indexOf(grade);

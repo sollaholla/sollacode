@@ -53,6 +53,7 @@ function formatShortTimestamp(timestamp: string): string {
 function deployStatusBadge(
   entry: VibeReleaseHistoryEntry,
   deployConfigured: boolean,
+  supersededByDeploy: boolean,
 ): {
   readonly label: string;
   readonly className: string;
@@ -92,7 +93,7 @@ function deployStatusBadge(
       };
     case null:
     case undefined:
-      if (entry.status === "shipped" && deployConfigured) {
+      if (entry.status === "shipped" && deployConfigured && !supersededByDeploy) {
         return {
           label: "Awaiting deploy",
           className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
@@ -107,6 +108,7 @@ export function ReleaseHistoryRow({
   entry,
   environmentId,
   deployConfigured,
+  supersededByDeploy = false,
   afterRemovalFocus,
   busy,
   onInspectItem,
@@ -119,6 +121,7 @@ export function ReleaseHistoryRow({
   readonly environmentId: EnvironmentId;
   readonly afterRemovalFocus?: (() => HTMLElement | null) | undefined;
   readonly deployConfigured: boolean;
+  readonly supersededByDeploy?: boolean | undefined;
   readonly busy: boolean;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
   readonly onAcknowledgeDeployFailure?:
@@ -165,7 +168,7 @@ export function ReleaseHistoryRow({
   };
   const unacknowledgedFailure = hasUnacknowledgedDeployFailure(entry);
   const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
-  const deployBadge = deployStatusBadge(entry, deployConfigured);
+  const deployBadge = deployStatusBadge(entry, deployConfigured, supersededByDeploy);
   const bindAcknowledgeButton = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
     return () => {
@@ -175,6 +178,7 @@ export function ReleaseHistoryRow({
   const canTriggerDeploy =
     entry.status === "shipped" &&
     deployConfigured &&
+    !supersededByDeploy &&
     entry.deployStatus !== "queued" &&
     entry.deployStatus !== "running" &&
     onDeployRelease !== undefined;
@@ -456,7 +460,10 @@ export function VibeReleaseHistoryPages({
   readonly projectId: ProjectId;
   readonly failuresOnly?: boolean;
   readonly initialReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
-  readonly renderRelease: (entry: VibeReleaseHistoryEntry) => ReactNode;
+  readonly renderRelease: (
+    entry: VibeReleaseHistoryEntry,
+    pageReleases?: ReadonlyArray<VibeReleaseHistoryEntry>,
+  ) => ReactNode;
 }) {
   const [cursors, setCursors] = useState<ReadonlyArray<VibeReleaseHistoryCursor>>([]);
   const before = cursors.at(-1);
@@ -479,7 +486,7 @@ export function VibeReleaseHistoryPages({
   const next = page?.next;
   return (
     <div className="flex flex-col gap-2.5">
-      {releases.map(renderRelease)}
+      {releases.map((entry) => renderRelease(entry, releases))}
       {AsyncResult.isFailure(result) ? (
         <Button size="xs" variant="outline" onClick={() => refresh()}>
           Reload {failuresOnly ? "deploy failures" : "release history"}

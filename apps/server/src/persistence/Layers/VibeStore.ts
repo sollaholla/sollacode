@@ -658,6 +658,23 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const getLatestDeployedReleaseRow = SqlSchema.findOneOption({
+    Request: Schema.Struct({
+      projectId: ProjectId,
+      baseBranch: Schema.NullOr(Schema.String),
+    }),
+    Result: ReleaseDbRow,
+    execute: ({ projectId, baseBranch }) => sql`
+      SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
+      WHERE project_id = ${projectId}
+        AND status = 'shipped'
+        AND deploy_status = 'succeeded'
+        AND base_branch IS ${baseBranch}
+      ORDER BY COALESCE(shipped_at, created_at) DESC, created_at DESC, release_id DESC
+      LIMIT 1
+    `,
+  });
+
   const archiveDeployAttempt = SqlSchema.findOneOption({
     Request: VibeReleaseId,
     Result: Schema.Struct({ attemptId: NonNegativeInt }),
@@ -1634,6 +1651,11 @@ const makeVibeStore = Effect.gen(function* () {
       getReleaseByDeployThreadRow({ threadId }).pipe(
         Effect.map(Option.map(toReleaseRecord)),
         Effect.mapError(mapStoreError("VibeStore.getReleaseByDeployThread")),
+      ),
+    getLatestDeployedRelease: (projectId, baseBranch) =>
+      getLatestDeployedReleaseRow({ projectId, baseBranch }).pipe(
+        Effect.map(Option.map(toReleaseRecord)),
+        Effect.mapError(mapStoreError("VibeStore.getLatestDeployedRelease")),
       ),
     listActiveDeploys: () =>
       listActiveDeployRows(undefined).pipe(

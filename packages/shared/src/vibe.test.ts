@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  compareVibeReleaseOrder,
+  findSupersedingDeployedRelease,
   hasVibeDeployConfig,
+  isVibeReleaseSupersededByDeploy,
   lowestVibeGrade,
   normalizeVibeDeployWorkflowFiles,
   validateVibeDeployWorkflowPath,
@@ -91,5 +94,76 @@ describe("vibe deploy helpers", () => {
     });
     const tooMany = Array.from({ length: 17 }, (_, i) => `scripts/step-${i}.sh`);
     expect(normalizeVibeDeployWorkflowFiles(tooMany)).toMatchObject({ ok: false });
+  });
+
+  it("identifies releases superseded by a newer deployed release on the same branch", () => {
+    const olderUnshippedDeploy = {
+      releaseId: "rel-1" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:15:00.000Z",
+      shippedAt: "2026-12-10T14:18:00.000Z",
+      deployStatus: null,
+    };
+    const olderSucceeded = {
+      releaseId: "rel-2" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:30:00.000Z",
+      shippedAt: "2026-12-10T14:35:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const latestDeployed = {
+      releaseId: "rel-3" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:05:00.000Z",
+      shippedAt: "2026-12-10T15:08:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const newerUndeployed = {
+      releaseId: "rel-4" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:02:00.000Z",
+      deployStatus: null,
+    };
+    const newerFailed = {
+      releaseId: "rel-5" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:10:00.000Z",
+      shippedAt: "2026-12-10T16:12:00.000Z",
+      deployStatus: "failed" as const,
+    };
+    const otherBranchOlder = {
+      releaseId: "rel-6" as never,
+      baseBranch: "staging",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T13:00:00.000Z",
+      shippedAt: "2026-12-10T13:05:00.000Z",
+      deployStatus: null,
+    };
+    const all = [
+      newerFailed,
+      newerUndeployed,
+      latestDeployed,
+      olderSucceeded,
+      olderUnshippedDeploy,
+      otherBranchOlder,
+    ];
+
+    expect(compareVibeReleaseOrder(olderUnshippedDeploy, latestDeployed)).toBeLessThan(0);
+    expect(compareVibeReleaseOrder(latestDeployed, latestDeployed)).toBe(0);
+    expect(compareVibeReleaseOrder(newerUndeployed, latestDeployed)).toBeGreaterThan(0);
+
+    expect(findSupersedingDeployedRelease(olderUnshippedDeploy, all)?.releaseId).toBe("rel-3");
+    expect(isVibeReleaseSupersededByDeploy(olderUnshippedDeploy, all)).toBe(true);
+    expect(isVibeReleaseSupersededByDeploy(olderSucceeded, all)).toBe(true);
+    expect(isVibeReleaseSupersededByDeploy(latestDeployed, all)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(newerUndeployed, all)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(newerFailed, all)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(otherBranchOlder, all)).toBe(false);
   });
 });

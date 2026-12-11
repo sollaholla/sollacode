@@ -24,6 +24,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import {
   hasUnacknowledgedDeployFailure,
   hasVibeDeployConfig,
+  isVibeReleaseSupersededByDeploy,
   validateVibeDeployWorkflowPath,
 } from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
@@ -1244,7 +1245,12 @@ export function VibeReleaseDialog({
     }
   };
 
-  const renderRelease = (entry: VibeReleaseHistoryEntry) => {
+  const renderRelease = (
+    entry: VibeReleaseHistoryEntry,
+    pageReleases?: ReadonlyArray<VibeReleaseHistoryEntry>,
+  ) => {
+    const knownReleases = pageReleases ? [...recentReleases, ...pageReleases] : recentReleases;
+    const supersededByDeploy = isVibeReleaseSupersededByDeploy(entry, knownReleases);
     const isStrippedSummary =
       entry.itemIds.length === 0 &&
       entry.itemTitles.length === 0 &&
@@ -1257,6 +1263,7 @@ export function VibeReleaseDialog({
         entry={entry}
         environmentId={environmentId}
         deployConfigured={deployConfigured}
+        supersededByDeploy={supersededByDeploy}
         busy={busy}
         afterRemovalFocus={() => tabButtonRefs.current[tab]}
         onViewDetails={
@@ -1526,7 +1533,7 @@ export function VibeReleaseDialog({
                       />
                     </>
                   ) : (
-                    recentFailures.map(renderRelease)
+                    recentFailures.map((entry) => renderRelease(entry))
                   )}
                 </section>
               ) : null}
@@ -1842,7 +1849,7 @@ export function VibeReleaseDialog({
                     </span>
                   ) : null}
                 </div>
-                {shippedReleases.slice(0, 5).map(renderRelease)}
+                {shippedReleases.slice(0, 5).map((entry) => renderRelease(entry))}
                 {shippedReleases.length === 0 && failedDeployCount === 0 ? (
                   <div className="rounded-xl border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
                     No shipped releases yet. Once a release finishes merging, you can deploy it
@@ -1882,7 +1889,7 @@ export function VibeReleaseDialog({
                       : "No unresolved releases remain."}
                   </div>
                 ) : (
-                  historyEntries.map(renderRelease)
+                  historyEntries.map((entry) => renderRelease(entry))
                 )}
               </div>
             ) : supportsHistoryPaging ? (
@@ -1894,7 +1901,9 @@ export function VibeReleaseDialog({
                 renderRelease={renderRelease}
               />
             ) : recentReleases.length > 0 ? (
-              <div className="flex flex-col gap-2.5">{recentReleases.map(renderRelease)}</div>
+              <div className="flex flex-col gap-2.5">
+                {recentReleases.map((entry) => renderRelease(entry))}
+              </div>
             ) : (
               <p className="py-6 text-center text-xs text-muted-foreground">
                 No releases shipped yet.

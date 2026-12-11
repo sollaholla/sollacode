@@ -1113,4 +1113,168 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("hides Awaiting deploy badge and deploy action buttons for releases superseded by a newer deployed release", async () => {
+    const newerAwaiting: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-newer-awaiting" as VibeReleaseId,
+      releaseVersion: "v3.1.0",
+      itemTitles: ["Newer awaiting release"],
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:05:00.000Z",
+      deployStatus: null,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+    };
+    const latestDeployed: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-latest-deployed" as VibeReleaseId,
+      releaseVersion: "v3.0.0",
+      itemTitles: ["Latest deployed release"],
+      createdAt: "2026-12-10T15:00:00.000Z",
+      shippedAt: "2026-12-10T15:05:00.000Z",
+      deployStatus: "succeeded",
+      deployThreadId: null,
+      deploySummary: "Deployed cleanly.",
+      deployError: null,
+    };
+    const supersededAwaiting: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-superseded-awaiting" as VibeReleaseId,
+      releaseVersion: "v2.9.0",
+      itemTitles: ["Superseded awaiting release"],
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+    };
+    const supersededDeployed: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-superseded-deployed" as VibeReleaseId,
+      releaseVersion: "v2.8.0",
+      itemTitles: ["Superseded deployed release"],
+      createdAt: "2026-12-10T13:00:00.000Z",
+      shippedAt: "2026-12-10T13:05:00.000Z",
+      deployStatus: "succeeded",
+      deployThreadId: null,
+      deploySummary: "Previous deploy.",
+      deployError: null,
+    };
+    const supersededFailed: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-superseded-failed" as VibeReleaseId,
+      releaseVersion: "v2.7.0",
+      itemTitles: ["Superseded failed release"],
+      createdAt: "2026-12-10T12:00:00.000Z",
+      shippedAt: "2026-12-10T12:05:00.000Z",
+      deployStatus: "failed",
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: "Old failure.",
+    };
+    const otherBranchOlder: VibeReleaseHistoryEntry = {
+      ...FAILED_RELEASE,
+      releaseId: "rel-other-branch" as VibeReleaseId,
+      baseBranch: "staging",
+      releaseVersion: "v2.0.0-staging",
+      itemTitles: ["Staging branch release"],
+      createdAt: "2026-12-10T11:00:00.000Z",
+      shippedAt: "2026-12-10T11:05:00.000Z",
+      deployStatus: null,
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: null,
+      deployStartedAt: null,
+      deployCompletedAt: null,
+    };
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              deployMode="manual"
+              deployPrompt="Run deploy verification."
+              recentReleases={[
+                newerAwaiting,
+                latestDeployed,
+                supersededAwaiting,
+                supersededDeployed,
+                supersededFailed,
+                otherBranchOlder,
+              ]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(panel).not.toBeNull();
+      const rows = Array.from(panel!.querySelectorAll<HTMLElement>("div.rounded-xl.border"));
+      const rowFor = (version: string) => {
+        const match = rows.find((row) => row.textContent?.includes(version));
+        expect(match).toBeDefined();
+        return match!;
+      };
+      const actionLabels = (row: HTMLElement) =>
+        Array.from(row.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        );
+
+      // Newer release after latest deployed -> still Awaiting deploy + Deploy button.
+      const newerRow = rowFor("v3.1.0");
+      expect(newerRow.textContent).toContain("Awaiting deploy");
+      expect(actionLabels(newerRow)).toContain("Deploy");
+
+      // Latest deployed release -> Deployed badge + Redeploy button.
+      const latestRow = rowFor("v3.0.0");
+      expect(latestRow.textContent).toContain("Deployed");
+      expect(actionLabels(latestRow)).toContain("Redeploy");
+
+      // Superseded awaiting release -> NO Awaiting deploy badge and NO Deploy button.
+      const supersededAwaitingRow = rowFor("v2.9.0");
+      expect(supersededAwaitingRow.textContent).not.toContain("Awaiting deploy");
+      expect(actionLabels(supersededAwaitingRow)).not.toContain("Deploy");
+      expect(actionLabels(supersededAwaitingRow)).not.toContain("Redeploy");
+      expect(actionLabels(supersededAwaitingRow)).not.toContain("Retry Deploy");
+
+      // Superseded historical Deployed release -> retains Deployed badge, NO Redeploy button.
+      const supersededDeployedRow = rowFor("v2.8.0");
+      expect(supersededDeployedRow.textContent).toContain("Deployed");
+      expect(actionLabels(supersededDeployedRow)).not.toContain("Redeploy");
+
+      // Superseded historical Deploy failed release -> retains Deploy failed badge, NO Retry Deploy button.
+      const supersededFailedRow = rowFor("v2.7.0");
+      expect(supersededFailedRow.textContent).toContain("Deploy failed");
+      expect(actionLabels(supersededFailedRow)).not.toContain("Retry Deploy");
+
+      // Older release on a different branch -> unaffected, keeps Awaiting deploy + Deploy.
+      const stagingRow = rowFor("v2.0.0-staging");
+      expect(stagingRow.textContent).toContain("Awaiting deploy");
+      expect(actionLabels(stagingRow)).toContain("Deploy");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

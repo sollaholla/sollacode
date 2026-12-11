@@ -77,6 +77,7 @@ import {
   type VibeTagStyle,
 } from "@t3tools/contracts";
 import {
+  findSupersedingDeployedRelease,
   hasVibeDeployConfig,
   lowestVibeGrade,
   normalizeVibeDeployWorkflowFiles,
@@ -2983,6 +2984,18 @@ export const make = Effect.gen(function* () {
         if (release.deployStatus === "queued" || release.deployStatus === "running") {
           return yield* new VibeInvalidRequestError({
             detail: "A deploy is already queued or running for this release.",
+          });
+        }
+        const latestDeployed = yield* store
+          .getLatestDeployedRelease(release.projectId, release.baseBranch)
+          .pipe(Effect.mapError(storeFailure("checking newer deployed releases")));
+        const superseding = Option.isSome(latestDeployed)
+          ? findSupersedingDeployedRelease(release, [latestDeployed.value])
+          : null;
+        if (superseding !== null) {
+          const label = superseding.releaseVersion ?? superseding.releaseId.slice(0, 8);
+          return yield* new VibeInvalidRequestError({
+            detail: `Cannot deploy a release older than the latest deployed release (${label}).`,
           });
         }
         const next: VibeReleaseRecord = {
