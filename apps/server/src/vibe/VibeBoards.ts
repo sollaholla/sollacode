@@ -1826,6 +1826,7 @@ export const make = Effect.gen(function* () {
                       },
                     })
                     .pipe(Effect.mapError(storeFailure("restoring the pause")));
+                  yield* changed(current.projectId);
                 }
                 return yield* new VibeOperationError({
                   operation: "Stopping the release turn",
@@ -2064,7 +2065,10 @@ export const make = Effect.gen(function* () {
           vibeItemHasBlockedCheckoutCommit(item)
         ) {
           return yield* new VibeInvalidRequestError({
-            detail: "Use Retry now to continue from this state.",
+            detail:
+              item.attention?.kind === "release-commit-blocked"
+                ? "Use Retry merge to continue from this state."
+                : "Use Retry now to continue from this state.",
           });
         }
         if (item.status === "done" || item.status === "merging") {

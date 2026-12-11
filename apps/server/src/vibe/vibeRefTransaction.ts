@@ -21,10 +21,10 @@ function isValidLocalBranchRef(ref: string): boolean {
   const branch = ref.slice("refs/heads/".length);
   if (
     branch.length === 0 ||
+    branch === "@" ||
     branch.startsWith("/") ||
     branch.endsWith("/") ||
     branch.endsWith(".") ||
-    branch.endsWith(".lock") ||
     branch.includes("..") ||
     branch.includes("@{") ||
     branch.includes("//") ||
@@ -32,6 +32,12 @@ function isValidLocalBranchRef(ref: string): boolean {
     /[\s~^:?*[\]]/u.test(branch)
   ) {
     return false;
+  }
+  const segments = branch.split("/");
+  for (const segment of segments) {
+    if (segment.length === 0 || segment.startsWith(".") || segment.endsWith(".lock")) {
+      return false;
+    }
   }
   for (let index = 0; index < branch.length; index += 1) {
     const code = branch.charCodeAt(index);
@@ -94,18 +100,31 @@ export const openVibeRefTransaction = (
         });
         const command = (text: string, expected: string) =>
           Effect.tryPromise({
-            try: async () => {
+            try: async (signal) => {
               if (processError) throw processError;
               if (closed || git.stdin.destroyed || !git.stdin.writable) {
                 throw new Error(stderr.trim() || "Git stdin is closed.");
               }
-              git.stdin.write(text);
-              const response = await lines.next();
-              if (response.value === expected) return;
-              if (response.done) await exited;
-              throw (
-                processError ?? new Error(stderr.trim() || "Git did not confirm the ref update.")
-              );
+              const onAbort = () => {
+                rl.close();
+                if (!closed) git.kill("SIGTERM");
+              };
+              if (signal.aborted) {
+                onAbort();
+                throw new Error("Git ref transaction was aborted.");
+              }
+              signal.addEventListener("abort", onAbort, { once: true });
+              try {
+                git.stdin.write(text);
+                const response = await lines.next();
+                if (response.value === expected) return;
+                if (response.done) await exited;
+                throw (
+                  processError ?? new Error(stderr.trim() || "Git did not confirm the ref update.")
+                );
+              } finally {
+                signal.removeEventListener("abort", onAbort);
+              }
             },
             catch: (cause) =>
               new VibeRefUpdateError({

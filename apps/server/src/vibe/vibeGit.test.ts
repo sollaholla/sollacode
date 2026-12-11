@@ -337,19 +337,21 @@ describe("workspaceFingerprint", () => {
     Effect.gen(function* () {
       initRepo();
       const target = NodePath.join(repo, "app.txt");
-      // Stage a 20-byte file, then immediately overwrite it with a different 20-byte
-      // payload at the exact same mtime (racily clean in .git/index).
+      const indexPath = NodePath.join(repo, ".git", "index");
+      const pastSeconds = 1_767_225_600; // 2026-01-01T00:00:00Z
+      // Stage a 20-byte file with a deterministic past timestamp and align .git/index
+      // to that same second (racily clean: ce_mtime === index_mtime < now).
       write(repo, "app.txt", "staged audit change\n");
+      NodeFS.utimesSync(target, pastSeconds, pastSeconds);
       git(repo, "add", "app.txt");
-      const stagedStat = NodeFS.statSync(target);
+      NodeFS.utimesSync(indexPath, pastSeconds, pastSeconds);
       const before = yield* workspaceFingerprint(runner, repo, { persistObjects: true });
 
-      write(repo, "app.txt", "unseen tracked edit\n");
-      NodeFS.utimesSync(target, stagedStat.atime, stagedStat.mtime);
-      // Cross the next whole-second boundary so a non-timestamp-preserving index copy
+      // Overwrite with a different 20-byte payload keeping the exact same timestamp.
+      // Because `now` is months after `pastSeconds`, a non-timestamp-preserving index copy
       // would get a newer mtime than ce_mtime and silently skip the edit.
-      const waitMs = 1050 - (Date.now() % 1000);
-      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, waitMs)));
+      write(repo, "app.txt", "unseen tracked edit\n");
+      NodeFS.utimesSync(target, pastSeconds, pastSeconds);
 
       const after = yield* workspaceFingerprint(runner, repo);
       expect(after).not.toBe(before);

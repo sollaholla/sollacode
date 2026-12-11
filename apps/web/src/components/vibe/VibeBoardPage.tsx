@@ -3162,7 +3162,9 @@ export function VibeBoardPage({
                       {cancelledItems.length > 0 ? (
                         <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
                           {attentionItems.length > 0 ? (
-                            <h3 className="text-xs font-medium text-muted-foreground">Cancelled</h3>
+                            <h3 className="text-xs font-medium text-muted-foreground">
+                              Cancelled ({cancelledItems.length})
+                            </h3>
                           ) : null}
                           {cancelledItems.map((item) => (
                             <VibeItemCard

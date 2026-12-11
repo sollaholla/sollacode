@@ -1882,7 +1882,7 @@ export const make = Effect.gen(function* () {
             accepted,
             commit: isWorktree,
           }).pipe(Effect.result);
-          if (checked._tag === "Failure" && item.reviewAcknowledgment === null) {
+          if (checked._tag === "Failure" && item.reviewAcknowledgment == null) {
             yield* pauseForReviewerEdit(item, "review", false);
             return;
           }

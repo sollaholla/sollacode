@@ -601,6 +601,7 @@ export const commitAcknowledgedVibeCheckout = Effect.fn("commitAcknowledgedVibeC
         "status",
         "--porcelain=v1",
         "--untracked-files=normal",
+        "--ignore-submodules=none",
       ]);
       if (dirty.exitCode !== 0) return { kind: "blocked", detail: brief(dirty) } as const;
       if (dirty.stdout.length !== 0) return { kind: "changed" } as const;
@@ -1026,9 +1027,17 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
                 detail: `${committed.failure.message}. Could not restore the target checkout: ${brief(restored)}`,
               };
             }
-            yield* gitFileOperation("Restore target index", () =>
-              NodeFSP.rename(original, indexPath),
-            );
+            if (installed._tag === "Success") {
+              const restoredIndex = yield* gitFileOperation("Restore target index", () =>
+                NodeFSP.rename(original, indexPath),
+              ).pipe(Effect.result);
+              if (restoredIndex._tag === "Failure") {
+                return {
+                  kind: "blocked",
+                  detail: `${committed.failure.message}. Could not restore the target index: ${restoredIndex.failure.detail}`,
+                };
+              }
+            }
             return { kind: "blocked", detail: committed.failure.message };
           }
           return { kind: "landed", commit: newCommit, note: null };

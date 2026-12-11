@@ -998,6 +998,38 @@ describe("VibeScheduler reviewer-edited decisions", () => {
     );
   }
 
+  it.effect(
+    "pauses an unverified passing review with verificationFailed when checkout is unreadable",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+          const item = yield* startItem(world, "Unreadable passing item");
+          assert.ok(item.worktreePath);
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Queued work",
+            description: "Must wait while unreadable passing review is paused",
+          });
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          // Break Git metadata in the worktree so snapshotVibeCheckout fails on an unverified passing review.
+          NodeFS.unlinkSync(NodePath.join(item.worktreePath, ".git"));
+          yield* gradeAndSettle(world, review, passingGrades);
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(paused.attention?.kind, "reviewer-edited");
+          assert.strictEqual(paused.attention?.reviewerEditPause?.verificationFailed, true);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+            "paused",
+          );
+          assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+        }),
+      ),
+  );
+
   for (const outcome of [
     "resume",
     "cancel",
