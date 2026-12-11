@@ -60,6 +60,13 @@ export function resolveRequireCleanCheckout(configuredValue: string | undefined)
   throw new Error(`The configured clean-checkout requirement is invalid: ${configuredValue ?? ""}`);
 }
 
+export function resolveForbidVersionDowngrade(configuredValue: string | undefined): boolean {
+  const value = configuredValue?.trim().toLowerCase();
+  if (!value || value === "0" || value === "false") return false;
+  if (value === "1" || value === "true") return true;
+  throw new Error(`The configured version-downgrade guard is invalid: ${configuredValue ?? ""}`);
+}
+
 export function assertCleanReleaseCheckout(input: {
   readonly repoRoot: string;
   readonly readPorcelainStatus?: (repoRoot: string) => string;
@@ -88,12 +95,126 @@ export function assertCleanReleaseCheckout(input: {
 export function assertMatchingPackageVersions(input: {
   readonly serverVersion: string;
   readonly desktopVersion: string;
+  readonly webVersion?: string;
+  readonly contractsVersion?: string;
 }): void {
-  const server = input.serverVersion.trim();
-  const desktop = input.desktopVersion.trim();
-  if (server !== desktop) {
+  const manifests: ReadonlyArray<readonly [string, string]> = [
+    ["apps/server/package.json", input.serverVersion.trim()],
+    ["apps/desktop/package.json", input.desktopVersion.trim()],
+    ...(input.webVersion !== undefined
+      ? ([["apps/web/package.json", input.webVersion.trim()]] as const)
+      : []),
+    ...(input.contractsVersion !== undefined
+      ? ([["packages/contracts/package.json", input.contractsVersion.trim()]] as const)
+      : []),
+  ];
+  const [, expected] = manifests[0]!;
+  if (manifests.some(([, version]) => version !== expected)) {
+    const summary = manifests.map(([file, version]) => `${file} is ${version}`).join(", ");
+    throw new Error(`Release package version mismatch: ${summary}.`);
+  }
+}
+
+interface ParsedSemver {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: ReadonlyArray<string>;
+}
+
+function parseSemver(raw: string): ParsedSemver | undefined {
+  const trimmed = raw.trim().replace(/^v/i, "");
+  const match =
+    /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/.exec(
+      trimmed,
+    );
+  if (!match) return undefined;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (
+    !Number.isSafeInteger(major) ||
+    !Number.isSafeInteger(minor) ||
+    !Number.isSafeInteger(patch)
+  ) {
+    return undefined;
+  }
+  const prerelease = match[4] ? match[4].split(".") : [];
+  return { major, minor, patch, prerelease };
+}
+
+export function compareSemverVersions(left: string, right: string): number {
+  const parsedLeft = parseSemver(left);
+  if (!parsedLeft) {
+    throw new Error(`Invalid semantic version: ${left}`);
+  }
+  const parsedRight = parseSemver(right);
+  if (!parsedRight) {
+    throw new Error(`Invalid semantic version: ${right}`);
+  }
+  if (parsedLeft.major !== parsedRight.major) {
+    return parsedLeft.major < parsedRight.major ? -1 : 1;
+  }
+  if (parsedLeft.minor !== parsedRight.minor) {
+    return parsedLeft.minor < parsedRight.minor ? -1 : 1;
+  }
+  if (parsedLeft.patch !== parsedRight.patch) {
+    return parsedLeft.patch < parsedRight.patch ? -1 : 1;
+  }
+  if (parsedLeft.prerelease.length === 0 && parsedRight.prerelease.length === 0) {
+    return 0;
+  }
+  if (parsedLeft.prerelease.length === 0) return 1;
+  if (parsedRight.prerelease.length === 0) return -1;
+  const maxLen = Math.max(parsedLeft.prerelease.length, parsedRight.prerelease.length);
+  for (let index = 0; index < maxLen; index += 1) {
+    const leftId = parsedLeft.prerelease[index];
+    const rightId = parsedRight.prerelease[index];
+    if (leftId === undefined) return -1;
+    if (rightId === undefined) return 1;
+    if (leftId === rightId) continue;
+    const leftNumeric = /^\d+$/.test(leftId);
+    const rightNumeric = /^\d+$/.test(rightId);
+    if (leftNumeric && rightNumeric) {
+      const leftNum = Number(leftId);
+      const rightNum = Number(rightId);
+      if (leftNum !== rightNum) return leftNum < rightNum ? -1 : 1;
+    } else if (leftNumeric) {
+      return -1;
+    } else if (rightNumeric) {
+      return 1;
+    } else {
+      return leftId < rightId ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+export function assertNotDowngradingInstalledApp(input: {
+  readonly appPath: string;
+  readonly checkoutVersion: string;
+  readonly readInstalledVersion?: (appPath: string) => string | undefined;
+}): void {
+  const readInstalledVersion =
+    input.readInstalledVersion ??
+    ((appPath: string) => {
+      const infoPlistPath = NodePath.join(appPath, "Contents", "Info.plist");
+      const raw = NodeChildProcess.execFileSync(
+        "/usr/libexec/PlistBuddy",
+        ["-c", "Print :CFBundleShortVersionString", infoPlistPath],
+        { encoding: "utf8" },
+      ).trim();
+      return raw.length > 0 ? raw : undefined;
+    });
+  const installedVersion = readInstalledVersion(input.appPath)?.trim();
+  if (!installedVersion) {
     throw new Error(
-      `Release package version mismatch: apps/server/package.json is ${server}, but apps/desktop/package.json is ${desktop}.`,
+      `Could not determine installed Solla Code version from ${input.appPath} while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
+    );
+  }
+  if (compareSemverVersions(input.checkoutVersion, installedVersion) < 0) {
+    throw new Error(
+      `Refusing to downgrade installed Solla Code at ${input.appPath} from ${installedVersion} to ${input.checkoutVersion} (T3CODE_FORBID_VERSION_DOWNGRADE=1).`,
     );
   }
 }
@@ -585,7 +706,16 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   const desktopVersion = readPackageVersion(
     NodePath.join(repoRoot, "apps", "desktop", "package.json"),
   );
-  assertMatchingPackageVersions({ serverVersion: version, desktopVersion });
+  const webVersion = readPackageVersion(NodePath.join(repoRoot, "apps", "web", "package.json"));
+  const contractsVersion = readPackageVersion(
+    NodePath.join(repoRoot, "packages", "contracts", "package.json"),
+  );
+  assertMatchingPackageVersions({
+    serverVersion: version,
+    desktopVersion,
+    webVersion,
+    contractsVersion,
+  });
   if (resolveRequireCleanCheckout(process.env.T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT)) {
     assertCleanReleaseCheckout({ repoRoot });
   }
@@ -593,6 +723,9 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
     actualVersion: version,
     expectedVersion: process.env.T3CODE_EXPECTED_RELEASE_VERSION,
   });
+  if (resolveForbidVersionDowngrade(process.env.T3CODE_FORBID_VERSION_DOWNGRADE)) {
+    assertNotDowngradingInstalledApp({ appPath, checkoutVersion: version });
+  }
   const artifactPath = resolveReleaseArtifactPath({ repoRoot, version, architecture });
   const logPath = NodePath.join(repoRoot, "release", "desktop-release-install.log");
 

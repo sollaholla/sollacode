@@ -82,10 +82,13 @@ older than 24 hours beyond the newest five distinct versions per architecture/fo
 `automaticStorageCleanupEnabled` is not disabled, even if `release/mac/` does not exist yet) and
 re-probes disk headroom before failing closed. Set `T3CODE_MIN_RELEASE_DISK_BYTES` to override the
 threshold in bytes (or `0` to disable). Automated deploys can also set
-`T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1` to refuse dirty working trees and
-`T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (optional leading `v` accepted) to guard against package
-version drift (the action also always verifies `apps/server/package.json` matches
-`apps/desktop/package.json`).
+`T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1` to refuse dirty working trees,
+`T3CODE_FORBID_VERSION_DOWNGRADE=1` to refuse installing a checkout whose semver is older than the
+currently installed `/Applications/Solla Code.app` (same-version reinstalls remain allowed), and
+`T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (optional leading `v` accepted) when an explicit package
+version bump is expected (avoid passing a Vibe release-history badge when `package.json` was not
+bumped; the action always verifies internal version alignment across `apps/server/package.json`,
+`apps/desktop/package.json`, `apps/web/package.json`, and `packages/contracts/package.json`).
 
 ## Desktop `.dmg` packaging notes
 

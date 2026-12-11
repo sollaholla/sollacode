@@ -13,9 +13,11 @@ import {
   assertCleanReleaseCheckout,
   assertExpectedReleaseVersion,
   assertMatchingPackageVersions,
+  assertNotDowngradingInstalledApp,
   assertSufficientDiskHeadroom,
   assertSufficientReleaseDiskHeadroom,
   buildInstallerArgs,
+  compareSemverVersions,
   parseProcessTable,
   parseStorageMaintenanceOutput,
   reclaimReleaseArtifacts,
@@ -24,6 +26,7 @@ import {
   resolveDesktopBackendPid,
   resolveDesktopHealthUrl,
   resolveDesktopRuntimePids,
+  resolveForbidVersionDowngrade,
   resolveMacBuildArch,
   resolveMinDiskHeadroomBytes,
   resolveReleaseArtifactPath,
@@ -364,11 +367,80 @@ describe("build-install-desktop-release", () => {
     ).toThrow(/dirty working tree at \/repo \(2 uncommitted change\(s\)\)/);
 
     expect(() =>
-      assertMatchingPackageVersions({ serverVersion: "0.1.1013", desktopVersion: "0.1.1013" }),
+      assertMatchingPackageVersions({
+        serverVersion: "0.1.1013",
+        desktopVersion: "0.1.1013",
+        webVersion: "0.1.1013",
+        contractsVersion: "0.1.1013",
+      }),
     ).not.toThrow();
     expect(() =>
       assertMatchingPackageVersions({ serverVersion: "0.1.1013", desktopVersion: "0.1.1014" }),
     ).toThrow(/Release package version mismatch/);
+    expect(() =>
+      assertMatchingPackageVersions({
+        serverVersion: "0.1.1013",
+        desktopVersion: "0.1.1013",
+        webVersion: "0.1.1014",
+        contractsVersion: "0.1.1013",
+      }),
+    ).toThrow(/apps\/web\/package\.json is 0\.1\.1014/);
+    expect(() =>
+      assertMatchingPackageVersions({
+        serverVersion: "0.1.1013",
+        desktopVersion: "0.1.1013",
+        webVersion: "0.1.1013",
+        contractsVersion: "0.1.1012",
+      }),
+    ).toThrow(/packages\/contracts\/package\.json is 0\.1\.1012/);
+
+    expect(resolveForbidVersionDowngrade(undefined)).toBe(false);
+    expect(resolveForbidVersionDowngrade("0")).toBe(false);
+    expect(resolveForbidVersionDowngrade("false")).toBe(false);
+    expect(resolveForbidVersionDowngrade("1")).toBe(true);
+    expect(resolveForbidVersionDowngrade("true")).toBe(true);
+    expect(() => resolveForbidVersionDowngrade("always")).toThrow(/version-downgrade guard/);
+
+    expect(compareSemverVersions("0.1.1012", "0.1.1012")).toBe(0);
+    expect(compareSemverVersions("v0.1.1012", "0.1.1012+build.1")).toBe(0);
+    expect(compareSemverVersions("0.1.1012", "0.1.1014")).toBe(-1);
+    expect(compareSemverVersions("0.1.1014", "0.1.1012")).toBe(1);
+    expect(compareSemverVersions("0.1.1014-rc.1", "0.1.1014")).toBe(-1);
+    expect(compareSemverVersions("0.1.1014-rc.2", "0.1.1014-rc.10")).toBe(-1);
+    expect(() => compareSemverVersions("not-semver", "0.1.1012")).toThrow(
+      /Invalid semantic version/,
+    );
+
+    // Same-version reinstall (normal Vibe release without package.json bump) and upgrades pass.
+    expect(() =>
+      assertNotDowngradingInstalledApp({
+        appPath: "/Applications/Solla Code.app",
+        checkoutVersion: "0.1.1012",
+        readInstalledVersion: () => "0.1.1012",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertNotDowngradingInstalledApp({
+        appPath: "/Applications/Solla Code.app",
+        checkoutVersion: "0.1.1015",
+        readInstalledVersion: () => "0.1.1014",
+      }),
+    ).not.toThrow();
+    // Downgrade and unreadable installed version fail closed.
+    expect(() =>
+      assertNotDowngradingInstalledApp({
+        appPath: "/Applications/Solla Code.app",
+        checkoutVersion: "0.1.1012",
+        readInstalledVersion: () => "0.1.1014",
+      }),
+    ).toThrow(/Refusing to downgrade installed Solla Code.*from 0\.1\.1014 to 0\.1\.1012/);
+    expect(() =>
+      assertNotDowngradingInstalledApp({
+        appPath: "/Applications/Solla Code.app",
+        checkoutVersion: "0.1.1012",
+        readInstalledVersion: () => "",
+      }),
+    ).toThrow(/Could not determine installed Solla Code version/);
 
     expect(() =>
       assertExpectedReleaseVersion({ actualVersion: "0.1.1013", expectedVersion: undefined }),

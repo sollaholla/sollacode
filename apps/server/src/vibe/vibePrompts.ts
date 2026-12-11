@@ -369,6 +369,11 @@ export function vibeDeployAgentPrompt(input: {
     input.targetBranch
       ? `- Target branch awareness: Vibe may have fast-forwarded \`${input.targetBranch}\` via \`git update-ref\` without checking it out in ${input.workspaceRoot}. Before running deploy steps, verify the active branch/ref in ${input.workspaceRoot} matches \`${input.targetBranch}\`${input.landedCommits.length > 0 ? ` (including ${input.landedCommits.at(-1)?.slice(0, 12)})` : ""} so you never deploy stale HEAD.`
       : `- Verify the workspace in ${input.workspaceRoot} before running deploy steps.`,
+    ...(input.releaseVersion
+      ? [
+          `- Release version label: \`${input.releaseVersion}\` is the Vibe release-history label assigned when this release shipped. Because the Release Agent is read-only and does not edit package manifests, do not treat this label as an expected \`package.json\` version unless the landed commits or custom deploy instructions explicitly bumped or pinned package versions to it.`,
+        ]
+      : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
     ...(input.workflowFiles.length > 0
       ? [

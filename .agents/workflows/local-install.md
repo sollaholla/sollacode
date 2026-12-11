@@ -31,15 +31,18 @@ Run from the repository root (`workspaceRoot`):
    git rev-parse --abbrev-ref HEAD
    git rev-parse HEAD
    git status --porcelain
-   node -p "JSON.stringify({ server: require('./apps/server/package.json').version, desktop: require('./apps/desktop/package.json').version })"
+   node -p "JSON.stringify({ server: require('./apps/server/package.json').version, desktop: require('./apps/desktop/package.json').version, web: require('./apps/web/package.json').version, contracts: require('./packages/contracts/package.json').version })"
    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '/Applications/Solla Code.app/Contents/Info.plist' 2>/dev/null || true
    ```
    - Confirm `HEAD` matches the release's target branch and contains every landed commit listed in the release context (`git merge-base --is-ancestor <sha> HEAD`).
    - If Vibe fast-forwarded the target branch via `git update-ref` while a different branch is checked out:
      - Switch with `git checkout <targetBranch>` **only** if `git status --porcelain` is completely clean.
    - **Dirty checkout / version drift guard:** Never discard, stash, or overwrite uncommitted working-tree changes, and never silently build a dirty deploy checkout as if it were the clean release commit.
-     - If `git status --porcelain` is non-empty (whether already on `<targetBranch>` or prevented from switching to it), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"`, listing the dirty files and any version mismatch.
-     - Even on a clean working tree, check the printed `server`/`desktop` package versions against both the release target version (when the release context specifies an exact package version to ship) and the currently installed `/Applications/Solla Code.app` `CFBundleShortVersionString`. If `apps/server/package.json` and `apps/desktop/package.json` disagree, if the checkout version does not match an expected release package version, or if `/Applications/Solla Code.app` is already running a newer semver than the checkout (which would silently downgrade or mask a newer local build), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` reporting the exact versions.
+     - If `git status --porcelain` is non-empty (whether already on `<targetBranch>` or prevented from switching to it), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"`, listing the dirty files, any version mismatch, and the remediation (commit or move uncommitted work out of the deploy checkout, or point `deployWorkspacePath` at a dedicated clean checkout).
+     - Even on a clean working tree, enforce these version checks:
+       - **Internal manifest alignment (always required):** All four release manifests (`apps/server/package.json`, `apps/desktop/package.json`, `apps/web/package.json`, and `packages/contracts/package.json`) must report the same version.
+       - **Vibe release-history label vs. explicit package version:** Vibe's read-only Release Agent assigns an incremented release-history label (the `Release version:` line in the release context) without editing `package.json`; package manifests are only bumped by release-version commits or CI release workflows. Do **not** fail preflight merely because the Vibe release-history label differs from the clean checkout's `package.json` version. Only require `package.json` to match an expected version when the custom deploy instructions explicitly pin a package version or when the landed commit(s) bumped `package.json` to that version.
+       - **Installed-app downgrade guard (always required):** Compare the checkout's `package.json` version against the currently installed `/Applications/Solla Code.app` `CFBundleShortVersionString`. Re-installing the **same** semver from a newer clean commit on `<targetBranch>` is normal for Vibe releases, but if `/Applications/Solla Code.app` is already running a strictly **newer** semver than the checkout (which would silently downgrade or mask a newer local build), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` reporting the exact versions.
 2. **Check disk headroom:**
    ```bash
    df -h . "${TMPDIR:-/tmp}" /Applications
@@ -59,10 +62,10 @@ Run from the repository root (`workspaceRoot`):
 From the repository root, run the checked-in desktop release installer:
 
 ```bash
-env -u ELECTRON_RUN_AS_NODE T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 node scripts/build-install-desktop-release.ts
+env -u ELECTRON_RUN_AS_NODE T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 T3CODE_FORBID_VERSION_DOWNGRADE=1 node scripts/build-install-desktop-release.ts
 ```
 
-When deploying an explicit package version from the release context, also pass `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (an optional leading `v` is accepted, e.g. `T3CODE_EXPECTED_RELEASE_VERSION=v0.1.1013` or `0.1.1013`) so the script enforces version alignment alongside its `apps/server/package.json` === `apps/desktop/package.json` check.
+Only pass `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (an optional leading `v` is accepted, e.g. `T3CODE_EXPECTED_RELEASE_VERSION=v1.2.3` or `1.2.3`) when the custom deploy instructions explicitly require a specific package version or the landed commit(s) bumped `package.json` to that version. Do **not** pass a Vibe release-history badge as `T3CODE_EXPECTED_RELEASE_VERSION` when `package.json` was not bumped — the script already enforces internal alignment across all four release manifests (`apps/server`, `apps/desktop`, `apps/web`, `packages/contracts`) and prevents downgrading `/Applications/Solla Code.app` when `T3CODE_FORBID_VERSION_DOWNGRADE=1` is set.
 
 Notes on what this script does:
 
@@ -73,7 +76,7 @@ Notes on what this script does:
 Error handling:
 
 - If the command exits non-zero **without** printing `Release install scheduled`, stop immediately and call `vibe_submit_deploy_result` with `status: "failed"`, the exact error output, and:
-  - `failureCategory: "configuration"` for preflight guards (insufficient disk headroom, dirty checkout, package/expected version mismatch),
+  - `failureCategory: "configuration"` for preflight guards (insufficient disk headroom, dirty checkout, package/expected version mismatch, or installed-app downgrade guard),
   - `failureCategory: "artifact"` for bundle or code-signature preflight verification failures (`install-solla-code-update.sh --mode preflight`), or
   - `failureCategory: "build"` for compile or packaging failures.
 - If the Windows SSH step failed **and** the macOS fallback still printed `Release install scheduled`, note the Windows error before handing off to Step 3 so you report the partial failure accurately after relaunch (use `failureCategory: "build"` if Windows packaging failed, `"rollout"` if SSH transfer/install/relaunch failed, or `"verification"` if Windows post-install health/version checks failed).
@@ -97,7 +100,7 @@ After Vibe resumes this thread in the newly launched Solla Code:
    ```bash
    tail -n 25 release/desktop-release-install.log
    ```
-2. Verify the installed app bundle version:
+2. Verify the installed app bundle version matches the checkout's `package.json` version (note that this may differ from a Vibe release-history label when no landed commit bumped `package.json`):
    ```bash
    /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' '/Applications/Solla Code.app/Contents/Info.plist'
    ```
