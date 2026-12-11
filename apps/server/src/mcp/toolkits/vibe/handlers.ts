@@ -132,6 +132,7 @@ export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployR
       status: input.status,
       summary: input.summary,
       error: input.error ?? undefined,
+      failureCategory: input.failureCategory,
     })
     .pipe(Effect.mapError(toToolError(threadId)));
   yield* boards.wake;
@@ -584,6 +585,39 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         detail: input.cancelPending
           ? "Canceled pending automatic deploy."
           : `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
+        release,
+      };
+    }
+    case "release_history": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const releaseHistory = yield* boards
+        .releaseHistory({
+          projectId,
+          ...(input.before === undefined ? {} : { before: input.before }),
+          ...(input.failuresOnly === undefined ? {} : { failuresOnly: input.failuresOnly }),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return { action: input.action, detail: "Loaded release history.", releaseHistory };
+    }
+    case "acknowledge_deploy_failure": {
+      if (input.releaseId == null || input.deployCompletedAt === undefined) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "releaseId and deployCompletedAt are required for acknowledge_deploy_failure.",
+        });
+      }
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const release = yield* boards
+        .acknowledgeDeployFailure({
+          projectId,
+          releaseId: input.releaseId,
+          deployCompletedAt: input.deployCompletedAt,
+          deployThreadId: input.deployThreadId ?? null,
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Acknowledged the deploy failure for release ${release.releaseVersion ?? release.releaseId}.`,
         release,
       };
     }

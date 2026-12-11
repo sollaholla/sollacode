@@ -31,6 +31,7 @@ import {
   lowestVibeGrade,
   vibeGradeRank,
   vibeItemHoldsAgentSlot,
+  vibeCanActivate,
   vibeReviewPasses,
 } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
@@ -42,6 +43,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -55,6 +57,7 @@ import {
   nowIso,
   storeFailure,
   VibeBoards,
+  vibeItemTargetBranch,
   type VibeProjectContext,
 } from "./VibeBoards.ts";
 import {
@@ -593,18 +596,32 @@ export const make = Effect.gen(function* () {
     boards
       .withLock(
         Effect.gen(function* () {
-          const current = yield* store.getItem(item.itemId);
+          const current = yield* store
+            .getItem(item.itemId)
+            .pipe(Effect.mapError(storeFailure("loading the item")));
           if (Option.isNone(current)) return null;
           const next = patch(current.value, yield* nowIso);
           if (next === null) return null;
-          yield* store.saveItem(next);
+          if (current.value.status === "needs-you" && vibeItemHoldsAgentSlot(next.status)) {
+            const gate = yield* boards.activationGate(item.projectId);
+            if (!vibeCanActivate(gate, item.itemId)) {
+              return null;
+            }
+          }
+          yield* (
+            next.status === "done"
+              ? store.withTransaction(
+                  Effect.gen(function* () {
+                    yield* store.saveItem(next);
+                    yield* store.deleteDeployHoldsForItem(next.itemId);
+                  }),
+                )
+              : store.saveItem(next)
+          ).pipe(Effect.mapError(storeFailure("saving the item")));
           return next;
         }),
       )
-      .pipe(
-        Effect.mapError(storeFailure("saving the item")),
-        Effect.tap(() => boards.changed(item.projectId)),
-      );
+      .pipe(Effect.tap(() => boards.changed(item.projectId)));
 
   const note = (item: VibeItemRecord, text: string) =>
     boards.addNote({ item, kind: "system", text }).pipe(Effect.ignoreCause({ log: true }));
@@ -757,9 +774,26 @@ export const make = Effect.gen(function* () {
     readonly expectedActiveTurnId?: TurnId;
     readonly attachments?: ReadonlyArray<ChatAttachment>;
   }) =>
-    nowIso.pipe(
-      Effect.flatMap((createdAt) =>
-        engine.dispatch({
+    boards.withLock(
+      Effect.gen(function* () {
+        // Order prompt sends against a concurrent pause so its interrupt always comes last.
+        const itemId = itemIdOfVibeThread(input.threadId);
+        if (itemId) {
+          const item = yield* store.getItem(VibeItemId.make(itemId));
+          if (Option.isSome(item)) {
+            if (item.value.status === "queued") return;
+            if (item.value.status === "needs-you" || item.value.mergePriority) {
+              const gate = yield* boards.activationGate(item.value.projectId);
+              if (
+                gate.pendingInterrupts ||
+                (item.value.status === "needs-you" && !vibeCanActivate(gate, item.value.itemId))
+              )
+                return;
+            }
+          }
+        }
+        const createdAt = yield* nowIso;
+        yield* engine.dispatch({
           type: "thread.turn.start",
           commandId: CommandId.make(input.commandId),
           threadId: input.threadId,
@@ -777,9 +811,8 @@ export const make = Effect.gen(function* () {
           runtimeMode: "full-access",
           interactionMode: "agent",
           createdAt,
-        }),
-      ),
-      Effect.asVoid,
+        });
+      }),
     );
 
   /**
@@ -946,12 +979,18 @@ export const make = Effect.gen(function* () {
           return;
         }
         if (context.detection.kind === "worktree") {
-          const effectiveBaseBranch = board.targetBranch ?? context.detection.baseBranch;
-          if (board.targetBranch && board.targetBranch !== context.detection.baseBranch) {
+          const recoveryTarget = current.deployRecovery?.targetBranch;
+          const effectiveBaseBranch =
+            vibeItemTargetBranch(current, board.targetBranch) ?? context.detection.baseBranch;
+          if (
+            recoveryTarget ||
+            (board.targetBranch && board.targetBranch !== context.detection.baseBranch)
+          ) {
             const ensured = yield* ensureLocalBranch(boards.git, {
               root: context.workspaceRoot,
               branch: effectiveBaseBranch,
               fromBranch: context.detection.baseBranch,
+              requireExisting: recoveryTarget != null,
             }).pipe(Effect.result);
             if (ensured._tag === "Failure") {
               yield* needsYou(
@@ -966,7 +1005,14 @@ export const make = Effect.gen(function* () {
               return;
             }
           }
-          const branch = vibeBranchName(current.title, current.itemId);
+          const workspaceKey = current.deployRecovery
+            ? NodeCrypto.createHash("sha256")
+                .update(
+                  `${current.itemId}:${current.reviewRound}:${current.deployRecovery.deployThreadId ?? current.deployRecovery.failedAt}`,
+                )
+                .digest("hex")
+            : current.itemId;
+          const branch = vibeBranchName(current.title, workspaceKey);
           const created = yield* boards.git
             .createWorktree({
               cwd: context.workspaceRoot,
@@ -992,10 +1038,18 @@ export const make = Effect.gen(function* () {
             worktreePath: created.success,
             updatedAt: now,
           }));
-          if (saved === null) return;
+          if (saved === null || saved.status !== "working") return;
           current = saved;
           yield* note(current, `Working on branch ${branch} in its own worktree.`);
         } else {
+          if (current.deployRecovery) {
+            yield* needsYou(
+              current,
+              "setup-failed",
+              "Restore the Git workspace and deploy target branch before retrying recovery.",
+            );
+            return;
+          }
           const saved = yield* patchItem(current, (latest, now) => ({
             ...latest,
             workspaceKind: "folder",
@@ -1836,6 +1890,7 @@ export const make = Effect.gen(function* () {
               ? {
                   ...latest,
                   status: "done",
+                  mergePriority: false,
                   completedAt: now,
                   updatedAt: now,
                 }
@@ -1866,8 +1921,10 @@ export const make = Effect.gen(function* () {
         const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
         const effectiveTargetBranch =
           item.releaseTargetBranch ??
-          (repositoryRoot === context.workspaceRoot ? board.targetBranch : null) ??
-          item.baseBranch;
+          vibeItemTargetBranch(
+            item,
+            repositoryRoot === context.workspaceRoot ? board.targetBranch : null,
+          );
 
         const saved = yield* patchItem(item, (latest, now) =>
           latest.status === "reviewing"
@@ -2306,11 +2363,29 @@ export const make = Effect.gen(function* () {
 
   const stepMerging = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
+      if (
+        item.deployRecovery &&
+        (item.workspaceKind !== "worktree" ||
+          item.deployRecovery.targetBranch === null ||
+          item.baseBranch !== item.deployRecovery.targetBranch)
+      ) {
+        yield* needsYou(
+          item,
+          "merge-blocked",
+          "Review recovery in a worktree based on the failed deploy target before merging.",
+        );
+        return;
+      }
       const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
       const targetBranch =
         item.releaseTargetBranch ??
-        (repositoryRoot === context.workspaceRoot ? board.targetBranch : null) ??
-        item.baseBranch;
+        vibeItemTargetBranch(
+          item,
+          repositoryRoot === context.workspaceRoot ? board.targetBranch : null,
+        ) ??
+        (context.detection.kind === "worktree" && repositoryRoot === context.workspaceRoot
+          ? context.detection.baseBranch
+          : null);
       const fallbackBaseBranch =
         context.detection.kind === "worktree" && repositoryRoot === context.workspaceRoot
           ? context.detection.baseBranch
@@ -2386,6 +2461,7 @@ export const make = Effect.gen(function* () {
           worktree: worktreePath,
           baseBranch: targetBranch,
           fallbackBaseBranch,
+          requireExistingTarget: item.deployRecovery !== undefined,
           title: item.title,
         }).pipe(Effect.result);
         if (landed._tag === "Failure") {
@@ -2474,6 +2550,7 @@ export const make = Effect.gen(function* () {
             worktree: worktreePath,
             targetBranch,
             fallbackBaseBranch,
+            requireExistingTarget: item.deployRecovery !== undefined,
             title: item.title,
           }).pipe(Effect.result);
           if (rePrepared._tag === "Success" && rePrepared.success.kind === "clean") {
@@ -2572,6 +2649,7 @@ export const make = Effect.gen(function* () {
           worktree: worktreePath,
           targetBranch,
           fallbackBaseBranch,
+          requireExistingTarget: item.deployRecovery !== undefined,
           title: item.title,
         }).pipe(Effect.result);
         if (prepared._tag === "Failure") {
@@ -2931,6 +3009,7 @@ export const make = Effect.gen(function* () {
 
   const stepItem = (record: VibeItemRecord) =>
     Effect.gen(function* () {
+      if (record.mergePriority && (yield* store.hasPendingInterrupts(record.projectId))) return;
       const state = yield* boards.withLock(
         Effect.gen(function* () {
           const stored = yield* boards.ensureBoard(record.projectId);
@@ -2986,48 +3065,56 @@ export const make = Effect.gen(function* () {
       liveProjects.has(item.projectId),
     );
     let globalActive = active.length;
-    const activeByProject = new Map<string, number>();
-    const mergeBlockerProjects = new Set<string>();
+    const activeCounts = new Map<string, number>();
+    const runningBlockers = new Set<string>();
     for (const item of active) {
-      activeByProject.set(item.projectId, (activeByProject.get(item.projectId) ?? 0) + 1);
-      if (item.mergePriority) {
-        mergeBlockerProjects.add(item.projectId);
-      }
+      activeCounts.set(item.projectId, (activeCounts.get(item.projectId) ?? 0) + 1);
+      if (item.mergePriority) runningBlockers.add(item.projectId);
     }
-    let progressed = true;
-    while (progressed && globalActive < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
-      progressed = false;
-      for (const { board, capacity } of candidates) {
+    let eligible = candidates.filter(
+      ({ board, capacity }) =>
+        !runningBlockers.has(board.projectId) &&
+        (activeCounts.get(board.projectId) ?? 0) < capacity,
+    );
+    while (eligible.length > 0 && globalActive < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
+      const nextRound: typeof eligible = [];
+      for (const candidate of eligible) {
         if (globalActive >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) break;
-        // Hold new work while a priority merge blocker is actively resolving on this board.
-        if (mergeBlockerProjects.has(board.projectId)) continue;
-        if ((activeByProject.get(board.projectId) ?? 0) >= capacity) continue;
+        const { board, capacity } = candidate;
         const claimed = yield* boards.withLock(
           Effect.gen(function* () {
-            const items = yield* store.listItems(board.projectId);
-            const next =
-              items.find((item) => item.status === "queued" && item.mergePriority) ??
-              items.find((item) => item.status === "queued");
-            if (!next) return null;
+            const latestBoard = yield* boards.ensureBoard(board.projectId);
+            if (latestBoard.status !== "running" || latestBoard.autoDequeue === false) return null;
+            const activeCount = yield* store.countActiveItems(board.projectId);
+            if (activeCount >= Math.min(capacity, latestBoard.maxConcurrentAgents)) return null;
+            const gate = yield* boards.activationGate(board.projectId);
+            if (gate.pendingInterrupts || (gate.blockerId !== null && !gate.blockerQueued)) {
+              return null;
+            }
+            const nextId = gate.blockerId ?? (yield* store.nextQueuedItemId(board.projectId));
+            if (nextId === null) return null;
+            const next = yield* store.getItem(nextId);
+            if (Option.isNone(next) || next.value.status !== "queued") return null;
             const now = yield* nowIso;
             const started: VibeItemRecord = {
-              ...next,
+              ...next.value,
               status: "working",
-              startedAt: next.startedAt ?? now,
+              startedAt: next.value.startedAt ?? now,
               promptMessageId: null,
               updatedAt: now,
             };
             yield* store.saveItem(started);
-            return started;
+            return { item: started, activeCount: activeCount + 1 };
           }),
         );
         if (claimed === null) continue;
-        progressed = true;
         globalActive += 1;
-        activeByProject.set(board.projectId, (activeByProject.get(board.projectId) ?? 0) + 1);
+        if (!claimed.item.mergePriority && claimed.activeCount < capacity)
+          nextRound.push(candidate);
         yield* boards.changed(board.projectId);
-        yield* note(claimed, "Picked up from the queue.");
+        yield* note(claimed.item, "Picked up from the queue.");
       }
+      eligible = nextRound;
     }
   });
 
@@ -3048,8 +3135,14 @@ export const make = Effect.gen(function* () {
     for (const board of allBoards) {
       const context = yield* boards.projectContext(board.projectId);
       if (Option.isNone(context)) continue;
-      const items = yield* store.listItems(board.projectId).pipe(Effect.orElseSucceed(() => []));
-      const waiting = items.filter((item) => item.status === "needs-you");
+      const gate = yield* boards.activationGate(board.projectId);
+      if (gate.pendingInterrupts) continue;
+      const items = yield* store
+        .listProjectItemsByStatus(board.projectId, ["needs-you"])
+        .pipe(Effect.orElseSucceed(() => []));
+      const waiting = items.filter(
+        (item) => !item.deployRecovery?.manual && vibeCanActivate(gate, item.itemId),
+      );
       if (waiting.length === 0) continue;
       const desiredBuilderModel = yield* resolveModel(board, context.value);
       for (const item of waiting) {
@@ -3163,17 +3256,8 @@ export const make = Effect.gen(function* () {
         Effect.tap((saved) => (saved !== null ? boards.changed(release.projectId) : Effect.void)),
       );
 
-  const failDeploy = (release: VibeReleaseRecord, errorMessage: string) =>
-    patchRelease(release, (latest, now) =>
-      latest.deployStatus === "queued" || latest.deployStatus === "running"
-        ? {
-            ...latest,
-            deployStatus: "failed",
-            deployError: errorMessage,
-            deployCompletedAt: now,
-          }
-        : null,
-    ).pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+  const failDeploy = (release: VibeReleaseRecord, reason: string, detail?: string) =>
+    boards.failDeploy(release, reason, detail).pipe(Effect.ignoreCause({ log: true }));
 
   const buildDeployPrompt = (
     release: VibeReleaseRecord,
@@ -3278,7 +3362,8 @@ export const make = Effect.gen(function* () {
         if (created._tag === "Failure") {
           yield* failDeploy(
             release,
-            `Could not start Deploy Agent chat: ${created.failure.message}`,
+            "The Deploy Agent chat could not be created.",
+            created.failure.message,
           );
           return;
         }
@@ -3288,7 +3373,8 @@ export const make = Effect.gen(function* () {
         );
         const prompt = buildDeployPrompt(release, execution, context, workspaceRoot);
         const saved = yield* patchRelease(release, (latest, ts) =>
-          latest.deployStatus === "queued" || latest.deployThreadId === null
+          latest.deployStatus === release.deployStatus &&
+          latest.deployThreadId === release.deployThreadId
             ? {
                 ...latest,
                 deployStatus: "running",
@@ -3328,7 +3414,8 @@ export const make = Effect.gen(function* () {
         if (dispatched._tag === "Failure") {
           yield* failDeploy(
             saved,
-            `Deploy Agent chat failed to start: ${dispatched.failure.message}`,
+            "The Deploy Agent turn could not start.",
+            dispatched.failure.message,
           );
         }
         return;
@@ -3380,7 +3467,11 @@ export const make = Effect.gen(function* () {
               : null,
           );
         } else if (nextAttempts >= VIBE_MAX_PROMPT_RETRIES) {
-          yield* failDeploy(release, `Deploy Agent retry failed to start: ${sent.failure.message}`);
+          yield* failDeploy(
+            release,
+            "The Deploy Agent retry could not start.",
+            sent.failure.message,
+          );
         } else {
           yield* patchRelease(release, (latest, now) =>
             latest.deployStatus === "running" && latest.deployThreadId === deployThreadId
@@ -3398,16 +3489,19 @@ export const make = Effect.gen(function* () {
 
       const lastError = observed.shell.session?.lastError ?? null;
       if (isUsageLockedError(lastError)) {
-        yield* failDeploy(release, `Deploy Agent paused on provider usage limit: ${lastError}`);
+        yield* failDeploy(
+          release,
+          "The Deploy Agent reached a provider usage limit.",
+          lastError ?? undefined,
+        );
         return;
       }
       if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
         if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
         yield* failDeploy(
           release,
-          lastError
-            ? `Deploy Agent turn failed: ${lastError}`
-            : "Deploy Agent turn ended with an error.",
+          "Deploy Agent turn ended with an error.",
+          lastError ?? undefined,
         );
         return;
       }
@@ -3489,7 +3583,15 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const drain: VibeSchedulerShape["drain"] = Effect.gen(function* () {
+  const drainBoardWork = Effect.gen(function* () {
+    // Apply detected deploy blockers before stepping active items or claiming queued ones.
+    const activeDeploys = yield* store.listActiveDeploys();
+    const runningDeployProjects = new Set<string>(
+      activeDeploys
+        .filter((entry) => entry.deployStatus === "running" && entry.deployThreadId !== null)
+        .map((entry) => entry.projectId),
+    );
+    for (const release of activeDeploys) yield* stepDeploy(release, runningDeployProjects);
     yield* reconcileNeedsYou;
     const active = yield* store.listActiveItems();
     for (const item of active) yield* stepItem(item);
@@ -3504,13 +3606,6 @@ export const make = Effect.gen(function* () {
         yield* stepItem(item);
       }
     }
-    const activeDeploys = yield* store.listActiveDeploys();
-    const runningDeployProjects = new Set<string>(
-      activeDeploys
-        .filter((entry) => entry.deployStatus === "running" && entry.deployThreadId !== null)
-        .map((entry) => entry.projectId),
-    );
-    for (const release of activeDeploys) yield* stepDeploy(release, runningDeployProjects);
     // Forget in-memory observations for chats of items/deploys the loop no longer runs,
     // and clear settledDoneItems for any item that re-entered active work.
     const activeItemIds = new Set<string>(claimed.map((item) => item.itemId));
@@ -3546,7 +3641,15 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
-      yield* Effect.forkScoped(Effect.forever(boards.takeWake.pipe(Effect.andThen(drain))));
+      yield* Effect.forkScoped(
+        Effect.forever(boards.takeWake.pipe(Effect.andThen(drainBoardWork))),
+      );
+      yield* Effect.forkScoped(
+        boards.reconcilePendingInterrupts.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(2)))),
+      );
+      yield* Effect.forkScoped(
+        Stream.fromPubSub(store.interruptChanges).pipe(Stream.runForEach(() => boards.wake)),
+      );
       yield* Effect.forkScoped(
         boards.wake.pipe(Effect.repeat(Schedule.spaced(Duration.millis(VIBE_POLL_INTERVAL_MS)))),
       );
@@ -3554,6 +3657,10 @@ export const make = Effect.gen(function* () {
       yield* Effect.logInfo("vibe.scheduler.started", { pollIntervalMs: VIBE_POLL_INTERVAL_MS });
     });
 
+  const drain = boards.reconcilePendingInterrupts.pipe(
+    Effect.andThen(drainBoardWork),
+    Effect.andThen(boards.reconcilePendingInterrupts),
+  );
   return { start, drain } satisfies VibeSchedulerShape;
 });
 

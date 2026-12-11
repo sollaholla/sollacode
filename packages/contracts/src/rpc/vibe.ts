@@ -11,6 +11,8 @@ import {
   VibeBoardSnapshot,
   VibeBoardStreamItem,
   VibeBoardUpdateInput,
+  VibeDeployAttemptsInput,
+  VibeDeployAttemptsPage,
   VibeError,
   VibeItem,
   VibeItemAcceptInput,
@@ -21,8 +23,12 @@ import {
   VibeItemRef,
   VibeItemUpdateInput,
   VibeOverviewStreamItem,
+  VibeReleaseAcknowledgeDeployFailureInput,
   VibeReleaseDeployInput,
   VibeReleaseHistoryEntry,
+  VibeReleasePreviewInput,
+  VibeReleaseHistoryInput,
+  VibeReleaseHistoryPage,
   VibeReleasePreviewResult,
   VibeReleaseRejectInput,
   VibeReleaseShipInput,
@@ -146,7 +152,7 @@ export const WsVibeRepositorySuggestionsRpc = Rpc.make(WS_METHODS.vibeRepository
 
 /** Inspects staged and shipping worktree changes, repository selection, and recent releases. */
 export const WsVibeReleasePreviewRpc = Rpc.make(WS_METHODS.vibeReleasePreview, {
-  payload: VibeBoardRef,
+  payload: VibeReleasePreviewInput,
   success: VibeReleasePreviewResult,
   error: VibeRpcError,
 });
@@ -165,9 +171,38 @@ export const WsVibeReleaseRejectRpc = Rpc.make(WS_METHODS.vibeReleaseReject, {
   error: VibeRpcError,
 });
 
+export const WsVibeReleaseHistorySubscribeRpc = Rpc.make(WS_METHODS.vibeReleaseHistorySubscribe, {
+  payload: VibeReleaseHistoryInput,
+  success: VibeReleaseHistoryPage,
+  error: VibeRpcError,
+  stream: true,
+});
+
+export const WsVibeReleaseDeployAttemptsRpc = Rpc.make(WS_METHODS.vibeReleaseDeployAttempts, {
+  payload: VibeDeployAttemptsInput,
+  success: VibeDeployAttemptsPage,
+  error: VibeRpcError,
+});
+
 /** Starts a workspace deployment or triggers or retries deployment for a shipped release. */
 export const WsVibeReleaseDeployRpc = Rpc.make(WS_METHODS.vibeReleaseDeploy, {
   payload: VibeReleaseDeployInput,
   success: VibeReleaseHistoryEntry,
   error: VibeRpcError,
 });
+
+/** Confirms that unconfirmed interrupted chats have been checked and releases the interrupt hold. */
+export const WsVibeClearInterruptHoldRpc = Rpc.make(WS_METHODS.vibeClearInterruptHold, {
+  payload: VibeBoardRef,
+  success: Schema.Void,
+  error: VibeRpcError,
+});
+
+export const WsVibeReleaseAcknowledgeDeployFailureRpc = Rpc.make(
+  WS_METHODS.vibeReleaseAcknowledgeDeployFailure,
+  {
+    payload: VibeReleaseAcknowledgeDeployFailureInput,
+    success: VibeReleaseHistoryEntry,
+    error: VibeRpcError,
+  },
+);

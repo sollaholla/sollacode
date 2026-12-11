@@ -111,7 +111,6 @@ export function VibeRepositoryPicker({
             variant="ghost"
             aria-disabled={busy}
             aria-describedby={error && !error.field ? `${id}-error` : undefined}
-            className="max-sm:min-h-11 pointer-coarse:min-h-11"
             onClick={() => {
               if (!busy) void select(null, false);
             }}
@@ -159,19 +158,13 @@ export function VibeRepositoryPicker({
             variant="outline"
             size="sm"
             disabled={busy}
-            className="max-sm:min-h-11 pointer-coarse:min-h-11"
             onClick={() => setBrowsing(true)}
           >
             <FolderOpenIcon aria-hidden="true" className="size-4" />
             Browse…
           </Button>
         ) : null}
-        <Button
-          type="submit"
-          size="sm"
-          disabled={busy || !draft.trim()}
-          className="max-sm:min-h-11 pointer-coarse:min-h-11"
-        >
+        <Button type="submit" size="sm" disabled={busy || !draft.trim()}>
           {busy ? "Checking…" : deploy ? "Use directory" : "Use repository"}
         </Button>
       </form>
@@ -204,7 +197,7 @@ export function VibeRepositoryPicker({
                   onClick={() => {
                     if (!busy) void select(path, false);
                   }}
-                  className="h-auto max-w-full min-h-11 whitespace-normal py-1.5 text-left font-mono text-xs leading-snug [overflow-wrap:anywhere] sm:h-auto sm:min-h-7 sm:text-xs pointer-coarse:min-h-11"
+                  className="h-auto max-w-full min-h-7 whitespace-normal py-1 text-left font-mono text-xs leading-snug [overflow-wrap:anywhere]"
                 >
                   {redactSensitiveTextInline(path)}
                 </Button>

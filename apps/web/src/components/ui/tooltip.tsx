@@ -15,6 +15,7 @@ function TooltipTrigger(props: TooltipPrimitive.Trigger.Props) {
 function TooltipPopup({
   className,
   align = "center",
+  keepMounted,
   sideOffset = 4,
   side = "top",
   variant = "default",
@@ -23,13 +24,14 @@ function TooltipPopup({
   ...props
 }: TooltipPrimitive.Popup.Props & {
   align?: TooltipPrimitive.Positioner.Props["align"];
+  keepMounted?: TooltipPrimitive.Portal.Props["keepMounted"];
   side?: TooltipPrimitive.Positioner.Props["side"];
   sideOffset?: TooltipPrimitive.Positioner.Props["sideOffset"];
   variant?: "default" | "glass";
   anchor?: TooltipPrimitive.Positioner.Props["anchor"];
 }) {
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal keepMounted={keepMounted}>
       <TooltipPrimitive.Positioner
         align={align}
         anchor={anchor}

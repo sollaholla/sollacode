@@ -759,7 +759,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
   );
 
   const listSessions: ProviderServiceMethod<"listSessions"> = Effect.fn("listSessions")(
-    function* () {
+    function* (options) {
       const currentAdapters = yield* getAdapterEntries;
       const sessionsByProvider = yield* Effect.forEach(currentAdapters, ([instanceId, adapter]) =>
         adapter.listSessions().pipe(
@@ -772,6 +772,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         ),
       );
       const activeSessions = sessionsByProvider.flatMap((sessions) => sessions);
+      if (options?.includeStale) return activeSessions;
       const persistedBindings = yield* directory.listThreadIds().pipe(
         Effect.flatMap((threadIds) =>
           Effect.forEach(

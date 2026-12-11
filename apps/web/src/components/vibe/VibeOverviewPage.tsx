@@ -160,10 +160,10 @@ function VibeProjectCard({
           params: { environmentId, projectId: project.id } as never,
         });
       }}
-      className="group flex flex-col gap-3.5 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
+      className="group flex min-w-0 flex-col gap-3.5 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex w-full flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2.5">
           <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background/80">
             <ProjectFavicon
               environmentId={environmentId}
@@ -174,15 +174,17 @@ function VibeProjectCard({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1 text-sm font-semibold text-foreground transition-colors group-hover:text-primary">
-              <span data-testid="vibe-overview-project-title" className="truncate">
+              <span data-testid="vibe-overview-project-title" className="min-w-0 wrap-anywhere">
                 {project.name}
               </span>
               <ArrowUpRightIcon className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-75" />
             </div>
             {showEnvironmentLabel ? (
-              <div className="truncate text-[11px] text-muted-foreground">{environmentLabel}</div>
+              <div className="wrap-anywhere text-[11px] text-muted-foreground">
+                {environmentLabel}
+              </div>
             ) : (
-              <div className="truncate text-[11px] text-muted-foreground">
+              <div className="wrap-anywhere text-[11px] text-muted-foreground">
                 Target {board?.targetGrade ?? "A"}
               </div>
             )}
@@ -191,7 +193,7 @@ function VibeProjectCard({
         <VibeBoardStatusBadge status={displayStatus} interactiveTooltip={false} />
       </div>
 
-      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <BotIcon className="size-3.5" />
           <span className="tabular-nums font-semibold text-foreground">{activeAgents}</span>
@@ -211,7 +213,7 @@ function VibeProjectCard({
         </div>
       )}
 
-      <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
+      <div className="grid grid-cols-4 gap-1.5 wrap-anywhere text-center text-[11px]">
         <div className="rounded-lg bg-muted/45 px-1.5 py-1.5">
           <div className="tabular-nums font-semibold text-foreground">
             {board?.counts.queued ?? 0}
@@ -292,7 +294,7 @@ function VibeProjectCard({
         </div>
       ) : board && board.counts.done > 0 ? (
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <CheckCircle2Icon className="size-3.5 text-emerald-500" />
+          <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" />
           <span>
             {board.reviewsPassed} passed
             {board.reviewsFailed > 0 ? ` · ${board.reviewsFailed} revised` : ""}
@@ -432,7 +434,7 @@ export function VibeOverviewPage() {
   }, [boardsByEnv, generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background max-md:pb-safe">
       {vibeEnvironments.map((env) => (
         <EnvironmentVibeOverviewWatcher
           key={env.environmentId}
@@ -440,70 +442,72 @@ export function VibeOverviewPage() {
           onBoardsChange={handleEnvBoardsChange}
         />
       ))}
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
-          <div className="flex min-w-0 items-center gap-3">
-            <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
-              <KanbanSquareIcon className="size-4.5" />
-            </div>
-            <div className="min-w-0">
-              <h1 className="text-lg font-semibold tracking-tight text-foreground">Vibe</h1>
-              <p className="text-xs text-muted-foreground">
-                Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.
-              </p>
-            </div>
-          </div>
-          <div className="flex items-center gap-2">
-            {totalProjects > 0 ? (
-              <div className="hidden items-center gap-3 rounded-xl border border-border/75 bg-card/70 px-3 py-1.5 text-xs sm:flex">
-                <span className="text-muted-foreground">
-                  <span className="font-semibold tabular-nums text-foreground">
-                    {totalProjects}
-                  </span>{" "}
-                  {totalProjects === 1 ? "project" : "projects"}
-                </span>
-                <span className="h-3.5 w-px bg-border/80" />
-                <span className="text-muted-foreground">
-                  <span className="font-semibold tabular-nums text-foreground">
-                    {formatTokenCount(totalTokens30d)}
-                  </span>{" "}
-                  tokens (30d)
-                </span>
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
+                <KanbanSquareIcon className="size-4.5" />
               </div>
-            ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="max-md:min-h-9"
-              onClick={() => projectOverviews.refresh()}
-            >
-              <RefreshCwIcon className="size-3.5" />
-              Refresh stats
-            </Button>
+              <div className="min-w-0">
+                <h1 className="text-lg font-semibold tracking-tight text-foreground">Vibe</h1>
+                <p className="text-xs text-muted-foreground">
+                  Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {totalProjects > 0 ? (
+                <div className="hidden items-center gap-3 rounded-xl border border-border/75 bg-card/70 px-3 py-1.5 text-xs sm:flex">
+                  <span className="text-muted-foreground">
+                    <span className="font-semibold tabular-nums text-foreground">
+                      {totalProjects}
+                    </span>{" "}
+                    {totalProjects === 1 ? "project" : "projects"}
+                  </span>
+                  <span className="h-3.5 w-px bg-border/80" />
+                  <span className="text-muted-foreground">
+                    <span className="font-semibold tabular-nums text-foreground">
+                      {formatTokenCount(totalTokens30d)}
+                    </span>{" "}
+                    tokens (30d)
+                  </span>
+                </div>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="max-md:min-h-9"
+                onClick={() => projectOverviews.refresh()}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                Refresh stats
+              </Button>
+            </div>
           </div>
-        </div>
 
-        {vibeEnvironments.length === 0 ? (
-          <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
-            No connected environment currently supports Vibe boards.
-          </div>
-        ) : totalProjects === 0 ? (
-          <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
-            Add a project in the sidebar to start a Vibe board.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {sortedEntries.map((entry) => (
-              <VibeProjectCard
-                key={`${entry.environmentId}:${entry.project.id}`}
-                entry={entry}
-                showEnvironmentLabel={vibeEnvironments.length > 1}
-              />
-            ))}
-          </div>
-        )}
+          {vibeEnvironments.length === 0 ? (
+            <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
+              No connected environment currently supports Vibe boards.
+            </div>
+          ) : totalProjects === 0 ? (
+            <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
+              Add a project in the sidebar to start a Vibe board.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {sortedEntries.map((entry) => (
+                <VibeProjectCard
+                  key={`${entry.environmentId}:${entry.project.id}`}
+                  entry={entry}
+                  showEnvironmentLabel={vibeEnvironments.length > 1}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

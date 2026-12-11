@@ -5,14 +5,20 @@ import type {
   ProjectId,
   ThreadId,
   VibeBoardSnapshot,
+  VibeDeployAttemptsInput,
+  VibeDeployAttemptsPage,
   VibeDeployWorkflowFile,
   VibeItemId,
   VibeReleaseHistoryEntry,
+  VibeReleaseHistoryInput,
+  VibeReleaseHistoryPage,
   VibeReleaseId,
   VibeReleasePreviewResult,
 } from "@t3tools/contracts";
+import { RegistryContext } from "@effect/atom-react";
+import { NonNegativeInt } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/unstable/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -23,6 +29,9 @@ const fixture = vi.hoisted(() => ({
   browseRequest: vi.fn(),
   localPickFolder: vi.fn(),
   primaryEnvironment: null as string | null,
+  releaseHistoryAtom: vi.fn(),
+  deployAttemptsAtom: vi.fn(),
+  acknowledgeCommand: vi.fn(async () => ({ _tag: "Success" })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   lastChatMarkdownProps: null as Record<string, unknown> | null,
 }));
@@ -35,7 +44,8 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
       if (atom === fixture.previewAtom) return fixture.previewResult;
       return actual.useAtomValue(atom as never);
     },
-    useAtomRefresh: () => vi.fn(),
+    useAtomRefresh: (atom: unknown) =>
+      atom === fixture.previewAtom ? vi.fn() : actual.useAtomRefresh(atom as never),
   };
 });
 
@@ -43,16 +53,24 @@ vi.mock("../../state/vibe", () => ({
   vibeEnvironment: {
     releasePreview: () => fixture.previewAtom,
     repositorySuggestions: () => Atom.make(AsyncResult.success([])),
+    releaseHistory: fixture.releaseHistoryAtom,
+    deployAttempts: fixture.deployAttemptsAtom,
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     updateBoard: { _tag: "updateBoard" },
     deployRelease: { _tag: "deployRelease" },
+    acknowledgeDeployFailure: { _tag: "acknowledgeDeployFailure" },
   },
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: (command: unknown) =>
-    command === "vibe-test-path-exists" ? fixture.browseRequest : fixture.noopCommand,
+  useAtomCommand: (command: unknown) => {
+    if (command === "vibe-test-path-exists") return fixture.browseRequest;
+    if ((command as { _tag?: string } | undefined)?._tag === "acknowledgeDeployFailure") {
+      return fixture.acknowledgeCommand;
+    }
+    return fixture.noopCommand;
+  },
 }));
 
 vi.mock("../../state/filesystem", () => ({
@@ -117,6 +135,27 @@ import { VibeReleaseDialog } from "./VibeReleaseDialog";
 const ENV_ID = "env-remote-42" as EnvironmentId;
 const PROJECT_ID = "proj-acme" as ProjectId;
 
+const FAILED_RELEASE: VibeReleaseHistoryEntry = {
+  releaseId: "rel-deploy-1" as VibeReleaseId,
+  projectId: PROJECT_ID,
+  baseBranch: "main",
+  releaseVersion: "v2.0.0",
+  status: "shipped",
+  autoApproved: false,
+  itemIds: ["item-1" as VibeItemId],
+  itemTitles: ["Render Markdown in Activity feed"],
+  landedCommits: ["abcdef1234567890"],
+  createdAt: "2026-12-10T10:00:00.000Z",
+  shippedAt: "2026-12-10T10:05:00.000Z",
+  deployStatus: "failed",
+  deployThreadId: "vibe-deploy:rel-deploy-1:abc" as ThreadId,
+  deploySummary: "Smoke check failed. Contact work@example.com.",
+  deployError: "Timeout reaching staging at https://staging.acme.internal.",
+  deployStartedAt: "2026-12-10T10:06:00.000Z",
+  deployCompletedAt: "2026-12-10T10:07:00.000Z",
+  deployFailureAcknowledgedAt: null,
+};
+
 function makePreview(reviewSummary: string): VibeReleasePreviewResult {
   return {
     projectId: PROJECT_ID,
@@ -173,6 +212,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       Element.prototype.getAnimations = () => [];
     }
     fixture.lastChatMarkdownProps = null;
+    fixture.acknowledgeCommand.mockClear();
     fixture.previewResult = AsyncResult.success(
       makePreview(
         "### Verdict\n\n- **Approved** after checking `VibeItemDetailPanel.tsx`\n- See [Report](https://example.com/release/report)",
@@ -380,7 +420,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const pick = document.body.querySelector<HTMLButtonElement>(
         '[aria-label="Select configuration"]',
       )!;
-      expect(pick.className).toContain("min-h-11");
+      expect(pick.className).not.toContain("min-h-11");
       await act(async () => pick.click());
       const field = document.querySelector<HTMLInputElement>(
         '[aria-label="Workspace folder path"]',
@@ -564,32 +604,16 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
 
   it("configures Deploy mode, workflow files, custom prompt, and triggers manual deploy on shipped releases", async () => {
     fixture.noopCommand.mockClear();
-    const shippedRelease: VibeReleaseHistoryEntry = {
-      releaseId: "rel-deploy-1" as VibeReleaseId,
-      projectId: PROJECT_ID,
-      baseBranch: "main",
-      releaseVersion: "v2.0.0",
-      status: "shipped",
-      autoApproved: false,
-      itemIds: ["item-1" as VibeItemId],
-      itemTitles: ["Render Markdown in Activity feed"],
-      landedCommits: ["abcdef1234567890"],
-      createdAt: "2026-12-10T10:00:00.000Z",
-      shippedAt: "2026-12-10T10:05:00.000Z",
-      deployStatus: "failed",
-      deployThreadId: "vibe-deploy:rel-deploy-1:abc" as ThreadId,
-      deploySummary: "Smoke check failed",
-      deployError: "Timeout reaching staging",
-      deployStartedAt: "2026-12-10T10:06:00.000Z",
-      deployCompletedAt: "2026-12-10T10:07:00.000Z",
-    };
+    const shippedRelease = FAILED_RELEASE;
+    const pendingHistory = Atom.make(AsyncResult.initial<VibeReleaseHistoryPage>());
+    fixture.releaseHistoryAtom.mockReturnValue(pendingHistory);
     const onOpenThread = vi.fn();
 
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
-    try {
-      await act(async () => {
+    const render = (entry: VibeReleaseHistoryEntry) =>
+      act(async () => {
         root.render(
           <TooltipProvider>
             <VibeReleaseDialog
@@ -603,12 +627,26 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               deployMode="manual"
               deployWorkflowFiles={[".github/workflows/deploy.yml" as VibeDeployWorkflowFile]}
               deployPrompt="Run production smoke check."
-              recentReleases={[shippedRelease]}
+              recentReleases={[
+                entry,
+                {
+                  ...entry,
+                  releaseId: "rel-running" as VibeReleaseId,
+                  releaseVersion: "v2.1.0",
+                  deployStatus: "running",
+                  deploySummary: null,
+                  deployError: null,
+                },
+              ]}
+              failedDeployTotal={entry.deployFailureAcknowledgedAt ? 0 : 1}
               onOpenThread={onOpenThread}
             />
           </TooltipProvider>,
         );
       });
+
+    try {
+      await render(shippedRelease);
 
       const deployTab = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
@@ -629,6 +667,14 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(document.body.textContent).toContain("Timeout reaching staging");
       expect(document.body.textContent).toContain("Smoke check failed");
       expect(document.body.textContent).toContain("Deploy started");
+      expect(document.body.textContent).not.toContain("staging.acme.internal");
+      expect(document.body.textContent).not.toContain("work@example.com");
+      expect(deployTab?.textContent).toContain("In progress: 1");
+      expect(deployTab?.textContent).toContain("Failed: 1");
+      expect(tabPanel?.textContent).toContain("Clear an alert for everyone on this board.");
+      expect(
+        tabPanel?.querySelector('[aria-label="Clear deploy alert for release v2.0.0"]'),
+      ).toBeTruthy();
 
       // Release approval toggle and Refresh diff are hidden on the Deploy tab.
       expect(document.body.textContent).not.toContain("Approve manually");
@@ -725,6 +771,61 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         },
       });
 
+      await act(async () =>
+        [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+          .find((button) => button.textContent?.includes("History"))!
+          .click(),
+      );
+      const clearAlert = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Clear deploy alert for release v2.0.0"]',
+      )!;
+      const otherControls = [...document.querySelectorAll("button")];
+      expect(clearAlert.className).not.toMatch(/\b(min-h-11|h-11|pointer-coarse:min-h-11)\b/);
+      let finishAcknowledge!: (result: { _tag: string }) => void;
+      fixture.acknowledgeCommand.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishAcknowledge = resolve;
+          }),
+      );
+      await act(async () => {
+        clearAlert.focus();
+        clearAlert.click();
+      });
+      expect(document.activeElement).toBe(clearAlert);
+      expect(clearAlert.textContent).toContain("Clearing alert");
+      expect(clearAlert.getAttribute("aria-disabled")).toBe("true");
+      expect(
+        otherControls.find((button) => button.textContent?.includes("Refresh"))?.disabled,
+      ).toBe(false);
+      expect(fixture.acknowledgeCommand).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          releaseId: shippedRelease.releaseId,
+          deployCompletedAt: shippedRelease.deployCompletedAt,
+          deployThreadId: shippedRelease.deployThreadId,
+        },
+      });
+      await act(async () => finishAcknowledge({ _tag: "Success" }));
+      await render({
+        ...shippedRelease,
+        deployFailureAcknowledgedAt: "2026-12-10T10:08:00.000Z",
+      });
+      expect(document.activeElement?.textContent).toBe("Failure acknowledged");
+      expect(deployTab?.textContent).not.toContain("Failed: ");
+      expect(deployTab?.textContent).toContain("In progress: 1");
+      expect(document.body.textContent).not.toContain("Deploy failed");
+      expect(document.body.textContent).toContain("Smoke check failed");
+      expect(document.body.textContent).toContain("Deploy started");
+      expect(document.body.textContent).not.toContain("staging.acme.internal");
+      expect(document.body.textContent).not.toContain("work@example.com");
+      const error = [...document.querySelectorAll<HTMLElement>(".wrap-anywhere")].find((node) =>
+        node.textContent?.startsWith("Timeout reaching staging"),
+      );
+      expect(error?.className).toContain("text-muted-foreground");
+      expect(clearAlert.isConnected).toBe(false);
+
       // Retry Deploy triggers deployRelease and Open Deploy chat invokes onOpenThread.
       fixture.noopCommand.mockClear();
       const retryButton = Array.from(
@@ -752,6 +853,265 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         root.unmount();
       });
       container.remove();
+      fixture.releaseHistoryAtom.mockReset();
+    }
+  });
+
+  it("keeps diagnostics, deploy chat, and retry available on a legacy server", async () => {
+    fixture.noopCommand.mockClear();
+    fixture.releaseHistoryAtom.mockClear();
+    const onOpenThread = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              releaseApproval="manual"
+              deployMode="manual"
+              deployPrompt="Verify the release."
+              recentReleases={[FAILED_RELEASE]}
+              onOpenThread={onOpenThread}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      for (const label of ["Deploy", "History"]) {
+        const tab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+          (element) => element.textContent?.startsWith(label),
+        )!;
+        await act(async () => tab.click());
+        const panel = document.querySelector('[role="tabpanel"]')!;
+        expect(panel.textContent).toContain("Deploy failed");
+        expect(panel.textContent).toContain("Timeout reaching staging");
+        expect(panel.textContent).toContain("Smoke check failed");
+        expect(panel.textContent).toContain("Deploy started");
+        expect(panel.textContent).not.toContain("Clear an alert for everyone");
+        expect(panel.querySelector('[aria-label^="Clear deploy alert"]')).toBeNull();
+
+        const actions = [...panel.querySelectorAll<HTMLButtonElement>("button")];
+        const retry = actions.find((button) => button.textContent?.trim() === "Retry Deploy")!;
+        const chat = actions.find((button) => button.textContent?.trim() === "Open Deploy chat")!;
+        await act(async () => chat.click());
+        await act(async () => retry.click());
+      }
+
+      expect(onOpenThread).toHaveBeenCalledTimes(2);
+      expect(onOpenThread).toHaveBeenLastCalledWith(FAILED_RELEASE.deployThreadId);
+      expect(fixture.noopCommand.mock.calls).toEqual(
+        Array.from({ length: 2 }, () => [
+          { environmentId: ENV_ID, input: { releaseId: FAILED_RELEASE.releaseId } },
+        ]),
+      );
+      expect(fixture.acknowledgeCommand).not.toHaveBeenCalled();
+      expect(fixture.releaseHistoryAtom).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("keeps paginated keyboard focus, refreshes same-status archives, and counts an older retry", async () => {
+    const registry = AtomRegistry.make();
+    const olderFailure: VibeReleaseHistoryEntry = {
+      releaseId: "older-release" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: null,
+      status: "shipped",
+      autoApproved: false,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Check with work@example.com", "Check https://staging.acme.internal"],
+      landedCommits: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      shippedAt: "2026-01-01T00:00:00.000Z",
+      deployStatus: "failed",
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: "Latest deploy timed out",
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+      hasPreviousDeployAttempts: true,
+      latestArchivedDeployAttemptId: NonNegativeInt.make(2),
+    };
+    const newest = {
+      ...olderFailure,
+      releaseId: "recent-release" as VibeReleaseId,
+      releaseVersion: "v2.0.0",
+      itemIds: [],
+      itemTitles: [],
+      deployStatus: null,
+      deployError: null,
+      hasPreviousDeployAttempts: false,
+      createdAt: "2026-02-01T00:00:00.000Z",
+    };
+    const next = { createdAt: newest.createdAt, releaseId: newest.releaseId };
+    const firstPage = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage>>(
+      AsyncResult.success({ releases: [newest], next }),
+    );
+    const olderPage = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage>>(
+      AsyncResult.success({ releases: [olderFailure], next: null }),
+    );
+    const failurePage = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage>>(
+      AsyncResult.success({ releases: [olderFailure], next: null }),
+    );
+    const archivedAttempt = {
+      ...olderFailure,
+      attemptId: NonNegativeInt.make(2),
+      deployStatus: "failed" as const,
+      deployError: "First archived failure",
+    };
+    const archiveCursor = NonNegativeInt.make(2);
+    const newArchivedAttempt = {
+      ...archivedAttempt,
+      attemptId: NonNegativeInt.make(3),
+      deployError: "New archived failure",
+    };
+    let archivePage: AsyncResult.AsyncResult<VibeDeployAttemptsPage> = AsyncResult.success({
+      attempts: [archivedAttempt],
+      nextBeforeAttemptId: archiveCursor,
+    });
+    const latestArchive = Atom.make(() => archivePage);
+    const olderArchive = Atom.make(
+      AsyncResult.success<VibeDeployAttemptsPage>({
+        attempts: [{ ...archivedAttempt, attemptId: NonNegativeInt.make(1) }],
+        nextBeforeAttemptId: null,
+      }),
+    );
+    fixture.releaseHistoryAtom.mockImplementation(({ input }: { input: VibeReleaseHistoryInput }) =>
+      input.failuresOnly ? failurePage : input.before ? olderPage : firstPage,
+    );
+    fixture.deployAttemptsAtom.mockImplementation(({ input }: { input: VibeDeployAttemptsInput }) =>
+      input.beforeAttemptId === undefined ? latestArchive : olderArchive,
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const inspectItem = vi.fn();
+    const render = (failed: number, active: number) =>
+      act(async () => {
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme"
+                releaseApproval="manual"
+                deployMode="manual"
+                deployPrompt="Verify the release."
+                recentReleases={[newest]}
+                failedDeployTotal={failed}
+                activeDeployTotal={active}
+                onInspectItem={inspectItem}
+              />
+            </TooltipProvider>
+          </RegistryContext.Provider>,
+        );
+      });
+    const button = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (element) => element.textContent?.trim() === label,
+      )!;
+    const tab = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((element) =>
+        element.textContent?.trim().startsWith(label),
+      )!;
+    const activate = (control: HTMLButtonElement) =>
+      act(async () => {
+        control.focus();
+        control.click();
+      });
+    try {
+      await render(1, 1);
+      expect(tab("Deploy").querySelector('[title="Deploys in progress"] svg')).toBeTruthy();
+      expect(tab("Deploy").querySelector('[title="Failed deploys"] svg')).toBeTruthy();
+      await activate(tab("History"));
+      await activate(button("Older releases"));
+      expect(document.body.textContent).toContain("Latest deploy timed out");
+      expect(document.body.textContent).not.toContain("work@example.com");
+      expect(document.body.textContent).not.toContain("staging.acme.internal");
+      const inspectedTitle = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (element) => element.textContent?.startsWith("Check with"),
+      )!;
+      await activate(inspectedTitle);
+      expect(inspectItem).toHaveBeenCalledWith("item-1");
+
+      await act(async () => registry.set(firstPage, AsyncResult.initial()));
+      const newerReleases = button("Newer releases");
+      await activate(newerReleases);
+      expect(document.activeElement).toBe(newerReleases);
+      expect(newerReleases.getAttribute("aria-disabled")).toBe("true");
+      await act(async () =>
+        registry.set(firstPage, AsyncResult.success({ releases: [newest], next })),
+      );
+      expect(document.activeElement).toBe(newerReleases);
+      await activate(button("Older releases"));
+
+      await activate(button("Previous deploy attempts"));
+      await activate(button("Older attempts"));
+      // Return to an uncached head to exercise the loading phase of the archive pager.
+      archivePage = AsyncResult.initial();
+      registry.refresh(latestArchive);
+      const newerAttempts = button("Newer attempts");
+      await activate(newerAttempts);
+      expect(document.body.textContent).toContain("Loading previous deploy attempts");
+      expect(document.activeElement).toBe(newerAttempts);
+      archivePage = AsyncResult.success({
+        attempts: [archivedAttempt],
+        nextBeforeAttemptId: archiveCursor,
+      });
+      await act(async () => registry.refresh(latestArchive));
+      expect(document.activeElement).toBe(newerAttempts);
+
+      archivePage = AsyncResult.success({
+        attempts: [newArchivedAttempt, archivedAttempt],
+        nextBeforeAttemptId: archiveCursor,
+      });
+      await act(async () =>
+        registry.set(
+          olderPage,
+          AsyncResult.success({
+            releases: [
+              { ...olderFailure, latestArchivedDeployAttemptId: newArchivedAttempt.attemptId },
+            ],
+            next: null,
+          }),
+        ),
+      );
+      expect(document.body.textContent).toContain("New archived failure");
+      expect(document.activeElement).toBe(newerAttempts);
+
+      await activate(tab("Deploy"));
+      await activate(button("Retry Deploy"));
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: olderFailure.releaseId },
+      });
+      await act(async () =>
+        registry.set(failurePage, AsyncResult.success({ releases: [], next: null })),
+      );
+      await render(0, 2);
+      expect(tab("Deploy").textContent).toContain("In progress: 2");
+      expect(tab("Deploy").textContent).not.toContain("Failed:");
+      expect(document.body.textContent).not.toContain("Latest deploy timed out");
+    } finally {
+      await act(async () => root.unmount());
+      registry.dispose();
+      container.remove();
+      fixture.releaseHistoryAtom.mockReset();
+      fixture.deployAttemptsAtom.mockReset();
     }
   });
 
@@ -774,6 +1134,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       deployError: null,
       deployStartedAt: null,
       deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
     };
 
     const assertNoMobileZoomOrClipping = (
@@ -849,8 +1210,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(autoApproveBtn?.getAttribute("aria-pressed")).toBe("false");
       expect(approveManuallyBtn?.querySelector("span.truncate")).not.toBeNull();
       expect(autoApproveBtn?.querySelector("span.truncate")).not.toBeNull();
-      expect(approveManuallyBtn?.className).toContain("pointer-coarse:min-h-11");
-      expect(autoApproveBtn?.className).toContain("pointer-coarse:min-h-11");
+      expect(approveManuallyBtn?.className).not.toContain("pointer-coarse:min-h-11");
+      expect(autoApproveBtn?.className).not.toContain("pointer-coarse:min-h-11");
 
       // 1c. Deploy tab exposes accessible non-color-only mode indicator on mobile and desktop.
       const deployTabInitial = Array.from(
@@ -988,6 +1349,150 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const historyHeaderRow = historyBranchSpan!.closest<HTMLElement>("div.justify-between");
       const timestampSpan = historyHeaderRow?.lastElementChild as HTMLElement | null;
       expect(timestampSpan?.className.split(/\s+/)).toContain("shrink-0");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("focuses an older held release via focusedRelease and filters unresolved capacity-hold releases", async () => {
+    const olderRelease: VibeReleaseHistoryEntry = {
+      releaseId: "release-old-1" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "release/1.0",
+      releaseVersion: "v1.0.0",
+      status: "shipped",
+      autoApproved: false,
+      itemIds: ["item-old" as VibeItemId],
+      itemTitles: ["Older shipped change"],
+      landedCommits: ["abc1234"],
+      createdAt: "2026-12-01T10:00:00.000Z",
+      shippedAt: "2026-12-01T10:01:00.000Z",
+      deployStatus: "failed",
+      deployThreadId: null,
+      deploySummary: "Build failed on older release.",
+      deployError: "Registry returned 503 for v1.0.0.",
+      deployStartedAt: "2026-12-01T10:02:00.000Z",
+      deployCompletedAt: "2026-12-01T10:03:00.000Z",
+      deployFailureAcknowledgedAt: null,
+    };
+    const otherRelease: VibeReleaseHistoryEntry = {
+      ...olderRelease,
+      releaseId: "release-recent-2" as VibeReleaseId,
+      releaseVersion: "v2.0.0",
+      deployStatus: "succeeded",
+      deploySummary: "Deployed cleanly.",
+      deployError: null,
+    };
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview("Approved"),
+      recentReleases: [otherRelease],
+      focusedRelease: olderRelease,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              initialHistoryReleaseId={olderRelease.releaseId}
+              recentReleases={[
+                otherRelease,
+                {
+                  ...olderRelease,
+                  itemIds: [],
+                  itemTitles: [],
+                  landedCommits: [],
+                  deployError: null,
+                  deploySummary: null,
+                },
+              ]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(panel?.textContent).toContain("v1.0.0");
+      expect(panel?.textContent).toContain("Older shipped change");
+      expect(panel?.textContent).toContain("abc1234");
+      expect(panel?.textContent).toContain("Registry returned 503 for v1.0.0.");
+      expect(panel?.textContent).not.toContain("v2.0.0");
+      expect(panel?.textContent).toContain("Show all releases");
+
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              heldReleaseIds={[olderRelease.releaseId]}
+              recentReleases={[
+                otherRelease,
+                {
+                  ...olderRelease,
+                  itemIds: [],
+                  itemTitles: [],
+                  landedCommits: [],
+                  deployError: null,
+                  deploySummary: null,
+                },
+              ]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const showAllButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Back to unresolved releases"));
+      expect(showAllButton).toBeDefined();
+      await act(async () => {
+        showAllButton!.click();
+      });
+      const filteredPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(filteredPanel?.textContent).toContain("v1.0.0");
+      expect(filteredPanel?.textContent).toContain("View release details");
+      expect(filteredPanel?.textContent).not.toContain("v2.0.0");
+
+      // Full top-20 History rows already render inline details and do not show a redundant View release details button.
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              recentReleases={[otherRelease]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const fullHistoryPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(fullHistoryPanel?.textContent).toContain("v2.0.0");
+      expect(fullHistoryPanel?.textContent).not.toContain("View release details");
     } finally {
       await act(async () => {
         root.unmount();

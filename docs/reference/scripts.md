@@ -13,6 +13,7 @@
 - `vp run build` - Builds the application and package workspaces selected by the root `build` script.
 - `vp run typecheck` - Strict TypeScript checks for all packages.
 - `vp run test` - Runs workspace tests.
+- `vp run --filter @t3tools/web test` - Runs web unit tests and headless Chromium geometry checks. Run `pnpm --filter @t3tools/web exec playwright install chromium --only-shell` once after installing dependencies or updating Playwright. On Linux, add `--with-deps` if the browser's system libraries are missing.
 - `node apps/server/scripts/t3-sqlite-state.ts <query|exec> --base-dir <path> ...` - Inspects or seeds an isolated Solla Code SQLite database; writes create a private backup first.
 - `vp run dist:desktop:artifact -- --platform <mac|linux|win> --target <target> --arch <arch>` - Builds a desktop artifact for a specific platform/target/arch.
 - `node scripts/rerun-unassigned-jobs.ts` - Reruns workflow jobs GitHub cancelled without starting, until a runner takes them. Run by `.github/workflows/rerun-unassigned-jobs.yml`; reads `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `RUN_ID`.
@@ -120,6 +121,24 @@ handoff and Azure Trusted Signing are all already wired.
 `dev` and `dev:web` leave `VITE_HTTP_URL` and `VITE_WS_URL` unset so the browser resolves the backend from `window.location.origin`. Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` to the server, allowing the same bundle to work from localhost or a tailnet hostname.
 
 Worktrees derive a preferred port offset from their path. The runner shifts both ports together when either is occupied or the web port is blocked by browsers, so treat the `[dev-runner]` output as authoritative.
+
+### Vibe responsive browser regression
+
+Use a fresh directory under `.t3` and a Chromium installation. Start the isolated app once to migrate its database, stop it, then seed the synthetic projects and restart it.
+
+```bash
+mkdir -p .t3/vibe-responsive-local
+pnpm exec vp run dev --home-dir .t3/vibe-responsive-local
+# After the server is ready, stop it with Ctrl+C before seeding.
+node scripts/test-vibe-responsive.mjs .t3/vibe-responsive-local --seed
+pnpm exec vp run dev --home-dir .t3/vibe-responsive-local
+```
+
+In another terminal, substitute the web port reported by the runner. Use `VIBE_TEST_CHROMIUM` to supply the Chromium executable path if Playwright's Chromium is unavailable. The fixture uses the local provider inventory, which needs a model preset and a provider usage badge. Captures are saved to the fixture's `evidence` directory.
+
+```bash
+node scripts/test-vibe-responsive.mjs .t3/vibe-responsive-local http://127.0.0.1:5733
+```
 
 ## Running multiple dev instances
 

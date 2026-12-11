@@ -231,6 +231,11 @@ jobs:
       - name: Ensure Electron runtime is installed
         run: vp run --filter @t3tools/desktop ensure:electron
 
+      - name: Install Chromium for web tests
+        if: matrix.label == 'packages'
+        working-directory: apps/web
+        run: vp exec playwright install chromium --only-shell --with-deps
+
       - name: Test
         shell: bash
         run: ${{ matrix.command }} 2>&1 | cat

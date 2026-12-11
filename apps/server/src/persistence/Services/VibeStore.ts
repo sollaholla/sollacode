@@ -1,5 +1,7 @@
+import type * as PubSub from "effect/PubSub";
 import {
   IsoDateTime,
+  type CommandId,
   ModelSelection,
   MessageId,
   NonNegativeInt,
@@ -11,10 +13,14 @@ import {
   VibeDeployWorkflowFile,
   VibeItem,
   VibeNote,
+  type VibeDeployAttempt,
+  type VibeDeployAttemptsInput,
   VibeReleaseDeployStatus,
+  type VibeReleaseHistoryInput,
   VibeReleaseHistoryEntry,
   VibeReview,
   type VibeItemId,
+  type VibeItemStatus,
   type VibeReleaseId,
   type VibeReviewId,
 } from "@t3tools/contracts";
@@ -164,10 +170,25 @@ export interface VibeImageRow {
   readonly createdAt: string;
 }
 
+export const VIBE_PAUSE_COMMAND_PREFIX = "vibe-pause:";
+
+export interface VibePendingInterrupt {
+  readonly projectId: ProjectId;
+  readonly threadId: ThreadId;
+  readonly commandId: CommandId;
+  readonly requestedAt: string | null;
+  readonly nextAttemptAt?: string | null;
+  readonly attempts?: number;
+  readonly failed?: boolean;
+}
+
 export interface VibeStoreShape {
   readonly listRecentProjectRoots: (
     excludingProjectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<string>, ProjectionRepositoryError>;
+  readonly withTransaction: <A>(
+    effect: Effect.Effect<A, ProjectionRepositoryError>,
+  ) => Effect.Effect<A, ProjectionRepositoryError>;
   readonly getBoard: (
     projectId: ProjectId,
   ) => Effect.Effect<Option.Option<VibeStoredBoard>, ProjectionRepositoryError>;
@@ -220,6 +241,81 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeItemRecord>,
     ProjectionRepositoryError
   >;
+  readonly countActiveItems: (
+    projectId: ProjectId,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  readonly activationBlocker: (
+    projectId: ProjectId,
+  ) => Effect.Effect<
+    { readonly itemId: VibeItemId; readonly status: VibeItemStatus } | null,
+    ProjectionRepositoryError
+  >;
+  readonly listProjectItemsByStatus: (
+    projectId: ProjectId,
+    statuses: ReadonlyArray<VibeItemStatus>,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly nextQueuedItemId: (
+    projectId: ProjectId,
+  ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
+  readonly hasPendingInterrupts: (
+    projectId: ProjectId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly listPendingInterrupts: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibePendingInterrupt>, ProjectionRepositoryError>;
+  readonly savePendingInterrupt: (
+    entry: VibePendingInterrupt,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDueInterrupts: (
+    now: string,
+  ) => Effect.Effect<ReadonlyArray<VibePendingInterrupt>, ProjectionRepositoryError>;
+  readonly claimInterruptAttempt: (input: {
+    readonly previous: VibePendingInterrupt;
+    readonly commandId: CommandId;
+    readonly now: string;
+    readonly nextAttemptAt: string;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly interruptChanges: PubSub.PubSub<ProjectId>;
+  readonly interruptPreviouslyFailed: (
+    commandId: CommandId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly recordInterruptOutcome: (input: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly stopped: boolean;
+    readonly dispatchFailed?: boolean;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly hasFailedInterrupts: (
+    projectId: ProjectId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly listUnconfirmedInterruptThreads: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
+  readonly clearPendingInterrupts: (
+    projectId: ProjectId,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  readonly getDeployHold: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
+  readonly saveDeployHold: (
+    releaseId: VibeReleaseId,
+    itemId: VibeItemId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteDeployHold: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteDeployHoldsForItem: (
+    itemId: VibeItemId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDeployHolds: (
+    projectId: ProjectId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly releaseId: VibeReleaseId; readonly itemId: VibeItemId }>,
+    ProjectionRepositoryError
+  >;
+  readonly listHeldReleases: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
   /** Items that reached done on any board, used to ensure their chats are settled. */
   readonly listDoneItems: () => Effect.Effect<
     ReadonlyArray<VibeItemRecord>,
@@ -342,6 +438,24 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     limit: number,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly countActiveDeploys: (
+    projectId: ProjectId,
+  ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
+  readonly countUnacknowledgedDeployFailures: (
+    projectId: ProjectId,
+  ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
+  readonly listReleaseHistory: (
+    input: VibeReleaseHistoryInput,
+    limit: typeof NonNegativeInt.Type,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly listDeployAttempts: (
+    input: VibeDeployAttemptsInput,
+    limit: typeof NonNegativeInt.Type,
+  ) => Effect.Effect<ReadonlyArray<VibeDeployAttempt>, ProjectionRepositoryError>;
+  /** Archive the current completed attempt and queue a new one in the same transaction. */
+  readonly queueDeploy: (
+    release: VibeReleaseRecord,
+  ) => Effect.Effect<VibeReleaseRecord, ProjectionRepositoryError>;
   readonly insertRelease: (
     release: VibeReleaseRecord,
   ) => Effect.Effect<void, ProjectionRepositoryError>;

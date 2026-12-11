@@ -66,6 +66,7 @@ export function vibeWorkerStartPrompt(
     ...advisorGuidanceBlock(advisorGuidance),
     `Finish the item to the highest standard. An independent expert reviewer grades it and it only counts as done at grade ${item.targetGrade} or better in every discipline the work touches.`,
     "Visually verify everything that can be visually verified, and prove behavior with tests.",
+    "For UI work: keep compact buttons, chips, pills, badges, and inline controls visually proportional on mobile and desktop—never inflate visible surfaces to 44px (`min-h-11`/`h-11`/`min-w-11`/`size-11`) to satisfy touch-target heuristics; use non-bloating hit-area techniques when needed.",
     "",
     ...TOOLS_FOR_WORKER,
     "",
@@ -217,6 +218,7 @@ export function vibeReviewerPrompt(input: {
     `Review each discipline as ${PERFECT_REVIEWER_PERSONA}`,
     "",
     "Grade every discipline from A+ down to F. Visually verify everything that can be visually verified and inspect or run the tests. You need no proof to raise a flaw, but name exactly where it is.",
+    "For UI reviews: flag visually bloated 44px chrome on compact buttons, chips, pills, or inline controls as a UI/UX defect, and never ask builders to inflate visible compact surfaces to 44px to satisfy touch-target heuristics.",
     "",
     "Read only. Do not edit, create, delete or commit any file in the project; building and running tests is fine. A review that changes the project's files is thrown away.",
     "",
@@ -381,7 +383,7 @@ export function vibeDeployAgentPrompt(input: {
     "",
     "When finished, verify the deployment outcome and call the t3-code MCP tool `vibe_submit_deploy_result` exactly once:",
     '- On success: `status: "succeeded"` with a concise `summary` of what was deployed and how it was verified.',
-    '- On failure: `status: "failed"` with a concise `summary` and actionable `error` explaining what failed.',
+    '- On failure: `status: "failed"` with a `failureCategory`, a concise `summary`, and an actionable `error` explaining what failed.',
     "Then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
@@ -390,7 +392,7 @@ export function vibeDeployAgentPrompt(input: {
 export function vibeDeployAgentNudgePrompt(): string {
   return [
     "Your deploy result has not been submitted yet.",
-    'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary` and `error`), then end with AGENT_STOP on its own line.',
+    'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary`, `error`, and `failureCategory`), then end with AGENT_STOP on its own line.',
   ].join("\n");
 }
 

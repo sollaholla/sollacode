@@ -98,9 +98,13 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
           },
         ),
       [WS_METHODS.vibeReleasePreview]: (input) =>
-        observeRpcEffect(WS_METHODS.vibeReleasePreview, boards.releasePreview(input.projectId), {
-          "rpc.aggregate": "vibe-release",
-        }),
+        observeRpcEffect(
+          WS_METHODS.vibeReleasePreview,
+          boards.releasePreview(input.projectId, input.releaseId),
+          {
+            "rpc.aggregate": "vibe-release",
+          },
+        ),
       [WS_METHODS.vibeReleaseShip]: (input) =>
         observeRpcEffect(WS_METHODS.vibeReleaseShip, thenWake(boards.shipRelease(input)), {
           "rpc.aggregate": "vibe-release",
@@ -109,10 +113,34 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeReleaseReject, thenWake(boards.rejectReleaseItem(input)), {
           "rpc.aggregate": "vibe-release",
         }),
+      [WS_METHODS.vibeReleaseAcknowledgeDeployFailure]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeReleaseAcknowledgeDeployFailure,
+          boards.acknowledgeDeployFailure(input),
+          { "rpc.aggregate": "vibe-release" },
+        ),
+      [WS_METHODS.vibeReleaseHistorySubscribe]: (input) =>
+        observeRpcStream(
+          WS_METHODS.vibeReleaseHistorySubscribe,
+          latestOnly(boards.releaseHistoryStream(input)),
+          { "rpc.aggregate": "vibe-release" },
+        ),
+      [WS_METHODS.vibeReleaseDeployAttempts]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeReleaseDeployAttempts, boards.deployAttempts(input), {
+          "rpc.aggregate": "vibe-release",
+        }),
       [WS_METHODS.vibeReleaseDeploy]: (input) =>
         observeRpcEffect(WS_METHODS.vibeReleaseDeploy, thenWake(boards.deployRelease(input)), {
           "rpc.aggregate": "vibe-release",
         }),
+      [WS_METHODS.vibeClearInterruptHold]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeClearInterruptHold,
+          thenWake(boards.clearInterruptHold(input.projectId)),
+          {
+            "rpc.aggregate": "vibe-board",
+          },
+        ),
     };
     return handlers;
   });

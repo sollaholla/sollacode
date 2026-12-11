@@ -128,12 +128,19 @@ export const ensureLocalBranch = (
     readonly root: string;
     readonly branch: string;
     readonly fromBranch?: string | null;
+    readonly requireExisting?: boolean;
   },
 ) =>
   Effect.gen(function* () {
     const ref = `refs/heads/${input.branch}`;
     const existing = yield* git.run(input.root, ["rev-parse", "--verify", "--quiet", ref]);
     if (existing.exitCode === 0) return { ok: true as const, created: false };
+    if (input.requireExisting) {
+      return {
+        ok: false as const,
+        detail: `Restore the deploy target branch ${input.branch} before proceeding.`,
+      };
+    }
     const startPoint =
       input.fromBranch && input.fromBranch.trim().length > 0 ? input.fromBranch : "HEAD";
     const created = yield* git.run(input.root, ["branch", "--", input.branch, startPoint]);
@@ -523,6 +530,7 @@ export const prepareVibeMergeInWorktree = (
     readonly worktree: string;
     readonly targetBranch: string;
     readonly fallbackBaseBranch?: string | null;
+    readonly requireExistingTarget?: boolean;
     readonly title: string;
   },
 ) =>
@@ -538,6 +546,7 @@ export const prepareVibeMergeInWorktree = (
       root: input.root,
       branch: input.targetBranch,
       ...(input.fallbackBaseBranch !== undefined ? { fromBranch: input.fallbackBaseBranch } : {}),
+      requireExisting: input.requireExistingTarget === true,
     });
     if (!ensured.ok) {
       return { kind: "blocked", detail: ensured.detail };
@@ -652,6 +661,7 @@ export const landVibeItem = (
     readonly worktree: string;
     readonly baseBranch: string;
     readonly fallbackBaseBranch?: string | null;
+    readonly requireExistingTarget?: boolean;
     readonly title: string;
   },
 ) =>
@@ -663,6 +673,7 @@ export const landVibeItem = (
       ...(input.fallbackBaseBranch !== undefined
         ? { fallbackBaseBranch: input.fallbackBaseBranch }
         : {}),
+      requireExistingTarget: input.requireExistingTarget === true,
       title: input.title,
     });
     if (prepared.kind !== "clean") return prepared;

@@ -437,7 +437,6 @@ export function CodeExternalFolderDialog({
                   type="button"
                   size="xs"
                   variant="ghost"
-                  className="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   disabled={busy}
                   onClick={() => {
                     setPathInput("");
@@ -475,7 +474,7 @@ export function CodeExternalFolderDialog({
                         setDirectory(entry.fullPath);
                         setErrorMessage(null);
                       }}
-                      className="flex min-h-11 sm:min-h-9 pointer-coarse:min-h-11 min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs disabled:opacity-50"
+                      className="flex min-h-9 min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs disabled:opacity-50"
                     >
                       <Folder className="size-3.5 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate font-medium text-foreground">
@@ -489,7 +488,7 @@ export function CodeExternalFolderDialog({
                       disabled={busy}
                       onClick={() => void confirmFolder(entry.fullPath)}
                       aria-label={`Select ${redactSensitiveTextInline(entry.name)}`}
-                      className="min-h-11 sm:min-h-6 pointer-coarse:min-h-11 shrink-0 px-2 text-[11px] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                      className="min-h-6 shrink-0 px-2 text-[11px] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
                     >
                       Select
                     </Button>
@@ -500,22 +499,12 @@ export function CodeExternalFolderDialog({
           </div>
 
           <DialogFooter className="gap-2">
-            <DialogClose
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="max-sm:min-h-11 pointer-coarse:min-h-11"
-                />
-              }
-            >
+            <DialogClose render={<Button type="button" variant="ghost" size="sm" />}>
               Cancel
             </DialogClose>
             <Button
               type="submit"
               size="sm"
-              className="max-sm:min-h-11 pointer-coarse:min-h-11"
               disabled={busy || !(pathInput.trim() || currentParentPath)}
             >
               {verifying ? (

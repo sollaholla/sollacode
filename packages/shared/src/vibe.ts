@@ -5,8 +5,17 @@ import {
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
   type VibeGrade,
+  type VibeItem,
+  type VibeItemId,
   type VibeItemStatus,
+  type VibeReleaseHistoryEntry,
 } from "@t3tools/contracts";
+
+export function hasUnacknowledgedDeployFailure(
+  entry: Pick<VibeReleaseHistoryEntry, "deployStatus" | "deployFailureAcknowledgedAt">,
+): boolean {
+  return entry.deployStatus === "failed" && entry.deployFailureAcknowledgedAt == null;
+}
 
 /** Rank of a grade: 0 is the best (`A+`). */
 export function vibeGradeRank(grade: VibeGrade): number {
@@ -61,6 +70,23 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
 }
 
 /** Whether an item holds one of its board's agent slots. */
+/** Selects the item that owns the board's activation gate. Items arrive in queue order. */
+export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem | undefined {
+  return (
+    items.find((item) => item.mergePriority && vibeItemHoldsAgentSlot(item.status)) ??
+    items.find((item) => item.mergePriority && item.status === "queued" && item.deployRecovery) ??
+    items.find((item) => item.mergePriority && item.status === "needs-you" && item.deployRecovery)
+  );
+}
+
+/** Starting work is exclusive to the current blocker, after pending interrupts clear. */
+export function vibeCanActivate(
+  gate: { readonly blockerId: VibeItemId | null; readonly pendingInterrupts: boolean },
+  itemId?: VibeItemId,
+): boolean {
+  return !gate.pendingInterrupts && (gate.blockerId === null || gate.blockerId === itemId);
+}
+
 export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
   return status === "working" || status === "reviewing" || status === "merging";
 }

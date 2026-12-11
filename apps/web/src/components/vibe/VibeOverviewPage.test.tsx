@@ -4,7 +4,12 @@ import type { EnvironmentId, ProjectId, VibeBoardSummary } from "@t3tools/contra
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
+import {
+  expectSafeScrollport,
+  inBrowser,
+  simulateBottomSafeArea,
+} from "../../../test/browserGeometry";
 
 const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
@@ -98,6 +103,7 @@ function makeBoardSummary(
 }
 
 describe("VibeOverviewPage", () => {
+  const it = defineTest.skipIf(inBrowser);
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     fixture.navigate.mockReset();
@@ -112,6 +118,114 @@ describe("VibeOverviewPage", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("bounds long project and environment labels and opens the same scoped board", async () => {
+    const environmentId = "env-1" as EnvironmentId;
+    const projectId = "proj-long-name" as ProjectId;
+    const title = "LongProjectIdentifier".repeat(8);
+    const environmentLabel = "LongEnvironmentIdentifier".repeat(6);
+    fixture.configs = new Map([
+      [environmentId, { vibeBoards: true, environment: { label: environmentLabel } }],
+      ["env-2", { vibeBoards: true, environment: { label: "Second studio" } }],
+    ]);
+    fixture.projects = [{ environmentId, id: projectId, title, workspaceRoot: "/Users/me/acme" }];
+    fixture.overviewResult = AsyncResult.success({ boards: [makeBoardSummary(projectId)] });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const titleElement = container.querySelector('[data-testid="vibe-overview-project-title"]')!;
+      expect(titleElement.textContent).toBe(title);
+      expect(titleElement.classList.contains("wrap-anywhere")).toBe(true);
+      const card = titleElement.closest("button")!;
+      expect(card.textContent).toContain(environmentLabel);
+      expect(card.querySelector("button, [tabindex]")).toBeNull();
+      await act(async () => card.click());
+      expect(fixture.navigate).toHaveBeenCalledWith({
+        to: "/vibe/$environmentId/$projectId",
+        params: { environmentId, projectId },
+      });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("reserves the mobile bottom safe area outside the overview scrollport", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      const content = container.querySelector("h1")?.closest(".max-w-6xl");
+      const scrollport = content?.closest(".overflow-y-auto");
+      expect(scrollport?.parentElement?.classList.contains("max-md:pb-safe")).toBe(true);
+      expect(content?.classList.contains("py-4")).toBe(true);
+      expect(content?.classList.contains("sm:py-6")).toBe(true);
+      const sidebarToggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Toggle sidebar"]',
+      );
+      expect(sidebarToggle?.classList.contains("size-11")).toBe(false);
+      const refreshButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Refresh stats"));
+      expect(refreshButton?.className).not.toMatch(
+        /\b(min-h-11|h-11|max-md:min-h-11|pointer-coarse:min-h-11)\b/,
+      );
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)("browser geometry clips project links during scrolling", async () => {
+    fixture.projects = Array.from({ length: 24 }, (_, index) => ({
+      environmentId: "env-1" as EnvironmentId,
+      id: `proj-${index}` as ProjectId,
+      title: `Sample project ${index.toString().padStart(2, "0")}`,
+      workspaceRoot: `/Users/me/example-${index}`,
+    }));
+    const { page } = await import("vite-plus/test/browser");
+    await page.viewport(430, 932);
+    const restore = await simulateBottomSafeArea();
+    const container = document.createElement("div");
+    container.style.height = "100dvh";
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider className="h-full">
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const target = Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent.includes("Sample project 12"),
+      );
+      const scrollport = target?.closest<HTMLElement>(".overflow-y-auto");
+      if (!target || !scrollport) throw new Error("Missing overview scroll fixture");
+      expectSafeScrollport(scrollport, target);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      restore();
+    }
   });
 
   it("renders a loading state instead of Idle before the environment overview hydrates", async () => {
