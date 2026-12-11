@@ -272,7 +272,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => button(nested)?.click());
       expect(fixture.noopCommand).toHaveBeenLastCalledWith({
         environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, gitRepoPath: nested, expectedRepositoryRoot: null },
+        input: { projectId: PROJECT_ID, gitRepoPath: nested, expectedGitRepoPath: null },
       });
       expect(document.body.textContent).toContain("Linked repository · main");
       expect(document.activeElement).toBe(
@@ -300,16 +300,40 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => button("Use repository")?.click());
       expect(fixture.noopCommand).toHaveBeenLastCalledWith({
         environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, gitRepoPath: "../sibling", expectedRepositoryRoot: nested },
+        input: { projectId: PROJECT_ID, gitRepoPath: "../sibling", expectedGitRepoPath: nested },
       });
       expect(document.body.textContent).toContain("Linked repository · stable");
       expect(input.hasAttribute("aria-invalid")).toBe(false);
 
+      // Git changes on the host while the board stream still has the old branch.
+      fixture.previewResult = AsyncResult.success({
+        ...folderPreview,
+        gitRepoPath: external,
+        gitDetectionReason: "The repository is on a detached HEAD.",
+      });
+      await render();
+      expect(document.body.textContent).toContain("detached HEAD");
+      expect(document.body.textContent).not.toContain("Linked repository · stable");
+
+      const reset = button("Use project default")!;
+      reset.focus();
+      fixture.noopCommand.mockImplementationOnce(async () => ({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("The saved repository selection changed.")),
+      }));
+      await act(async () => reset.click());
+      expect(document.activeElement).toBe(reset);
+      expect(input.hasAttribute("aria-invalid")).toBe(false);
+      expect(
+        document.getElementById(reset.getAttribute("aria-describedby")!)?.textContent,
+      ).toContain("The saved repository selection changed");
+
+      fixture.previewResult = AsyncResult.success(folderPreview);
       save(null, null);
-      await act(async () => button("Use project default")?.click());
+      await act(async () => reset.click());
       expect(fixture.noopCommand).toHaveBeenLastCalledWith({
         environmentId: ENV_ID,
-        input: { projectId: PROJECT_ID, gitRepoPath: null, expectedRepositoryRoot: external },
+        input: { projectId: PROJECT_ID, gitRepoPath: null, expectedGitRepoPath: external },
       });
       expect(document.body.textContent).toContain("not inside a Git work tree");
       expect(button("Use project default")).toBeUndefined();
@@ -418,7 +442,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
     }
   });
 
-  it("drops an unsaved Deploy draft when the remote board changes active directory", async () => {
+  it("restores an unsaved Deploy draft when returning to its directory after a remote change", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -426,6 +450,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       ({
         ...makePreview(""),
         deployWorkspaceRoot: path,
+        deployWorkspacePath: path,
         board: { deployMode: "manual", deployWorkflowFiles: [], deployPrompt: prompt },
       }) as unknown as VibeBoardSnapshot;
     const render = (repositorySnapshot: VibeBoardSnapshot) =>
@@ -464,6 +489,19 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         (button) => button.textContent?.trim() === "Save deploy instructions",
       );
       expect(save?.disabled).toBe(true);
+      await render(snapshot("/Users/me/acme/first", "First folder"));
+      expect(prompt.value).toBe("Unsaved first folder");
+      expect(save?.disabled).toBe(false);
+      await act(async () => save?.click());
+      expect(fixture.noopCommand).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          expectedWorkspaceRoot: "/Users/me/acme/first",
+          deployPrompt: "Unsaved first folder",
+          deployWorkflowFiles: [],
+        },
+      });
     } finally {
       await act(async () => root.unmount());
       container.remove();

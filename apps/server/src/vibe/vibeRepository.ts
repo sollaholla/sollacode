@@ -178,3 +178,17 @@ export const vibeDirectoryIdentity = Effect.fn("vibeDirectoryIdentity")(function
     return `${root.dev}:${root.ino}:${metadata ? `${metadata.dev}:${metadata.ino}` : ""}`;
   }).pipe(Effect.orElseSucceed(() => null));
 });
+
+/** Confirm the approved directory still owns the workflow paths at execution time. */
+export const validateVibeDeployExecution = Effect.fn("validateVibeDeployExecution")(function* (
+  root: string,
+  execution: { readonly identity: string; readonly workflowFiles: ReadonlyArray<string> },
+  identityFor: (root: string) => Effect.Effect<string | null>,
+) {
+  const identityError =
+    "The approved deploy directory has moved, changed identity, or is no longer allowed.";
+  if ((yield* identityFor(root)) !== execution.identity) return identityError;
+  const invalid = yield* validateVibeWorkflowContainment(root, execution.workflowFiles);
+  if (invalid) return invalid;
+  return (yield* identityFor(root)) === execution.identity ? null : identityError;
+});

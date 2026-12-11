@@ -58,6 +58,8 @@ import {
   type ProviderAdapterError,
   type ProviderServiceError,
   ProviderUnsupportedError,
+  ProviderValidationError,
+  VIBE_DEPLOY_ADMISSION_OPERATION,
 } from "../../provider/Errors.ts";
 import { CLAUDE_CODE_NOT_INSTALLED_MESSAGE } from "../../provider/providerFailureMessage.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
@@ -622,7 +624,10 @@ describe("ProviderCommandReactor", () => {
     readonly startSessionEffect?: (
       session: ProviderSession,
       runtimeSessions: Array<ProviderSession>,
-    ) => Effect.Effect<ProviderSession, ProviderAdapterRequestError | ProviderAdapterProcessError>;
+    ) => Effect.Effect<
+      ProviderSession,
+      ProviderAdapterRequestError | ProviderAdapterProcessError | ProviderValidationError
+    >;
     readonly getCapabilitiesEffect?: (instanceId: ProviderInstanceId) => Effect.Effect<{
       readonly sessionModelSwitch: "unsupported" | "in-session";
       readonly liveSteering?: "native" | "unsupported";
@@ -1795,6 +1800,77 @@ describe("ProviderCommandReactor", () => {
     } finally {
       NodeFS.rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  it("cancels a persisted Deploy turn when provider admission revokes its approval", async () => {
+    const threadId = ThreadId.make("vibe-deploy:release-test:refused");
+    const messageId = MessageId.make("deploy-not-admitted");
+    const detail = "The approved deploy directory has moved.";
+    const harness = await createHarness({
+      startReactor: false,
+      startSessionEffect: () =>
+        Effect.fail(
+          new ProviderValidationError({
+            operation: VIBE_DEPLOY_ADMISSION_OPERATION,
+            issue: detail,
+          }),
+        ),
+    });
+    const now = "2026-01-01T00:00:01.000Z";
+    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+    await harness.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-refused-deploy"),
+      threadId,
+      projectId: asProjectId("project-1"),
+      title: "Deploy workspace",
+      modelSelection,
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      branch: null,
+      worktreePath: "/workspace/approved",
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("request-refused-deploy"),
+      threadId,
+      message: { messageId, role: "user", text: "Deploy the workspace", attachments: [] },
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      modelSelection,
+      createdAt: now,
+    });
+    const handlers = new Map<string, ThreadWorkHandler>();
+    vi.spyOn(harness.threadWorkScheduler, "registerHandler").mockImplementation((kind, handler) =>
+      Effect.sync(() => {
+        handlers.set(kind, handler);
+      }),
+    );
+    vi.spyOn(harness.threadWorkScheduler, "start").mockReturnValue(Effect.void);
+    await harness.startReactor();
+    const key = {
+      threadId,
+      sourceTurnId: activeTurnWorkSourceId(messageId),
+      kind: "active-turn-recovery" as const,
+    };
+    const obligation = await harness.obligationByKey(key);
+    const claimed = await harness.claimObligation({
+      obligationId: obligation!.obligationId,
+      now,
+      leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    const result = await harness.attemptWork(handlers.get(key.kind)!(claimed!));
+    expect(result).toEqual({ state: "cancelled", reason: detail });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    expect(
+      (await harness.readModel()).threads.find((thread) => thread.id === threadId)?.activities,
+    ).toContainEqual(
+      expect.objectContaining({
+        kind: "provider.turn.start.failed",
+        payload: expect.objectContaining({ messageId, deliveryCancelled: true }),
+      }),
+    );
   });
 
   it("sends a message past the provider input ceiling instead of failing the turn", async () => {

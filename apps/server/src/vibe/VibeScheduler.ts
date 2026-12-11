@@ -70,7 +70,7 @@ import {
   vibeBranchName,
   workspaceFingerprint,
 } from "./vibeGit.ts";
-import { validateVibeWorkflowContainment } from "./vibeRepository.ts";
+import { validateVibeDeployExecution } from "./vibeRepository.ts";
 import {
   vibeAdvisorStartPrompt,
   vibeAdvisorStuckPrompt,
@@ -3196,6 +3196,44 @@ export const make = Effect.gen(function* () {
   const stepDeploy = (release: VibeReleaseRecord, runningDeployProjects: Set<string>) =>
     Effect.gen(function* () {
       if (release.deployStatus !== "queued" && release.deployStatus !== "running") return;
+      const { deployExecution: execution, workspaceRoot } = release;
+      if (!execution || !workspaceRoot) {
+        const threadId = release.deployThreadId;
+        const shell = threadId ? Option.getOrNull(yield* getShell(threadId)) : null;
+        // The upgrade cannot reconstruct the original approval. Let a
+        // provider that already owns a turn finish and report its result.
+        if (shell?.latestTurn && !TERMINAL_TURN_STATES.has(shell.latestTurn.state)) return;
+        if (shell?.session?.status === "running") return;
+        if (threadId && release.deployPromptMessageId && !release.deployError) {
+          const observed = yield* observeChat({
+            threadId,
+            messageId: release.deployPromptMessageId,
+            dispatchedAt:
+              release.deployPromptDispatchedAt ?? release.deployStartedAt ?? release.createdAt,
+          });
+          if (
+            observed.kind === "busy" ||
+            (observed.kind === "settled" && observed.settledForMs < VIBE_SETTLE_STABLE_MS) ||
+            (observed.kind === "not-started" && observed.stalledMs < VIBE_PROMPT_START_STALL_MS)
+          )
+            return;
+        }
+        yield* patchRelease(release, (latest, now) =>
+          (latest.deployStatus === "running" || latest.deployStatus === "queued") &&
+          !latest.deployExecution &&
+          latest.deployThreadId === threadId
+            ? {
+                ...latest,
+                deployStatus: "approval-required",
+                deployError:
+                  latest.deployError ??
+                  "No approved deployment inputs could be recovered. Check the previous job before approving another deployment.",
+                deployCompletedAt: now,
+              }
+            : null,
+        );
+        return;
+      }
       const contextOpt = yield* boards.projectContext(release.projectId);
       if (Option.isNone(contextOpt)) {
         yield* failDeploy(release, "Project no longer exists.");
@@ -3203,21 +3241,13 @@ export const make = Effect.gen(function* () {
       }
       const context = contextOpt.value;
       const board = yield* boards.ensureBoard(release.projectId);
-      const { deployExecution: execution, workspaceRoot } = release;
-      if (!execution || !workspaceRoot) {
-        yield* failDeploy(
-          release,
-          "This deployment has no approved inputs. Review the working directory and queue it again.",
-        );
-        return;
-      }
       const deployModel = execution.modelSelection;
       const validateExecution = Effect.gen(function* () {
-        const identity = yield* boards.deployDirectoryIdentity(workspaceRoot);
-        const detail =
-          identity !== execution.identity
-            ? "The approved deploy directory has moved, changed identity, or is no longer allowed."
-            : yield* validateVibeWorkflowContainment(workspaceRoot, execution.workflowFiles);
+        const detail = yield* validateVibeDeployExecution(
+          workspaceRoot,
+          execution,
+          boards.deployDirectoryIdentity,
+        );
         if (detail) yield* failDeploy(release, detail);
         return detail === null;
       });

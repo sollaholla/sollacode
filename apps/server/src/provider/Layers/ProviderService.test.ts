@@ -20,6 +20,9 @@ import {
   MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProjectId,
+  VibeReleaseId,
+  type VibeDeployWorkflowFile,
   ProviderSessionStartInput,
   ORCHESTRATOR_THREAD_ID,
   ThreadId,
@@ -67,6 +70,11 @@ import {
   makeSqlitePersistenceLive,
   SqlitePersistenceMemory,
 } from "../../persistence/Layers/Sqlite.ts";
+import { VibeStore } from "../../persistence/Services/VibeStore.ts";
+import { VibeStoreLive } from "../../persistence/Layers/VibeStore.ts";
+import { makeInitialReleaseRecord } from "../../vibe/VibeBoards.ts";
+import { vibeDirectoryIdentity } from "../../vibe/vibeRepository.ts";
+import { isProviderRequestValidationFailure } from "../../orchestration/Layers/ProviderCommandReactor.logic.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as AnalyticsService from "../../telemetry/AnalyticsService.ts";
 import { makeAdapterRegistryMock } from "../testUtils/providerAdapterRegistryMock.ts";
@@ -364,11 +372,14 @@ function makeProviderServiceLayer() {
   );
   const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
 
+  const vibeLayer = VibeStoreLive.pipe(Layer.provide(SqlitePersistenceMemory));
+
   const layer = it.layer(
     Layer.mergeAll(
       makeProviderServiceLive().pipe(
         Layer.provide(providerAdapterLayer),
         Layer.provide(directoryLayer),
+        Layer.provide(vibeLayer),
         Layer.provide(defaultServerSettingsLayer),
         Layer.provideMerge(AnalyticsService.layerTest),
         Layer.provide(
@@ -379,6 +390,7 @@ function makeProviderServiceLayer() {
         ),
       ),
       directoryLayer,
+      vibeLayer,
 
       runtimeRepositoryLayer,
       NodeServices.layer,
@@ -393,6 +405,109 @@ function makeProviderServiceLayer() {
     layer,
   };
 }
+
+const vibeDeployRouting = makeProviderServiceLayer();
+
+vibeDeployRouting.layer((it) => {
+  it.effect("blocks a changed Deploy checkout before adapter start and revokes retries", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService;
+      const store = yield* VibeStore;
+      const scratch = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.realpathSync(NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-provider-"))),
+        ),
+        (root) => Effect.sync(() => NodeFS.rmSync(root, { force: true, recursive: true })),
+      );
+      const workspace = NodePath.join(scratch, "workspace");
+      const moved = NodePath.join(scratch, "moved");
+      const other = NodePath.join(scratch, "other");
+      NodeFS.mkdirSync(workspace);
+      NodeFS.mkdirSync(other);
+      const workflow = NodePath.join(workspace, "deploy.sh");
+      NodeFS.writeFileSync(workflow, "# approved deploy workflow");
+      const identity = yield* vibeDirectoryIdentity(workspace, () => false);
+      assert.isNotNull(identity);
+      if (!identity) return;
+      const modelSelection = { instanceId: codexInstanceId, model: "gpt-5.4" };
+      const now = "2026-06-01T12:00:00.000Z";
+      const approved = (id: string) => ({
+        ...makeInitialReleaseRecord({
+          releaseId: VibeReleaseId.make(id),
+          projectId: ProjectId.make("deploy-project"),
+          workspaceRoot: workspace,
+          baseBranch: null,
+          releaseVersion: null,
+          status: "shipped",
+          autoApproved: false,
+          itemIds: [],
+          itemTitles: [],
+          landedCommits: [],
+          createdAt: now,
+          shippedAt: now,
+        }),
+        deployStatus: "running" as const,
+        deployThreadId: asThreadId(`vibe-deploy:${id}:example`),
+        deployExecution: {
+          identity,
+          workflowFiles: ["deploy.sh" as VibeDeployWorkflowFile],
+          modelSelection,
+          customPrompt: null,
+        },
+      });
+      const first = approved("first-approval");
+      yield* store.insertRelease(first);
+      const start = (threadId: ThreadId) =>
+        provider.startSession(threadId, {
+          threadId,
+          providerInstanceId: codexInstanceId,
+          cwd: workspace,
+          runtimeMode: "full-access",
+          modelSelection,
+        });
+      const adapter = vibeDeployRouting.codex;
+      adapter.startSession.mockClear();
+      adapter.sendTurn.mockClear();
+
+      // The scheduler persisted its approval and dispatch before the checkout was replaced.
+      NodeFS.renameSync(workspace, moved);
+      NodeFS.symlinkSync(other, workspace);
+      const refused = yield* Effect.exit(start(first.deployThreadId));
+      assert.isTrue(Exit.isFailure(refused) && isProviderRequestValidationFailure(refused.cause));
+      assert.lengthOf(adapter.startSession.mock.calls, 0);
+      NodeFS.unlinkSync(workspace);
+      NodeFS.renameSync(moved, workspace);
+      yield* store.saveRelease(first); // a stale scheduler write cannot restore the approval
+      const revoked = Option.getOrThrow(yield* store.getRelease(first.releaseId));
+      assert.isNull(revoked.deployExecution);
+      assert.include(revoked.deployError ?? "", "changed identity");
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(start(first.deployThreadId))));
+      assert.lengthOf(adapter.startSession.mock.calls, 0);
+
+      const second = approved("second-approval");
+      yield* store.insertRelease(second);
+      yield* start(second.deployThreadId);
+      assert.strictEqual(adapter.startSession.mock.calls[0]?.[0].cwd, workspace);
+      NodeFS.unlinkSync(workflow);
+      const external = NodePath.join(other, "deploy.sh");
+      NodeFS.writeFileSync(external, "# outside approval");
+      NodeFS.symlinkSync(external, workflow);
+      const refusedTurn = yield* Effect.exit(
+        provider.sendTurn({
+          threadId: second.deployThreadId,
+          input: "Run the approved workflow",
+          interactionMode: "agent",
+          modelSelection,
+        }),
+      );
+      assert.isTrue(
+        Exit.isFailure(refusedTurn) && isProviderRequestValidationFailure(refusedTurn.cause),
+      );
+      assert.lengthOf(adapter.sendTurn.mock.calls, 0);
+      assert.isNull(Option.getOrThrow(yield* store.getRelease(second.releaseId)).deployExecution);
+    }),
+  );
+});
 
 it.effect("ProviderServiceLive catches stopAll failures during shutdown", () =>
   Effect.gen(function* () {

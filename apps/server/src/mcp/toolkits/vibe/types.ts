@@ -281,6 +281,14 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For update_board: select a deployment directory, which may be outside Git. Pass null to follow the Release repository or project folder.",
   }),
+  expectedGitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "Previously saved gitRepoPath for update_board, including null for project detection.",
+  }),
+  cancelPending: Schema.optionalKey(Schema.Literal(true)).annotate({
+    description:
+      "For deploy_release with releaseId: cancel the automatic deploy while the release is still shipping.",
+  }),
   expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
     description:
       "Repository from your latest preview for ship_release or a repository settings update.",

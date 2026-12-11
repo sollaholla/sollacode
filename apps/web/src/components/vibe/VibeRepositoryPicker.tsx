@@ -41,13 +41,16 @@ export function VibeRepositoryPicker({
   const deploy = purpose === "deploy-workspace";
   const [draft, setDraft] = useState("");
   const [browsing, setBrowsing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; field: boolean } | null>(null);
 
-  const select = async (path: string | null) => {
+  const select = async (path: string | null, field: boolean) => {
     setError(null);
     const failure = await onSelect(path);
-    if (failure) setError(failure);
-    else setDraft("");
+    if (failure) setError({ text: failure, field });
+    else {
+      pathRef.current?.focus();
+      setDraft("");
+    }
     return failure;
   };
 
@@ -106,11 +109,11 @@ export function VibeRepositoryPicker({
             type="button"
             size="sm"
             variant="ghost"
-            disabled={busy}
+            aria-disabled={busy}
+            aria-describedby={error && !error.field ? `${id}-error` : undefined}
             className="max-sm:min-h-11 pointer-coarse:min-h-11"
             onClick={() => {
-              pathRef.current?.focus();
-              void select(null);
+              if (!busy) void select(null, false);
             }}
           >
             {deploy ? "Use Release default" : "Use project default"}
@@ -126,7 +129,7 @@ export function VibeRepositoryPicker({
         className="mt-3 flex flex-wrap items-center gap-2 sm:flex-nowrap"
         onSubmit={(event) => {
           event.preventDefault();
-          if (draft.trim() && !busy) void select(draft.trim());
+          if (draft.trim() && !busy) void select(draft.trim(), true);
         }}
       >
         <Input
@@ -138,8 +141,8 @@ export function VibeRepositoryPicker({
             setDraft(event.target.value);
             setError(null);
           }}
-          aria-describedby={`${id}-status${error ? ` ${id}-error` : ""}`}
-          aria-invalid={error ? true : undefined}
+          aria-describedby={`${id}-status${error?.field ? ` ${id}-error` : ""}`}
+          aria-invalid={error?.field || undefined}
           placeholder={deploy ? "e.g. ./deploy or ~/projects/site" : "e.g. ./app or ~/projects/app"}
           autoComplete="off"
           autoCapitalize="none"
@@ -178,7 +181,7 @@ export function VibeRepositoryPicker({
           role="alert"
           className="mt-2 text-xs text-destructive [overflow-wrap:anywhere]"
         >
-          <RedactedInlineText text={error} />
+          <RedactedInlineText text={error.text} />
         </p>
       ) : null}
       {stagedElsewhere > 0 ? (
@@ -197,10 +200,9 @@ export function VibeRepositoryPicker({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={busy}
+                  aria-disabled={busy}
                   onClick={() => {
-                    pathRef.current?.focus();
-                    void select(path);
+                    if (!busy) void select(path, false);
                   }}
                   className="h-auto max-w-full min-h-11 whitespace-normal py-1.5 text-left font-mono text-xs leading-snug [overflow-wrap:anywhere] sm:h-auto sm:min-h-7 sm:text-xs pointer-coarse:min-h-11"
                 >

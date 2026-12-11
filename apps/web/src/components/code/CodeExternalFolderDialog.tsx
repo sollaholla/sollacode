@@ -437,6 +437,7 @@ export function CodeExternalFolderDialog({
                   type="button"
                   size="xs"
                   variant="ghost"
+                  className="max-sm:min-h-11 max-sm:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11"
                   disabled={busy}
                   onClick={() => {
                     setPathInput("");
@@ -499,12 +500,22 @@ export function CodeExternalFolderDialog({
           </div>
 
           <DialogFooter className="gap-2">
-            <DialogClose render={<Button type="button" variant="ghost" size="sm" />}>
+            <DialogClose
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="max-sm:min-h-11 pointer-coarse:min-h-11"
+                />
+              }
+            >
               Cancel
             </DialogClose>
             <Button
               type="submit"
               size="sm"
+              className="max-sm:min-h-11 pointer-coarse:min-h-11"
               disabled={busy || !(pathInput.trim() || currentParentPath)}
             >
               {verifying ? (

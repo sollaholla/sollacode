@@ -1061,7 +1061,16 @@ export function VibeBoardPage({
   const [draftAdvisor, setDraftAdvisor] = useState<ModelSelection | null | undefined>(undefined);
   const [draftReviewer, setDraftReviewer] = useState<ModelSelection | null | undefined>(undefined);
   const [draftRelease, setDraftRelease] = useState<ModelSelection | null | undefined>(undefined);
-  const [draftDeploy, setDraftDeploy] = useState<ModelSelection | null | undefined>(undefined);
+  const [deployDraft, setDeployDraft] = useState<{
+    root: string;
+    selection: ModelSelection | null;
+  }>();
+  const deployModelRoot = snapshot?.deployWorkspaceRoot ?? snapshot?.workspaceRoot;
+  const draftDeploy = deployDraft?.root === deployModelRoot ? deployDraft?.selection : undefined;
+  const setDraftDeploy = (selection: ModelSelection | null | undefined) => {
+    if (selection === undefined) setDeployDraft(undefined);
+    else if (deployModelRoot) setDeployDraft({ root: deployModelRoot, selection });
+  };
   const [applyingModels, setApplyingModels] = useState(false);
   const [showShippedArchive, setShowShippedArchive] = useState(false);
 
@@ -1347,15 +1356,20 @@ export function VibeBoardPage({
     readonly releaseModelSelection?: ModelSelection | null;
     readonly deployModelSelection?: ModelSelection | null;
   }) {
-    if (applyingModels) return;
+    const deployRoot = deployDraft?.root;
+    if (
+      applyingModels ||
+      ("deployModelSelection" in patch && (!deployRoot || deployRoot !== deployModelRoot))
+    )
+      return;
     setApplyingModels(true);
     const result = await updateBoard({
       environmentId,
       input: {
         projectId,
         ...patch,
-        ...("deployModelSelection" in patch && snapshot?.deployWorkspaceRoot
-          ? { expectedWorkspaceRoot: snapshot.deployWorkspaceRoot }
+        ...("deployModelSelection" in patch && deployRoot
+          ? { expectedWorkspaceRoot: deployRoot }
           : {}),
       },
     });
@@ -1365,7 +1379,9 @@ export function VibeBoardPage({
       if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
       if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
       if ("releaseModelSelection" in patch) setDraftRelease(undefined);
-      if ("deployModelSelection" in patch) setDraftDeploy(undefined);
+      if ("deployModelSelection" in patch) {
+        setDeployDraft((current) => (current === deployDraft ? undefined : current));
+      }
     }
   }
 
@@ -2535,7 +2551,7 @@ export function VibeBoardPage({
             <RoleModelCard
               environmentId={environmentId}
               role="Deploy"
-              subtitle="Runs release deploy workflows & verification"
+              subtitle="Runs workspace and release deployments"
               icon={<CloudUploadIcon className="size-3.5" />}
               accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
               savedSelection={board.deployModelSelection ?? null}

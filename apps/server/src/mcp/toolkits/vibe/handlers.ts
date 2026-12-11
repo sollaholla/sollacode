@@ -486,6 +486,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.expectedWorkspaceRoot !== undefined
             ? { expectedWorkspaceRoot: input.expectedWorkspaceRoot }
             : {}),
+          ...(input.expectedGitRepoPath !== undefined
+            ? { expectedGitRepoPath: input.expectedGitRepoPath }
+            : {}),
           ...(input.expectedRepositoryRoot !== undefined
             ? { expectedRepositoryRoot: input.expectedRepositoryRoot }
             : {}),
@@ -558,7 +561,17 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "deploy_release": {
       const target = yield* Effect.gen(function* () {
-        if (input.releaseId != null) return { releaseId: input.releaseId };
+        if (input.releaseId != null) {
+          return {
+            releaseId: input.releaseId,
+            ...(input.cancelPending ? { cancelPending: true as const } : {}),
+          };
+        }
+        if (input.cancelPending)
+          return yield* new VibeToolError({
+            threadId,
+            detail: "Canceling a pending deploy requires releaseId.",
+          });
         const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
         const expected =
           input.expectedWorkspaceRoot ??
@@ -568,7 +581,9 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const release = yield* boards.deployRelease(target).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
+        detail: input.cancelPending
+          ? "Canceled pending automatic deploy."
+          : `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
         release,
       };
     }

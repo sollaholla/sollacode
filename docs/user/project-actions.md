@@ -70,5 +70,15 @@ mode.
   settings. **Auto** queues this job when a release ships. To configure it, set
   the deployment directory to the Release repository.
 
-A queued deploy keeps the working directory, instructions, workflow paths, and
-model that were approved for that job.
+When you approve a release with **Auto** enabled, its deploy inputs are saved
+while the release is still **Shipping**. Before it ships, select **Cancel auto
+deploy** on the release in **Deploy** or **History**. Switching that directory
+to **Manual**, or clearing all of its deployment instructions, disarms all
+automatic deploys still waiting for releases to ship in that directory.
+Once a deployment is queued, it keeps the directory, instructions, workflow
+paths, and model approved for that job.
+
+After an upgrade, older deployments without saved approvals can show **Deploy
+approval required**. An already-running provider can report its result. If its
+result is unknown, check the previous job and the deployment destination before
+approving a new attempt.

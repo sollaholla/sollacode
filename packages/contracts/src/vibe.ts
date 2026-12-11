@@ -352,6 +352,8 @@ export const VibeReleaseStatus = Schema.Literals(["shipping", "shipped"]);
 export type VibeReleaseStatus = typeof VibeReleaseStatus.Type;
 
 export const VibeReleaseHistoryEntry = Schema.Struct({
+  pendingAutoDeploy: Schema.optionalKey(Schema.Boolean),
+  deployApprovalRequired: Schema.optionalKey(Schema.Boolean),
   deployConfigured: Schema.optionalKey(Schema.Boolean),
   workspaceRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   releaseId: VibeReleaseId,
@@ -523,6 +525,7 @@ export const VibeBoardUpdateInput = Schema.Struct({
   gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
   deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
   expectedWorkspaceRoot: Schema.optionalKey(Schema.String),
+  expectedGitRepoPath: Schema.optionalKey(Schema.NullOr(Schema.String)),
   expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(Schema.String)),
   autoReleaseReview: Schema.optional(Schema.Boolean),
   deployMode: Schema.optional(VibeDeployMode),
@@ -695,6 +698,7 @@ export type VibeReleasePreviewItem = typeof VibeReleasePreviewItem.Type;
 
 export const VibeReleasePreviewResult = Schema.Struct({
   ...VibeRepositoryFields,
+  boardUpdatedAt: Schema.optionalKey(IsoDateTime),
   repositorySuggestions: Schema.optionalKey(Schema.Array(Schema.String)),
   stagedInOtherRepositories: Schema.optionalKey(NonNegativeInt),
   projectId: ProjectId,
@@ -752,7 +756,10 @@ export const VibeReleaseRejectInput = Schema.Struct({
 export type VibeReleaseRejectInput = typeof VibeReleaseRejectInput.Type;
 
 export const VibeReleaseDeployInput = Schema.Union([
-  Schema.Struct({ releaseId: VibeReleaseId }),
+  Schema.Struct({
+    releaseId: VibeReleaseId,
+    cancelPending: Schema.optionalKey(Schema.Literal(true)),
+  }),
   Schema.Struct({ projectId: ProjectId, workspaceRoot: Schema.optionalKey(Schema.String) }),
 ]);
 export type VibeReleaseDeployInput = typeof VibeReleaseDeployInput.Type;

@@ -326,6 +326,7 @@ it.effect(
       const projectId = ProjectId.make("project-acme");
       const updates: Array<unknown> = [];
       const shipped: Array<unknown> = [];
+      const deployRequests: Array<unknown> = [];
       const fakeProvider = {
         instanceId: ProviderInstanceId.make("antigravity"),
         driver: "antigravity",
@@ -452,25 +453,28 @@ it.effect(
               };
             }),
           deployRelease: (input) =>
-            Effect.succeed({
-              releaseId: "releaseId" in input ? input.releaseId : ("workspace-deploy" as never),
-              projectId,
-              workspaceRoot: "workspaceRoot" in input ? input.workspaceRoot : null,
-              baseBranch: "main",
-              releaseVersion: "v1.0.0" as never,
-              status: "shipped" as const,
-              autoApproved: false,
-              itemIds: [],
-              itemTitles: [],
-              landedCommits: [],
-              createdAt: "2026-12-10T00:00:00.000Z",
-              shippedAt: "2026-12-10T00:05:00.000Z",
-              deployStatus: "queued" as const,
-              deployThreadId: null,
-              deploySummary: null,
-              deployError: null,
-              deployStartedAt: null,
-              deployCompletedAt: null,
+            Effect.sync(() => {
+              deployRequests.push(input);
+              return {
+                releaseId: "releaseId" in input ? input.releaseId : ("workspace-deploy" as never),
+                projectId,
+                workspaceRoot: "workspaceRoot" in input ? input.workspaceRoot : null,
+                baseBranch: "main",
+                releaseVersion: "v1.0.0" as never,
+                status: "shipped" as const,
+                autoApproved: false,
+                itemIds: [],
+                itemTitles: [],
+                landedCommits: [],
+                createdAt: "2026-12-10T00:00:00.000Z",
+                shippedAt: "2026-12-10T00:05:00.000Z",
+                deployStatus: "queued" as const,
+                deployThreadId: null,
+                deploySummary: null,
+                deployError: null,
+                deployStartedAt: null,
+                deployCompletedAt: null,
+              };
             }),
         }),
       );
@@ -496,11 +500,16 @@ it.effect(
       assert.strictEqual(updated.action, "update_board");
       assert.strictEqual(updated.board?.board.gitRepoPath, "./app");
       assert.include(updates[0] as object, { gitRepoPath: "./app" });
-      const cleared = yield* handleVibeBoard({ action: "update_board", gitRepoPath: null }).pipe(
-        Effect.provide(layer),
-      );
+      const cleared = yield* handleVibeBoard({
+        action: "update_board",
+        gitRepoPath: null,
+        expectedGitRepoPath: "/workspace/app",
+      }).pipe(Effect.provide(layer));
       assert.strictEqual(cleared.board?.board.gitRepoPath, null);
-      assert.include(updates[1] as object, { gitRepoPath: null });
+      assert.include(updates[1] as object, {
+        gitRepoPath: null,
+        expectedGitRepoPath: "/workspace/app",
+      });
       assert.deepStrictEqual((updates[0] as { modelSelection?: unknown }).modelSelection, {
         instanceId: "antigravity",
         model: "gemini-4-neon",
@@ -536,5 +545,12 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.strictEqual(standalone.release?.releaseId, "workspace-deploy");
       assert.strictEqual(standalone.release?.workspaceRoot, "/workspace/deploy");
+      const canceled = yield* handleVibeBoard({
+        action: "deploy_release",
+        releaseId: "rel-1" as never,
+        cancelPending: true,
+      }).pipe(Effect.provide(layer));
+      assert.include(canceled.detail, "Canceled pending automatic deploy");
+      assert.deepEqual(deployRequests[2], { releaseId: "rel-1", cancelPending: true });
     }),
 );

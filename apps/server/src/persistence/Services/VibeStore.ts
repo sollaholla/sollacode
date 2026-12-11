@@ -11,6 +11,7 @@ import {
   VibeDeployWorkflowFile,
   VibeItem,
   VibeNote,
+  VibeReleaseDeployStatus,
   VibeReleaseHistoryEntry,
   VibeReview,
   type VibeItemId,
@@ -94,9 +95,15 @@ export const VibeDeployExecution = Schema.Struct({
 });
 export type VibeDeployExecution = typeof VibeDeployExecution.Type;
 
+export const VibeStoredDeployStatus = Schema.Union([
+  VibeReleaseDeployStatus,
+  Schema.Literal("approval-required"),
+]);
+
 /** A release history entry as stored, including Deploy Agent scheduler bookkeeping. */
 export const VibeReleaseRecord = Schema.Struct({
   ...VibeReleaseHistoryEntry.fields,
+  deployStatus: Schema.NullOr(VibeStoredDeployStatus),
   workspaceIdentity: Schema.optionalKey(Schema.NullOr(Schema.String)),
   deployExecution: Schema.optionalKey(Schema.NullOr(VibeDeployExecution)),
   deployPromptMessageId: Schema.NullOr(MessageId),
@@ -176,11 +183,20 @@ export interface VibeStoreShape {
   readonly saveScopedBoard: (
     board: VibeStoredBoard,
     settings: ReadonlyMap<string, VibeWorkspaceSettings>,
+    disarmDeployRoot?: string,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly getWorkspaceSettings: (
     projectId: ProjectId,
     root: string,
   ) => Effect.Effect<Option.Option<VibeWorkspaceSettings>, ProjectionRepositoryError>;
+  readonly listWorkspaceSettings: (
+    projectId: ProjectId,
+    roots: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, VibeWorkspaceSettings>, ProjectionRepositoryError>;
+  readonly invalidateDeployExecution: (
+    threadId: ThreadId,
+    detail: string,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly saveWorkspaceSettings: (
     projectId: ProjectId,
     root: string,

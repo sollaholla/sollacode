@@ -336,7 +336,10 @@ const ProviderSessionDirectoryLayerLive = ProviderSessionDirectoryLive.pipe(
 // `create()`; `ProviderEventLoggers.layer` owns the shared native/canonical
 // NDJSON writers and is provided at the outer runtime layer so both
 // `ProviderService` and the per-instance drivers read the same logger pair.
+const VibeStoreLayerLive = VibeStoreLive.pipe(Layer.provide(PersistenceLayerLive));
+
 const ProviderLayerLive = ProviderServiceLive.pipe(
+  Layer.provide(VibeStoreLayerLive),
   Layer.provide(ProviderAdapterRegistryLive),
   Layer.provideMerge(ProviderSessionDirectoryLayerLive),
 );
@@ -467,7 +470,7 @@ const VmAgentTaskSchedulerLayerLive = VmAgentTaskSchedulerLive.pipe(
 // stays small enough for the compiler to resolve.
 const VibeLayerLive = VibeSchedulerLive.pipe(
   Layer.provideMerge(VibeBoardsLive),
-  Layer.provideMerge(VibeStoreLive),
+  Layer.provideMerge(VibeStoreLayerLive),
   Layer.provide(Layer.mergeAll(OrchestrationLayerLive, GitVcsDriver.layer)),
   Layer.provide(PersistenceLayerLive),
 );

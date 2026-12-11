@@ -2,6 +2,7 @@
 
 import {
   VIBE_MAX_ITEM_ATTACHMENTS,
+  ProviderInstanceId,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
   type ProjectId,
@@ -305,7 +306,52 @@ describe("VibeBoardPage", () => {
         expect(dialog).toBeTruthy();
         await act(async () => dialog?.querySelector("button")?.click());
       }
-      expect(container.textContent).toContain("Runs release deploy workflows & verification");
+      expect(container.textContent).toContain("Runs workspace and release deployments");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("binds a pending Deploy model reset to the directory where the draft was made", async () => {
+    const snapshot = makeSnapshot({});
+    const selection = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
+    const renderDirectory = (path: string) => {
+      fixture.boardResult = AsyncResult.success({
+        ...snapshot,
+        deployWorkspaceRoot: path,
+        board: { ...snapshot.board, deployModelSelection: selection },
+      });
+      return render();
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const apply = () =>
+      [...container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Apply",
+      );
+    try {
+      await renderDirectory("/workspace/first");
+      const reset = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reset Deploy Agent to match Release model"]',
+      );
+      expect(reset).not.toBeNull();
+      await act(async () => reset?.click());
+      expect(apply()).toBeDefined();
+      await renderDirectory("/workspace/second");
+      expect(apply()).toBeUndefined();
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+      await renderDirectory("/workspace/first");
+      await act(async () => apply()?.click());
+      expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployModelSelection: null,
+          expectedWorkspaceRoot: "/workspace/first",
+        },
+      });
     } finally {
       await unmount();
       container.remove();

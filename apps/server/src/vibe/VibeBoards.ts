@@ -335,6 +335,7 @@ export function toVibeReview(record: VibeReviewRecord): VibeReview {
 /** The client-facing release history entry, without Deploy Agent scheduler bookkeeping. */
 export function toVibeReleaseHistoryEntry(record: VibeReleaseRecord): VibeReleaseHistoryEntry {
   return {
+    pendingAutoDeploy: record.status === "shipping" && Boolean(record.deployExecution),
     releaseId: record.releaseId,
     projectId: record.projectId,
     baseBranch: record.baseBranch,
@@ -347,7 +348,8 @@ export function toVibeReleaseHistoryEntry(record: VibeReleaseRecord): VibeReleas
     landedCommits: record.landedCommits,
     createdAt: record.createdAt,
     shippedAt: record.shippedAt,
-    deployStatus: record.deployStatus ?? null,
+    deployStatus: record.deployStatus === "approval-required" ? null : record.deployStatus,
+    deployApprovalRequired: record.deployStatus === "approval-required",
     deployThreadId: record.deployThreadId ?? null,
     deploySummary: record.deploySummary ?? null,
     deployError: record.deployError ?? null,
@@ -618,27 +620,31 @@ export const make = Effect.gen(function* () {
     deployModelSelection: null,
   };
 
+  const legacyWorkspaceSettings = (
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+    root: string,
+  ): VibeWorkspaceSettings =>
+    !board.scopedSettings && root === context.deployWorkspaceRoot
+      ? {
+          ...emptySettings,
+          deployMode: board.deployMode,
+          deployWorkflowFiles: board.deployWorkflowFiles,
+          deployPrompt: board.deployPrompt,
+          deployModelSelection: board.deployModelSelection,
+          targetBranch: root === context.workspaceRoot ? board.targetBranch : null,
+        }
+      : !board.scopedSettings && root === context.workspaceRoot
+        ? { ...emptySettings, targetBranch: board.targetBranch }
+        : emptySettings;
+
   const workspaceSettings = (board: VibeStoredBoard, context: VibeProjectContext, root: string) =>
-    store.getWorkspaceSettings(board.projectId, root).pipe(
-      Effect.map(
-        Option.getOrElse(
-          (): VibeWorkspaceSettings =>
-            !board.scopedSettings && root === context.deployWorkspaceRoot
-              ? {
-                  ...emptySettings,
-                  deployMode: board.deployMode,
-                  deployWorkflowFiles: board.deployWorkflowFiles,
-                  deployPrompt: board.deployPrompt,
-                  deployModelSelection: board.deployModelSelection,
-                  targetBranch: root === context.workspaceRoot ? board.targetBranch : null,
-                }
-              : !board.scopedSettings && root === context.workspaceRoot
-                ? { ...emptySettings, targetBranch: board.targetBranch }
-                : emptySettings,
-        ),
-      ),
-      Effect.mapError(storeFailure("reading workspace settings")),
-    );
+    store
+      .getWorkspaceSettings(board.projectId, root)
+      .pipe(
+        Effect.map(Option.getOrElse(() => legacyWorkspaceSettings(board, context, root))),
+        Effect.mapError(storeFailure("reading workspace settings")),
+      );
 
   const scopedBoard: VibeBoardsShape["scopedBoard"] = (board, context) =>
     Effect.gen(function* () {
@@ -748,18 +754,22 @@ export const make = Effect.gen(function* () {
       const original = releases.some((release) => !release.workspaceRoot)
         ? yield* requireProject(board.projectId, { gitRepoPath: null, deployWorkspacePath: null })
         : context;
-      const configs = new Map<string, boolean>();
-      for (const root of new Set(
-        releases.map((release) => release.workspaceRoot ?? original.deployWorkspaceRoot),
-      )) {
-        configs.set(root, hasVibeDeployConfig(yield* workspaceSettings(board, context, root)));
-      }
+      const roots = [
+        ...new Set(
+          releases.map((release) => release.workspaceRoot ?? original.deployWorkspaceRoot),
+        ),
+      ];
+      const settings = yield* store
+        .listWorkspaceSettings(board.projectId, roots)
+        .pipe(Effect.mapError(storeFailure("reading release workspace settings")));
       return releases.map((release) => {
         const workspaceRoot = release.workspaceRoot ?? original.deployWorkspaceRoot;
         return {
           ...toVibeReleaseHistoryEntry(release),
           workspaceRoot,
-          deployConfigured: configs.get(workspaceRoot) ?? false,
+          deployConfigured: hasVibeDeployConfig(
+            settings.get(workspaceRoot) ?? legacyWorkspaceSettings(board, context, workspaceRoot),
+          ),
         };
       });
     });
@@ -918,6 +928,14 @@ export const make = Effect.gen(function* () {
     withLock(
       Effect.gen(function* () {
         const board = yield* ensureBoard(input.projectId);
+        if (
+          input.expectedGitRepoPath !== undefined &&
+          input.expectedGitRepoPath !== (board.gitRepoPath ?? null)
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "The saved repository selection changed. Refresh Release and try again.",
+          });
+        }
         const current = yield* requireProject(input.projectId, {
           gitRepoPath: board.gitRepoPath ?? null,
           deployWorkspacePath: board.deployWorkspacePath ?? null,
@@ -1108,8 +1126,18 @@ export const make = Effect.gen(function* () {
             targetBranch: input.targetBranch,
           });
         }
+        const deploySettings = settings.get(context.deployWorkspaceRoot);
+        const disarmDeployRoot =
+          input.deployMode === "manual" ||
+          ((nextDeployWorkflowFiles !== undefined || nextDeployPrompt !== undefined) &&
+            deploySettings &&
+            !hasVibeDeployConfig(deploySettings))
+            ? context.deployWorkspaceRoot
+            : undefined;
         yield* (
-          settings.size === 0 ? store.saveBoard(next) : store.saveScopedBoard(next, settings)
+          settings.size === 0
+            ? store.saveBoard(next)
+            : store.saveScopedBoard(next, settings, disarmDeployRoot)
         ).pipe(Effect.mapError(storeFailure("saving board settings")));
 
         if (input.gitRepoPath !== undefined) {
@@ -2425,6 +2453,7 @@ export const make = Effect.gen(function* () {
       const context = yield* requireProject(projectId, {
         gitRepoPath: storedBoard.gitRepoPath ?? null,
         deployWorkspacePath: storedBoard.deployWorkspacePath ?? null,
+        fresh: true,
       });
       const board = yield* scopedBoard(storedBoard, context);
       const [items, reviews, recentReleases] = yield* Effect.all([
@@ -2575,6 +2604,7 @@ export const make = Effect.gen(function* () {
       return {
         projectId,
         ...repositoryFields(context),
+        boardUpdatedAt: storedBoard.updatedAt,
         repositorySuggestions,
         stagedInOtherRepositories: NonNegativeInt.make(allStaged.length - stagedRecords.length),
         usesWorktrees,
@@ -3082,6 +3112,19 @@ export const make = Effect.gen(function* () {
         if ("releaseId" in input && Option.isNone(existing)) {
           return yield* new VibeNotFoundError({ detail: "That release no longer exists." });
         }
+        if ("releaseId" in input && input.cancelPending) {
+          const release = Option.getOrThrow(existing);
+          if (release.status !== "shipping" || !release.deployExecution) {
+            return yield* new VibeInvalidRequestError({
+              detail: "This release no longer has a pending automatic deploy.",
+            });
+          }
+          const next = { ...release, deployExecution: null };
+          yield* store
+            .saveRelease(next)
+            .pipe(Effect.mapError(storeFailure("disarming auto deploy")));
+          return next;
+        }
         const projectId =
           "projectId" in input ? input.projectId : Option.getOrThrow(existing).projectId;
         const context = yield* requireProject(projectId, { fresh: true });
@@ -3096,6 +3139,8 @@ export const make = Effect.gen(function* () {
         }
         if (
           Option.isNone(existing) &&
+          "projectId" in input &&
+          input.workspaceRoot === undefined &&
           context.deployWorkspacePath === null &&
           context.gitRepoPath !== null &&
           context.detection.kind !== "worktree"
