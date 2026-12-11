@@ -457,6 +457,36 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
     try {
       await act(async () => button(container, "Retry now").click());
       expect(container.textContent).toContain("All 1 agent slot is currently busy on this board.");
+      expect(button(container, "Move to end of queue")).toBeTruthy();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("renders HEAD-only mutation details when working-tree diff is empty and hides collapsed diff panel", async () => {
+    fixture.inspectReviewerEdit.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        diff: "",
+        truncated: false,
+        against: "check-start",
+        checkoutToken,
+        headChanged: true,
+        indexChanged: false,
+        baselineHead: "1".repeat(40),
+        currentHead: "2".repeat(40),
+      },
+    });
+    const { container, unmount } = await renderPanel({ item: pausedItem("review") });
+    try {
+      const diffPanel = container.querySelector<HTMLElement>(`#vibe-diff-panel-${ITEM_ID}`);
+      expect(diffPanel?.hidden).toBe(true);
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(diffPanel?.hidden).toBe(false);
+      expect(diffPanel?.textContent).toContain("HEAD commit changed");
+      const resume = button(container, "Resume anyway");
+      expect(resume.disabled).toBe(false);
+      expect(resume.getAttribute("aria-describedby")).toBe(`vibe-resume-hint-${ITEM_ID}`);
     } finally {
       await unmount();
     }

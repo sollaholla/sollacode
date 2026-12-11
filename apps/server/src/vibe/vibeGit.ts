@@ -448,6 +448,14 @@ export const inspectReviewerEdit = Effect.fn("inspectReviewerEdit")(function* (
         truncated: diff.stdoutTruncated ?? Buffer.byteLength(diff.stdout) >= maxOutputBytes,
         against,
         checkoutToken: checkoutFingerprint(current),
+        ...(original !== null
+          ? {
+              headChanged: original.head !== current.head,
+              indexChanged: original.indexTree !== current.indexTree,
+              baselineHead: original.head,
+              currentHead: current.head,
+            }
+          : {}),
       };
     }),
   );
@@ -520,26 +528,83 @@ export const commitVibeWorktreeLeftovers = (
   input: { readonly worktree: string; readonly title: string; readonly expectedTree?: string },
 ) =>
   Effect.gen(function* () {
-    const status = yield* git.run(input.worktree, ["status", "--porcelain=v1"]);
+    const status = yield* git.run(input.worktree, [
+      "status",
+      "--porcelain=v1",
+      "--ignore-submodules=none",
+    ]);
     if (status.exitCode !== 0) return { ok: false as const, detail: brief(status) };
     if (status.stdout.trim().length === 0) return { ok: true as const, committed: false };
+    if (input.expectedTree !== undefined) {
+      const indexInfo = yield* git.run(input.worktree, [
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "index",
+      ]);
+      const indexPath = firstLine(indexInfo.stdout);
+      if (indexInfo.exitCode !== 0 || !NodePath.isAbsolute(indexPath)) {
+        return { ok: false as const, detail: brief(indexInfo) };
+      }
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const dir = yield* Effect.acquireRelease(
+            Effect.tryPromise({
+              try: () => NodeFSP.mkdtemp(NodePath.join(NodePath.dirname(indexPath), "vibe-stage-")),
+              catch: (error) =>
+                new VibeGitError({ operation: "Backup Git index", detail: String(error) }),
+            }),
+            (d) => Effect.promise(() => NodeFSP.rm(d, { recursive: true, force: true })),
+          );
+          const backupIndex = NodePath.join(dir, "original-index");
+          yield* Effect.tryPromise({
+            try: () => copyGitIndexPreservingTimestamps(indexPath, backupIndex),
+            catch: (error) =>
+              new VibeGitError({ operation: "Copy Git index backup", detail: String(error) }),
+          });
+          const restoreBackup = () =>
+            Effect.tryPromise({
+              try: () => NodeFSP.rename(backupIndex, indexPath),
+              catch: () => undefined,
+            }).pipe(Effect.ignore);
+          const add = yield* git.run(input.worktree, ["add", "--all"]);
+          if (add.exitCode !== 0) {
+            yield* restoreBackup();
+            return { ok: false as const, detail: brief(add) };
+          }
+          const staged = yield* git.run(input.worktree, ["write-tree"]);
+          if (staged.exitCode !== 0) {
+            yield* restoreBackup();
+            return { ok: false as const, detail: brief(staged) };
+          }
+          if (firstLine(staged.stdout) !== input.expectedTree) {
+            yield* restoreBackup();
+            return {
+              ok: false as const,
+              detail: "The staged changes changed before commit.",
+              changed: true,
+            };
+          }
+          const head = yield* git.run(input.worktree, ["rev-parse", "HEAD^{tree}"]);
+          if (head.exitCode !== 0) {
+            yield* restoreBackup();
+            return { ok: false as const, detail: brief(head) };
+          }
+          if (firstLine(head.stdout) === input.expectedTree) {
+            return { ok: true as const, committed: false };
+          }
+          const commit = yield* git.run(input.worktree, [
+            "commit",
+            "--message",
+            `vibe: ${input.title.replace(/\s+/gu, " ").slice(0, 120)}`,
+          ]);
+          if (commit.exitCode !== 0) return { ok: false as const, detail: brief(commit) };
+          return { ok: true as const, committed: true };
+        }),
+      );
+    }
     const add = yield* git.run(input.worktree, ["add", "--all"]);
     if (add.exitCode !== 0) return { ok: false as const, detail: brief(add) };
-    if (input.expectedTree !== undefined) {
-      const staged = yield* git.run(input.worktree, ["write-tree"]);
-      if (staged.exitCode !== 0) return { ok: false as const, detail: brief(staged) };
-      if (firstLine(staged.stdout) !== input.expectedTree) {
-        return {
-          ok: false as const,
-          detail: "The staged changes changed before commit.",
-          changed: true,
-        };
-      }
-      const head = yield* git.run(input.worktree, ["rev-parse", "HEAD^{tree}"]);
-      if (head.exitCode !== 0) return { ok: false as const, detail: brief(head) };
-      if (firstLine(head.stdout) === input.expectedTree)
-        return { ok: true as const, committed: false };
-    }
     const commit = yield* git.run(input.worktree, [
       "commit",
       "--message",
@@ -1012,9 +1077,18 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
             // The branch is still at the expected commit. Undo only this tree
             // update, using Git's same local-change checks in the opposite direction.
             if (installed._tag === "Success") {
-              yield* gitFileOperation("Read updated target index", () =>
+              const copiedForRollback = yield* gitFileOperation("Read updated target index", () =>
                 copyGitIndexPreservingTimestamps(indexPath, staged),
-              );
+              ).pipe(Effect.result);
+              if (copiedForRollback._tag === "Failure") {
+                yield* gitFileOperation("Restore target index", () =>
+                  NodeFSP.rename(original, indexPath),
+                ).pipe(Effect.ignore);
+                return {
+                  kind: "blocked",
+                  detail: `${committed.failure.message}. Could not prepare target checkout rollback: ${copiedForRollback.failure.detail}`,
+                };
+              }
             }
             const restored = yield* git.run(
               target,

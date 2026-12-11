@@ -1025,9 +1025,52 @@ describe("VibeScheduler reviewer-edited decisions", () => {
             Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
             "paused",
           );
+          const acceptPaused = yield* Effect.result(
+            boards.acceptItem({ itemId: item.itemId, reviewId: review.reviewId }),
+          );
+          assert.strictEqual(acceptPaused._tag, "Failure");
           assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
         }),
       ),
+  );
+
+  it.effect("allows moving a commit-blocked item to the end of the queue to free its slot", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+        const item = yield* startItem(world, "Blocked commit item");
+        assert.ok(item.worktreePath);
+        const next = yield* boards.createItem({
+          projectId,
+          title: "Waiting item",
+          description: "Should start once commit-blocked item moves to queue",
+        });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "edited by reviewer\n");
+        yield* gradeAndSettle(world, review, passingGrades);
+        const pauseId = (yield* assertReviewerEditHold(item, next.itemId)).id;
+        const hook = NodePath.join(world.workspaceRoot, ".git", "hooks", "pre-commit");
+        NodeFS.writeFileSync(hook, "#!/bin/sh\necho 'blocked hook' >&2\nexit 1\n", { mode: 0o755 });
+        const preview = yield* boards.inspectReviewerEdit({ itemId: item.itemId, pauseId });
+        yield* boards.decideReviewerEdit({
+          itemId: item.itemId,
+          pauseId,
+          decision: "resume",
+          checkoutToken: preview.checkoutToken,
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).attention?.kind, "review-commit-blocked");
+        assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+        // Move the commit-blocked item to the end of the queue to release its reserved slot.
+        const requeued = yield* boards.retryItem(item.itemId, "end");
+        assert.strictEqual(requeued.status, "queued");
+        assert.isNull(requeued.attention);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(next.itemId)).status, "working");
+      }),
+    ),
   );
 
   for (const outcome of [

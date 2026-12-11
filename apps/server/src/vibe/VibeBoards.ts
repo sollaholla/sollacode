@@ -1928,15 +1928,11 @@ export const make = Effect.gen(function* () {
         }
         const board = yield* ensureBoard(item.projectId);
         const now = yield* nowIso;
-        if (item.attention.kind === "merge-blocked" || vibeItemHasBlockedCheckoutCommit(item)) {
+        if (
+          item.attention.kind === "merge-blocked" ||
+          (vibeItemHasBlockedCheckoutCommit(item) && placement !== "end")
+        ) {
           const retryReview = item.attention.kind === "review-commit-blocked";
-          if (vibeItemHasBlockedCheckoutCommit(item) && placement === "end") {
-            return yield* new VibeInvalidRequestError({
-              detail: retryReview
-                ? "Use Retry now to save the reviewed checkout."
-                : "Use Retry merge to save the release checkout.",
-            });
-          }
           yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree");
           // Keep the existing verdict and retry the failed Git step.
           const next: VibeItemRecord = {
@@ -1957,16 +1953,30 @@ export const make = Effect.gen(function* () {
           .queuePositionBounds(item.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
         const position = placement === "front" ? (bounds.min ?? 1) - 1 : (bounds.max ?? 0) + 1;
-        const reviewerFault =
-          item.attention.kind === "review-not-submitted" ||
-          item.attention.kind === "reviewer-edit-cancelled";
+        const wasCommitBlocked = vibeItemHasBlockedCheckoutCommit(item);
+        const wasReleaseCommitBlocked = item.attention.kind === "release-commit-blocked";
+        const resumeNote =
+          item.attention.kind === "reviewer-edit-cancelled"
+            ? "A previous attempt on this checkout was cancelled after checkout changes. Inspect the current checkout and verify the work before submitting."
+            : item.attention.kind === "review-not-submitted"
+              ? `The last review could not be used: ${item.attention.message} If the work is complete, verify it once more and submit it again.`
+              : `It stopped because: ${item.attention.message}`;
         const next: VibeItemRecord = {
           ...item,
           status: "queued",
           position,
           attention: null,
-          activeReviewId: item.reviewAcknowledgment ? null : item.activeReviewId,
+          activeReviewId:
+            item.reviewAcknowledgment || wasCommitBlocked ? null : item.activeReviewId,
           reviewAcknowledgment: null,
+          ...(wasReleaseCommitBlocked
+            ? {
+                releaseApprovedAt: null,
+                releaseDecision: null,
+                releaseAudit: null,
+                releaseWorkspaceFingerprint: null,
+              }
+            : {}),
           // A deleted chat cannot be resumed, and a chat that could not be opened
           // (before any prompt) cannot be opened again under the same command:
           // either way the item starts a new chat in the same worktree.
@@ -1989,12 +1999,15 @@ export const make = Effect.gen(function* () {
             item.attention.kind === "review-cap"
               ? item.reviewRound + board.maxReviewRounds
               : item.reviewRoundLimit,
-          resumeNote: reviewerFault
-            ? `The last review could not be used: ${item.attention.message} If the work is complete, verify it once more and submit it again.`
-            : `It stopped because: ${item.attention.message}`,
+          resumeNote,
           updatedAt: now,
         };
         yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("retrying the item")));
+        if (wasReleaseCommitBlocked) {
+          yield* recordReleaseMember(next, { itemId: item.itemId, status: "cancelled" }, now).pipe(
+            Effect.mapError(storeFailure("updating the release")),
+          );
+        }
         yield* addNote({
           item,
           kind: "system",
@@ -2112,6 +2125,11 @@ export const make = Effect.gen(function* () {
           if (targetReview === null) {
             return yield* new VibeNotFoundError({
               detail: "That review round no longer exists for this item.",
+            });
+          }
+          if (targetReview.status === "paused" || targetReview.status === "invalid") {
+            return yield* new VibeInvalidRequestError({
+              detail: "Paused or invalid review rounds cannot be accepted directly.",
             });
           }
         } else {

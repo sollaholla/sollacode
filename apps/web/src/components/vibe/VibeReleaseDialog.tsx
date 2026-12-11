@@ -657,7 +657,14 @@ function ReleaseHistoryRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {entry.releaseVersion ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold",
+                entry.status === "cancelled"
+                  ? "border-border bg-muted text-muted-foreground"
+                  : "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+              )}
+            >
               <TagIcon className="size-2.5" aria-hidden="true" />
               {entry.releaseVersion}
             </span>

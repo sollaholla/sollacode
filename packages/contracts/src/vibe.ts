@@ -523,6 +523,10 @@ export const VibeReviewerEditDiff = Schema.Struct({
   truncated: Schema.Boolean,
   against: Schema.Literals(["check-start", "check-start-commit", "head"]),
   checkoutToken: VibeCheckoutToken,
+  headChanged: Schema.optionalKey(Schema.Boolean),
+  indexChanged: Schema.optionalKey(Schema.Boolean),
+  baselineHead: Schema.optionalKey(Schema.String),
+  currentHead: Schema.optionalKey(Schema.String),
 });
 export type VibeReviewerEditDiff = typeof VibeReviewerEditDiff.Type;
 

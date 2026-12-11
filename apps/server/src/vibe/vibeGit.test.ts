@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 
 import {
   cleanUpVibeItem,
+  commitVibeWorktreeLeftovers,
   detectVibeWorkspace,
   fastForwardTargetToWorktree,
   inspectReviewerEdit,
@@ -380,6 +381,36 @@ describe("workspaceFingerprint", () => {
       write(repo, "scratch-b.txt", "untracked payload two\n");
       yield* inspectReviewerEdit(runner, repo, null);
       expect(countLoose()).toBe(beforeCount);
+    }),
+  );
+
+  it.effect("reports HEAD-only and index-only changes when the working tree is unchanged", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const baseline = yield* workspaceFingerprint(runner, repo, { persistObjects: true });
+      const oldHead = git(repo, "rev-parse", "HEAD");
+      git(repo, "commit", "--allow-empty", "-m", "amended metadata");
+      const newHead = git(repo, "rev-parse", "HEAD");
+      const diff = yield* inspectReviewerEdit(runner, repo, baseline);
+      expect(diff.diff).toBe("");
+      expect(diff.headChanged).toBe(true);
+      expect(diff.baselineHead).toBe(oldHead);
+      expect(diff.currentHead).toBe(newHead);
+      expect(diff.indexChanged).toBe(false);
+    }),
+  );
+
+  it.effect("restores the worktree index when expectedTree mismatches during leftover commit", () =>
+    Effect.gen(function* () {
+      initRepo();
+      write(repo, "untracked.txt", "keep unstaged\n");
+      const result = yield* commitVibeWorktreeLeftovers(runner, {
+        worktree: repo,
+        title: "Mismatch test",
+        expectedTree: "0".repeat(40),
+      });
+      expect(result).toMatchObject({ ok: false, changed: true });
+      expect(git(repo, "status", "--porcelain=v1")).toContain("?? untracked.txt");
     }),
   );
 });

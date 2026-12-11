@@ -419,6 +419,8 @@ function VibeReviewCard({
           )}
           {review.status === "passed" ? (
             <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" />
+          ) : review.status === "paused" ? (
+            <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" />
           ) : review.status === "failed" || review.status === "invalid" ? (
             <XCircleIcon className="size-3.5 shrink-0 text-destructive" />
           ) : null}
@@ -1250,14 +1252,16 @@ export function VibeItemDetailPanel({
                         {editPause.verificationFailed === false
                           ? `Files changed during the ${editPause.source === "release" ? "release audit" : "review"}.`
                           : editPause.verificationFailed
-                            ? "The checkout could not be verified after the check."
+                            ? `The checkout could not be verified after the ${editPause.source === "release" ? "release audit" : "review"}.`
                             : "The checkout changed or could not be verified."}
                       </p>
-                      <p id={`vibe-resume-hint-${item.itemId}`} className="text-foreground">
-                        {currentDiff?.result
-                          ? "Resume anyway accepts the inspected checkout. Cancel keeps the checkout and frees the slot."
-                          : "Inspect checkout changes first to enable Resume anyway. Cancel keeps the checkout and frees the slot."}
-                      </p>
+                      {!editPause.cancelling ? (
+                        <p id={`vibe-resume-hint-${item.itemId}`} className="text-foreground">
+                          {currentDiff?.result
+                            ? "Resume anyway accepts the inspected checkout. Cancel keeps the checkout and frees the slot."
+                            : "Inspect checkout changes first to enable Resume anyway. Cancel keeps the checkout and frees the slot."}
+                        </p>
+                      ) : null}
                     </>
                   ) : (
                     item.attention.message
@@ -1303,7 +1307,7 @@ export function VibeItemDetailPanel({
                           : "Checkout diff ready."
                         : ""}
                   </div>
-                  <div id={`vibe-diff-panel-${item.itemId}`}>
+                  <div id={`vibe-diff-panel-${item.itemId}`} hidden={!diffExpanded}>
                     {diffExpanded ? (
                       currentDiff?.stale ? (
                         <p role="alert" className="font-medium text-destructive">
@@ -1331,13 +1335,34 @@ export function VibeItemDetailPanel({
                             >
                               {currentDiff.result.diff}
                             </pre>
+                          ) : currentDiff.result.headChanged || currentDiff.result.indexChanged ? (
+                            <div className="space-y-1">
+                              {currentDiff.result.headChanged ? (
+                                <p>
+                                  HEAD commit changed (
+                                  <code className="font-mono">
+                                    {currentDiff.result.baselineHead?.slice(0, 8) ?? "previous"}
+                                  </code>{" "}
+                                  →{" "}
+                                  <code className="font-mono">
+                                    {currentDiff.result.currentHead?.slice(0, 8) ?? "current"}
+                                  </code>
+                                  ) without changing working-tree files.
+                                </p>
+                              ) : null}
+                              {currentDiff.result.indexChanged ? (
+                                <p>
+                                  Staged index state changed without changing working-tree files.
+                                </p>
+                              ) : null}
+                            </div>
                           ) : (
                             <p>No file differences in this comparison.</p>
                           )}
                           {currentDiff.result.truncated ? (
                             <p>
-                              Only the first part of the diff is shown. Resume accepts the entire
-                              inspected checkout.
+                              Only the first part of the diff is shown. Resume anyway accepts the
+                              entire inspected checkout.
                             </p>
                           ) : null}
                         </div>
@@ -1352,7 +1377,7 @@ export function VibeItemDetailPanel({
                       type="button"
                       size="xs"
                       aria-describedby={
-                        !currentDiff?.result ? `vibe-resume-hint-${item.itemId}` : undefined
+                        !editPause.cancelling ? `vibe-resume-hint-${item.itemId}` : undefined
                       }
                       disabled={
                         !currentDiff?.result ||
@@ -1395,9 +1420,7 @@ export function VibeItemDetailPanel({
                       ? "Retry merge"
                       : "Retry now"}
                   </Button>
-                  {item.attention.kind !== "merge-blocked" &&
-                  !vibeItemHasBlockedCheckoutCommit(item) &&
-                  !cancelled ? (
+                  {item.attention.kind !== "merge-blocked" ? (
                     <Button
                       type="button"
                       size="xs"
