@@ -39,12 +39,14 @@ Run from the repository root (`workspaceRoot`):
      - Switch with `git checkout <targetBranch>` **only** if `git status --porcelain` is completely clean.
    - **Dirty checkout / version drift guard:** Never discard, stash, or overwrite uncommitted working-tree changes, and never silently build a dirty deploy checkout as if it were the clean release commit.
      - If `git status --porcelain` is non-empty (whether already on `<targetBranch>` or prevented from switching to it), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"`, listing the dirty files and any version mismatch.
-     - Even on a clean working tree, check the printed `server`/`desktop` package versions against the currently installed `/Applications/Solla Code.app` `CFBundleShortVersionString`. If `apps/server/package.json` and `apps/desktop/package.json` disagree, or if `/Applications/Solla Code.app` is already running a newer semver than the checkout (which would silently downgrade or mask a newer local build), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` reporting the exact versions.
+     - Even on a clean working tree, check the printed `server`/`desktop` package versions against both the release target version (when the release context specifies an exact package version to ship) and the currently installed `/Applications/Solla Code.app` `CFBundleShortVersionString`. If `apps/server/package.json` and `apps/desktop/package.json` disagree, if the checkout version does not match an expected release package version, or if `/Applications/Solla Code.app` is already running a newer semver than the checkout (which would silently downgrade or mask a newer local build), stop and call `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` reporting the exact versions.
 2. **Check disk headroom:**
    ```bash
    df -h . "${TMPDIR:-/tmp}" /Applications
    ```
-   - Ensure there is enough free space across the repository, temp staging volume, and `/Applications` for desktop staging and packaging (at least ~5 GiB free; `scripts/build-install-desktop-release.ts` also enforces this programmatically at startup and before macOS packaging, attempting stale release retention once before failing, configurable via `T3CODE_MIN_RELEASE_DISK_BYTES`). If disk space is critically low, do not start the build; report the storage blocker via `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` (never `"build"`, since host disk exhaustion is an environmental blocker rather than a code/build failure).
+   - Desktop staging and packaging require at least ~5 GiB free across the repository, temp staging volume, and `/Applications`.
+   - `scripts/build-install-desktop-release.ts` enforces this programmatically across all three volumes (configurable via `T3CODE_MIN_RELEASE_DISK_BYTES`) after read-only preflight checks pass, and if free space is below 5 GiB it automatically runs one release-retention pass against `release/` before failing closed without starting any build.
+   - If disk space is below 5 GiB and `release/` has no stale artifacts that could recover headroom (or if Step 2 still exits with an `Insufficient free disk space` error after retention), stop and report the storage blocker via `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` (never `"build"`, since host disk exhaustion is an environmental blocker rather than a code/build failure).
 3. **Capture a pre-install log marker:**
    ```bash
    date -u '+%Y-%m-%dT%H:%M:%SZ'
@@ -60,6 +62,8 @@ From the repository root, run the checked-in desktop release installer:
 env -u ELECTRON_RUN_AS_NODE T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 node scripts/build-install-desktop-release.ts
 ```
 
+When deploying an explicit package version from the release context, also pass `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (for example `T3CODE_EXPECTED_RELEASE_VERSION=0.1.1013`) so the script enforces version alignment alongside its `apps/server/package.json` === `apps/desktop/package.json` check.
+
 Notes on what this script does:
 
 - **Optional Windows peer:** Discovers an online Windows SSH peer over Tailscale (or `T3CODE_WINDOWS_SSH_TARGET`), builds and installs the Windows x64 NSIS package over SSH, verifies health, and reuses the compiled build outputs for macOS. If no Windows peer is reachable, it skips Windows cleanly and proceeds with macOS. To force a macOS-only install, set `T3CODE_WINDOWS_SSH_TARGET=off` in the Deploy Agent's custom deploy prompt.
@@ -68,8 +72,12 @@ Notes on what this script does:
 
 Error handling:
 
-- If the command exits non-zero **without** printing `Release install scheduled`, stop immediately and call `vibe_submit_deploy_result` with `status: "failed"`, using `failureCategory: "configuration"` when the failure is a preflight guard (disk headroom, dirty checkout, or version mismatch) or `failureCategory: "build"` for compile/packaging failures, along with the exact error output.
-- If the Windows SSH step failed **and** the macOS fallback still printed `Release install scheduled`, note the Windows error before handing off to Step 3 so you report the partial failure accurately after relaunch.
+- If the command exits non-zero **without** printing `Release install scheduled`, stop immediately and call `vibe_submit_deploy_result` with `status: "failed"`, using:
+  - `failureCategory: "configuration"` for preflight guards (insufficient disk headroom, dirty checkout, package/expected version mismatch),
+  - `failureCategory: "artifact"` for bundle or code-signature preflight verification failures (`install-solla-code-update.sh --mode preflight`),
+  - `failureCategory: "build"` for compile or packaging failures,
+    along with the exact error output.
+- If the Windows SSH step failed **and** the macOS fallback still printed `Release install scheduled`, note the Windows error before handing off to Step 3 so you report the partial failure accurately after relaunch (use `failureCategory: "build"` if Windows packaging failed, `"rollout"` if SSH transfer/install/relaunch failed, or `"verification"` if Windows post-install health/version checks failed).
 
 ## 3. Hand Off Across the App Restart
 
@@ -100,7 +108,7 @@ After Vibe resumes this thread in the newly launched Solla Code:
      - `summary`: concise note with the landed commit SHA(s), installed version, target platform(s), and verified health URL.
    - **Failure** (rollback occurred, installer errored, or Windows SSH step failed):
      - `status: "failed"`
-     - `failureCategory`: use `"configuration"` for preflight/environment blockers (dirty checkout, version drift, insufficient host disk space), `"build"` only for actual compile/packaging failures, `"rollout"` for installer/rollback failures, and `"verification"` for post-restart health/version failures.
+     - `failureCategory`: use `"configuration"` for preflight/environment blockers (dirty checkout, version drift, insufficient host disk space), `"artifact"` for bundle/code-signature preflight verification failures, `"build"` for compile/packaging failures (macOS or Windows), `"rollout"` for detached installer/rollback or Windows SSH install/relaunch failures, and `"verification"` for post-restart macOS or Windows health/version check failures.
      - `summary`: what succeeded vs. what failed.
      - `error`: actionable error citing the relevant lines from `release/desktop-release-install.log` or the build output.
 4. End your reply with `AGENT_STOP` on its own line.

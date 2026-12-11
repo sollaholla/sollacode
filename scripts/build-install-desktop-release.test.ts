@@ -1,16 +1,22 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads the checked-in t3.json action as a fixture.
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES,
+  InsufficientDiskHeadroomError,
   assertCleanReleaseCheckout,
   assertExpectedReleaseVersion,
+  assertMatchingPackageVersions,
   assertSufficientDiskHeadroom,
   assertSufficientReleaseDiskHeadroom,
   buildInstallerArgs,
   parseProcessTable,
+  parseStorageMaintenanceOutput,
+  reclaimReleaseArtifacts,
   resolveConfiguredDesktopPid,
   resolveDesktopAppPath,
   resolveDesktopBackendPid,
@@ -20,6 +26,7 @@ import {
   resolveMinDiskHeadroomBytes,
   resolveReleaseArtifactPath,
   resolveRequireCleanCheckout,
+  resolveStorageSettingsPath,
   type DesktopReleaseContext,
 } from "./build-install-desktop-release.ts";
 
@@ -263,10 +270,59 @@ describe("build-install-desktop-release", () => {
           throw new Error("cleanup failed");
         },
       }),
-    ).rejects.toThrow(/Insufficient free disk space at staging tmpdir \(\/tmp\)/);
+    ).rejects.toThrow(InsufficientDiskHeadroomError);
+
+    // Fails closed when reclaimSpace returns 0 or insufficient bytes.
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => 1024,
+        reclaimSpace: async () => 0,
+      }),
+    ).rejects.toThrow(InsufficientDiskHeadroomError);
+
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => 1024,
+        reclaimSpace: async () => 512,
+      }),
+    ).rejects.toThrow(InsufficientDiskHeadroomError);
+
+    // Non-headroom errors (statfs ENOENT/EACCES, NaN readings) must NOT trigger destructive reclaimSpace.
+    let nonHeadroomReclaimCalls = 0;
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "staging tmpdir", path: "/missing" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => {
+          throw new Error("ENOENT: no such file or directory");
+        },
+        reclaimSpace: async () => {
+          nonHeadroomReclaimCalls += 1;
+          return 1024;
+        },
+      }),
+    ).rejects.toThrow(/ENOENT/);
+    expect(nonHeadroomReclaimCalls).toBe(0);
+
+    await expect(
+      assertSufficientReleaseDiskHeadroom({
+        targets: [{ label: "repository", path: "/repo" }],
+        minBytes: fiveGiB,
+        readAvailableBytes: async () => Number.NaN,
+        reclaimSpace: async () => {
+          nonHeadroomReclaimCalls += 1;
+          return 1024;
+        },
+      }),
+    ).rejects.toThrow(/Unable to determine available disk space/);
+    expect(nonHeadroomReclaimCalls).toBe(0);
   });
 
-  it("enforces opt-in clean-checkout and expected release version guards", () => {
+  it("enforces opt-in clean-checkout, package-version, and expected release version guards", () => {
     expect(resolveRequireCleanCheckout(undefined)).toBe(false);
     expect(resolveRequireCleanCheckout("0")).toBe(false);
     expect(resolveRequireCleanCheckout("false")).toBe(false);
@@ -289,6 +345,13 @@ describe("build-install-desktop-release", () => {
     ).toThrow(/dirty working tree at \/repo \(2 uncommitted change\(s\)\)/);
 
     expect(() =>
+      assertMatchingPackageVersions({ serverVersion: "0.1.1013", desktopVersion: "0.1.1013" }),
+    ).not.toThrow();
+    expect(() =>
+      assertMatchingPackageVersions({ serverVersion: "0.1.1013", desktopVersion: "0.1.1014" }),
+    ).toThrow(/Release package version mismatch/);
+
+    expect(() =>
       assertExpectedReleaseVersion({ actualVersion: "0.1.1013", expectedVersion: undefined }),
     ).not.toThrow();
     expect(() =>
@@ -297,5 +360,85 @@ describe("build-install-desktop-release", () => {
     expect(() =>
       assertExpectedReleaseVersion({ actualVersion: "0.1.1014", expectedVersion: "v0.1.1013" }),
     ).toThrow(/Release version mismatch: checkout version is 0\.1\.1014, expected 0\.1\.1013/);
+    // Bare "v" / "V" must fail closed rather than silently disabling the version check.
+    expect(() =>
+      assertExpectedReleaseVersion({ actualVersion: "0.1.1013", expectedVersion: "v" }),
+    ).toThrow(/Invalid expected release version/);
+    expect(() =>
+      assertExpectedReleaseVersion({ actualVersion: "0.1.1013", expectedVersion: "V" }),
+    ).toThrow(/Invalid expected release version/);
+
+    expect(resolveStorageSettingsPath(undefined, "/Users/me")).toBe(
+      "/Users/me/.solla-code/userdata/settings.json",
+    );
+    expect(resolveStorageSettingsPath("   ", "/Users/me")).toBe(
+      "/Users/me/.solla-code/userdata/settings.json",
+    );
+    expect(resolveStorageSettingsPath(" /custom/home ", "/Users/me")).toBe(
+      "/custom/home/userdata/settings.json",
+    );
+  });
+
+  it("parses storage maintenance output and passes --release-root with stderr diagnostics", async () => {
+    expect(parseStorageMaintenanceOutput("")).toEqual({ removedCount: 0, reclaimedBytes: 0 });
+    expect(
+      parseStorageMaintenanceOutput(
+        '{"event":"release storage cleanup","removed":[{"path":"/a","bytes":100},{"path":"/b","bytes":250}]}\n',
+      ),
+    ).toEqual({ removedCount: 2, reclaimedBytes: 350 });
+
+    const tmpRepo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-reclaim-test-"));
+    try {
+      const releaseDir = NodePath.join(tmpRepo, "release");
+      const maintenanceDir = NodePath.join(tmpRepo, "apps", "desktop", "src");
+      NodeFS.mkdirSync(maintenanceDir, { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(maintenanceDir, "storage-maintenance.ts"), "");
+
+      // Returns 0 cleanly when release/ does not exist yet.
+      expect(
+        await reclaimReleaseArtifacts({
+          repoRoot: tmpRepo,
+          artifactPath: NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+          settingsPath: "/Users/me/.solla-code/userdata/settings.json",
+          env: {},
+        }),
+      ).toBe(0);
+
+      // Works when release/ exists even if release/mac/ does not exist yet, and surfaces stderr.
+      NodeFS.mkdirSync(releaseDir, { recursive: true });
+      let receivedArgs: ReadonlyArray<string> = [];
+      const stdoutLogs: Array<string> = [];
+      const stderrLogs: Array<string> = [];
+      const reclaimed = await reclaimReleaseArtifacts({
+        repoRoot: tmpRepo,
+        artifactPath: NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+        settingsPath: "/Users/me/.solla-code/userdata/settings.json",
+        env: {},
+        execMaintenance: async (_scriptPath, args) => {
+          receivedArgs = args;
+          return {
+            stdout:
+              '{"event":"release storage cleanup","removed":[{"path":"/win/old.exe","bytes":1048576}]}\n',
+            stderr: "diagnostic warning",
+          };
+        },
+        logStdout: (message) => stdoutLogs.push(message),
+        logStderr: (message) => stderrLogs.push(message),
+      });
+
+      expect(receivedArgs).toEqual([
+        "--release-root",
+        releaseDir,
+        "--artifact",
+        NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+        "--settings",
+        "/Users/me/.solla-code/userdata/settings.json",
+      ]);
+      expect(reclaimed).toBe(1048576);
+      expect(stderrLogs).toEqual(["diagnostic warning\n"]);
+      expect(stdoutLogs.join("")).toContain("Reclaimed 0.00 GiB from 1 stale release artifact(s)");
+    } finally {
+      NodeFS.rmSync(tmpRepo, { recursive: true, force: true });
+    }
   });
 });

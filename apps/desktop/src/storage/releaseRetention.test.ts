@@ -3,7 +3,11 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, expect, it } from "vite-plus/test";
-import { cleanupReleaseArtifacts, planReleaseCleanup } from "./releaseRetention.ts";
+import {
+  cleanupReleaseArtifacts,
+  cleanupReleaseRoot,
+  planReleaseCleanup,
+} from "./releaseRetention.ts";
 import { storageCleanupEnabled } from "./storageCleanupSettings.ts";
 
 const NOW = 100 * 86_400_000;
@@ -118,11 +122,18 @@ it("reads the disable switch and fails closed for malformed settings", async () 
   }
 });
 
+async function markSollaRepoRoot(repoRoot: string) {
+  const desktopDir = NodePath.join(repoRoot, "apps", "desktop");
+  await NodeFSP.mkdir(desktopDir, { recursive: true });
+  await NodeFSP.writeFile(NodePath.join(desktopDir, "package.json"), '{"name":"@t3tools/desktop"}');
+}
+
 it("prunes sibling platform directories, root release/ packages, and stale subdirectories symmetrically", async () => {
   const tmpRoot = await NodeFSP.mkdtemp(
     NodePath.join(NodeOS.tmpdir(), "solla-release-retention-multi-"),
   );
   roots.push(tmpRoot);
+  await markSollaRepoRoot(tmpRoot);
   const releaseRoot = NodePath.join(tmpRoot, "release");
   const macDir = NodePath.join(releaseRoot, "mac");
   const winDir = NodePath.join(releaseRoot, "win");
@@ -169,7 +180,8 @@ it("prunes sibling platform directories, root release/ packages, and stale subdi
     },
   });
 
-  expect(openPathCalls).toBe(1);
+  // Fresh open-file inventory is queried before every candidate unlink (3 obsolete artifacts).
+  expect(openPathCalls).toBe(3);
   expect(removed.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
     [
       name(900, "arm64", "dmg"),
@@ -197,6 +209,7 @@ it("resolves sibling platform roots even when installing from a nested release/m
     NodePath.join(NodeOS.tmpdir(), "solla-release-retention-nested-"),
   );
   roots.push(tmpRoot);
+  await markSollaRepoRoot(tmpRoot);
   const releaseRoot = NodePath.join(tmpRoot, "release");
   const macDir = NodePath.join(releaseRoot, "mac");
   const hotfixSubdir = NodePath.join(macDir, "hotfix");
@@ -251,6 +264,7 @@ it("keeps five distinct versions when duplicate copies exist across subdirectori
     NodePath.join(NodeOS.tmpdir(), "solla-release-retention-dupes-"),
   );
   roots.push(tmpRoot);
+  await markSollaRepoRoot(tmpRoot);
   const releaseRoot = NodePath.join(tmpRoot, "release");
   const macDir = NodePath.join(releaseRoot, "mac");
   const hotfixSubdir = NodePath.join(macDir, "hotfix");
@@ -289,15 +303,16 @@ it("keeps five distinct versions when duplicate copies exist across subdirectori
   }
 });
 
-it("stays confined to artifactDir when parent is not an anchored release/ directory", async () => {
+it("stays confined to artifactDir when release/ lacks repo markers or parent is unanchored", async () => {
   const tmpRoot = await NodeFSP.mkdtemp(
     NodePath.join(NodeOS.tmpdir(), "solla-release-retention-unanchored-"),
   );
   roots.push(tmpRoot);
-  const downloadsDir = NodePath.join(tmpRoot, "Downloads");
-  const macDir = NodePath.join(downloadsDir, "mac");
+  // Even a personal archive named Downloads/release/mac without repo markers must stay confined.
+  const archiveReleaseDir = NodePath.join(tmpRoot, "Downloads", "release");
+  const macDir = NodePath.join(archiveReleaseDir, "mac");
   const macArchiveDir = NodePath.join(macDir, "archive");
-  const winDir = NodePath.join(downloadsDir, "win");
+  const winDir = NodePath.join(archiveReleaseDir, "win");
   await NodeFSP.mkdir(macArchiveDir, { recursive: true });
   await NodeFSP.mkdir(winDir, { recursive: true });
 
@@ -321,11 +336,103 @@ it("stays confined to artifactDir when parent is not an anchored release/ direct
     openPaths: async () => new Set(),
   });
 
-  // Only the obsolete artifact directly inside Downloads/mac is pruned; win/ and mac/archive/ are untouched.
+  // Only the obsolete artifact directly inside Downloads/release/mac is pruned; win/ and mac/archive/ are untouched.
   expect(removed.map((entry) => NodePath.basename(entry.path))).toEqual([name(1001)]);
   expect(await NodeFSP.readFile(NodePath.join(macArchiveDir, name(900)), "utf8")).toBe("data");
   expect(await NodeFSP.readFile(NodePath.join(winDir, name(950, "x64", "exe")), "utf8")).toBe(
     "data",
+  );
+});
+
+it("re-queries openPaths per candidate, handles ENOENT races, and rejects symlinked directories", async () => {
+  const tmpRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-security-"),
+  );
+  roots.push(tmpRoot);
+  await markSollaRepoRoot(tmpRoot);
+  const releaseRoot = NodePath.join(tmpRoot, "release");
+  const macDir = NodePath.join(releaseRoot, "mac");
+  const externalDir = NodePath.join(tmpRoot, "external-keep");
+  await NodeFSP.mkdir(macDir, { recursive: true });
+  await NodeFSP.mkdir(externalDir, { recursive: true });
+
+  const writeAged = async (filePath: string) => {
+    await NodeFSP.writeFile(filePath, "data");
+    await NodeFSP.utimes(filePath, 0, 0);
+  };
+
+  // Symlinked win/ and symlinked child dir under mac/ pointing outside release/ must never be traversed.
+  await writeAged(NodePath.join(externalDir, name(900, "x64", "exe")));
+  await writeAged(NodePath.join(externalDir, name(901)));
+  await NodeFSP.symlink(externalDir, NodePath.join(releaseRoot, "win"));
+  await NodeFSP.symlink(externalDir, NodePath.join(macDir, "linked-subdir"));
+
+  // 8 mac zips (1..8) => candidates are 3, 2, 1.
+  // Call 1 (for 3): returns empty -> 3 is deleted.
+  // Call 2 (for 2): reports 2 as now open -> 2 must be preserved (TOCTOU protection).
+  // Call 3 (for 1): deletes 1 concurrently before unlink -> ENOENT race is skipped cleanly.
+  for (const patch of [1, 2, 3, 4, 5, 6, 7, 8]) {
+    await writeAged(NodePath.join(macDir, name(patch)));
+  }
+
+  let call = 0;
+  const removed = await cleanupReleaseArtifacts({
+    artifactPath: NodePath.join(macDir, name(8)),
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => {
+      call += 1;
+      if (call === 2) {
+        return new Set([NodePath.join(macDir, name(2))]);
+      }
+      if (call === 3) {
+        await NodeFSP.unlink(NodePath.join(macDir, name(1)));
+      }
+      return new Set();
+    },
+  });
+
+  expect(call).toBe(3);
+  expect(removed.map((entry) => NodePath.basename(entry.path))).toEqual([name(3)]);
+  expect(await NodeFSP.readFile(NodePath.join(macDir, name(2)), "utf8")).toBe("data");
+  expect(await NodeFSP.readFile(NodePath.join(externalDir, name(900, "x64", "exe")), "utf8")).toBe(
+    "data",
+  );
+  expect(await NodeFSP.readFile(NodePath.join(externalDir, name(901)), "utf8")).toBe("data");
+});
+
+it("prunes stale release/win and root release/ artifacts via cleanupReleaseRoot even before release/mac exists", async () => {
+  const tmpRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-prebuild-"),
+  );
+  roots.push(tmpRoot);
+  await markSollaRepoRoot(tmpRoot);
+  const releaseRoot = NodePath.join(tmpRoot, "release");
+  const winDir = NodePath.join(releaseRoot, "win");
+  await NodeFSP.mkdir(winDir, { recursive: true });
+
+  const writeAged = async (filePath: string) => {
+    await NodeFSP.writeFile(filePath, "data");
+    await NodeFSP.utimes(filePath, 0, 0);
+  };
+
+  for (const patch of [950, 960, 970, 980, 990, 1000]) {
+    await writeAged(NodePath.join(winDir, name(patch, "x64", "exe")));
+  }
+  for (const patch of [900, 901, 902, 903, 904, 905]) {
+    await writeAged(NodePath.join(releaseRoot, name(patch, "arm64", "dmg")));
+  }
+
+  const removed = await cleanupReleaseRoot({
+    releaseRoot,
+    preserveArtifactPath: NodePath.join(releaseRoot, "mac", name(1014)),
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+
+  expect(removed.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
+    [name(900, "arm64", "dmg"), name(950, "x64", "exe")].toSorted(),
   );
 });
 
