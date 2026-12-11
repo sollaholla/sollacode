@@ -90,6 +90,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -98,6 +99,7 @@ import {
   type HTMLAttributes,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
 import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
@@ -261,10 +263,12 @@ function TicketChatModeSetting({
   board,
   environmentId,
   projectId,
+  settingsScrollRef,
 }: {
   readonly board: Pick<VibeBoard, "reuseChats" | "updatedAt">;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly settingsScrollRef: RefObject<HTMLDivElement | null>;
 }) {
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const showInlineHelp = useMediaQuery("max-sm");
@@ -274,13 +278,30 @@ function TicketChatModeSetting({
   const [pending, setPending] = useState<{ readonly reuseChats: boolean } | null>(null);
   const [receipt, setReceipt] = useState<typeof board | null>(null);
   const saveTail = useRef(Promise.resolve());
+  const noteRef = useRef<HTMLDivElement>(null);
+  const revealNote = useRef(false);
 
   // The save response can arrive before the board subscription publishes its next snapshot.
   const savedMode = receipt && receipt.updatedAt >= board.updatedAt ? receipt : board;
   const reuseChats = pending?.reuseChats ?? savedMode.reuseChats;
 
+  useLayoutEffect(() => {
+    if (reuseChats || !revealNote.current) return;
+    revealNote.current = false;
+    const note = noteRef.current;
+    const settings = settingsScrollRef.current;
+    if (!note || !settings) return;
+
+    // Reveal the new content before paint without scrolling the board or moving focus.
+    const bottom =
+      settings.getBoundingClientRect().top + settings.clientTop + settings.clientHeight;
+    const clipped = Math.ceil(note.getBoundingClientRect().bottom - bottom);
+    if (clipped > 0) settings.scrollTop += clipped;
+  }, [reuseChats, settingsScrollRef]);
+
   function saveMode(reuseChats: boolean) {
     const choice = { reuseChats };
+    revealNote.current = !reuseChats;
     setPending(choice);
     // Keep writes in input order when the user moves through the group during a save.
     saveTail.current = saveTail.current.then(async () => {
@@ -385,6 +406,7 @@ function TicketChatModeSetting({
       </div>
       {!reuseChats ? (
         <div
+          ref={noteRef}
           role="note"
           className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-950 dark:text-amber-200"
         >
@@ -1236,6 +1258,7 @@ export function VibeBoardPage({
   });
 
   const mobileLayout = useIsMobile();
+  const settingsScrollRef = useRef<HTMLDivElement>(null);
   const columnId = useId();
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -2410,6 +2433,7 @@ export function VibeBoardPage({
         {board ? (
           <div
             id="vibe-board-model-settings"
+            ref={settingsScrollRef}
             className={cn(
               "flex min-w-0 flex-col gap-2.5 border-b border-border/70 bg-muted/20 px-3 py-2.5 max-h-[32dvh] shrink-0 overflow-y-auto md:max-h-[min(40dvh,max(12rem,calc(100dvh-30rem)))] md:px-5",
               !mobileModelsOpen && "max-md:hidden",
@@ -2834,6 +2858,7 @@ export function VibeBoardPage({
               board={board}
               environmentId={environmentId}
               projectId={projectId}
+              settingsScrollRef={settingsScrollRef}
             />
           </div>
         ) : null}

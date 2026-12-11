@@ -745,6 +745,19 @@ describe("VibeBoardPage", () => {
   const freshChatTradeoff =
     "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 
+  function expectNoteInSettings(note: Element, settings: HTMLElement) {
+    const bounds = note.getBoundingClientRect();
+    const top = settings.getBoundingClientRect().top + settings.clientTop;
+    expect(bounds.top).toBeGreaterThanOrEqual(top - 1);
+    expect(bounds.bottom).toBeLessThanOrEqual(top + settings.clientHeight + 1);
+  }
+
+  function getSettingsScrollport() {
+    const panel = document.getElementById("vibe-board-model-settings");
+    if (!panel) throw new Error("Missing board settings scrollport");
+    return panel;
+  }
+
   it("shows the inline tradeoff only when Fresh per round is selected", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: true }));
     const container = document.createElement("div");
@@ -787,7 +800,7 @@ describe("VibeBoardPage", () => {
         .mockImplementationOnce(() => firstUpdate)
         .mockResolvedValueOnce({ _tag: "Success", value: savedReuse })
         .mockResolvedValueOnce({ _tag: "Failure" });
-      await page.viewport(1280, 800);
+      await page.viewport(1024, 640);
       await import("../../index.css");
       const container = document.createElement("div");
       container.style.height = "100dvh";
@@ -804,8 +817,12 @@ describe("VibeBoardPage", () => {
         await expect.element(fresh).not.toBeChecked();
         await expect.element(tooltip).not.toBeInTheDocument();
 
-        group.element().scrollIntoView({ block: "center" });
-        await act(async () => reuse.element().focus());
+        const panel = getSettingsScrollport();
+        expect(panel.scrollHeight).toBeGreaterThan(panel.clientHeight);
+        const panelBottom =
+          panel.getBoundingClientRect().top + panel.clientTop + panel.clientHeight;
+        panel.scrollTop += Math.ceil(reuse.element().getBoundingClientRect().bottom - panelBottom);
+        await act(async () => reuse.element().focus({ preventScroll: true }));
         await act(async () => userEvent.keyboard("{ArrowRight}"));
         await expect.element(fresh).toHaveFocus();
         expect(fixture.updateBoard).toHaveBeenLastCalledWith({
@@ -819,6 +836,7 @@ describe("VibeBoardPage", () => {
 
         const note = page.getByRole("note");
         await expect.element(note).toHaveTextContent(freshChatTradeoff);
+        expectNoteInSettings(note.element(), panel);
 
         await act(async () => finishFirstUpdate());
         fixture.boardResult = AsyncResult.success({ ...original });
@@ -865,7 +883,7 @@ describe("VibeBoardPage", () => {
   );
 
   defineTest.runIf(inBrowser)("shows the tradeoff inline at 320px without an overlay", async () => {
-    const { page, userEvent } = await import("vite-plus/test/browser");
+    const { page } = await import("vite-plus/test/browser");
     const savedFresh = makeSnapshot({ reuseChats: false, updatedAt: "2026-12-10T10:01:00.000Z" });
     fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: true }));
     fixture.updateBoard.mockResolvedValueOnce({ _tag: "Success", value: savedFresh });
@@ -892,12 +910,14 @@ describe("VibeBoardPage", () => {
         expect(width).toBeGreaterThanOrEqual(44);
       }
       await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
-      group.element().scrollIntoView({ block: "center" });
-      await act(async () => reuse.element().focus());
-      await act(async () => userEvent.keyboard("{ArrowRight}"));
+      const panel = getSettingsScrollport();
+      panel.scrollTop = panel.scrollHeight;
+      await act(async () => fresh.click());
       await expect.element(fresh).toHaveFocus();
       await expect.element(fresh).toBeChecked();
-      await expect.element(page.getByRole("note")).toHaveTextContent(freshChatTradeoff);
+      const note = page.getByRole("note");
+      await expect.element(note).toHaveTextContent(freshChatTradeoff);
+      expectNoteInSettings(note.element(), panel);
       await expect.element(tooltip).not.toBeInTheDocument();
       await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
     } finally {

@@ -359,6 +359,21 @@ async function checkPhone(width, height) {
     for (const name of ["Reuse chats", "Fresh per round"]) {
       await checkBounds(chatMode.getByRole("radio", { name }), { touch: true });
     }
+    await settings.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await chatMode.getByRole("radio", { name: "Fresh per round" }).tap();
+    const chatNote = settings.getByRole("note");
+    NodeAssert.ok(
+      await chatNote.evaluate((el) => {
+        const panel = el.closest("#vibe-board-model-settings");
+        const panelTop = panel.getBoundingClientRect().top + panel.clientTop;
+        const note = el.getBoundingClientRect();
+        return note.top >= panelTop - 1 && note.bottom <= panelTop + panel.clientHeight + 1;
+      }),
+      "Fresh per round note was clipped after selection",
+    );
+    await chatMode.getByRole("radio", { name: "Reuse chats" }).tap();
     const presets = settings
       .getByText("Presets", { exact: true })
       .locator("..")
