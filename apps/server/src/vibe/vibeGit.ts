@@ -1,5 +1,4 @@
 // @effect-diagnostics nodeBuiltinImport:off - Release snapshots use an isolated temporary Git index.
-import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -10,9 +9,11 @@ import {
   type VibeReleaseCommit,
   type VibeReleaseFileStatus,
   type VibeReleaseMergeStatus,
+  type VibeReviewerEditDiff,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 
 /**
  * Git work for Vibe items: one worktree and branch per item, and landing a
@@ -27,6 +28,7 @@ import * as Schema from "effect/Schema";
 export interface GitRunResult {
   readonly exitCode: number;
   readonly stdout: string;
+  readonly stdoutTruncated?: boolean;
   readonly stderr: string;
 }
 
@@ -161,7 +163,6 @@ export const ensureLocalBranch = (
     return { ok: true as const, created: true };
   });
 
-const FINGERPRINT_MAX_DIFF_BYTES = 32 * 1024 * 1024;
 const PREVIEW_DIFF_MAX_CHARS = 120_000;
 const PREVIEW_MAX_COMMITS = 50;
 const DETAIL_MAX_CHARS = 600;
@@ -227,28 +228,58 @@ export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
     return { kind: "worktree", baseBranch, repositoryRoot } satisfies VibeWorkspaceDetection;
   });
 
-/**
- * The checkout's state: its commit plus a hash of every uncommitted change.
- * Two equal fingerprints mean nobody changed tracked or untracked files in
- * between. Ignored files (build output, coverage) are left out on purpose, so
- * a reviewer running the tests does not count as editing.
- */
+/** Captures the commit, staged tree and full git-visible checkout, including untracked file contents. */
 export const workspaceFingerprint = (git: VibeGitRunner, cwd: string) =>
-  Effect.gen(function* () {
-    const head = yield* git.run(cwd, ["rev-parse", "HEAD"]);
-    const status = yield* git.run(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
-    const diff = yield* git.run(cwd, ["diff", "HEAD", "--binary", "--no-ext-diff"], {
-      maxOutputBytes: FINGERPRINT_MAX_DIFF_BYTES,
-    });
-    if (head.exitCode !== 0 || status.exitCode !== 0) return null;
-    return NodeCrypto.createHash("sha256")
-      .update(head.stdout)
-      .update("\0")
-      .update(status.stdout)
-      .update("\0")
-      .update(diff.stdout)
-      .digest("hex");
-  });
+  snapshotVibeCheckout(git, cwd).pipe(
+    Effect.map(
+      ({ head, indexTree, worktreeTree }) => `tree-v1:${head}:${indexTree}:${worktreeTree}`,
+    ),
+  );
+
+const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+
+export function checkoutFromFingerprint(value: string | null): VibeCheckoutSnapshot | null {
+  const [version, head, indexTree, worktreeTree, extra] = value?.split(":") ?? [];
+  return version === "tree-v1" &&
+    extra === undefined &&
+    head &&
+    indexTree &&
+    worktreeTree &&
+    [head, indexTree, worktreeTree].every((id) => objectId.test(id))
+    ? { head, indexTree, worktreeTree }
+    : null;
+}
+
+export const inspectReviewerEdit = Effect.fn("inspectReviewerEdit")(function* (
+  git: VibeGitRunner,
+  checkout: string,
+  baseline: string | null,
+): Effect.fn.Return<VibeReviewerEditDiff, VibeGitError> {
+  const current = yield* snapshotVibeCheckout(git, checkout);
+  const original = checkoutFromFingerprint(baseline);
+  const maxOutputBytes = 256 * 1024;
+  const diff = yield* git.run(
+    checkout,
+    [
+      "diff",
+      "--no-ext-diff",
+      "--no-textconv",
+      "--no-color",
+      original?.worktreeTree ?? current.head,
+      current.worktreeTree,
+      "--",
+    ],
+    { maxOutputBytes },
+  );
+  if (diff.exitCode !== 0) {
+    return yield* new VibeGitError({ operation: "Read checkout diff", detail: brief(diff) });
+  }
+  return {
+    diff: diff.stdout,
+    truncated: diff.stdoutTruncated ?? Buffer.byteLength(diff.stdout) >= maxOutputBytes,
+    against: original === null ? "head" : "check-start",
+  };
+});
 
 /** Returns the worktree's current HEAD commit SHA, or `null` if unavailable. */
 export const headCommit = (git: VibeGitRunner, worktree: string) =>
@@ -257,12 +288,6 @@ export const headCommit = (git: VibeGitRunner, worktree: string) =>
     .pipe(
       Effect.map((result) => (result.exitCode === 0 ? firstLine(result.stdout) || null : null)),
     );
-
-interface VibeCheckoutSnapshot {
-  readonly head: string;
-  readonly indexTree: string;
-  readonly worktreeTree: string;
-}
 
 /** Reads the staged tree and the tree that git add --all would commit, without changing the item index. */
 export const snapshotVibeCheckout = Effect.fn("snapshotVibeCheckout")(function* (
@@ -290,10 +315,32 @@ export const snapshotVibeCheckout = Effect.fn("snapshotVibeCheckout")(function* 
     }),
     (directory) =>
       Effect.gen(function* () {
-        const head = yield* read(["rev-parse", "HEAD"]);
-        const indexTree = yield* read(["write-tree"]);
+        const info = yield* git.run(worktree, [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-path",
+          "index",
+          "HEAD",
+        ]);
+        const output = info.stdout.trimEnd();
+        const separator = output.lastIndexOf("\n");
+        const indexPath = output.slice(0, separator).replace(/\r$/u, "");
+        const head = output.slice(separator + 1);
+        if (
+          info.exitCode !== 0 ||
+          separator < 1 ||
+          !NodePath.isAbsolute(indexPath) ||
+          !objectId.test(head)
+        ) {
+          return yield* new VibeGitError({ operation: "Read checkout refs", detail: brief(info) });
+        }
         const env = { GIT_INDEX_FILE: NodePath.join(directory, "index") };
-        yield* read(["read-tree", indexTree], env);
+        yield* Effect.tryPromise({
+          try: () => NodeFSP.copyFile(indexPath, env.GIT_INDEX_FILE),
+          catch: (error) =>
+            new VibeGitError({ operation: "Copy Git index", detail: String(error) }),
+        });
+        const indexTree = yield* read(["write-tree"], env);
         yield* read(["add", "--all"], env);
         const worktreeTree = yield* read(["write-tree"], env);
         return { head, indexTree, worktreeTree };
@@ -385,13 +432,21 @@ export const commitAcknowledgedVibeCheckout = Effect.fn("commitAcknowledgedVibeC
       readonly worktree: string;
       readonly title: string;
       readonly accepted: VibeCheckoutSnapshot;
+      readonly commit?: boolean;
     },
   ) {
     const { worktree, accepted } = input;
     let current = yield* snapshotVibeCheckout(git, worktree);
+    if (input.commit === false) {
+      return current.head === accepted.head &&
+        current.indexTree === accepted.indexTree &&
+        current.worktreeTree === accepted.worktreeTree
+        ? ({ kind: "committed", commit: current.head } as const)
+        : ({ kind: "changed" } as const);
+    }
     if (
       current.head === accepted.head &&
-      current.indexTree === accepted.indexTree &&
+      (current.indexTree === accepted.indexTree || current.indexTree === accepted.worktreeTree) &&
       current.worktreeTree === accepted.worktreeTree
     ) {
       const committed = yield* commitVibeWorktreeLeftovers(git, {
@@ -702,8 +757,8 @@ export const fastForwardTargetToWorktree = (
     readonly root: string;
     readonly worktree: string;
     readonly targetBranch: string;
-    readonly expectedTargetCommit?: string;
-    readonly expectedItemCommit?: string;
+    readonly expectedTargetCommit: string;
+    readonly expectedItemCommit: string;
   },
 ) =>
   Effect.gen(function* (): Effect.fn.Return<VibeLandResult, VibeGitError> {
@@ -713,26 +768,13 @@ export const fastForwardTargetToWorktree = (
       return { kind: "blocked", detail: `Could not read the item's commit: ${brief(head)}` };
     }
 
-    if (input.expectedItemCommit !== undefined && itemHead !== input.expectedItemCommit) {
+    if (itemHead !== input.expectedItemCommit) {
       return {
         kind: "blocked",
         reason: "item-moved",
         detail: "The item commit changed before it could land.",
       };
     }
-    const current = yield* localBranchHead(git, input.root, input.targetBranch);
-    if (current === null) {
-      return { kind: "blocked", detail: `The branch ${input.targetBranch} no longer exists.` };
-    }
-    if (input.expectedTargetCommit !== undefined && current !== input.expectedTargetCommit) {
-      if (current === itemHead) return { kind: "landed", commit: itemHead, note: null };
-      return {
-        kind: "blocked",
-        reason: "target-moved",
-        detail: `${input.targetBranch} moved while the item was landing.`,
-      };
-    }
-
     const list = yield* git.run(input.root, ["worktree", "list", "--porcelain"]);
     if (list.exitCode !== 0) {
       return {
@@ -742,18 +784,43 @@ export const fastForwardTargetToWorktree = (
     }
     const baseRef = `refs/heads/${input.targetBranch}`;
     const checkout = parseWorktreeList(list.stdout).find((entry) => entry.branch === baseRef);
+    const moved = {
+      kind: "blocked",
+      reason: "target-moved",
+      detail: `${input.targetBranch} moved while the item was landing.`,
+    } as const;
+    const baseHead = yield* localBranchHead(git, input.root, input.targetBranch);
+    if (baseHead !== input.expectedTargetCommit) {
+      return baseHead === itemHead ? { kind: "landed", commit: itemHead, note: null } : moved;
+    }
     if (checkout) {
-      const fastForward = yield* git.run(checkout.path, ["merge", "--ff-only", itemHead]);
-      if (fastForward.exitCode !== 0) {
-        return {
-          kind: "blocked",
-          detail: `${input.targetBranch} is checked out in ${checkout.path} and could not move forward to the item's work: ${brief(fastForward)}`,
-        };
+      // Worktree discovery is only a hint. Confirm both the checked-out ref and its
+      // commit immediately before Git's fast-forward, which checks ancestry and
+      // refuses to overwrite dirty files.
+      const status = yield* git.run(checkout.path, [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--untracked-files=no",
+      ]);
+      const header = status.stdout.split(/\r?\n/u);
+      if (
+        status.exitCode !== 0 ||
+        !header.includes(`# branch.head ${input.targetBranch}`) ||
+        !header.includes(`# branch.oid ${baseHead}`)
+      ) {
+        return moved;
       }
-      return { kind: "landed", commit: itemHead, note: null };
+      const fastForward = yield* git.run(checkout.path, ["merge", "--ff-only", itemHead]);
+      const landedHead = yield* localBranchHead(git, input.root, input.targetBranch);
+      if (landedHead === itemHead) return { kind: "landed", commit: itemHead, note: null };
+      if (landedHead !== baseHead || fastForward.exitCode === 0) return moved;
+      return {
+        kind: "blocked",
+        detail: `${input.targetBranch} is checked out and could not move forward: ${brief(fastForward)}`,
+      };
     }
 
-    const baseHead = current;
     const ancestor = yield* git.run(input.root, [
       "merge-base",
       "--is-ancestor",
@@ -761,17 +828,14 @@ export const fastForwardTargetToWorktree = (
       itemHead,
     ]);
     if (ancestor.exitCode !== 0) {
-      return {
-        kind: "blocked",
-        detail: `${input.targetBranch} moved while the item was landing. Retry to merge the latest work.`,
-      };
+      return moved;
     }
     const update = yield* git.run(input.root, ["update-ref", baseRef, itemHead, baseHead]);
     if (update.exitCode !== 0) {
-      return {
-        kind: "blocked",
-        detail: `Could not move ${input.targetBranch} to the item's work: ${brief(update)}`,
-      };
+      const latest = yield* localBranchHead(git, input.root, input.targetBranch);
+      if (latest === itemHead) return { kind: "landed", commit: itemHead, note: null };
+      if (latest !== baseHead) return moved;
+      return { kind: "blocked", detail: `Could not move ${input.targetBranch}: ${brief(update)}` };
     }
     return { kind: "landed", commit: itemHead, note: null };
   });
@@ -804,6 +868,8 @@ export const landVibeItem = (
       root: input.root,
       worktree: input.worktree,
       targetBranch: input.baseBranch,
+      expectedTargetCommit: prepared.targetCommit,
+      expectedItemCommit: prepared.commit,
     });
   });
 

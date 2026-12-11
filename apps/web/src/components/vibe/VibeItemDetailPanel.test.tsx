@@ -21,6 +21,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 const fixture = vi.hoisted(() => ({
   itemImagesAtom: { _tag: "vibe-item-images" },
+  narrow: false,
+  inspectReviewerEdit: vi.fn(),
   itemImages: [] as ReadonlyArray<VibeItemImage>,
   assetUrls: new Map<string, string>(),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
@@ -83,6 +85,7 @@ vi.mock("../../state/vibe", () => ({
     deleteItem: { _tag: "deleteItem" },
     retryItem: { _tag: "retryItem" },
     decideReviewerEdit: { _tag: "decideReviewerEdit" },
+    inspectReviewerEdit: { _tag: "inspectReviewerEdit" },
     requeueItem: { _tag: "requeueItem" },
     startItem: { _tag: "startItem" },
     acceptItem: { _tag: "acceptItem" },
@@ -94,11 +97,20 @@ vi.mock("../../state/vibe", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (command: { _tag: string }) =>
-    command._tag === "decideReviewerEdit" ? fixture.decideReviewerEdit : fixture.noopCommand,
+    command._tag === "decideReviewerEdit"
+      ? fixture.decideReviewerEdit
+      : command._tag === "inspectReviewerEdit"
+        ? fixture.inspectReviewerEdit
+        : fixture.noopCommand,
+}));
+
+vi.mock("../../hooks/useMediaQuery", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../hooks/useMediaQuery")>()),
+  useIsMobile: () => fixture.narrow,
 }));
 
 import { TooltipProvider } from "../ui/tooltip";
-import { stripMarkdownPreview } from "./VibeBoardPage";
+import { selectVibeAttentionItem, stripMarkdownPreview } from "./VibeBoardPage";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 
 const ENV_ID = "env-1" as EnvironmentId;
@@ -237,6 +249,8 @@ function findActivitySection(container: HTMLElement): HTMLElement {
 describe("VibeItemDetailPanel reviewer edit actions", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    fixture.narrow = false;
+    fixture.inspectReviewerEdit.mockReset();
     fixture.decideReviewerEdit.mockReset();
     fixture.decideReviewerEdit.mockResolvedValue({ _tag: "Success" });
   });
@@ -251,7 +265,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       releaseDecision: source === "release" ? "approved" : null,
       attention: {
         kind: "reviewer-edited",
-        message: "Reviewer changed the worktree.",
+        message: "Files changed during the check.",
         at: "2026-12-10T10:05:00.000Z",
         reviewerEditPause: { id: "pause-1", source },
       },
@@ -278,7 +292,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       reviews: [makeReview()],
     });
     try {
-      expect(container.textContent).toContain("Review paused.");
+      expect(container.textContent).toContain("Review paused");
       expect(container.textContent).not.toMatch(/Retry now|Move to end of queue|Accept as-is/iu);
       const resume = button(container, "Resume anyway");
       const cancel = button(container, "Cancel");
@@ -308,7 +322,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
   it("cancels the exact release pause and exposes Retry now after the board updates", async () => {
     const { container, rerender, unmount } = await renderPanel({ item: pausedItem("release") });
     try {
-      expect(container.textContent).toContain("Release paused.");
+      expect(container.textContent).toContain("Release paused");
       await act(async () => button(container, "Cancel").click());
       expect(fixture.decideReviewerEdit).toHaveBeenCalledExactlyOnceWith({
         environmentId: ENV_ID,
@@ -324,11 +338,78 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
           },
         }),
       });
-      expect(button(container, "Retry now").disabled).toBe(false);
+      const retry = button(container, "Retry now");
+      expect(retry.disabled).toBe(false);
+      expect(document.activeElement).toBe(retry);
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        "Attempt cancelled",
+      );
       expect(container.textContent).not.toContain("Resume anyway");
     } finally {
       await unmount();
     }
+  });
+
+  it("inspects the exact pause and renders its checkout diff", async () => {
+    fixture.inspectReviewerEdit.mockResolvedValue({
+      _tag: "Success",
+      value: { diff: "before\n+after", against: "check-start", truncated: false },
+    });
+    const { container, unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(fixture.inspectReviewerEdit).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1" },
+      });
+      expect(container.querySelector('pre[aria-label="Checkout diff"]')?.textContent).toContain(
+        "+after",
+      );
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("focuses the narrow modal on open and returns focus to its trigger on close", async () => {
+    fixture.narrow = true;
+    const opener = document.createElement("button");
+    opener.textContent = "Inspect item";
+    document.body.appendChild(opener);
+    opener.focus();
+    const { unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      expect(dialog).not.toBeNull();
+      await vi.waitFor(() => expect(dialog?.contains(document.activeElement)).toBe(true));
+      expect(document.activeElement?.tagName).toBe("H2");
+    } finally {
+      await unmount();
+      fixture.narrow = false;
+    }
+    try {
+      await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it("features pending decisions ahead of other alerts and leaves cancelled items off the alert", () => {
+    const cancelled = makeItem({
+      status: "needs-you",
+      attention: {
+        kind: "reviewer-edit-cancelled",
+        message: "Cancelled",
+        at: "2026-12-10T10:06:00Z",
+      },
+    });
+    const other = makeItem({
+      status: "needs-you",
+      attention: { kind: "usage-limit", message: "Limit", at: "2026-12-10T10:06:00Z" },
+    });
+    const pending = pausedItem("release");
+    expect(selectVibeAttentionItem([cancelled, other, pending])).toBe(pending);
+    expect(selectVibeAttentionItem([cancelled, other])).toBe(other);
+    expect(selectVibeAttentionItem([cancelled])).toBeNull();
   });
 });
 

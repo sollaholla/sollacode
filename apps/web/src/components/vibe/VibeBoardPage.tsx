@@ -68,7 +68,6 @@ import {
   CheckIcon,
   CloudUploadIcon,
   CompassIcon,
-  EllipsisIcon,
   FolderIcon,
   GitBranchIcon,
   GripVerticalIcon,
@@ -152,7 +151,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
-import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
+import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
   activeVibeTagFilterCount,
@@ -553,7 +552,7 @@ function VibeItemCard({
   const attachmentsCount = item.attachments?.length ?? 0;
   const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
   const hasMobileActions = (mobileActions?.length ?? 0) > 0;
-  const isInspectOnly = mobileActions?.length === 1 && mobileActions[0]?.id === "inspect";
+  const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
 
   return (
     <div
@@ -580,17 +579,11 @@ function VibeItemCard({
       {hasMobileActions ? (
         <Menu>
           <MenuTrigger
-            aria-label={
-              isInspectOnly ? `Actions for ${item.title}` : `Reorder or move ${item.title}`
-            }
+            aria-label={`Reorder or move ${item.title}`}
             className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
             onClick={(event) => event.stopPropagation()}
           >
-            {isInspectOnly ? (
-              <EllipsisIcon className="size-4" />
-            ) : (
-              <GripVerticalIcon className="size-4" />
-            )}
+            <GripVerticalIcon className="size-4" />
           </MenuTrigger>
           <MenuPopup align="start" side="bottom" className="min-w-44">
             {mobileActions?.map((action) => (
@@ -611,6 +604,7 @@ function VibeItemCard({
         </Menu>
       ) : null}
       <button
+        id={vibeItemCardFocusId(item.itemId)}
         type="button"
         onClick={onSelect}
         className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
@@ -619,7 +613,11 @@ function VibeItemCard({
           <span className="line-clamp-2 text-[13px] font-medium leading-snug text-foreground">
             {item.title}
           </span>
-          {item.mergePriority && item.status !== "done" ? (
+          {cancelled ? (
+            <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              Cancelled
+            </span>
+          ) : item.mergePriority && item.status !== "done" ? (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
               <AlertTriangleIcon className="size-2.5" />
               Merge priority
@@ -703,8 +701,15 @@ function VibeItemCard({
         ) : null}
 
         {item.attention ? (
-          <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-            <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+          <div
+            className={cn(
+              "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed",
+              cancelled
+                ? "border-border bg-muted/40 text-muted-foreground"
+                : "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+            )}
+          >
+            {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
             <span className="line-clamp-2">{item.attention.message}</span>
           </div>
         ) : latestNote ? (
@@ -809,11 +814,22 @@ function SortableQueuedCard({
   );
 }
 
+export function selectVibeAttentionItem(items: readonly VibeItem[]): VibeItem | null {
+  return (
+    items.find(vibeItemAwaitsReviewerEditDecision) ??
+    items.find(
+      (item) => item.attention !== null && item.attention.kind !== "reviewer-edit-cancelled",
+    ) ??
+    null
+  );
+}
+
 function canAcceptNeedsYouItem(item: VibeItem) {
   return (
     item.status === "needs-you" &&
     !vibeItemAwaitsReviewerEditDecision(item) &&
-    item.attention?.kind !== "reviewer-edit-cancelled"
+    item.attention?.kind !== "reviewer-edit-cancelled" &&
+    item.attention?.kind !== "review-commit-blocked"
   );
 }
 
@@ -1699,7 +1715,10 @@ export function VibeBoardPage({
     { key: "done", label: "Done", count: columns.done.length },
   ];
 
-  const leadAttention = columns.needsYou[0] ?? null;
+  const attentionItems = columns.needsYou.filter(
+    (item) => item.attention?.kind !== "reviewer-edit-cancelled",
+  );
+  const leadAttention = selectVibeAttentionItem(attentionItems);
   const readyToReleaseItems = useMemo(
     () => (snapshot?.items ?? []).filter((item) => item.status === "ready-to-release"),
     [snapshot?.items],
@@ -2756,9 +2775,9 @@ export function VibeBoardPage({
             <div className="flex min-w-0 items-center gap-2">
               <AlertTriangleIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="truncate font-medium">
-                {columns.needsYou.length === 1
+                {attentionItems.length === 1
                   ? `${leadAttention.title}: ${leadAttention.attention.message}`
-                  : `${columns.needsYou.length} items need attention — ${leadAttention.title}: ${leadAttention.attention.message}`}
+                  : `${attentionItems.length} items need attention — ${leadAttention.title}: ${leadAttention.attention.message}`}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -3092,16 +3111,8 @@ export function VibeBoardPage({
                           selected={selectedItemId === item.itemId}
                           onSelect={() => setSelectedItemId(item.itemId)}
                           mobileActions={
-                            !canAcceptNeedsYouItem(item)
+                            canAcceptNeedsYouItem(item)
                               ? [
-                                  {
-                                    id: "inspect",
-                                    label: "Inspect item",
-                                    icon: <AlertTriangleIcon className="size-4" />,
-                                    onSelect: () => setSelectedItemId(item.itemId),
-                                  },
-                                ]
-                              : [
                                   {
                                     id: "accept-done",
                                     label: "Accept as Done…",
@@ -3109,6 +3120,7 @@ export function VibeBoardPage({
                                     onSelect: () => setPendingDoneDropItem(item),
                                   },
                                 ]
+                              : undefined
                           }
                         />
                       ))}

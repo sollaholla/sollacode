@@ -35,21 +35,23 @@ import type { ProjectionRepositoryError } from "../Errors.ts";
 export const VibeAdvisorReason = Schema.Literals(["start", "stuck"]);
 export type VibeAdvisorReason = typeof VibeAdvisorReason.Type;
 
+export const VibeCheckoutSnapshot = Schema.Struct({
+  head: Schema.String,
+  indexTree: Schema.String,
+  worktreeTree: Schema.String,
+});
+export type VibeCheckoutSnapshot = typeof VibeCheckoutSnapshot.Type;
+
 export const VibeReleaseAudit = Schema.Struct({
   targetBranch: Schema.String,
   targetCommit: Schema.NullOr(Schema.String),
-  acknowledgedCheckout: Schema.optionalKey(
-    Schema.Struct({
-      head: Schema.String,
-      indexTree: Schema.String,
-      worktreeTree: Schema.String,
-    }),
-  ),
+  acknowledgedCheckout: Schema.optionalKey(VibeCheckoutSnapshot),
 });
 
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
   activeReviewId: Schema.NullOr(Schema.String),
+  reviewAcknowledgment: Schema.optionalKey(Schema.NullOr(VibeCheckoutSnapshot)),
   promptSeq: NonNegativeInt,
   promptText: Schema.NullOr(Schema.String),
   promptMessageId: Schema.NullOr(MessageId),
@@ -154,6 +156,9 @@ export interface VibeStoreShape {
   readonly listShippingReleases: (
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly nextQueuedItem: (
+    projectId: ProjectId,
+  ) => Effect.Effect<Option.Option<VibeItemRecord>, ProjectionRepositoryError>;
   readonly listCapacityItems: () => Effect.Effect<
     ReadonlyArray<VibeItemRecord>,
     ProjectionRepositoryError

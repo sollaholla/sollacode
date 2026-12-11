@@ -263,6 +263,7 @@ export const WS_METHODS = {
   vibeItemUpdate: "vibe.item.update",
   vibeItemMove: "vibe.item.move",
   vibeItemDelete: "vibe.item.delete",
+  vibeReviewerEditDiff: "vibe.item.reviewerEditDiff",
   vibeReviewerEditDecision: "vibe.item.reviewerEditDecision",
   vibeItemRetry: "vibe.item.retry",
   vibeItemRequeue: "vibe.item.requeue",

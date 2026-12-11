@@ -28,6 +28,7 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
           Effect.map((result) => ({
             exitCode: Number(result.exitCode),
             stdout: result.stdout,
+            stdoutTruncated: result.stdoutTruncated,
             stderr: result.stderr,
           })),
           Effect.mapError(

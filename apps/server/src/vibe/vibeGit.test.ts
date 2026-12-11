@@ -10,6 +10,8 @@ import * as Effect from "effect/Effect";
 import {
   cleanUpVibeItem,
   detectVibeWorkspace,
+  fastForwardTargetToWorktree,
+  inspectReviewerEdit,
   inspectVibeItemChanges,
   itemWorkingDirectory,
   landVibeItem,
@@ -21,8 +23,12 @@ import {
 
 // Real git against a throwaway repository: these paths only ever touch the
 // temp directory each test creates.
-const runGit = (cwd: string, args: ReadonlyArray<string>) => {
-  const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+const runGit = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) => {
+  const result = NodeChildProcess.spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
   return { exitCode: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 };
 
@@ -45,7 +51,7 @@ const addWorktree = (input: { cwd: string; baseBranch: string; branch: string })
 };
 
 const runner: VibeGitRunner = {
-  run: (cwd, args) => Effect.sync(() => runGit(cwd, args)),
+  run: (cwd, args, options) => Effect.sync(() => runGit(cwd, args, options?.env)),
   createWorktree: (input) => Effect.sync(() => addWorktree(input)),
 };
 
@@ -266,6 +272,74 @@ describe("workspaceFingerprint", () => {
       expect(edited).not.toBe(before);
       write(repo, "app.txt", "edited again\n");
       expect(yield* workspaceFingerprint(runner, repo)).not.toBe(edited);
+    }),
+  );
+
+  it.effect("detects changed bytes at the same untracked path without staging the file", () =>
+    Effect.gen(function* () {
+      initRepo();
+      write(repo, "untracked.txt", "before\n");
+      const before = yield* workspaceFingerprint(runner, repo);
+      write(repo, "untracked.txt", "after!\n");
+      expect(yield* workspaceFingerprint(runner, repo)).not.toBe(before);
+      const diff = yield* inspectReviewerEdit(runner, repo, before);
+      expect(diff.against).toBe("check-start");
+      expect(diff.diff).toContain("-before");
+      expect(diff.diff).toContain("+after!");
+      expect(git(repo, "status", "--short")).toBe("?? untracked.txt");
+    }),
+  );
+
+  it.effect("fails closed when a Git snapshot command returns an error", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const broken: VibeGitRunner = {
+        ...runner,
+        run: (cwd, args, options) =>
+          args[0] === "write-tree"
+            ? Effect.succeed({
+                exitCode: 1,
+                stdout: "partial output",
+                stderr: "fixture read error",
+              })
+            : runner.run(cwd, args, options),
+      };
+      const result = yield* Effect.result(workspaceFingerprint(broken, repo));
+      expect(result._tag).toBe("Failure");
+    }),
+  );
+});
+
+describe("fastForwardTargetToWorktree", () => {
+  it.effect("refuses to merge into the wrong branch when a checkout switches after discovery", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const initial = git(repo, "rev-parse", "HEAD");
+      const item = makeItemWorktree();
+      write(item, "app.txt", "approved change\n");
+      git(item, "commit", "-am", "item");
+      const candidate = git(item, "rev-parse", "HEAD");
+      const switchingRunner: VibeGitRunner = {
+        ...runner,
+        run: (cwd, args, options) =>
+          runner.run(cwd, args, options).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                if (args[0] === "worktree" && args[1] === "list")
+                  git(repo, "switch", "-c", "other");
+              }),
+            ),
+          ),
+      };
+      const result = yield* fastForwardTargetToWorktree(switchingRunner, {
+        root: repo,
+        worktree: item,
+        targetBranch: "main",
+        expectedItemCommit: candidate,
+        expectedTargetCommit: initial,
+      });
+      expect(result).toMatchObject({ kind: "blocked", reason: "target-moved" });
+      expect(git(repo, "rev-parse", "main", "other")).toBe(`${initial}\n${initial}`);
     }),
   );
 });

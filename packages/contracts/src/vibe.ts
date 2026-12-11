@@ -165,9 +165,11 @@ export const VibeAttentionKind = Schema.Literals([
   "no-submit",
   /** The reviewer stopped without submitting grades. */
   "review-not-submitted",
-  /** The reviewer changed files it was only meant to read. */
+  /** The checkout changed during a review or audit, or could not be verified. */
   "reviewer-edited",
   "reviewer-edit-cancelled",
+  /** The approved review checkout could not be committed. */
+  "review-commit-blocked",
   /** Every allowed review round failed. */
   "review-cap",
   /** The passed work could not land on its base branch. */
@@ -182,6 +184,8 @@ export type VibeAttentionKind = typeof VibeAttentionKind.Type;
 export const VibeReviewerEditPause = Schema.Struct({
   id: TrimmedNonEmptyString,
   source: Schema.Literals(["review", "release"]),
+  cancelling: Schema.optionalKey(Schema.Boolean),
+  verificationFailed: Schema.optionalKey(Schema.Boolean),
 });
 
 export const VibeAttention = Schema.Struct({
@@ -349,6 +353,12 @@ export type VibeReview = typeof VibeReview.Type;
 export const VibeReleaseStatus = Schema.Literals(["shipping", "shipped", "cancelled"]);
 export type VibeReleaseStatus = typeof VibeReleaseStatus.Type;
 
+export const VibeReleaseMemberOutcome = Schema.Union([
+  Schema.Struct({ itemId: VibeItemId, status: Schema.Literal("landed"), commit: Schema.String }),
+  Schema.Struct({ itemId: VibeItemId, status: Schema.Literals(["cancelled", "removed"]) }),
+]);
+export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
+
 export const VibeReleaseHistoryEntry = Schema.Struct({
   releaseId: VibeReleaseId,
   projectId: ProjectId,
@@ -361,6 +371,7 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   autoApproved: Schema.Boolean,
   itemIds: Schema.Array(VibeItemId),
   itemTitles: Schema.Array(Schema.String),
+  memberOutcomes: Schema.optionalKey(Schema.Array(VibeReleaseMemberOutcome)),
   landedCommits: Schema.Array(Schema.String),
   createdAt: IsoDateTime,
   shippedAt: Schema.NullOr(IsoDateTime),
@@ -484,12 +495,24 @@ export type VibeBoardRef = typeof VibeBoardRef.Type;
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
 
-export const VibeReviewerEditDecisionInput = Schema.Struct({
+export const VibeReviewerEditRef = Schema.Struct({
   itemId: VibeItemId,
   pauseId: TrimmedNonEmptyString,
+});
+export type VibeReviewerEditRef = typeof VibeReviewerEditRef.Type;
+
+export const VibeReviewerEditDecisionInput = Schema.Struct({
+  ...VibeReviewerEditRef.fields,
   decision: Schema.Literals(["resume", "cancel"]),
 });
 export type VibeReviewerEditDecisionInput = typeof VibeReviewerEditDecisionInput.Type;
+
+export const VibeReviewerEditDiff = Schema.Struct({
+  diff: Schema.String,
+  truncated: Schema.Boolean,
+  against: Schema.Literals(["check-start", "head"]),
+});
+export type VibeReviewerEditDiff = typeof VibeReviewerEditDiff.Type;
 
 export const VibeItemAcceptInput = Schema.Struct({
   itemId: VibeItemId,

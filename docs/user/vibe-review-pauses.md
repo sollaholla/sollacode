@@ -1,6 +1,7 @@
-# Vibe pauses after reviewer edits
+# Vibe pauses when a checkout changes
 
-If a Reviewer or Release Agent changes files during a read-only check, the item moves to **Needs you**. It keeps its agent slot while you decide. Open **Inspect item** on the board alert or select the item card to see the pause.
+When files change during review or a release audit, the item moves to **Needs you**. Vibe also pauses if it cannot verify the checkout. The item keeps its slot while you decide. Select the card or choose **Inspect item** from the board alert, then choose **Inspect checkout changes** to see the diff.
 
-- **Resume anyway** accepts the changes and continues the current attempt. A passing review advances to Done or Release, and a failing review sends its feedback to the Builder. If there are no grades, the Builder verifies the work again in the same checkout. For an approved release, Solla commits the acknowledged changes before landing them. A changed release target requires a fresh audit.
-- **Cancel** ends the attempt and frees the agent slot. The checkout and its edits are kept. Choose **Retry now** on the cancelled item when you want to start a fresh attempt.
+- **Resume anyway** accepts the current checkout changes and continues the attempt. A passing review advances to Done or Release. A failing review sends the existing feedback to the Builder. If there are no grades, the Builder verifies the work again in the same checkout. An approved release commits the accepted changes before landing. Every time the release target moves, Solla asks for a fresh audit of the new candidate before landing.
+- If Git cannot commit the accepted changes, fix the reported problem, then choose **Retry now** for a review or **Retry merge** for a release. If files change again after you accept them, Vibe asks for another decision.
+- **Cancel** ends the attempt, keeps the checkout, and frees the slot. If a release turn is still active, Vibe stops it before freeing the slot. Cancelled items stay on the board with **Retry now** available for a fresh attempt. Release history keeps their original titles and records the outcome for each item.

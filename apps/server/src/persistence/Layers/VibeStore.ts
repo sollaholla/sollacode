@@ -24,6 +24,7 @@ import {
   VibeReleaseApprovalMode,
   VibeReleaseDeployStatus,
   VibeReleaseId,
+  VibeReleaseMemberOutcome,
   VibeReleaseStatus,
   VibeReviewId,
   VibeReviewerEditPause,
@@ -42,6 +43,7 @@ import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
 import {
   VibeAdvisorReason,
+  VibeCheckoutSnapshot,
   VibeReleaseAudit,
   VibeStore,
   type VibeImageRow,
@@ -109,6 +111,7 @@ const ReleaseDbRow = Schema.Struct({
   itemIds: ItemIdsJson,
   itemTitles: StringsJson,
   landedCommits: StringsJson,
+  memberOutcomes: Schema.fromJsonString(Schema.Array(VibeReleaseMemberOutcome)),
   createdAt: IsoDateTime,
   shippedAt: Schema.NullOr(IsoDateTime),
   deployStatus: Schema.NullOr(VibeReleaseDeployStatus),
@@ -134,6 +137,7 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   itemIds: row.itemIds,
   itemTitles: row.itemTitles,
   landedCommits: row.landedCommits,
+  memberOutcomes: row.memberOutcomes,
   createdAt: row.createdAt,
   shippedAt: row.shippedAt,
   deployStatus: row.deployStatus,
@@ -181,6 +185,7 @@ const ItemDbRow = Schema.Struct({
   attentionAt: Schema.NullOr(IsoDateTime),
   reviewerEditPause: Schema.NullOr(Schema.fromJsonString(VibeReviewerEditPause)),
   releaseAudit: Schema.NullOr(Schema.fromJsonString(VibeReleaseAudit)),
+  reviewAcknowledgment: Schema.NullOr(Schema.fromJsonString(VibeCheckoutSnapshot)),
   mergedCommit: NullableString,
   releaseApprovedAt: Schema.NullOr(IsoDateTime),
   releaseThreadId: Schema.NullOr(ThreadId),
@@ -293,6 +298,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     releasePromptMessageId: row.releasePromptMessageId,
     releasePromptDispatchedAt: row.releasePromptDispatchedAt,
     releasePromptAttempts: row.releasePromptAttempts,
+    ...(row.reviewAcknowledgment ? { reviewAcknowledgment: row.reviewAcknowledgment } : {}),
     ...(row.releaseAudit !== null ? { releaseAudit: row.releaseAudit } : {}),
     releaseWorkspaceFingerprint: row.releaseWorkspaceFingerprint,
     releaseNudgedAt: row.releaseNudgedAt,
@@ -343,6 +349,7 @@ const ITEM_COLUMNS = `
   attention_at AS "attentionAt",
   reviewer_edit_pause_json AS "reviewerEditPause",
   release_audit_json AS "releaseAudit",
+  review_acknowledgment_json AS "reviewAcknowledgment",
   merged_commit AS "mergedCommit",
   release_approved_at AS "releaseApprovedAt",
   release_thread_id AS "releaseThreadId",
@@ -419,6 +426,7 @@ const RELEASE_COLUMNS = `
   item_ids_json AS "itemIds",
   item_titles_json AS "itemTitles",
   landed_commits_json AS "landedCommits",
+  member_outcomes_json AS "memberOutcomes",
   created_at AS "createdAt",
   shipped_at AS "shippedAt",
   deploy_status AS "deployStatus",
@@ -589,6 +597,17 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const nextQueuedItemRow = SqlSchema.findOneOption({
+    Request: ProjectId,
+    Result: ItemDbRow,
+    execute: (projectId) => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE project_id = ${projectId} AND status = 'queued'
+      ORDER BY merge_priority DESC, position ASC, created_at ASC, item_id ASC
+      LIMIT 1
+    `,
+  });
+
   const listActiveItemRows = SqlSchema.findAll({
     Request: Schema.Boolean,
     Result: ItemDbRow,
@@ -694,6 +713,9 @@ const makeVibeStore = Effect.gen(function* () {
         ? JSON.stringify(item.attention.reviewerEditPause)
         : null,
       releaseAudit: item.releaseAudit ? JSON.stringify(item.releaseAudit) : null,
+      reviewAcknowledgment: item.reviewAcknowledgment
+        ? JSON.stringify(item.reviewAcknowledgment)
+        : null,
       mergedCommit: item.mergedCommit,
       releaseApprovedAt: item.releaseApprovedAt ?? null,
       releaseThreadId: item.releaseThreadId ?? null,
@@ -724,7 +746,7 @@ const makeVibeStore = Effect.gen(function* () {
             prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at,
             advisor_prompt_message_id, advisor_prompt_dispatched_at, advisor_prompt_attempts,
             advisor_reason, attention_kind, attention_message, attention_at, reviewer_edit_pause_json,
-            release_audit_json, merged_commit,
+            release_audit_json, review_acknowledgment_json, merged_commit,
             release_approved_at, release_thread_id, release_decision, release_summary,
             release_version, merge_priority, release_prompt_message_id, release_prompt_dispatched_at,
             release_prompt_attempts, release_workspace_fingerprint, release_nudged_at,
@@ -741,7 +763,7 @@ const makeVibeStore = Effect.gen(function* () {
             ${values.submittedAt}, ${values.advisorPromptMessageId},
             ${values.advisorPromptDispatchedAt}, ${values.advisorPromptAttempts},
             ${values.advisorReason}, ${values.attentionKind}, ${values.attentionMessage},
-            ${values.attentionAt}, ${values.reviewerEditPause}, ${values.releaseAudit},
+            ${values.attentionAt}, ${values.reviewerEditPause}, ${values.releaseAudit}, ${values.reviewAcknowledgment},
             ${values.mergedCommit}, ${values.releaseApprovedAt},
             ${values.releaseThreadId}, ${values.releaseDecision}, ${values.releaseSummary},
             ${values.releaseVersion}, ${values.mergePriority}, ${values.releasePromptMessageId},
@@ -784,6 +806,7 @@ const makeVibeStore = Effect.gen(function* () {
             attention_at = ${values.attentionAt},
             reviewer_edit_pause_json = ${values.reviewerEditPause},
             release_audit_json = ${values.releaseAudit},
+            review_acknowledgment_json = ${values.reviewAcknowledgment},
             merged_commit = ${values.mergedCommit},
             release_approved_at = ${values.releaseApprovedAt},
             release_thread_id = ${values.releaseThreadId},
@@ -1186,6 +1209,11 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map(toReleaseRecord)),
         Effect.mapError(mapStoreError("VibeStore.listShippingReleases")),
       ),
+    nextQueuedItem: (projectId) =>
+      nextQueuedItemRow(projectId).pipe(
+        Effect.map(Option.map(toItemRecord)),
+        Effect.mapError(mapStoreError("VibeStore.nextQueuedItem")),
+      ),
     listCapacityItems: () =>
       listActiveItemRows(true).pipe(
         Effect.map((rows) => rows.map(toItemRecord)),
@@ -1383,7 +1411,7 @@ const makeVibeStore = Effect.gen(function* () {
       sql`
         INSERT INTO vibe_releases (
           release_id, project_id, base_branch, release_version, status, auto_approved,
-          item_ids_json, item_titles_json, landed_commits_json, created_at, shipped_at,
+          item_ids_json, item_titles_json, landed_commits_json, member_outcomes_json, created_at, shipped_at,
           deploy_status, deploy_thread_id, deploy_summary, deploy_error,
           deploy_started_at, deploy_completed_at, deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at
@@ -1391,7 +1419,8 @@ const makeVibeStore = Effect.gen(function* () {
           ${release.releaseId}, ${release.projectId}, ${release.baseBranch},
           ${release.releaseVersion ?? null}, ${release.status}, ${release.autoApproved ? 1 : 0},
           ${JSON.stringify(release.itemIds)}, ${JSON.stringify(release.itemTitles)},
-          ${JSON.stringify(release.landedCommits)}, ${release.createdAt}, ${release.shippedAt},
+          ${JSON.stringify(release.landedCommits)}, ${JSON.stringify(release.memberOutcomes ?? [])},
+          ${release.createdAt}, ${release.shippedAt},
           ${release.deployStatus ?? null}, ${release.deployThreadId ?? null},
           ${release.deploySummary ?? null}, ${release.deployError ?? null},
           ${release.deployStartedAt ?? null}, ${release.deployCompletedAt ?? null},
@@ -1409,6 +1438,7 @@ const makeVibeStore = Effect.gen(function* () {
           item_ids_json = ${JSON.stringify(release.itemIds)},
           item_titles_json = ${JSON.stringify(release.itemTitles)},
           landed_commits_json = ${JSON.stringify(release.landedCommits)},
+          member_outcomes_json = ${JSON.stringify(release.memberOutcomes ?? [])},
           shipped_at = ${release.shippedAt},
           deploy_status = ${release.deployStatus ?? null},
           deploy_thread_id = ${release.deployThreadId ?? null},

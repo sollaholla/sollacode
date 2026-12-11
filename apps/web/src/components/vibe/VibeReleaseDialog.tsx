@@ -722,21 +722,28 @@ function ReleaseHistoryRow({
       <div className="flex flex-wrap gap-1.5">
         {entry.itemTitles.map((title, offset) => {
           const itemId = entry.itemIds[offset];
-          return itemId && onInspectItem ? (
+          const status = entry.memberOutcomes?.find((member) => member.itemId === itemId)?.status;
+          const label =
+            status === "cancelled"
+              ? `${title} · Cancelled`
+              : status === "removed"
+                ? `${title} · Removed`
+                : title;
+          return itemId && status !== "removed" && onInspectItem ? (
             <button
               key={`${entry.releaseId}:${itemId}`}
               type="button"
               onClick={() => onInspectItem(itemId)}
               className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90 transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {title}
+              {label}
             </button>
           ) : (
             <span
               key={`${entry.releaseId}:${itemId ?? title}`}
               className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90"
             >
-              {title}
+              {label}
             </span>
           );
         })}
