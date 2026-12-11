@@ -1487,6 +1487,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         deployPanel.querySelectorAll<HTMLElement>("div.rounded-xl.border"),
       ).find((row) => row.textContent?.includes("v1.9.0"));
       expect(blockedRow).toBeDefined();
+      expect(blockedRow!.textContent).not.toContain("Awaiting deploy");
       expect(
         Array.from(blockedRow!.querySelectorAll<HTMLButtonElement>("button")).map(
           (button) => button.textContent?.trim() ?? "",

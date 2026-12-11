@@ -3252,8 +3252,6 @@ export const make = Effect.gen(function* () {
 
       // Phase 1: Launch a fresh Deploy Agent chat for a queued deploy (serialized per project).
       if (release.deployStatus === "queued" || release.deployThreadId === null) {
-        if (runningDeployProjects.has(release.projectId)) return;
-        if (board.status === "paused") return;
         const superseded = yield* boards.isReleaseSupersededByDeploy(release, board, context);
         if (superseded) {
           yield* patchRelease(release, (latest) =>
@@ -3276,6 +3274,8 @@ export const make = Effect.gen(function* () {
           );
           return;
         }
+        if (runningDeployProjects.has(release.projectId)) return;
+        if (board.status === "paused") return;
         if (!hasVibeDeployConfig(board)) {
           yield* failDeploy(release, "Deploy instructions were cleared before deployment started.");
           return;

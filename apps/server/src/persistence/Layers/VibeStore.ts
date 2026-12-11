@@ -683,36 +683,7 @@ const makeVibeStore = Effect.gen(function* () {
     Request: ProjectId,
     Result: LatestDeployedRow,
     execute: (projectId) => sql`
-      WITH ever_deployed AS (
-        SELECT
-          release_id,
-          base_branch,
-          release_version,
-          created_at,
-          shipped_at,
-          deploy_status
-        FROM vibe_releases
-        WHERE project_id = ${projectId}
-          AND status = 'shipped'
-          AND deploy_status = 'succeeded'
-        UNION
-        SELECT
-          r.release_id,
-          r.base_branch,
-          r.release_version,
-          r.created_at,
-          r.shipped_at,
-          r.deploy_status
-        FROM (
-          SELECT DISTINCT release_id FROM vibe_deploy_attempts
-          WHERE deploy_status = 'succeeded'
-        ) AS a
-        CROSS JOIN vibe_releases AS r
-        WHERE r.release_id = a.release_id
-          AND r.project_id = ${projectId}
-          AND r.status = 'shipped'
-      ),
-      ranked AS (
+      WITH ranked AS (
         SELECT
           release_id,
           base_branch,
@@ -731,7 +702,10 @@ const makeVibeStore = Effect.gen(function* () {
               CASE WHEN julianday(created_at) IS NULL THEN created_at END DESC,
               release_id DESC
           ) AS branch_rank
-        FROM ever_deployed
+        FROM vibe_releases
+        WHERE project_id = ${projectId}
+          AND status = 'shipped'
+          AND ever_deployed = 1
       )
       SELECT
         release_id AS "releaseId",
@@ -1824,7 +1798,7 @@ const makeVibeStore = Effect.gen(function* () {
         INSERT INTO vibe_releases (
           release_id, project_id, base_branch, release_version, status, auto_approved,
           item_ids_json, item_titles_json, landed_commits_json, created_at, shipped_at,
-          deploy_status, deploy_thread_id, deploy_summary, deploy_error,
+          deploy_status, ever_deployed, deploy_thread_id, deploy_summary, deploy_error,
           deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
           deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at
@@ -1833,7 +1807,8 @@ const makeVibeStore = Effect.gen(function* () {
           ${release.releaseVersion ?? null}, ${release.status}, ${release.autoApproved ? 1 : 0},
           ${JSON.stringify(release.itemIds)}, ${JSON.stringify(release.itemTitles)},
           ${JSON.stringify(release.landedCommits)}, ${release.createdAt}, ${release.shippedAt},
-          ${release.deployStatus ?? null}, ${release.deployThreadId ?? null},
+          ${release.deployStatus ?? null}, ${release.deployStatus === "succeeded" ? 1 : 0},
+          ${release.deployThreadId ?? null},
           ${release.deploySummary ?? null}, ${release.deployError ?? null},
           ${release.deployStartedAt ?? null}, ${release.deployCompletedAt ?? null},
           ${release.deployFailureAcknowledgedAt ?? null},
@@ -1853,6 +1828,7 @@ const makeVibeStore = Effect.gen(function* () {
           landed_commits_json = ${JSON.stringify(release.landedCommits)},
           shipped_at = ${release.shippedAt},
           deploy_status = ${release.deployStatus ?? null},
+          ever_deployed = CASE WHEN ever_deployed = 1 OR ${release.deployStatus === "succeeded" ? 1 : 0} = 1 THEN 1 ELSE 0 END,
           deploy_thread_id = ${release.deployThreadId ?? null},
           deploy_summary = ${release.deploySummary ?? null},
           deploy_error = ${release.deployError ?? null},

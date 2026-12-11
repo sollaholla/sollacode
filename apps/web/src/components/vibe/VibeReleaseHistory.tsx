@@ -54,6 +54,7 @@ function deployStatusBadge(
   entry: VibeReleaseHistoryEntry,
   deployConfigured: boolean,
   supersededByDeploy: boolean,
+  blockedByNewerDeploy: boolean,
 ): {
   readonly label: string;
   readonly className: string;
@@ -93,7 +94,12 @@ function deployStatusBadge(
       };
     case null:
     case undefined:
-      if (entry.status === "shipped" && deployConfigured && !supersededByDeploy) {
+      if (
+        entry.status === "shipped" &&
+        deployConfigured &&
+        !supersededByDeploy &&
+        !blockedByNewerDeploy
+      ) {
         return {
           label: "Awaiting deploy",
           className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
@@ -170,7 +176,12 @@ export function ReleaseHistoryRow({
   };
   const unacknowledgedFailure = hasUnacknowledgedDeployFailure(entry);
   const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
-  const deployBadge = deployStatusBadge(entry, deployConfigured, supersededByDeploy);
+  const deployBadge = deployStatusBadge(
+    entry,
+    deployConfigured,
+    supersededByDeploy,
+    blockedByNewerDeploy,
+  );
   const bindAcknowledgeButton = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
     return () => {
@@ -499,7 +510,15 @@ export function VibeReleaseHistoryPages({
     const needsActive = releases.some((entry) => entry.blockedByNewerDeploy === undefined);
     if (!needsSuperseded && !needsActive) return undefined;
     const base = fallbackReleases ?? initialReleases;
-    const combined = releases === base ? releases : [...base, ...releases];
+    const combined =
+      releases === base
+        ? releases
+        : Array.from(
+            new Map([
+              ...base.map((entry) => [entry.releaseId, entry] as const),
+              ...releases.map((entry) => [entry.releaseId, entry] as const),
+            ]).values(),
+          );
     const latestMap = needsSuperseded
       ? buildLatestDeployedByBranch(combined, fallbackBranch)
       : undefined;

@@ -3555,7 +3555,8 @@ describe("VibeBoards", () => {
         assert.strictEqual(olderAfter?.deployStatus, null);
         assert.strictEqual(olderAfter?.deployThreadId, null);
 
-        // Crash-recovered superseded row (deployStatus === "running" && deployThreadId === null) is also cleared rather than stuck forever.
+        // Crash-recovered superseded row (deployStatus === "running" && deployThreadId === null) is also cleared even while the board is paused.
+        yield* boards.updateBoard({ projectId, status: "paused" });
         yield* store.saveRelease({
           ...older,
           deployStatus: "running",
@@ -3567,6 +3568,28 @@ describe("VibeBoards", () => {
         );
         assert.strictEqual(olderAfterCrashRecovery?.deployStatus, null);
         assert.strictEqual(olderAfterCrashRecovery?.deployThreadId, null);
+
+        // An in-flight "shipping" release (created earlier, shippedAt: null) is never marked superseded or blockedByNewerDeploy.
+        const stillShipping = makeInitialReleaseRecord({
+          releaseId: VibeReleaseId.make("rel-still-shipping"),
+          projectId,
+          baseBranch: "main",
+          releaseVersion: "v1.0.3-rc" as never,
+          status: "shipping",
+          autoApproved: true,
+          itemIds: [],
+          itemTitles: ["Still shipping"],
+          landedCommits: [],
+          createdAt: "2026-12-10T13:00:00.000Z",
+          shippedAt: null,
+        });
+        yield* store.insertRelease(stillShipping);
+        const snapWithShipping = yield* boards.snapshot(projectId);
+        const shippingEntry = snapWithShipping.recentReleases.find(
+          (r) => r.releaseId === stillShipping.releaseId,
+        );
+        assert.strictEqual(shippingEntry?.supersededByDeploy, false);
+        assert.strictEqual(shippingEntry?.blockedByNewerDeploy, false);
 
         // Equal-instant ISO format tie-breaking in SQLite matches JS compareVibeReleaseOrder (Z vs .000Z falls through to release_id DESC).
         yield* store.insertRelease({
