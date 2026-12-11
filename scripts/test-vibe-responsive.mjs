@@ -305,6 +305,51 @@ async function checkPhone(width, height) {
     await releaseDialog.getByText("Close", { exact: true }).tap();
     await releaseDialog.waitFor({ state: "hidden" });
     await waitForFocus(inspectDiff);
+    if (width === 390) {
+      const portraitTrigger = await inspectDiff.elementHandle();
+      await inspectDiff.press("Enter");
+      await releaseDialog.waitFor();
+      await page.setViewportSize({ width: 844, height: 390 });
+      await page.waitForFunction(() => innerWidth === 844);
+      await releaseDialog.waitFor();
+      await page.keyboard.press("Escape");
+      await releaseDialog.waitFor({ state: "hidden" });
+      await page.waitForFunction((el) => !el.isConnected, portraitTrigger);
+      const landscapeDetail = page.getByRole("complementary", { name: "Item details" });
+      const landscapeTrigger = landscapeDetail.getByRole("button", {
+        name: "Inspect diff in Release",
+      });
+      await waitForFocus(landscapeTrigger);
+      await checkBounds(landscapeTrigger, { touch: true });
+      NodeAssert.ok(
+        await landscapeTrigger.evaluate(
+          (el) =>
+            new Promise((resolve) => {
+              const observer = new IntersectionObserver(([entry]) => {
+                observer.disconnect();
+                resolve(entry.intersectionRatio >= 0.99);
+              });
+              observer.observe(el);
+            }),
+        ),
+        "The restored focus target should be visible in the landscape detail",
+      );
+      await page.screenshot({ path: NodePath.join(evidence, "release-focus-landscape-844.png") });
+      await page.keyboard.press("Tab");
+      await waitForFocus(
+        landscapeDetail.getByRole("button", { name: "Approve & Ship", exact: true }),
+      );
+
+      const previousTrigger = await landscapeTrigger.elementHandle();
+      await landscapeTrigger.press("Enter");
+      await releaseDialog.waitFor();
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction((viewportWidth) => innerWidth === viewportWidth, width);
+      await releaseDialog.getByText("Close", { exact: true }).tap();
+      await releaseDialog.waitFor({ state: "hidden" });
+      await page.waitForFunction((el) => !el.isConnected, previousTrigger);
+      await waitForFocus(inspectDiff);
+    }
     await close.tap();
 
     const models = header.getByRole("button", { name: "Models and board settings" });

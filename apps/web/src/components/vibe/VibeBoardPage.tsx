@@ -1084,25 +1084,32 @@ export function VibeBoardPage({
   const columnId = useId();
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
-  const releaseDetailTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const releaseDetailFocusRef = useRef<(() => HTMLButtonElement | null) | null>(null);
   const releaseFocusCleanupRef = useRef<(() => void) | null>(null);
   const boardHeaderRef = useRef<HTMLElement>(null);
   const openItem = (itemId: VibeItemId, trigger?: HTMLButtonElement) => {
     detailTriggerRef.current = trigger ?? null;
-    releaseDetailTriggerRef.current = null;
+    releaseDetailFocusRef.current = null;
     setSelectedItemId(itemId);
   };
   const [releaseOpen, setReleaseOpen] = useState(false);
+  const [detailMobileLayoutAtReleaseOpen, setDetailMobileLayoutAtReleaseOpen] =
+    useState(mobileLayout);
   useEffect(() => () => releaseFocusCleanupRef.current?.(), []);
   const handleReleaseCloseComplete = () => {
-    const trigger = releaseDetailTriggerRef.current;
-    releaseDetailTriggerRef.current = null;
-    if (!trigger?.isConnected) return;
+    const resolveTarget = releaseDetailFocusRef.current;
+    releaseDetailFocusRef.current = null;
+    if (!resolveTarget) return;
 
-    // The detail sheet lives in a separate portal and stays inert during Release's exit.
+    // Resolve the control after the detail becomes interactive again.
     releaseFocusCleanupRef.current = restoreFocusWhenBackgroundInteractive(() => {
       syncAriaHiddenInert();
-      return focusElementIfAvailable(trigger);
+      const target = resolveTarget();
+      if (!target || !focusElementIfAvailable(target) || document.activeElement !== target) {
+        return false;
+      }
+      target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return true;
     });
   };
   const [releaseInitialTab, setReleaseInitialTab] = useState<"current" | "deploy" | "history">(
@@ -1783,7 +1790,7 @@ export function VibeBoardPage({
   );
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
-    detailTrigger?: HTMLButtonElement,
+    resolveDetailFocus?: () => HTMLButtonElement | null,
   ) => {
     const resolvedTab =
       preferredTab ??
@@ -1794,8 +1801,9 @@ export function VibeBoardPage({
         : "current");
     releaseFocusCleanupRef.current?.();
     releaseFocusCleanupRef.current = null;
-    releaseDetailTriggerRef.current = detailTrigger ?? null;
+    releaseDetailFocusRef.current = resolveDetailFocus ?? null;
     setReleaseInitialTab(resolvedTab);
+    setDetailMobileLayoutAtReleaseOpen(mobileLayout);
     setReleaseOpen(true);
   };
   const releaseApproval = board?.releaseApproval ?? "manual";
@@ -2852,9 +2860,7 @@ export function VibeBoardPage({
             <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-2">
               <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="line-clamp-2 wrap-anywhere font-medium">
-                  {leadAttention.attention.message}
-                </span>
+                <span className="wrap-anywhere font-medium">{leadAttention.attention.message}</span>
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
                   {columns.needsYou.length > 1 ? (
                     <span className="shrink-0">{columns.needsYou.length} items need attention</span>
@@ -3509,7 +3515,8 @@ export function VibeBoardPage({
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
           tagStyles={board?.tagStyles}
           autoTagRunning={autoTagRunning}
-          onOpenRelease={(trigger) => openReleaseDialog("current", trigger)}
+          mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
+          onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
           returnFocus={() =>
             detailTriggerRef.current?.isConnected
               ? detailTriggerRef.current

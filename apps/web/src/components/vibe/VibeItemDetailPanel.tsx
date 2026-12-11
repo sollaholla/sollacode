@@ -477,6 +477,7 @@ export function VibeItemDetailPanel({
   reviews,
   tagStyles,
   autoTagRunning,
+  mobileLayoutOverride,
   onOpenRelease,
   returnFocus,
   onClose,
@@ -488,7 +489,9 @@ export function VibeItemDetailPanel({
   readonly reviews: ReadonlyArray<VibeReview>;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly autoTagRunning?: boolean | undefined;
-  readonly onOpenRelease?: ((trigger: HTMLButtonElement) => void) | undefined;
+  /** Keeps the detail surface in place while Release is above it. */
+  readonly mobileLayoutOverride?: boolean | undefined;
+  readonly onOpenRelease?: ((resolveTarget: () => HTMLButtonElement | null) => void) | undefined;
   readonly returnFocus?: () => HTMLElement | null;
   readonly onClose: () => void;
 }) {
@@ -505,9 +508,11 @@ export function VibeItemDetailPanel({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lightboxRef = useRef<VibeLightboxHostHandle | null>(null);
-  const isMobile = useIsMobile();
+  const mobileLayout = useIsMobile();
+  const isMobile = mobileLayoutOverride ?? mobileLayout;
   const panelRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const inspectReleaseButtonRef = useRef<HTMLButtonElement>(null);
   const setPanelRef = useCallback((node: HTMLElement | null) => {
     panelRef.current = node;
   }, []);
@@ -957,8 +962,11 @@ export function VibeItemDetailPanel({
                     type="button"
                     size="xs"
                     variant="outline"
-                    className="border-emerald-500/40 bg-background/80"
-                    onClick={(event) => onOpenRelease(event.currentTarget)}
+                    className="scroll-my-1 border-emerald-500/40 bg-background/80"
+                    ref={inspectReleaseButtonRef}
+                    onClick={() =>
+                      onOpenRelease(() => inspectReleaseButtonRef.current ?? closeButtonRef.current)
+                    }
                   >
                     Inspect diff in Release
                   </Button>

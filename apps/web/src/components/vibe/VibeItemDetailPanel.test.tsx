@@ -16,7 +16,7 @@ import type {
   VibeTagStylesMap,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { act, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -174,12 +174,14 @@ async function renderPanel({
   notes = [],
   reviews = [],
   onClose = () => {},
+  onOpenRelease,
   tagStyles,
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly onClose?: () => void;
+  readonly onOpenRelease?: ComponentProps<typeof VibeItemDetailPanel>["onOpenRelease"];
   readonly tagStyles?: VibeTagStylesMap;
 }) {
   const container = document.createElement("div");
@@ -200,6 +202,7 @@ async function renderPanel({
             notes={next.notes ?? notes}
             reviews={next.reviews ?? reviews}
             onClose={onClose}
+            onOpenRelease={onOpenRelease}
             tagStyles={tagStyles}
           />
         </TooltipProvider>,
@@ -238,6 +241,29 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
+  });
+
+  it("resolves the detail close button when the Release action disappears", async () => {
+    const onOpenRelease = vi.fn<(resolveTarget: () => HTMLButtonElement | null) => void>();
+    const { container, rerender, unmount } = await renderPanel({
+      item: makeItem({ status: "ready-to-release" }),
+      onOpenRelease,
+    });
+    try {
+      const inspect = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Inspect diff in Release",
+      );
+      expect(inspect).toBeDefined();
+      await act(async () => inspect?.click());
+      const resolveTarget = onOpenRelease.mock.calls[0]?.[0];
+      expect(resolveTarget?.()).toBe(inspect);
+
+      await rerender({ item: makeItem({ status: "done" }) });
+      expect(inspect?.isConnected).toBe(false);
+      expect(resolveTarget?.()).toBe(container.querySelector('button[aria-label="Close"]'));
+    } finally {
+      await unmount();
+    }
   });
 
   it("bounds long worktree and customized metadata labels while keeping the tag field editable", async () => {

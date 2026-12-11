@@ -6,7 +6,9 @@ export const projectTitle = "Acme Studio";
 export const longTitle = "UnbrokenWorkspaceIdentifierForResponsiveTesting".repeat(3);
 export const customTag = "LongCustomTagForPhoneViewports";
 export const longVersion = "v1.4.2-" + "ReleaseVersionIdentifier".repeat(12);
-export const attentionReason = "The worker lost its connection. Reconnect before retrying.";
+const recoveryInstruction = "Reconnect the worker before retrying this item.";
+export const attentionReason =
+  "The worker disconnected while saving the latest changes to the project. " + recoveryInstruction;
 export const pauseReason = "Other board work is paused until the blocker is resolved.";
 const maxLengthTitle = (prefix) => prefix.padEnd(200, longTitle);
 export const blockerTitle = maxLengthTitle("Priority blocker ");
