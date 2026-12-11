@@ -192,6 +192,7 @@ export async function assertSufficientReleaseDiskHeadroom(input: {
   readonly minBytes: number;
   readonly readAvailableBytes?: (targetPath: string) => Promise<number>;
   readonly reclaimSpace?: () => Promise<number>;
+  readonly onReclaimError?: (error: unknown) => void;
 }): Promise<{ readonly reclaimedBytes: number }> {
   const checkAll = async () => {
     const seenPaths = new Set<string>();
@@ -224,12 +225,17 @@ export async function assertSufficientReleaseDiskHeadroom(input: {
     let reclaimedBytes = 0;
     try {
       reclaimedBytes = await input.reclaimSpace();
-    } catch {
-      // Best-effort pre-build retention must never mask the underlying disk-headroom error.
-      throw initialError;
-    }
-    if (reclaimedBytes <= 0) {
-      throw initialError;
+    } catch (reclaimError) {
+      // Surface cleanup diagnostics, then unconditionally re-probe headroom in case partial
+      // deletions already freed enough space before the error/timeout occurred.
+      const onReclaimError =
+        input.onReclaimError ??
+        ((error: unknown) => {
+          process.stderr.write(
+            `Pre-build release cleanup failed before completing: ${error instanceof Error ? error.message : String(error)}\n`,
+          );
+        });
+      onReclaimError(reclaimError);
     }
     await checkAll();
     return { reclaimedBytes };
@@ -240,34 +246,43 @@ export function parseStorageMaintenanceOutput(stdout: string): {
   readonly removedCount: number;
   readonly reclaimedBytes: number;
 } {
-  const line = stdout
+  const lines = stdout
     .split("\n")
     .map((entry) => entry.trim())
-    .find((entry) => entry.startsWith("{"));
-  if (!line) return { removedCount: 0, reclaimedBytes: 0 };
-  const parsed: unknown = JSON.parse(line);
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    !("removed" in parsed) ||
-    !Array.isArray(parsed.removed)
-  ) {
-    return { removedCount: 0, reclaimedBytes: 0 };
-  }
-  let reclaimedBytes = 0;
-  for (const item of parsed.removed) {
-    if (
-      typeof item === "object" &&
-      item !== null &&
-      "bytes" in item &&
-      typeof item.bytes === "number" &&
-      Number.isFinite(item.bytes) &&
-      item.bytes > 0
-    ) {
-      reclaimedBytes += item.bytes;
+    .filter((entry) => entry.startsWith("{"));
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(lines[index]!);
+    } catch {
+      continue;
     }
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("event" in parsed) ||
+      parsed.event !== "release storage cleanup" ||
+      !("removed" in parsed) ||
+      !Array.isArray(parsed.removed)
+    ) {
+      continue;
+    }
+    let reclaimedBytes = 0;
+    for (const item of parsed.removed) {
+      if (
+        typeof item === "object" &&
+        item !== null &&
+        "bytes" in item &&
+        typeof item.bytes === "number" &&
+        Number.isFinite(item.bytes) &&
+        item.bytes > 0
+      ) {
+        reclaimedBytes += item.bytes;
+      }
+    }
+    return { removedCount: parsed.removed.length, reclaimedBytes };
   }
-  return { removedCount: parsed.removed.length, reclaimedBytes };
+  return { removedCount: 0, reclaimedBytes: 0 };
 }
 
 export async function reclaimReleaseArtifacts(input: {
@@ -278,7 +293,7 @@ export async function reclaimReleaseArtifacts(input: {
   readonly execMaintenance?: (
     maintenanceScriptPath: string,
     args: ReadonlyArray<string>,
-  ) => Promise<{ readonly stdout: string; readonly stderr: string }>;
+  ) => Promise<{ readonly stdout: string; readonly stderr: string; readonly error?: unknown }>;
   readonly logStdout?: (message: string) => void;
   readonly logStderr?: (message: string) => void;
 }): Promise<number> {
@@ -304,21 +319,19 @@ export async function reclaimReleaseArtifacts(input: {
   const execMaintenance =
     input.execMaintenance ??
     ((scriptPath: string, scriptArgs: ReadonlyArray<string>) =>
-      new Promise<{ readonly stdout: string; readonly stderr: string }>((resolve, reject) => {
-        NodeChildProcess.execFile(
-          process.execPath,
-          [scriptPath, ...scriptArgs],
-          { cwd: input.repoRoot, env: input.env, encoding: "utf8", timeout: 30_000 },
-          (error, stdout, stderr) => {
-            if (error) {
-              reject(error);
-              return;
-            }
-            resolve({ stdout, stderr });
-          },
-        );
-      }));
-  const { stdout, stderr } = await execMaintenance(maintenanceScriptPath, args);
+      new Promise<{ readonly stdout: string; readonly stderr: string; readonly error?: unknown }>(
+        (resolve) => {
+          NodeChildProcess.execFile(
+            process.execPath,
+            [scriptPath, ...scriptArgs],
+            { cwd: input.repoRoot, env: input.env, encoding: "utf8", timeout: 120_000 },
+            (error, stdout, stderr) => {
+              resolve({ stdout, stderr, ...(error ? { error } : {}) });
+            },
+          );
+        },
+      ));
+  const { stdout, stderr, error } = await execMaintenance(maintenanceScriptPath, args);
   const trimmedStderr = stderr.trim();
   if (trimmedStderr.length > 0) {
     (input.logStderr ?? ((message) => process.stderr.write(message)))(`${trimmedStderr}\n`);
@@ -328,6 +341,9 @@ export async function reclaimReleaseArtifacts(input: {
     (input.logStdout ?? ((message) => process.stdout.write(message)))(
       `Reclaimed ${formatGiB(reclaimedBytes)} from ${String(removedCount)} stale release artifact(s) before building.\n`,
     );
+  }
+  if (error) {
+    throw error;
   }
   return reclaimedBytes;
 }
@@ -523,12 +539,15 @@ function readPackageVersion(packagePath: string): string {
     typeof parsed !== "object" ||
     parsed === null ||
     !("version" in parsed) ||
-    typeof parsed.version !== "string" ||
-    parsed.version.length === 0
+    typeof parsed.version !== "string"
   ) {
     throw new Error(`Could not read the release version from ${packagePath}.`);
   }
-  return parsed.version;
+  const version = parsed.version.trim();
+  if (version.length === 0) {
+    throw new Error(`Could not read the release version from ${packagePath}.`);
+  }
+  return version;
 }
 
 export async function buildAndInstallDesktopRelease(): Promise<void> {

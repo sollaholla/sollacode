@@ -256,7 +256,24 @@ describe("build-install-desktop-release", () => {
     expect(reclaimCalls).toBe(1);
     expect(result.reclaimedBytes).toBe(2 * 1024 * 1024 * 1024);
 
-    // Fails with the headroom error when another volume (/tmp) stays low or reclaimSpace throws.
+    // Re-probes checkAll() even when reclaimSpace throws or reports 0 bytes (partial cleanup recovery).
+    let partialAvailable = 1024;
+    const reclaimErrors: Array<unknown> = [];
+    const partialRecovered = await assertSufficientReleaseDiskHeadroom({
+      targets: [{ label: "repository", path: "/repo" }],
+      minBytes: fiveGiB,
+      readAvailableBytes: async () => partialAvailable,
+      reclaimSpace: async () => {
+        // Simulates partial deletions freeing enough space before hitting a mid-loop error/timeout.
+        partialAvailable = 6 * 1024 * 1024 * 1024;
+        throw new Error("timeout after partial cleanup");
+      },
+      onReclaimError: (error) => reclaimErrors.push(error),
+    });
+    expect(partialRecovered.reclaimedBytes).toBe(0);
+    expect(reclaimErrors).toHaveLength(1);
+
+    // Fails closed with fresh InsufficientDiskHeadroomError when space remains low after reclaimSpace throws or returns 0.
     await expect(
       assertSufficientReleaseDiskHeadroom({
         targets: [
@@ -269,10 +286,10 @@ describe("build-install-desktop-release", () => {
         reclaimSpace: async () => {
           throw new Error("cleanup failed");
         },
+        onReclaimError: () => {},
       }),
     ).rejects.toThrow(InsufficientDiskHeadroomError);
 
-    // Fails closed when reclaimSpace returns 0 or insufficient bytes.
     await expect(
       assertSufficientReleaseDiskHeadroom({
         targets: [{ label: "repository", path: "/repo" }],
@@ -379,11 +396,15 @@ describe("build-install-desktop-release", () => {
     );
   });
 
-  it("parses storage maintenance output and passes --release-root with stderr diagnostics", async () => {
+  it("parses storage maintenance output defensively, flushes stderr on error, and runs real storage-maintenance CLI end-to-end", async () => {
     expect(parseStorageMaintenanceOutput("")).toEqual({ removedCount: 0, reclaimedBytes: 0 });
     expect(
       parseStorageMaintenanceOutput(
-        '{"event":"release storage cleanup","removed":[{"path":"/a","bytes":100},{"path":"/b","bytes":250}]}\n',
+        [
+          "{not valid json",
+          '{"event":"other","removed":[{"path":"/ignored","bytes":999}]}',
+          '{"event":"release storage cleanup","removed":[{"path":"/a","bytes":100},{"path":"/b","bytes":250}]}',
+        ].join("\n"),
       ),
     ).toEqual({ removedCount: 2, reclaimedBytes: 350 });
 
@@ -404,41 +425,111 @@ describe("build-install-desktop-release", () => {
         }),
       ).toBe(0);
 
-      // Works when release/ exists even if release/mac/ does not exist yet, and surfaces stderr.
+      // Flushes stderr diagnostics even when execMaintenance returns an error/timeout.
       NodeFS.mkdirSync(releaseDir, { recursive: true });
-      let receivedArgs: ReadonlyArray<string> = [];
-      const stdoutLogs: Array<string> = [];
-      const stderrLogs: Array<string> = [];
-      const reclaimed = await reclaimReleaseArtifacts({
-        repoRoot: tmpRepo,
-        artifactPath: NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
-        settingsPath: "/Users/me/.solla-code/userdata/settings.json",
-        env: {},
-        execMaintenance: async (_scriptPath, args) => {
-          receivedArgs = args;
-          return {
-            stdout:
-              '{"event":"release storage cleanup","removed":[{"path":"/win/old.exe","bytes":1048576}]}\n',
-            stderr: "diagnostic warning",
-          };
-        },
-        logStdout: (message) => stdoutLogs.push(message),
-        logStderr: (message) => stderrLogs.push(message),
-      });
-
-      expect(receivedArgs).toEqual([
-        "--release-root",
-        releaseDir,
-        "--artifact",
-        NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
-        "--settings",
-        "/Users/me/.solla-code/userdata/settings.json",
-      ]);
-      expect(reclaimed).toBe(1048576);
-      expect(stderrLogs).toEqual(["diagnostic warning\n"]);
-      expect(stdoutLogs.join("")).toContain("Reclaimed 0.00 GiB from 1 stale release artifact(s)");
+      const errorStderrLogs: Array<string> = [];
+      await expect(
+        reclaimReleaseArtifacts({
+          repoRoot: tmpRepo,
+          artifactPath: NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+          settingsPath: "/Users/me/.solla-code/userdata/settings.json",
+          env: {},
+          execMaintenance: async () => ({
+            stdout: "",
+            stderr: "timed out mid-cleanup",
+            error: new Error("SIGTERM"),
+          }),
+          logStderr: (message) => errorStderrLogs.push(message),
+        }),
+      ).rejects.toThrow(/SIGTERM/);
+      expect(errorStderrLogs).toEqual(["timed out mid-cleanup\n"]);
     } finally {
       NodeFS.rmSync(tmpRepo, { recursive: true, force: true });
+    }
+
+    // End-to-end check against the real apps/desktop/src/storage-maintenance.ts CLI:
+    // 1. Prunes stale release/win/ installer when release/mac/ does not exist yet.
+    // 2. Empty --settings "" falls back to T3CODE_HOME settings.json (respecting automaticStorageCleanupEnabled: false).
+    const e2eRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-maint-e2e-"));
+    try {
+      const repoRoot = NodePath.resolve(new URL("..", import.meta.url).pathname);
+      const maintenanceScript = NodePath.join(
+        repoRoot,
+        "apps",
+        "desktop",
+        "src",
+        "storage-maintenance.ts",
+      );
+      const desktopPkgDir = NodePath.join(e2eRoot, "apps", "desktop");
+      const releaseDir = NodePath.join(e2eRoot, "release");
+      const winDir = NodePath.join(releaseDir, "win");
+      const fakeHome = NodePath.join(e2eRoot, "solla-home");
+      const userdataDir = NodePath.join(fakeHome, "userdata");
+      NodeFS.mkdirSync(desktopPkgDir, { recursive: true });
+      NodeFS.mkdirSync(winDir, { recursive: true });
+      NodeFS.mkdirSync(userdataDir, { recursive: true });
+      NodeFS.writeFileSync(
+        NodePath.join(desktopPkgDir, "package.json"),
+        '{"name":"@t3tools/desktop"}',
+      );
+
+      for (const patch of [950, 960, 970, 980, 990, 1000]) {
+        const filePath = NodePath.join(winDir, `Solla-Code-0.1.${patch}-x64.exe`);
+        NodeFS.writeFileSync(filePath, "installer-bytes");
+        NodeFS.utimesSync(filePath, 0, 0);
+      }
+
+      // Disabled in T3CODE_HOME settings.json; passing empty --settings "" must NOT fail open.
+      NodeFS.writeFileSync(
+        NodePath.join(userdataDir, "settings.json"),
+        '{"automaticStorageCleanupEnabled":false}',
+      );
+      const disabledRun = await import("node:child_process").then(({ execFileSync }) =>
+        execFileSync(
+          process.execPath,
+          [
+            maintenanceScript,
+            "--release-root",
+            releaseDir,
+            "--artifact",
+            NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+            "--settings",
+            "   ",
+          ],
+          { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
+        ),
+      );
+      expect(parseStorageMaintenanceOutput(disabledRun)).toEqual({
+        removedCount: 0,
+        reclaimedBytes: 0,
+      });
+      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.950-x64.exe"))).toBe(true);
+
+      // Re-enable cleanup: prunes the 6th oldest Windows installer even though release/mac/ does not exist.
+      NodeFS.writeFileSync(
+        NodePath.join(userdataDir, "settings.json"),
+        '{"automaticStorageCleanupEnabled":true}',
+      );
+      const enabledRun = await import("node:child_process").then(({ execFileSync }) =>
+        execFileSync(
+          process.execPath,
+          [
+            maintenanceScript,
+            "--release-root",
+            releaseDir,
+            "--artifact",
+            NodePath.join(releaseDir, "mac", "Solla-Code-0.1.1013-arm64.zip"),
+          ],
+          { env: { ...process.env, T3CODE_HOME: fakeHome }, encoding: "utf8" },
+        ),
+      );
+      expect(parseStorageMaintenanceOutput(enabledRun)).toEqual({
+        removedCount: 1,
+        reclaimedBytes: "installer-bytes".length,
+      });
+      expect(NodeFS.existsSync(NodePath.join(winDir, "Solla-Code-0.1.950-x64.exe"))).toBe(false);
+    } finally {
+      NodeFS.rmSync(e2eRoot, { recursive: true, force: true });
     }
   });
 });

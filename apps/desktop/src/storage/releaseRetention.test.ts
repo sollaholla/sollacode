@@ -436,6 +436,130 @@ it("prunes stale release/win and root release/ artifacts via cleanupReleaseRoot 
   );
 });
 
+it("refuses symlinked release/ roots, unverified release/ roots, and wrong-type or symlinked markers", async () => {
+  const tmpRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-symlink-root-"),
+  );
+  roots.push(tmpRoot);
+
+  const writeAged = async (filePath: string) => {
+    await NodeFSP.writeFile(filePath, "data");
+    await NodeFSP.utimes(filePath, 0, 0);
+  };
+
+  // Case 1: <repo>/release is a symlink pointing outside the repo — must be rejected!
+  const repoDir = NodePath.join(tmpRoot, "repo");
+  await markSollaRepoRoot(repoDir);
+  const externalDir = NodePath.join(tmpRoot, "external-backups");
+  const externalWinDir = NodePath.join(externalDir, "win");
+  await NodeFSP.mkdir(externalWinDir, { recursive: true });
+  for (const patch of [950, 960, 970, 980, 990, 1000]) {
+    await writeAged(NodePath.join(externalWinDir, name(patch, "x64", "exe")));
+  }
+  await NodeFSP.symlink(externalDir, NodePath.join(repoDir, "release"));
+
+  expect(
+    await cleanupReleaseRoot({
+      releaseRoot: NodePath.join(repoDir, "release"),
+      nowMs: NOW,
+      isEnabled: async () => true,
+      openPaths: async () => new Set(),
+    }),
+  ).toEqual([]);
+  expect(
+    await NodeFSP.readFile(NodePath.join(externalWinDir, name(950, "x64", "exe")), "utf8"),
+  ).toBe("data");
+
+  // Case 2: Unverified release/ directory without markers must be refused by cleanupReleaseRoot.
+  const unverifiedRelease = NodePath.join(tmpRoot, "random", "release");
+  const unverifiedWin = NodePath.join(unverifiedRelease, "win");
+  await NodeFSP.mkdir(unverifiedWin, { recursive: true });
+  for (const patch of [950, 960, 970, 980, 990, 1000]) {
+    await writeAged(NodePath.join(unverifiedWin, name(patch, "x64", "exe")));
+  }
+  expect(
+    await cleanupReleaseRoot({
+      releaseRoot: unverifiedRelease,
+      nowMs: NOW,
+      isEnabled: async () => true,
+      openPaths: async () => new Set(),
+    }),
+  ).toEqual([]);
+  expect(
+    await NodeFSP.readFile(NodePath.join(unverifiedWin, name(950, "x64", "exe")), "utf8"),
+  ).toBe("data");
+
+  // Case 3: Wrong-type marker (.native-cache as a file) or symlinked desktop-release-install.log must NOT verify.
+  await NodeFSP.writeFile(NodePath.join(unverifiedRelease, ".native-cache"), "not-a-dir");
+  await NodeFSP.symlink(
+    NodePath.join(tmpRoot, "missing-target"),
+    NodePath.join(unverifiedRelease, "desktop-release-install.log"),
+  );
+  expect(
+    await cleanupReleaseRoot({
+      releaseRoot: unverifiedRelease,
+      nowMs: NOW,
+      isEnabled: async () => true,
+      openPaths: async () => new Set(),
+    }),
+  ).toEqual([]);
+
+  // Case 4: Real .native-cache directory marker and real desktop-release-install.log file marker verify properly.
+  await NodeFSP.unlink(NodePath.join(unverifiedRelease, ".native-cache"));
+  await NodeFSP.unlink(NodePath.join(unverifiedRelease, "desktop-release-install.log"));
+  await NodeFSP.mkdir(NodePath.join(unverifiedRelease, ".native-cache"));
+  const removedWithCache = await cleanupReleaseRoot({
+    releaseRoot: unverifiedRelease,
+    preserveArtifactPath: name(950, "x64", "exe"), // bare filename must preserve 950 without resolving to cwd
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+  expect(removedWithCache).toEqual([]);
+  expect(
+    await NodeFSP.readFile(NodePath.join(unverifiedWin, name(950, "x64", "exe")), "utf8"),
+  ).toBe("data");
+
+  await NodeFSP.rm(NodePath.join(unverifiedRelease, ".native-cache"), { recursive: true });
+  await NodeFSP.writeFile(NodePath.join(unverifiedRelease, "desktop-release-install.log"), "ok\n");
+  const removedWithLog = await cleanupReleaseRoot({
+    releaseRoot: unverifiedRelease,
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+  expect(removedWithLog.map((entry) => NodePath.basename(entry.path))).toEqual([
+    name(950, "x64", "exe"),
+  ]);
+});
+
+it("propagates EACCES permission errors instead of swallowing them and fails closed on empty settingsPath", async () => {
+  expect(await storageCleanupEnabled("")).toBe(false);
+  expect(await storageCleanupEnabled("   ")).toBe(false);
+
+  const tmpRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-eacces-"),
+  );
+  roots.push(tmpRoot);
+  await markSollaRepoRoot(tmpRoot);
+  const releaseRoot = NodePath.join(tmpRoot, "release");
+  const lockedWinDir = NodePath.join(releaseRoot, "win");
+  await NodeFSP.mkdir(lockedWinDir, { recursive: true });
+  await NodeFSP.chmod(lockedWinDir, 0o000);
+  try {
+    await expect(
+      cleanupReleaseRoot({
+        releaseRoot,
+        nowMs: NOW,
+        isEnabled: async () => true,
+        openPaths: async () => new Set(),
+      }),
+    ).rejects.toMatchObject({ code: "EACCES" });
+  } finally {
+    await NodeFSP.chmod(lockedWinDir, 0o755);
+  }
+});
+
 it("preserves installed artifact by basename when installedNameOrPath is path-qualified and entries omit path", () => {
   const macFiles = [1, 2, 3, 4, 5, 6, 7].map((patch) => file(patch));
   expect(

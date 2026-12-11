@@ -18,6 +18,11 @@ export interface ReleaseFile {
   readonly modifiedAtMs: number;
 }
 
+export interface RemovedReleaseArtifact {
+  readonly path: string;
+  readonly bytes: number;
+}
+
 interface ScanTarget {
   readonly directory: string;
   readonly includeChildDirs: boolean;
@@ -101,59 +106,74 @@ export function planReleaseCleanup<T extends ReleaseFile>(
   });
 }
 
-async function pathExists(targetPath: string): Promise<boolean> {
-  const stat = await NodeFSP.lstat(targetPath).catch((error: unknown) => {
+async function hasVerifiedMarker(
+  canonicalMarkerPath: string,
+  expectedType: "file" | "directory",
+): Promise<boolean> {
+  const stat = await NodeFSP.lstat(canonicalMarkerPath).catch((error: unknown) => {
     if (isTransientFsRaceError(error)) return undefined;
     throw error;
   });
-  return stat !== undefined;
+  if (!stat) return false;
+  if (expectedType === "file" ? !stat.isFile() : !stat.isDirectory()) return false;
+  const canonical = await NodeFSP.realpath(canonicalMarkerPath).catch((error: unknown) => {
+    if (isTransientFsRaceError(error)) return undefined;
+    throw error;
+  });
+  return canonical === canonicalMarkerPath;
 }
 
-async function isVerifiedSollaReleaseRoot(releaseRoot: string): Promise<boolean> {
-  if (NodePath.basename(releaseRoot) !== RELEASE_ROOT_DIR_NAME) return false;
-  const repoRoot = NodePath.dirname(releaseRoot);
-  const markers = [
-    NodePath.join(repoRoot, "apps", "desktop", "package.json"),
-    NodePath.join(releaseRoot, "desktop-release-install.log"),
-    NodePath.join(releaseRoot, ".native-cache"),
+async function isVerifiedSollaReleaseRoot(canonicalReleaseRoot: string): Promise<boolean> {
+  if (NodePath.basename(canonicalReleaseRoot) !== RELEASE_ROOT_DIR_NAME) return false;
+  const canonicalRepoRoot = NodePath.dirname(canonicalReleaseRoot);
+  const markers: ReadonlyArray<readonly [string, "file" | "directory"]> = [
+    [NodePath.join(canonicalRepoRoot, "apps", "desktop", "package.json"), "file"],
+    [NodePath.join(canonicalReleaseRoot, "desktop-release-install.log"), "file"],
+    [NodePath.join(canonicalReleaseRoot, ".native-cache"), "directory"],
   ];
-  for (const marker of markers) {
-    if (await pathExists(marker)) return true;
+  for (const [markerPath, expectedType] of markers) {
+    if (await hasVerifiedMarker(markerPath, expectedType)) return true;
   }
   return false;
 }
 
-async function resolveAnchoredReleaseRoot(artifactDir: string): Promise<string | undefined> {
-  const base = NodePath.basename(artifactDir);
-  let candidate: string | undefined;
-  if (base === RELEASE_ROOT_DIR_NAME) {
-    candidate = artifactDir;
-  } else {
-    const parent = NodePath.dirname(artifactDir);
-    if (PLATFORM_RELEASE_DIR_SET.has(base) && NodePath.basename(parent) === RELEASE_ROOT_DIR_NAME) {
-      candidate = parent;
-    } else {
-      const grandparent = NodePath.dirname(parent);
-      if (
-        PLATFORM_RELEASE_DIR_SET.has(NodePath.basename(parent)) &&
-        NodePath.basename(grandparent) === RELEASE_ROOT_DIR_NAME
-      ) {
-        candidate = grandparent;
-      }
-    }
-  }
-  if (!candidate) return undefined;
-  return (await isVerifiedSollaReleaseRoot(candidate)) ? candidate : undefined;
-}
-
-async function resolveReleaseRootScanTargets(
+/**
+ * Canonicalize and verify a `release/` root before returning scan targets.
+ * Rejects symlinked `release/` directories, TOCTOU symlink swaps, and unverified roots.
+ */
+async function resolveVerifiedReleaseRootScanTargets(
   releaseRoot: string,
 ): Promise<ReadonlyArray<ScanTarget>> {
-  const canonicalReleaseRoot = await NodeFSP.realpath(releaseRoot).catch((error: unknown) => {
+  const trimmed = releaseRoot.trim();
+  if (!trimmed) return [];
+  const resolvedRoot = NodePath.resolve(trimmed);
+  if (NodePath.basename(resolvedRoot) !== RELEASE_ROOT_DIR_NAME) return [];
+
+  const rootStat = await NodeFSP.lstat(resolvedRoot).catch((error: unknown) => {
     if (isTransientFsRaceError(error)) return undefined;
     throw error;
   });
-  if (!canonicalReleaseRoot) return [];
+  if (!rootStat?.isDirectory()) return [];
+
+  const canonicalParent = await NodeFSP.realpath(NodePath.dirname(resolvedRoot)).catch(
+    (error: unknown) => {
+      if (isTransientFsRaceError(error)) return undefined;
+      throw error;
+    },
+  );
+  if (!canonicalParent) return [];
+
+  const canonicalReleaseRoot = await NodeFSP.realpath(resolvedRoot).catch((error: unknown) => {
+    if (isTransientFsRaceError(error)) return undefined;
+    throw error;
+  });
+  if (canonicalReleaseRoot !== NodePath.join(canonicalParent, RELEASE_ROOT_DIR_NAME)) {
+    return [];
+  }
+
+  if (!(await isVerifiedSollaReleaseRoot(canonicalReleaseRoot))) {
+    return [];
+  }
 
   const targets: Array<ScanTarget> = [{ directory: canonicalReleaseRoot, includeChildDirs: false }];
   for (const platformDir of PLATFORM_RELEASE_DIRS) {
@@ -174,14 +194,32 @@ async function resolveReleaseRootScanTargets(
   return targets;
 }
 
-async function resolveReleaseScanTargets(artifactDir: string): Promise<ReadonlyArray<ScanTarget>> {
-  const releaseRoot = await resolveAnchoredReleaseRoot(artifactDir);
-  if (!releaseRoot) {
-    // Unanchored paths (e.g. ~/Downloads/mac or ~/Downloads/release/mac without repo markers)
-    // stay strictly confined to artifactDir.
-    return [{ directory: artifactDir, includeChildDirs: false }];
+function findCandidateReleaseRoot(artifactDir: string): string | undefined {
+  const base = NodePath.basename(artifactDir);
+  if (base === RELEASE_ROOT_DIR_NAME) return artifactDir;
+  const parent = NodePath.dirname(artifactDir);
+  if (PLATFORM_RELEASE_DIR_SET.has(base) && NodePath.basename(parent) === RELEASE_ROOT_DIR_NAME) {
+    return parent;
   }
-  return resolveReleaseRootScanTargets(releaseRoot);
+  const grandparent = NodePath.dirname(parent);
+  if (
+    PLATFORM_RELEASE_DIR_SET.has(NodePath.basename(parent)) &&
+    NodePath.basename(grandparent) === RELEASE_ROOT_DIR_NAME
+  ) {
+    return grandparent;
+  }
+  return undefined;
+}
+
+async function resolveReleaseScanTargets(artifactDir: string): Promise<ReadonlyArray<ScanTarget>> {
+  const candidateRoot = findCandidateReleaseRoot(artifactDir);
+  if (candidateRoot) {
+    const verifiedTargets = await resolveVerifiedReleaseRootScanTargets(candidateRoot);
+    if (verifiedTargets.length > 0) return verifiedTargets;
+  }
+  // Unanchored paths (e.g. ~/Downloads/mac or ~/Downloads/release/mac without repo markers)
+  // stay strictly confined to artifactDir.
+  return [{ directory: artifactDir, includeChildDirs: false }];
 }
 
 async function collectReleaseFilesInDir(
@@ -228,9 +266,10 @@ async function cleanupReleaseTargets(input: {
   readonly preserveNameOrPath: string;
   readonly nowMs: number;
   readonly isEnabled: () => Promise<boolean>;
-  readonly openPaths: () => Promise<ReadonlySet<string>>;
-}): Promise<Array<{ path: string; bytes: number }>> {
-  const removed: Array<{ path: string; bytes: number }> = [];
+  readonly openPaths: (targetPaths?: ReadonlyArray<string>) => Promise<ReadonlySet<string>>;
+  readonly onRemoved?: (entry: RemovedReleaseArtifact) => void;
+}): Promise<Array<RemovedReleaseArtifact>> {
+  const removed: Array<RemovedReleaseArtifact> = [];
   const files: Array<ReleaseFile & { readonly path: string }> = [];
   for (const target of input.scanTargets) {
     files.push(...(await collectReleaseFilesInDir(target.directory, target.includeChildDirs)));
@@ -238,9 +277,26 @@ async function cleanupReleaseTargets(input: {
   const candidates = planReleaseCleanup(files, input.preserveNameOrPath, input.nowMs);
   for (const candidate of candidates) {
     if (!(await input.isEnabled())) break;
-    // Query a fresh open-file inventory before every unlink to avoid TOCTOU races.
-    const open = await input.openPaths();
     const path = candidate.path;
+    const preInfo = await NodeFSP.lstat(path).catch((error: unknown) => {
+      if (isTransientFsRaceError(error)) return undefined;
+      throw error;
+    });
+    if (
+      !preInfo?.isFile() ||
+      preInfo.size !== candidate.bytes ||
+      preInfo.mtimeMs !== candidate.modifiedAtMs
+    ) {
+      continue;
+    }
+    const blockmapPath = `${path}.blockmap`;
+    const preBlockmap = await NodeFSP.lstat(blockmapPath).catch((error: unknown) => {
+      if (isTransientFsRaceError(error)) return undefined;
+      throw error;
+    });
+    const targetPaths = preBlockmap?.isFile() ? [path, blockmapPath] : [path];
+    // Query a fresh scoped open-file inventory before every unlink to avoid TOCTOU races.
+    const open = await input.openPaths(targetPaths);
     const matchingOpenPaths = [...open].filter(
       (entry) =>
         NodePath.basename(entry) === candidate.name ||
@@ -249,8 +305,7 @@ async function cleanupReleaseTargets(input: {
     const canonicalOpenPaths = await Promise.all(
       matchingOpenPaths.map((entry) => NodeFSP.realpath(entry).catch(() => entry)),
     );
-    if (canonicalOpenPaths.includes(path) || canonicalOpenPaths.includes(`${path}.blockmap`))
-      continue;
+    if (canonicalOpenPaths.includes(path) || canonicalOpenPaths.includes(blockmapPath)) continue;
     const info = await NodeFSP.lstat(path).catch((error: unknown) => {
       if (isTransientFsRaceError(error)) return undefined;
       throw error;
@@ -264,20 +319,24 @@ async function cleanupReleaseTargets(input: {
         throw error;
       });
     if (!unlinked) continue;
-    removed.push({ path, bytes: info.size });
-    const blockmap = await NodeFSP.lstat(`${path}.blockmap`).catch((error: unknown) => {
+    const removedArtifact = { path, bytes: info.size };
+    removed.push(removedArtifact);
+    input.onRemoved?.(removedArtifact);
+    const blockmap = await NodeFSP.lstat(blockmapPath).catch((error: unknown) => {
       if (isTransientFsRaceError(error)) return undefined;
       throw error;
     });
     if (blockmap?.isFile() && blockmap.mtimeMs <= input.nowMs - MIN_AGE_MS) {
-      const blockmapUnlinked = await NodeFSP.unlink(`${path}.blockmap`)
+      const blockmapUnlinked = await NodeFSP.unlink(blockmapPath)
         .then(() => true)
         .catch((error: unknown) => {
           if (isTransientFsRaceError(error)) return false;
           throw error;
         });
       if (blockmapUnlinked) {
-        removed.push({ path: `${path}.blockmap`, bytes: blockmap.size });
+        const removedBlockmap = { path: blockmapPath, bytes: blockmap.size };
+        removed.push(removedBlockmap);
+        input.onRemoved?.(removedBlockmap);
       }
     }
   }
@@ -289,7 +348,8 @@ export async function cleanupReleaseArtifacts(input: {
   readonly nowMs: number;
   readonly isEnabled: () => Promise<boolean>;
   /** A fresh process/open-file inventory. Unknown inventory must throw, never return empty. */
-  readonly openPaths: () => Promise<ReadonlySet<string>>;
+  readonly openPaths: (targetPaths?: ReadonlyArray<string>) => Promise<ReadonlySet<string>>;
+  readonly onRemoved?: (entry: RemovedReleaseArtifact) => void;
 }) {
   if (!RELEASE_NAME.test(NodePath.basename(input.artifactPath)) || !(await input.isEnabled())) {
     return [];
@@ -303,6 +363,7 @@ export async function cleanupReleaseArtifacts(input: {
     nowMs: input.nowMs,
     isEnabled: input.isEnabled,
     openPaths: input.openPaths,
+    ...(input.onRemoved ? { onRemoved: input.onRemoved } : {}),
   });
 }
 
@@ -316,22 +377,25 @@ export async function cleanupReleaseRoot(input: {
   readonly nowMs: number;
   readonly isEnabled: () => Promise<boolean>;
   /** A fresh process/open-file inventory. Unknown inventory must throw, never return empty. */
-  readonly openPaths: () => Promise<ReadonlySet<string>>;
+  readonly openPaths: (targetPaths?: ReadonlyArray<string>) => Promise<ReadonlySet<string>>;
+  readonly onRemoved?: (entry: RemovedReleaseArtifact) => void;
 }) {
   if (!(await input.isEnabled())) return [];
-  if (!(await isVerifiedSollaReleaseRoot(input.releaseRoot))) return [];
-  const scanTargets = await resolveReleaseRootScanTargets(input.releaseRoot);
+  const scanTargets = await resolveVerifiedReleaseRootScanTargets(input.releaseRoot);
   if (scanTargets.length === 0) return [];
-  const preserveNameOrPath = input.preserveArtifactPath
-    ? await NodeFSP.realpath(NodePath.dirname(input.preserveArtifactPath))
-        .then((dir) => NodePath.join(dir, NodePath.basename(input.preserveArtifactPath!)))
-        .catch(() => input.preserveArtifactPath!)
-    : "";
+  const rawPreserve = input.preserveArtifactPath?.trim() ?? "";
+  const preserveNameOrPath =
+    rawPreserve && hasPathSeparator(rawPreserve)
+      ? await NodeFSP.realpath(NodePath.dirname(rawPreserve))
+          .then((dir) => NodePath.join(dir, NodePath.basename(rawPreserve)))
+          .catch(() => rawPreserve)
+      : rawPreserve;
   return cleanupReleaseTargets({
     scanTargets,
     preserveNameOrPath,
     nowMs: input.nowMs,
     isEnabled: input.isEnabled,
     openPaths: input.openPaths,
+    ...(input.onRemoved ? { onRemoved: input.onRemoved } : {}),
   });
 }

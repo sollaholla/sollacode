@@ -75,13 +75,14 @@ avoid repeating the download. The verified `pty.node` is also cached below `rele
 
 Before starting a build (after read-only checkout, package-version, and running-app checks pass,
 and again before macOS packaging), the action enforces a 5 GiB free-disk preflight across the
-repository, `os.tmpdir()`, and the install target's parent directory. If free space is below the
-threshold, it runs best-effort release retention once against `release/` (even if `release/mac/`
-does not exist yet) and re-checks before failing closed. Set `T3CODE_MIN_RELEASE_DISK_BYTES` to
-override the threshold in bytes (or `0` to disable). Automated deploys can also set
-`T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1` to refuse dirty working trees and
-`T3CODE_EXPECTED_RELEASE_VERSION=<semver>` to guard against package version drift (the action also
-always verifies `apps/server/package.json` matches `apps/desktop/package.json`).
+repository, `os.tmpdir()`, and the install target's parent directory. Whenever a headroom check fails,
+it runs best-effort release retention once for that check against `release/` (even if `release/mac/`
+does not exist yet) and re-probes disk headroom before failing closed. Set
+`T3CODE_MIN_RELEASE_DISK_BYTES` to override the threshold in bytes (or `0` to disable). Automated
+deploys can also set `T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1` to refuse dirty working trees and
+`T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (optional leading `v` accepted) to guard against package
+version drift (the action also always verifies `apps/server/package.json` matches
+`apps/desktop/package.json`).
 
 ## Desktop `.dmg` packaging notes
 

@@ -3,7 +3,11 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { cleanupReleaseArtifacts, cleanupReleaseRoot } from "./storage/releaseRetention.ts";
+import {
+  cleanupReleaseArtifacts,
+  cleanupReleaseRoot,
+  type RemovedReleaseArtifact,
+} from "./storage/releaseRetention.ts";
 import { storageCleanupEnabled } from "./storage/storageCleanupSettings.ts";
 import { openStoragePaths } from "./storage/openStoragePaths.ts";
 import { availableStorageBytes } from "./storage/availableStorage.ts";
@@ -15,14 +19,15 @@ const { values } = NodeUtil.parseArgs({
     settings: { type: "string" },
   },
 });
-const artifactPath = values.artifact;
-const releaseRoot = values["release-root"];
+const artifactPath = values.artifact?.trim() || undefined;
+const releaseRoot = values["release-root"]?.trim() || undefined;
 if (!artifactPath && !releaseRoot) throw new Error("--artifact or --release-root is required");
-const configuredHome = process.env.T3CODE_HOME?.trim();
+const configuredSettings = values.settings?.trim() || undefined;
+const configuredHome = process.env.T3CODE_HOME?.trim() || undefined;
 const settingsPath =
-  values.settings ??
+  configuredSettings ??
   NodePath.join(
-    configuredHome || NodePath.join(NodeOS.homedir(), ".solla-code"),
+    configuredHome ?? NodePath.join(NodeOS.homedir(), ".solla-code"),
     "userdata",
     "settings.json",
   );
@@ -30,24 +35,43 @@ const settingsPath =
 async function maintainRelease() {
   const storageProbePath = releaseRoot ?? NodePath.dirname(artifactPath!);
   const beforeBytes = await availableStorageBytes(storageProbePath);
-  const removed = releaseRoot
-    ? await cleanupReleaseRoot({
+  const removed: Array<RemovedReleaseArtifact> = [];
+  const onRemoved = (entry: RemovedReleaseArtifact) => {
+    removed.push(entry);
+  };
+  let cleanupError: unknown;
+  try {
+    if (releaseRoot) {
+      await cleanupReleaseRoot({
         releaseRoot,
         ...(artifactPath ? { preserveArtifactPath: artifactPath } : {}),
         nowMs: Date.now(),
         isEnabled: () => storageCleanupEnabled(settingsPath),
         openPaths: openStoragePaths,
-      })
-    : await cleanupReleaseArtifacts({
+        onRemoved,
+      });
+    } else {
+      await cleanupReleaseArtifacts({
         artifactPath: artifactPath!,
         nowMs: Date.now(),
         isEnabled: () => storageCleanupEnabled(settingsPath),
         openPaths: openStoragePaths,
+        onRemoved,
       });
-  const afterBytes = await availableStorageBytes(storageProbePath);
-  process.stdout.write(
-    `${JSON.stringify({ event: "release storage cleanup", removed, availableBytesDelta: afterBytes - beforeBytes })}\n`,
-  );
+    }
+  } catch (error: unknown) {
+    cleanupError = error;
+  }
+
+  if (cleanupError === undefined || removed.length > 0) {
+    const afterBytes = await availableStorageBytes(storageProbePath).catch(() => beforeBytes);
+    process.stdout.write(
+      `${JSON.stringify({ event: "release storage cleanup", removed, availableBytesDelta: afterBytes - beforeBytes })}\n`,
+    );
+  }
+  if (cleanupError !== undefined) {
+    throw cleanupError;
+  }
 }
 
 void maintainRelease().catch((error: unknown) => {

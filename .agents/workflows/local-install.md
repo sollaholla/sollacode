@@ -45,8 +45,8 @@ Run from the repository root (`workspaceRoot`):
    df -h . "${TMPDIR:-/tmp}" /Applications
    ```
    - Desktop staging and packaging require at least ~5 GiB free across the repository, temp staging volume, and `/Applications`.
-   - `scripts/build-install-desktop-release.ts` enforces this programmatically across all three volumes (configurable via `T3CODE_MIN_RELEASE_DISK_BYTES`) after read-only preflight checks pass, and if free space is below 5 GiB it automatically runs one release-retention pass against `release/` before failing closed without starting any build.
-   - If disk space is below 5 GiB and `release/` has no stale artifacts that could recover headroom (or if Step 2 still exits with an `Insufficient free disk space` error after retention), stop and report the storage blocker via `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` (never `"build"`, since host disk exhaustion is an environmental blocker rather than a code/build failure).
+   - `scripts/build-install-desktop-release.ts` enforces this programmatically across all three volumes (configurable via `T3CODE_MIN_RELEASE_DISK_BYTES`) both at startup (after read-only preflight checks pass) and again before macOS packaging. When a headroom check fails, it automatically runs one release-retention pass against `release/` (pruning artifacts older than 24 hours beyond the newest 5 distinct versions per architecture/format when `automaticStorageCleanupEnabled` is not disabled) and re-probes disk headroom before failing closed.
+   - If disk space is below 5 GiB and `release/` has no retention-eligible artifacts (older than 24h and beyond the newest 5 distinct versions per arch/format) that could recover headroom — or if Step 2 still exits with an `Insufficient free disk space` error after retention — stop and report the storage blocker via `vibe_submit_deploy_result` with `status: "failed"` and `failureCategory: "configuration"` (never `"build"`, since host disk exhaustion is an environmental blocker rather than a code/build failure).
 3. **Capture a pre-install log marker:**
    ```bash
    date -u '+%Y-%m-%dT%H:%M:%SZ'
@@ -62,7 +62,7 @@ From the repository root, run the checked-in desktop release installer:
 env -u ELECTRON_RUN_AS_NODE T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1 node scripts/build-install-desktop-release.ts
 ```
 
-When deploying an explicit package version from the release context, also pass `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (for example `T3CODE_EXPECTED_RELEASE_VERSION=0.1.1013`) so the script enforces version alignment alongside its `apps/server/package.json` === `apps/desktop/package.json` check.
+When deploying an explicit package version from the release context, also pass `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (an optional leading `v` is accepted, e.g. `T3CODE_EXPECTED_RELEASE_VERSION=v0.1.1013` or `0.1.1013`) so the script enforces version alignment alongside its `apps/server/package.json` === `apps/desktop/package.json` check.
 
 Notes on what this script does:
 
