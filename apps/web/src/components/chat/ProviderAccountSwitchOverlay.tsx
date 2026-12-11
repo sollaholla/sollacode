@@ -15,10 +15,35 @@ import { memo, useId } from "react";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Input } from "../ui/input";
-import { RedactedInlineText, RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 import { isProviderAccountSwitchActive } from "./providerAccountSwitchState";
+
+export function providerAccountSwitchOpensHere(
+  state: ProviderAccountSwitchState | null | undefined,
+  canOpenHere: boolean,
+): boolean {
+  if (!canOpenHere || !state || state.authUrl === null) return false;
+  return (
+    state.status === "waiting_for_code" ||
+    (state.driver === "muse" && state.status === "waiting_for_authentication")
+  );
+}
+
+export function providerAccountSwitchDialogSubtitle(input: {
+  readonly environmentLabel?: string | null | undefined;
+  readonly state: ProviderAccountSwitchState | null | undefined;
+  readonly canOpenHere: boolean;
+}): string {
+  const host = input.environmentLabel
+    ? notificationDisplayText(input.environmentLabel)
+    : "the host machine";
+  if (providerAccountSwitchOpensHere(input.state, input.canOpenHere)) {
+    return `Sign in here; credentials are saved on ${host}.`;
+  }
+  return `Authentication runs on ${host}.`;
+}
 
 function statusTitle(state: ProviderAccountSwitchState): string {
   switch (state.status) {
@@ -62,12 +87,12 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
   readonly onSubmitAuthCode: (code: string) => Promise<boolean>;
 }) {
   const active = isProviderAccountSwitchActive(props.state);
-  // Off the host, a login that takes a pasted code finishes on this device:
-  // open its page here, paste the code back. Others need the host's browser.
-  const opensHere =
-    props.onOpenAuthLinkHere !== undefined &&
-    props.state.status === "waiting_for_code" &&
-    props.state.authUrl !== null;
+  // Off the host, logins that take a pasted code or a device-code approval URL
+  // can open on this device instead of needing the host's screen.
+  const opensHere = providerAccountSwitchOpensHere(
+    props.state,
+    props.onOpenAuthLinkHere !== undefined,
+  );
   const eligibilityFailure =
     props.state.driver === "antigravity" &&
     props.state.status === "failed" &&
@@ -83,8 +108,10 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
 
   const codeHintId = useId();
   const statusText = opensHere
-    ? "Open the sign-in page here, sign in, then paste the code it shows."
-    : props.state.status === "succeeded" && props.state.currentAccountLabel
+    ? props.state.status === "waiting_for_code"
+      ? "Open the sign-in page here, sign in, then paste the code it shows."
+      : "Open the sign-in page here and approve the code to finish signing in."
+    : props.state.status === "succeeded"
       ? "Signed in successfully."
       : (props.state.message ??
         (active
@@ -125,29 +152,26 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             {providerName}
             {props.environmentLabel ? ` · ${notificationDisplayText(props.environmentLabel)}` : ""}
           </p>
-          <div role={active ? "status" : "alert"} aria-live={active ? "polite" : "assertive"}>
-            <p className="text-sm font-semibold">{statusTitle(props.state)}</p>
-            {!(props.state.status === "succeeded" && props.state.currentAccountLabel) ? (
-              <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                <RedactedInlineText text={statusText} />
-              </p>
-            ) : (
-              <span className="sr-only">{statusText}</span>
-            )}
+          <div role="status" aria-live="polite">
+            {active ? (
+              <>
+                <p className="text-sm font-semibold">{statusTitle(props.state)}</p>
+                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                  <RedactedInlineText text={statusText} />
+                </p>
+              </>
+            ) : null}
           </div>
-          {props.state.status === "succeeded" && props.state.currentAccountLabel ? (
-            <p className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-sm leading-relaxed text-muted-foreground">
-              <span>Signed in as</span>
-              <RedactedSensitiveText
-                inline
-                value={props.state.currentAccountLabel}
-                ariaLabel={`Toggle ${providerName} account visibility`}
-                revealTooltip="Click to reveal account"
-                hideTooltip="Click to hide account"
-                confirmationMessage={`Reveal the ${providerName} account? Make sure nobody else can see your screen.`}
-              />
-            </p>
-          ) : null}
+          <div role="alert" aria-live="assertive">
+            {!active ? (
+              <>
+                <p className="text-sm font-semibold">{statusTitle(props.state)}</p>
+                <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                  <RedactedInlineText text={statusText} />
+                </p>
+              </>
+            ) : null}
+          </div>
         </div>
       </div>
       {/* Full width under the heading, so a phone keeps the steps readable. */}

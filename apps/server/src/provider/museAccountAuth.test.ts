@@ -19,6 +19,7 @@ it.effect.each([
   "during sign-in",
   "absent",
   "empty",
+  "empty object",
   "signed-out file",
   "invalid",
   "confirmed repair",
@@ -33,15 +34,18 @@ it.effect.each([
       const hostEnvironment = { XDG_CONFIG_HOME: configDir };
       const hostCredential = museAuthFilePath(hostEnvironment)!;
       const alreadySignedOut = credentialTiming === "signed-out file";
-      const cleanEmptyFile = credentialTiming === "empty" || alreadySignedOut;
+      const cleanEmptyFile =
+        credentialTiming === "empty" || credentialTiming === "empty object" || alreadySignedOut;
       const needsRepair = credentialTiming === "invalid" || credentialTiming === "confirmed repair";
       const existingCredential = alreadySignedOut
         ? '{"schema_version":1,"providers":{}}'
-        : credentialTiming === "empty"
-          ? ""
-          : needsRepair
-            ? "{not-json"
-            : oldCredential;
+        : credentialTiming === "empty object"
+          ? "{}"
+          : credentialTiming === "empty"
+            ? ""
+            : needsRepair
+              ? "{not-json"
+              : oldCredential;
       yield* fs.makeDirectory(museConfigDir(hostEnvironment)!);
       if (credentialTiming === "before sign-in" || cleanEmptyFile || needsRepair) {
         yield* fs.writeFileString(hostCredential, existingCredential);

@@ -554,55 +554,68 @@ export function useChatProviderAccountSwitch(
     readonly environmentId: EnvironmentId;
     readonly untilMs: number;
   } | null>(null);
+  const hasActiveSwitchRef = useRef(providerAccountSwitch !== null);
+  hasActiveSwitchRef.current = providerAccountSwitch !== null;
   useEffect(() => {
     if (discoveryBackoffRef.current?.environmentId !== environmentId) {
       discoveryBackoffRef.current = null;
     }
-    if (providerAccountSwitch || accountSwitchDiscoveryKey.length === 0) {
+    if (accountSwitchDiscoveryKey.length === 0) {
       return;
     }
     const instanceIds = accountSwitchDiscoveryKey.split("\0") as ProviderInstanceId[];
     let disposed = false;
     let polling = false;
     const discoverHostAccountSwitch = async () => {
-      if (disposed || polling) return;
+      if (disposed || polling || hasActiveSwitchRef.current) return;
       const backoff = discoveryBackoffRef.current;
       if (backoff && backoff.environmentId === environmentId && Date.now() < backoff.untilMs) {
         return;
       }
       polling = true;
-      for (const instanceId of instanceIds) {
-        const result = await getProviderAccountSwitch({ environmentId, input: { instanceId } });
-        if (disposed) break;
-        if (result._tag === "Failure") {
-          const failure = squashAtomCommandFailure(result);
-          if (
-            typeof failure === "object" &&
-            failure !== null &&
-            "_tag" in failure &&
-            failure._tag === "EnvironmentAuthorizationError"
-          ) {
-            discoveryBackoffRef.current = {
-              environmentId,
-              untilMs: Date.now() + 60_000,
-            };
-            break;
+      try {
+        const results = await Promise.all(
+          instanceIds.map(async (instanceId) => ({
+            instanceId,
+            result: await getProviderAccountSwitch({ environmentId, input: { instanceId } }),
+          })),
+        );
+        if (disposed || hasActiveSwitchRef.current) return;
+        let sawAuthError = false;
+        for (const { instanceId, result } of results) {
+          if (result._tag === "Failure") {
+            const failure = squashAtomCommandFailure(result);
+            if (
+              typeof failure === "object" &&
+              failure !== null &&
+              "_tag" in failure &&
+              failure._tag === "EnvironmentAuthorizationError"
+            ) {
+              sawAuthError = true;
+            }
+            continue;
           }
-          continue;
+          discoveryBackoffRef.current = null;
+          if (result.value === null) continue;
+          if (result.value.id === dismissedProviderAccountSwitchIdRef.current) continue;
+          if (
+            instanceId !== accountSwitchOwnInstanceId &&
+            !isProviderAccountSwitchActive(result.value)
+          ) {
+            continue;
+          }
+          setProviderAccountSwitch(result.value);
+          return;
         }
-        discoveryBackoffRef.current = null;
-        if (result.value === null) continue;
-        if (result.value.id === dismissedProviderAccountSwitchIdRef.current) continue;
-        if (
-          instanceId !== accountSwitchOwnInstanceId &&
-          !isProviderAccountSwitchActive(result.value)
-        ) {
-          continue;
+        if (sawAuthError) {
+          discoveryBackoffRef.current = {
+            environmentId,
+            untilMs: Date.now() + 60_000,
+          };
         }
-        setProviderAccountSwitch(result.value);
-        break;
+      } finally {
+        polling = false;
       }
-      polling = false;
     };
     void discoverHostAccountSwitch();
     const discoverWhenVisible = () => {
@@ -620,7 +633,6 @@ export function useChatProviderAccountSwitch(
     accountSwitchOwnInstanceId,
     environmentId,
     getProviderAccountSwitch,
-    providerAccountSwitch,
   ]);
 
   useEffect(() => {
@@ -632,31 +644,30 @@ export function useChatProviderAccountSwitch(
       return;
     }
     const finished = providerAccountSwitch;
-    if (
+    const isAddedClaudeSuccess =
       newClaudeAccountLoginRef.current?.environmentId === environmentId &&
       newClaudeAccountLoginRef.current.instanceId === finished.instanceId &&
-      finished.status === "succeeded"
-    ) {
-      return;
-    }
-    const name =
-      providerStatuses.find((provider) => provider.instanceId === finished.instanceId)
-        ?.displayName ?? "The provider";
-    if (finished.status === "succeeded") {
-      toastManager.add({ type: "success", title: `${name} is signed in` });
-    } else if (finished.status === "failed") {
-      if (
-        newClaudeAccountLoginRef.current?.environmentId === environmentId &&
-        newClaudeAccountLoginRef.current.instanceId === finished.instanceId &&
-        newClaudeAccountLoginRef.current.switchId === finished.id
-      ) {
-        newClaudeAccountLoginRef.current = null;
+      finished.status === "succeeded";
+    if (!isAddedClaudeSuccess) {
+      const name =
+        providerStatuses.find((provider) => provider.instanceId === finished.instanceId)
+          ?.displayName ?? "The provider";
+      if (finished.status === "succeeded") {
+        toastManager.add({ type: "success", title: `${name} is signed in` });
+      } else if (finished.status === "failed") {
+        if (
+          newClaudeAccountLoginRef.current?.environmentId === environmentId &&
+          newClaudeAccountLoginRef.current.instanceId === finished.instanceId &&
+          newClaudeAccountLoginRef.current.switchId === finished.id
+        ) {
+          newClaudeAccountLoginRef.current = null;
+        }
+        toastManager.add({
+          type: "error",
+          title: `${name} could not sign in`,
+          ...(finished.message ? { description: finished.message } : {}),
+        });
       }
-      toastManager.add({
-        type: "error",
-        title: `${name} could not sign in`,
-        ...(finished.message ? { description: finished.message } : {}),
-      });
     }
     dismissedProviderAccountSwitchIdRef.current = finished.id;
     setProviderAccountSwitchHidden(false);

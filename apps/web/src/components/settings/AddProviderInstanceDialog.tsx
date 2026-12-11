@@ -396,7 +396,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                     aria-label="Provider instance accent color"
                     className="h-8 w-10 cursor-pointer rounded-xl border border-input bg-background p-0.5"
                   />
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-1.5 pointer-coarse:gap-3">
                     {PROVIDER_ACCENT_SWATCHES.map((swatch) => {
                       const selected = accentColor.toLowerCase() === swatch;
                       return (
@@ -404,7 +404,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                           key={swatch}
                           type="button"
                           className={cn(
-                            "relative size-6 cursor-pointer rounded-full border transition pointer-coarse:after:absolute pointer-coarse:after:-inset-2",
+                            "relative size-6 cursor-pointer rounded-full border transition pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
                             selected
                               ? "scale-110 border-foreground ring-2 ring-ring ring-offset-1 ring-offset-background"
                               : "border-black/10 hover:scale-105 dark:border-white/20",

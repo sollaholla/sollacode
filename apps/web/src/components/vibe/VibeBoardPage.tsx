@@ -120,7 +120,10 @@ import { ProjectFavicon } from "../ProjectFavicon";
 import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
 import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
-import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
+import {
+  ProviderAccountSwitchOverlay,
+  providerAccountSwitchDialogSubtitle,
+} from "../chat/ProviderAccountSwitchOverlay";
 import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { PROVIDER_ICON_BY_PROVIDER } from "../chat/providerIconUtils";
@@ -1303,7 +1306,9 @@ export function VibeBoardPage({
 
   const boardDiscoveryInstanceIds = useMemo(
     () =>
-      envProviders.filter((provider) => provider.enabled).map((provider) => provider.instanceId),
+      envProviders
+        .filter((provider) => provider.enabled && provider.supportsAccountSwitch)
+        .map((provider) => provider.instanceId),
     [envProviders],
   );
   const accountSwitch = useChatProviderAccountSwitch({
@@ -1315,6 +1320,7 @@ export function VibeBoardPage({
   });
   const [pendingClaudeTarget, setPendingClaudeTarget] =
     useState<VibeClaudeAccountTarget>("builder");
+  const { requestProviderAccountSwitch } = accountSwitch;
   const roleSwitchHandlers = useMemo<
     Record<VibeClaudeAccountTarget, RequestProviderAccountAction>
   >(() => {
@@ -1322,7 +1328,7 @@ export function VibeBoardPage({
       (target: VibeClaudeAccountTarget): RequestProviderAccountAction =>
       (instanceId, intent) => {
         setPendingClaudeTarget(target);
-        accountSwitch.requestProviderAccountSwitch(instanceId, intent);
+        requestProviderAccountSwitch(instanceId, intent);
       };
     return {
       builder: makeHandler("builder"),
@@ -1334,7 +1340,7 @@ export function VibeBoardPage({
       deployDialog: makeHandler("deployDialog"),
       autoIntake: makeHandler("autoIntake"),
     };
-  }, [accountSwitch]);
+  }, [requestProviderAccountSwitch]);
   const requestRoleProviderAccountSwitch = useCallback(
     (target: VibeClaudeAccountTarget): RequestProviderAccountAction => roleSwitchHandlers[target],
     [roleSwitchHandlers],
@@ -1612,20 +1618,32 @@ export function VibeBoardPage({
       triggerAddClaudeAccount,
     ],
   );
-  const usageHeaderTarget = useMemo<{
-    readonly target: VibeClaudeAccountTarget;
-    readonly selection: ModelSelection;
-  }>(() => {
-    const roleSelections: ReadonlyArray<
-      readonly [VibeClaudeAccountTarget, ModelSelection | null | undefined]
-    > = [
+  const usageRoleSelections = useMemo<
+    ReadonlyArray<readonly [VibeClaudeAccountTarget, ModelSelection | null | undefined]>
+  >(
+    () => [
       ["builder", effectiveBuilderSelection],
       ["advisor", draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection],
       ["reviewer", effectiveReviewerSelection],
       ["release", draftRelease !== undefined ? draftRelease : board?.releaseModelSelection],
       ["deploy", draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection],
-    ];
-    const claudeRole = roleSelections.find(([, selection]) => {
+    ],
+    [
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+    ],
+  );
+  const fallbackUsageHeaderTarget = useMemo<{
+    readonly target: VibeClaudeAccountTarget;
+    readonly selection: ModelSelection;
+  }>(() => {
+    const claudeRole = usageRoleSelections.find(([, selection]) => {
       if (!selection) return false;
       return (
         envProviders.find((entry) => entry.instanceId === selection.instanceId)?.driver ===
@@ -1636,20 +1654,26 @@ export function VibeBoardPage({
       return { target: claudeRole[0], selection: claudeRole[1] };
     }
     return { target: "builder", selection: effectiveBuilderSelection };
-  }, [
-    board?.advisorModelSelection,
-    board?.deployModelSelection,
-    board?.releaseModelSelection,
-    draftAdvisor,
-    draftDeploy,
-    draftRelease,
-    effectiveBuilderSelection,
-    effectiveReviewerSelection,
-    envProviders,
-  ]);
-  const renderUsageClaudeAccounts = useMemo(
-    () => renderClaudeAccountsForTarget(usageHeaderTarget.target),
-    [renderClaudeAccountsForTarget, usageHeaderTarget.target],
+  }, [effectiveBuilderSelection, envProviders, usageRoleSelections]);
+  const handleUsageSwitchUser = useCallback<RequestProviderAccountAction>(
+    (instanceId, intent) => {
+      const matchingRole = usageRoleSelections.find(
+        ([, selection]) => selection?.instanceId === instanceId,
+      );
+      const target = matchingRole ? matchingRole[0] : fallbackUsageHeaderTarget.target;
+      requestRoleProviderAccountSwitch(target)(instanceId, intent);
+    },
+    [fallbackUsageHeaderTarget.target, requestRoleProviderAccountSwitch, usageRoleSelections],
+  );
+  const renderUsageClaudeAccounts = useCallback(
+    (provider: ServerProvider, close: () => void) => {
+      const matchingRole = usageRoleSelections.find(
+        ([, selection]) => selection?.instanceId === provider.instanceId,
+      );
+      const target = matchingRole ? matchingRole[0] : fallbackUsageHeaderTarget.target;
+      return renderClaudeAccountsForTarget(target)(provider, close);
+    },
+    [fallbackUsageHeaderTarget.target, renderClaudeAccountsForTarget, usageRoleSelections],
   );
   const renderDialogClaudeAccounts = useMemo(
     () => renderClaudeAccountsForTarget(pendingClaudeTarget),
@@ -2685,10 +2709,10 @@ export function VibeBoardPage({
                       environmentId={environmentId}
                       providers={envProviders}
                       activities={[]}
-                      selectedModelSelection={usageHeaderTarget.selection}
+                      selectedModelSelection={fallbackUsageHeaderTarget.selection}
                       detailsSide="bottom"
                       onRefreshProvider={handleRefreshProvider}
-                      onSwitchUser={requestRoleProviderAccountSwitch(usageHeaderTarget.target)}
+                      onSwitchUser={handleUsageSwitchUser}
                       onUseReset={handleUseProviderReset}
                       renderAccounts={renderUsageClaudeAccounts}
                       activeSwitch={accountSwitch.providerAccountSwitch}
@@ -3970,9 +3994,11 @@ export function VibeBoardPage({
             <DialogHeader>
               <DialogTitle>Provider sign-in</DialogTitle>
               <DialogDescription>
-                {accountSwitch.providerAuthOpensHere
-                  ? `Sign in here; credentials are saved on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "the host machine"}.`
-                  : `Authentication runs on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "the host machine"}.`}
+                {providerAccountSwitchDialogSubtitle({
+                  environmentLabel: boardEnvironmentLabel,
+                  state: accountSwitch.providerAccountSwitch,
+                  canOpenHere: accountSwitch.providerAuthOpensHere,
+                })}
               </DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-5">

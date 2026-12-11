@@ -69,7 +69,10 @@ const parseMuseCredential = Effect.fn("parseMuseCredential")(function* (
     return { credential: "invalid", loggedIn: false, accountLabel: null };
   }
   const meta = parsed.providers?.meta;
-  // Native logout can leave the file behind with an empty providers map.
+  // Native logout can leave the file behind as `{}` or with an empty providers map.
+  if (parsed.providers === undefined && Object.keys(parsed).length === 0) {
+    return { credential: "empty", loggedIn: false, accountLabel: null };
+  }
   if (parsed.providers !== undefined && meta === undefined) {
     return { credential: "empty", loggedIn: false, accountLabel: null };
   }
@@ -510,17 +513,19 @@ export function makeMuseAccountAuth(config: {
                     noFollow,
                   0o600,
                 );
+                let closed = false;
                 try {
                   await handle.writeFile(
                     stagedRead._tag === "Success" ? stagedRead.success.content : "",
                     "utf8",
                   );
+                  await handle.close();
+                  closed = true;
                 } catch (writeError) {
-                  await handle.close().catch(() => {});
+                  if (!closed) await handle.close().catch(() => {});
                   await NodeFSP.unlink(credentialPath).catch(() => {});
                   throw writeError;
                 }
-                await handle.close();
               },
               catch: () => installFailure,
             }),

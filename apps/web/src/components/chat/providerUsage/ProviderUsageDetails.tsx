@@ -2,7 +2,7 @@ import type { ProviderUsageResetOutcome } from "@t3tools/contracts";
 import { ExternalLinkIcon, RefreshCwIcon, UserRoundIcon } from "lucide-react";
 import { type Ref, useState } from "react";
 import { randomUUID } from "../../../lib/utils";
-import { RedactedSensitiveText } from "../../settings/RedactedSensitiveText";
+import { RedactedInlineText, RedactedSensitiveText } from "../../settings/RedactedSensitiveText";
 import { Button } from "../../ui/button";
 import { UsageWindowProgressLine, useMinuteTick } from "./UsageWindowMeters";
 import {
@@ -201,11 +201,13 @@ export function ProviderUsageDetails({
               className="mt-2 rounded-[8px] border border-red-500/30 bg-red-500/8 px-2.5 py-1.5 text-[11px] text-red-700 leading-snug dark:text-red-300"
               role="alert"
             >
-              {refreshError}
+              <RedactedInlineText text={refreshError} />
             </p>
           ) : null}
           {message && hasUsage ? (
-            <p className="mt-2 text-[11.5px] text-muted-foreground leading-snug">{message}</p>
+            <p className="mt-2 text-[11.5px] text-muted-foreground leading-snug">
+              <RedactedInlineText text={message} />
+            </p>
           ) : null}
           {hasUsage ? (
             <ul className="mt-3 space-y-2" aria-label={`${name} usage windows`}>
@@ -277,10 +279,13 @@ export function ProviderUsageDetails({
             </ul>
           ) : (
             <p className="mt-3 rounded-[10px] border border-[var(--line)] border-dashed px-3 py-3 text-center text-[11.5px] text-muted-foreground leading-snug">
-              {message ??
-                (state === "unsupported"
-                  ? "This provider does not expose account usage."
-                  : "Usage has not been reported for this provider account yet.")}
+              {message ? (
+                <RedactedInlineText text={message} />
+              ) : state === "unsupported" ? (
+                "This provider does not expose account usage."
+              ) : (
+                "Usage has not been reported for this provider account yet."
+              )}
             </p>
           )}
         </>

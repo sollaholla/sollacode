@@ -41,7 +41,10 @@ import {
 } from "../chat/useChatProviderAccountSwitch";
 import { useClaudeAccountManagement } from "../chat/useClaudeAccountManagement";
 import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
-import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
+import {
+  ProviderAccountSwitchOverlay,
+  providerAccountSwitchDialogSubtitle,
+} from "../chat/ProviderAccountSwitchOverlay";
 import { isProviderAccountSwitchActive } from "../chat/providerAccountSwitchState";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -211,7 +214,11 @@ export function SettingsClaudeAccountsProvider(props: {
                   "Claude"}
               </DialogTitle>
               <DialogDescription>
-                Authentication runs on {notificationDisplayText(environmentLabel)}.
+                {providerAccountSwitchDialogSubtitle({
+                  environmentLabel,
+                  state: flow,
+                  canOpenHere: accountSwitch.providerAuthOpensHere,
+                })}
               </DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-5">
@@ -533,9 +540,11 @@ function ProviderSettingsNativeSignInConnected(
             <DialogHeader>
               <DialogTitle>Sign in to {props.displayName}</DialogTitle>
               <DialogDescription>
-                {accountSwitch.providerAuthOpensHere
-                  ? `Sign in here; credentials are saved on ${host}.`
-                  : `Authentication runs on ${host}.`}
+                {providerAccountSwitchDialogSubtitle({
+                  environmentLabel: environment.label,
+                  state: flow,
+                  canOpenHere: accountSwitch.providerAuthOpensHere,
+                })}
               </DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-5">
@@ -673,16 +682,17 @@ export function ProviderSettingsAuthDialog(props: {
     });
   };
 
-  const dialogHost = notificationDisplayText(props.environmentLabel);
   return (
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
       <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Sign in to {props.displayName}</DialogTitle>
           <DialogDescription>
-            {accountSwitch.providerAuthOpensHere
-              ? `Sign in here; credentials are saved on ${dialogHost}.`
-              : `Authentication runs on ${dialogHost}.`}
+            {providerAccountSwitchDialogSubtitle({
+              environmentLabel: props.environmentLabel,
+              state: flow,
+              canOpenHere: accountSwitch.providerAuthOpensHere,
+            })}
           </DialogDescription>
         </DialogHeader>
         <div className="px-5 pb-5">

@@ -58,15 +58,22 @@ interface AccountSwitchFlow {
   submitAuthCode: ((code: string) => Effect.Effect<void, ProviderAccountSwitchFlowError>) | null;
 }
 
-function credentialLockKey(instance: {
+function credentialScopeKey(instance: {
   readonly instanceId: ProviderInstanceId;
   readonly driverKind: ProviderDriverKind;
+  readonly accountAuth?: ProviderAccountAuthCapability | undefined;
 }): string {
-  // Claude isolates credentials per instance via CLAUDE_CONFIG_DIR; other
-  // drivers share default host credentials across sibling instances unless
-  // configured otherwise, so serialize concurrent switches per driver.
+  const env =
+    instance.accountAuth && "environment" in instance.accountAuth
+      ? instance.accountAuth.environment
+      : undefined;
   if (instance.driverKind === ProviderDriverKind.make("claudeAgent")) {
-    return `instance:${instance.instanceId}`;
+    const configDir = env?.CLAUDE_CONFIG_DIR?.trim();
+    return configDir ? `claudeAgent:${configDir}` : `instance:${instance.instanceId}`;
+  }
+  if (instance.driverKind === ProviderDriverKind.make("codex")) {
+    const codexHome = env?.CODEX_HOME?.trim();
+    return codexHome ? `codex:${codexHome}` : "shared:codex";
   }
   return `shared:${instance.driverKind}`;
 }
@@ -411,21 +418,17 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         yield* switchedInstance.adapter.recycleWarmSessions().pipe(Effect.ignore);
       }
       const providers = yield* providerRegistry.refreshInstance(instanceId);
-      // Antigravity and Muse store credentials in host-shared locations, so
-      // sibling enabled instances on this machine share that login. Recycle
-      // warm sessions and refresh sibling instances too so stale subprocesses
-      // cannot keep or revert the old account state.
-      if (
-        instanceRegistry &&
-        (switchedInstance?.driverKind === ProviderDriverKind.make("antigravity") ||
-          switchedInstance?.driverKind === ProviderDriverKind.make("muse"))
-      ) {
+      // Recycle warm sessions and refresh every enabled sibling instance that
+      // shares this instance's credential scope so stale subprocesses and
+      // snapshots never keep the old account state.
+      if (instanceRegistry && switchedInstance) {
+        const scopeKey = credentialScopeKey(switchedInstance);
         const instances = yield* instanceRegistry.listInstances;
         for (const sibling of instances) {
           if (
             sibling.instanceId === instanceId ||
             !sibling.enabled ||
-            sibling.driverKind !== switchedInstance.driverKind
+            credentialScopeKey(sibling) !== scopeKey
           ) {
             continue;
           }
@@ -626,7 +629,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           reason: "A different sign-in action is in progress for this account.",
         });
       }
-      const lockKey = credentialLockKey(instance);
+      const lockKey = credentialScopeKey(instance);
       for (const [otherInstanceId, otherFlow] of flows) {
         if (
           otherInstanceId !== instanceId &&
@@ -791,6 +794,9 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         message: "Account switching was cancelled.",
       };
       if (flow.interrupt) yield* flow.interrupt;
+      // Refresh in the background so cancelling after a logout clears stale
+      // authenticated snapshots without blocking the cancel response.
+      yield* syncAfterAccountSwitch(input.instanceId).pipe(Effect.ignore, Effect.forkDetach);
       return flow.state;
     },
   );

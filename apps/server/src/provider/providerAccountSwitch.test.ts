@@ -244,4 +244,99 @@ describe("provider account switch", () => {
         expect(refreshed).toEqual([primaryId, siblingId]);
       }),
   );
+
+  it.effect(
+    "refreshes the instance and shared-credential siblings when an active switch is cancelled",
+    () =>
+      Effect.gen(function* () {
+        const primaryId = ProviderInstanceId.make("muse");
+        const siblingId = ProviderInstanceId.make("muse_2");
+        const refreshed: ProviderInstanceId[] = [];
+        const refreshDone = yield* Deferred.make<void>();
+        const startedSwitch = yield* Deferred.make<void>();
+
+        const makeSnapshot = (instanceId: ProviderInstanceId): ServerProvider => ({
+          instanceId,
+          driver: ProviderDriverKind.make("muse"),
+          displayName: String(instanceId),
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated", label: "old@example.com" },
+          checkedAt: "2026-11-01T00:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        });
+
+        const makeMockInstance = (instanceId: ProviderInstanceId) => ({
+          instanceId,
+          driverKind: ProviderDriverKind.make("muse"),
+          continuationIdentity: {
+            driverKind: ProviderDriverKind.make("muse"),
+            continuationKey: `muse:instance:${instanceId}`,
+          },
+          displayName: String(instanceId),
+          enabled: true,
+          snapshot: {
+            maintenanceCapabilities: {} as never,
+            getSnapshot: Effect.succeed(makeSnapshot(instanceId)),
+            refresh: Effect.succeed(makeSnapshot(instanceId)),
+            streamChanges: Stream.empty,
+          },
+          adapter: {
+            provider: ProviderDriverKind.make("muse"),
+            capabilities: { sessionModelSwitch: "in-session" as const },
+          } as never,
+          textGeneration: {} as never,
+          accountAuth: {
+            requiresPty: false as const,
+            switchAccount: () =>
+              Effect.gen(function* () {
+                Deferred.doneUnsafe(startedSwitch, Effect.void);
+                return yield* Effect.never;
+              }),
+          },
+        });
+
+        const instances = [makeMockInstance(primaryId), makeMockInstance(siblingId)];
+
+        const service = yield* makeProviderAccountSwitch().pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              Layer.succeed(PtyAdapter, {
+                spawn: () => Effect.die("unused"),
+              }),
+              Layer.succeed(ProviderInstanceRegistry, {
+                listInstances: Effect.succeed(instances),
+                listUnavailable: Effect.succeed([]),
+                getInstance: (id) =>
+                  Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+                streamChanges: Stream.empty,
+                subscribeChanges: Effect.die("unused"),
+              }),
+              Layer.succeed(ProviderRegistry, {
+                refreshInstance: (id: ProviderInstanceId) =>
+                  Effect.sync(() => {
+                    refreshed.push(id);
+                    if (id === siblingId) {
+                      Deferred.doneUnsafe(refreshDone, Effect.void);
+                    }
+                    return [makeSnapshot(primaryId), makeSnapshot(siblingId)];
+                  }),
+              } as never),
+            ),
+          ),
+        );
+
+        const started = yield* service.start({ instanceId: primaryId, intent: "reauthenticate" });
+        yield* Deferred.await(startedSwitch);
+        const cancelled = yield* service.cancel({ instanceId: primaryId, switchId: started.id });
+        expect(cancelled.status).toBe("cancelled");
+        yield* Deferred.await(refreshDone);
+        expect(refreshed).toEqual([primaryId, siblingId]);
+      }),
+  );
 });

@@ -172,7 +172,7 @@ export function ProviderApiKeyAccountsView(props: {
               </div>
               {/* Icon-only controls sit inside a 44px row on touch: at icon-sm
                   alone they were a ~28px target next to each other. */}
-              <div className="-mr-1 flex shrink-0 items-center gap-0.5">
+              <div className="-mr-1 flex shrink-0 items-center gap-0.5 pointer-coarse:gap-4">
                 <Button
                   size="icon-sm"
                   variant="ghost"
