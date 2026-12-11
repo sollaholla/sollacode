@@ -5,6 +5,7 @@
 // environment it was launched from while it schedules the guarded installer.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
@@ -42,18 +43,78 @@ function formatGiB(bytes: number): string {
 export function resolveMinDiskHeadroomBytes(configuredBytes: string | undefined): number {
   const value = configuredBytes?.trim();
   if (!value) return DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES;
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`The configured minimum release disk headroom is invalid: ${value}`);
+  }
   const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+  if (!Number.isSafeInteger(parsed)) {
     throw new Error(`The configured minimum release disk headroom is invalid: ${value}`);
   }
   return parsed;
 }
 
+export function resolveRequireCleanCheckout(configuredValue: string | undefined): boolean {
+  const value = configuredValue?.trim().toLowerCase();
+  if (!value || value === "0" || value === "false") return false;
+  if (value === "1" || value === "true") return true;
+  throw new Error(`The configured clean-checkout requirement is invalid: ${configuredValue ?? ""}`);
+}
+
+export function assertCleanReleaseCheckout(input: {
+  readonly repoRoot: string;
+  readonly readPorcelainStatus?: (repoRoot: string) => string;
+}): void {
+  const readPorcelainStatus =
+    input.readPorcelainStatus ??
+    ((repoRoot: string) =>
+      NodeChildProcess.execFileSync("git", ["status", "--porcelain"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+      }));
+  const output = readPorcelainStatus(input.repoRoot);
+  const dirtyLines = output
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.length > 0);
+  if (dirtyLines.length > 0) {
+    const preview = dirtyLines.slice(0, 10).join("\n");
+    const suffix = dirtyLines.length > 10 ? `\n...and ${String(dirtyLines.length - 10)} more` : "";
+    throw new Error(
+      `Refusing to build a release from a dirty working tree at ${input.repoRoot} (${String(dirtyLines.length)} uncommitted change(s)):\n${preview}${suffix}`,
+    );
+  }
+}
+
+export function assertExpectedReleaseVersion(input: {
+  readonly actualVersion: string;
+  readonly expectedVersion: string | undefined;
+}): void {
+  const expected = input.expectedVersion?.trim().replace(/^v/i, "");
+  if (!expected) return;
+  const actual = input.actualVersion.trim().replace(/^v/i, "");
+  if (actual !== expected) {
+    throw new Error(
+      `Release version mismatch: checkout version is ${actual}, expected ${expected} (T3CODE_EXPECTED_RELEASE_VERSION).`,
+    );
+  }
+}
+
+export interface DiskHeadroomTarget {
+  readonly label: string;
+  readonly path: string;
+}
+
 export async function assertSufficientDiskHeadroom(input: {
   readonly path: string;
+  readonly label?: string;
   readonly minBytes: number;
   readonly readAvailableBytes?: (targetPath: string) => Promise<number>;
 }): Promise<{ readonly availableBytes: number; readonly minBytes: number }> {
+  if (!Number.isFinite(input.minBytes) || input.minBytes < 0) {
+    throw new Error(
+      `Invalid minimum release disk headroom (${String(input.minBytes)}): must be a non-negative finite number.`,
+    );
+  }
   const readAvailableBytes =
     input.readAvailableBytes ??
     (async (targetPath: string) => {
@@ -61,12 +122,61 @@ export async function assertSufficientDiskHeadroom(input: {
       return stats.bavail * stats.bsize;
     });
   const availableBytes = await readAvailableBytes(input.path);
-  if (input.minBytes > 0 && availableBytes < input.minBytes) {
+  if (!Number.isFinite(availableBytes) || availableBytes < 0) {
     throw new Error(
-      `Insufficient free disk space at ${input.path}: ${formatGiB(availableBytes)} available, at least ${formatGiB(input.minBytes)} required for desktop staging and packaging. Free disk space before retrying (or override with T3CODE_MIN_RELEASE_DISK_BYTES).`,
+      `Unable to determine available disk space at ${input.path}: received invalid reading ${String(availableBytes)}.`,
+    );
+  }
+  if (input.minBytes > 0 && availableBytes < input.minBytes) {
+    const location = input.label ? `${input.label} (${input.path})` : input.path;
+    throw new Error(
+      `Insufficient free disk space at ${location}: ${formatGiB(availableBytes)} available, at least ${formatGiB(input.minBytes)} required for desktop staging and packaging. Free disk space before retrying (or override with T3CODE_MIN_RELEASE_DISK_BYTES).`,
     );
   }
   return { availableBytes, minBytes: input.minBytes };
+}
+
+export async function assertSufficientReleaseDiskHeadroom(input: {
+  readonly targets: ReadonlyArray<DiskHeadroomTarget>;
+  readonly minBytes: number;
+  readonly readAvailableBytes?: (targetPath: string) => Promise<number>;
+  readonly reclaimSpace?: () => Promise<number>;
+}): Promise<{ readonly reclaimedBytes: number }> {
+  const checkAll = async () => {
+    const seenPaths = new Set<string>();
+    for (const target of input.targets) {
+      const resolved = NodePath.resolve(target.path);
+      if (seenPaths.has(resolved)) continue;
+      seenPaths.add(resolved);
+      await assertSufficientDiskHeadroom({
+        path: resolved,
+        label: target.label,
+        minBytes: input.minBytes,
+        ...(input.readAvailableBytes ? { readAvailableBytes: input.readAvailableBytes } : {}),
+      });
+    }
+  };
+
+  try {
+    await checkAll();
+    return { reclaimedBytes: 0 };
+  } catch (initialError) {
+    if (!input.reclaimSpace || !Number.isFinite(input.minBytes) || input.minBytes <= 0) {
+      throw initialError;
+    }
+    let reclaimedBytes = 0;
+    try {
+      reclaimedBytes = await input.reclaimSpace();
+    } catch {
+      // Best-effort pre-build retention must never mask the underlying disk-headroom error.
+      throw initialError;
+    }
+    if (reclaimedBytes <= 0) {
+      throw initialError;
+    }
+    await checkAll();
+    return { reclaimedBytes };
+  }
 }
 
 function commandRunsExecutable(command: string, executablePath: string): boolean {
@@ -297,13 +407,16 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   const minDiskHeadroomBytes = resolveMinDiskHeadroomBytes(
     process.env.T3CODE_MIN_RELEASE_DISK_BYTES,
   );
-  await assertSufficientDiskHeadroom({
-    path: repoRoot,
-    minBytes: minDiskHeadroomBytes,
-  });
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone release entry point has no Effect runtime.
   const architecture = resolveMacBuildArch(process.arch);
   const version = readPackageVersion(NodePath.join(repoRoot, "apps", "server", "package.json"));
+  if (resolveRequireCleanCheckout(process.env.T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT)) {
+    assertCleanReleaseCheckout({ repoRoot });
+  }
+  assertExpectedReleaseVersion({
+    actualVersion: version,
+    expectedVersion: process.env.T3CODE_EXPECTED_RELEASE_VERSION,
+  });
   const artifactPath = resolveReleaseArtifactPath({ repoRoot, version, architecture });
   const logPath = NodePath.join(repoRoot, "release", "desktop-release-install.log");
 
@@ -312,6 +425,79 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   buildEnvironment.PATH = [NodePath.join(repoRoot, "node_modules", ".bin"), process.env.PATH]
     .filter((entry): entry is string => Boolean(entry))
     .join(NodePath.delimiter);
+
+  const settingsPath = NodePath.join(
+    process.env.T3CODE_HOME || NodePath.join(NodeOS.homedir(), ".solla-code"),
+    "userdata",
+    "settings.json",
+  );
+  const diskHeadroomTargets: ReadonlyArray<DiskHeadroomTarget> = [
+    { label: "repository", path: repoRoot },
+    { label: "staging tmpdir", path: NodeOS.tmpdir() },
+    { label: "install target", path: NodePath.dirname(appPath) },
+  ];
+  const maintenanceScriptPath = NodePath.join(
+    repoRoot,
+    "apps",
+    "desktop",
+    "src",
+    "storage-maintenance.ts",
+  );
+  const reclaimReleaseSpace = async () => {
+    if (!NodeFS.existsSync(maintenanceScriptPath)) return 0;
+    const stdout = await new Promise<string>((resolve, reject) => {
+      NodeChildProcess.execFile(
+        process.execPath,
+        [maintenanceScriptPath, "--artifact", artifactPath, "--settings", settingsPath],
+        { cwd: repoRoot, env: buildEnvironment, encoding: "utf8", timeout: 30_000 },
+        (error, output) => {
+          if (error) {
+            reject(error);
+            return;
+          }
+          resolve(output);
+        },
+      );
+    });
+    const line = stdout
+      .split("\n")
+      .map((entry) => entry.trim())
+      .find((entry) => entry.startsWith("{"));
+    if (!line) return 0;
+    const parsed: unknown = JSON.parse(line);
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("removed" in parsed) ||
+      !Array.isArray(parsed.removed)
+    ) {
+      return 0;
+    }
+    let reclaimedBytes = 0;
+    for (const item of parsed.removed) {
+      if (
+        typeof item === "object" &&
+        item !== null &&
+        "bytes" in item &&
+        typeof item.bytes === "number" &&
+        Number.isFinite(item.bytes) &&
+        item.bytes > 0
+      ) {
+        reclaimedBytes += item.bytes;
+      }
+    }
+    if (reclaimedBytes > 0) {
+      process.stdout.write(
+        `Reclaimed ${formatGiB(reclaimedBytes)} from ${String(parsed.removed.length)} stale release artifact(s) before building.\n`,
+      );
+    }
+    return reclaimedBytes;
+  };
+  await assertSufficientReleaseDiskHeadroom({
+    targets: diskHeadroomTargets,
+    minBytes: minDiskHeadroomBytes,
+    reclaimSpace: reclaimReleaseSpace,
+  });
 
   const readDesktopRuntime = () => {
     const processTable = NodeChildProcess.execFileSync("/bin/ps", ["-axo", "pid=,ppid=,command="], {
@@ -341,6 +527,11 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
       );
     },
     mac: async (windowsBuilt) => {
+      await assertSufficientReleaseDiskHeadroom({
+        targets: diskHeadroomTargets,
+        minBytes: minDiskHeadroomBytes,
+        reclaimSpace: reclaimReleaseSpace,
+      });
       process.stdout.write(
         `Building Solla Code ${version} for macOS ${architecture} in release mode (installed app PID ${String(initialRuntime.desktopPid)})...\n`,
       );

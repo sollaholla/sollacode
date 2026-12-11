@@ -37,7 +37,9 @@ build that died is taken over automatically: when its process is gone, or after 
 - Give concurrent builds different `--output-dir`s. electron-builder writes its own files
   (`builder-debug.yml`, `*-unpacked`) into that folder. The local release flows already do: Mac
   builds go to `release/mac/` and Windows installers to `release/win/`. Release retention keeps the
-  newest five of each.
+  newest five distinct versions per architecture/format across `release/`, `release/mac/`,
+  `release/win/`, `release/linux/`, and their 1-level child subdirectories (while staying strictly
+  confined to the artifact directory if installed from outside a `release/` tree).
 - Source edits saved while a build is in its build phase may or may not ship. Edits saved after it
   logs `Build phase done` never do. Finish editing before you start a build.
 - `--skip-build` reuses whatever is in `apps/*/dist` without rebuilding (the release action does
@@ -68,6 +70,14 @@ the default profile, stops it when finished if the action started it, and retain
 avoid repeating the download. The verified `pty.node` is also cached below `release/.native-cache`.
 `T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD` and
 `T3CODE_DESKTOP_WSL_PREBUILD` can point at already verified native payloads instead.
+
+Before starting a build (and again before macOS packaging after a Windows step), the action
+enforces a 5 GiB free-disk preflight across the repository, `os.tmpdir()`, and the install target's
+parent directory. If free space is below the threshold, it runs best-effort release retention once
+to reclaim stale artifacts and re-checks before failing closed. Set `T3CODE_MIN_RELEASE_DISK_BYTES`
+to override the threshold in bytes (or `0` to disable). Automated deploys can also set
+`T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1` to refuse dirty working trees and
+`T3CODE_EXPECTED_RELEASE_VERSION=<semver>` to guard against package version drift.
 
 ## Desktop `.dmg` packaging notes
 

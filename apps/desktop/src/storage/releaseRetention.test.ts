@@ -118,11 +118,12 @@ it("reads the disable switch and fails closed for malformed settings", async () 
   }
 });
 
-it("prunes sibling platform directories (release/win) and stale subdirectories under release/mac", async () => {
-  const releaseRoot = await NodeFSP.mkdtemp(
+it("prunes sibling platform directories, root release/ packages, and stale subdirectories symmetrically", async () => {
+  const tmpRoot = await NodeFSP.mkdtemp(
     NodePath.join(NodeOS.tmpdir(), "solla-release-retention-multi-"),
   );
-  roots.push(releaseRoot);
+  roots.push(tmpRoot);
+  const releaseRoot = NodePath.join(tmpRoot, "release");
   const macDir = NodePath.join(releaseRoot, "mac");
   const winDir = NodePath.join(releaseRoot, "win");
   const oldSubdir = NodePath.join(macDir, "0.1.981");
@@ -136,7 +137,7 @@ it("prunes sibling platform directories (release/win) and stale subdirectories u
     await NodeFSP.utimes(filePath, 0, 0);
   };
 
-  // 4 top-level mac zips + 2 nested mac zips = 6 total; oldest nested (981) should be pruned.
+  // 4 top-level mac zips + 2 nested mac zips = 6 distinct versions; oldest nested (981) should be pruned.
   for (const patch of [1011, 1012, 1013, 1014]) {
     await writeAged(NodePath.join(macDir, name(patch)));
     await writeAged(NodePath.join(macDir, `${name(patch)}.blockmap`));
@@ -152,15 +153,30 @@ it("prunes sibling platform directories (release/win) and stale subdirectories u
   }
   await writeAged(NodePath.join(winDir, "builder-debug.yml"), "keep yaml");
 
+  // 6 root-level dmg packages in release/; oldest (900) should be pruned too.
+  for (const patch of [900, 901, 902, 903, 904, 905]) {
+    await writeAged(NodePath.join(releaseRoot, name(patch, "arm64", "dmg")));
+  }
+
+  let openPathCalls = 0;
   const removed = await cleanupReleaseArtifacts({
     artifactPath: NodePath.join(macDir, name(1014)),
     nowMs: NOW,
     isEnabled: async () => true,
-    openPaths: async () => new Set(),
+    openPaths: async () => {
+      openPathCalls += 1;
+      return new Set();
+    },
   });
 
+  expect(openPathCalls).toBe(1);
   expect(removed.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
-    [name(981), `${name(981)}.blockmap`, name(957, "x64", "exe")].toSorted(),
+    [
+      name(900, "arm64", "dmg"),
+      name(981),
+      `${name(981)}.blockmap`,
+      name(957, "x64", "exe"),
+    ].toSorted(),
   );
   // Logs, builder-debug.yml, and top-5 newest artifacts per platform/format remain intact.
   expect(await NodeFSP.readFile(NodePath.join(oldSubdir, "install.log"), "utf8")).toBe("keep log");
@@ -171,13 +187,17 @@ it("prunes sibling platform directories (release/win) and stale subdirectories u
   expect(await NodeFSP.readFile(NodePath.join(winDir, name(967, "x64", "exe")), "utf8")).toBe(
     "data",
   );
+  expect(
+    await NodeFSP.readFile(NodePath.join(releaseRoot, name(901, "arm64", "dmg")), "utf8"),
+  ).toBe("data");
 });
 
-it("resolves sibling platform roots even when installing from a nested release/mac subdirectory", async () => {
-  const releaseRoot = await NodeFSP.mkdtemp(
+it("resolves sibling platform roots even when installing from a nested release/mac subdirectory or release/ root", async () => {
+  const tmpRoot = await NodeFSP.mkdtemp(
     NodePath.join(NodeOS.tmpdir(), "solla-release-retention-nested-"),
   );
-  roots.push(releaseRoot);
+  roots.push(tmpRoot);
+  const releaseRoot = NodePath.join(tmpRoot, "release");
   const macDir = NodePath.join(releaseRoot, "mac");
   const hotfixSubdir = NodePath.join(macDir, "hotfix");
   const winDir = NodePath.join(releaseRoot, "win");
@@ -210,4 +230,115 @@ it("resolves sibling platform roots even when installing from a nested release/m
     [name(1001), name(950, "x64", "exe")].toSorted(),
   );
   expect(await NodeFSP.readFile(installedArtifact, "utf8")).toBe("data");
+
+  // Also verify symmetric cleanup when installing directly from release/<artifact>.
+  const rootDmg = NodePath.join(releaseRoot, name(1006, "arm64", "dmg"));
+  await writeAged(rootDmg);
+  await writeAged(NodePath.join(hotfixSubdir, name(899)));
+  const removedFromRoot = await cleanupReleaseArtifacts({
+    artifactPath: rootDmg,
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+  expect(removedFromRoot.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
+    [name(899), name(900)].toSorted(),
+  );
+});
+
+it("keeps five distinct versions when duplicate copies exist across subdirectories", async () => {
+  const tmpRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-dupes-"),
+  );
+  roots.push(tmpRoot);
+  const releaseRoot = NodePath.join(tmpRoot, "release");
+  const macDir = NodePath.join(releaseRoot, "mac");
+  const hotfixSubdir = NodePath.join(macDir, "hotfix");
+  await NodeFSP.mkdir(hotfixSubdir, { recursive: true });
+
+  const writeAged = async (filePath: string) => {
+    await NodeFSP.writeFile(filePath, "data");
+    await NodeFSP.utimes(filePath, 0, 0);
+  };
+
+  // 5 distinct top-level versions (1010..1014) plus duplicate copies of 1014 and 1013 in hotfix/.
+  for (const patch of [1010, 1011, 1012, 1013, 1014]) {
+    await writeAged(NodePath.join(macDir, name(patch)));
+  }
+  const dupe1014 = NodePath.join(hotfixSubdir, name(1014));
+  const dupe1013 = NodePath.join(hotfixSubdir, name(1013));
+  await writeAged(dupe1014);
+  await writeAged(dupe1013);
+
+  const removed = await cleanupReleaseArtifacts({
+    artifactPath: NodePath.join(macDir, name(1014)),
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+
+  // Only the nested duplicate copies are pruned; all 5 distinct top-level versions survive.
+  expect(removed.map((entry) => entry.path).toSorted()).toEqual(
+    [
+      await NodeFSP.realpath(hotfixSubdir).then((dir) => NodePath.join(dir, name(1013))),
+      await NodeFSP.realpath(hotfixSubdir).then((dir) => NodePath.join(dir, name(1014))),
+    ].toSorted(),
+  );
+  for (const patch of [1010, 1011, 1012, 1013, 1014]) {
+    expect(await NodeFSP.readFile(NodePath.join(macDir, name(patch)), "utf8")).toBe("data");
+  }
+});
+
+it("stays confined to artifactDir when parent is not an anchored release/ directory", async () => {
+  const tmpRoot = await NodeFSP.mkdtemp(
+    NodePath.join(NodeOS.tmpdir(), "solla-release-retention-unanchored-"),
+  );
+  roots.push(tmpRoot);
+  const downloadsDir = NodePath.join(tmpRoot, "Downloads");
+  const macDir = NodePath.join(downloadsDir, "mac");
+  const macArchiveDir = NodePath.join(macDir, "archive");
+  const winDir = NodePath.join(downloadsDir, "win");
+  await NodeFSP.mkdir(macArchiveDir, { recursive: true });
+  await NodeFSP.mkdir(winDir, { recursive: true });
+
+  const writeAged = async (filePath: string) => {
+    await NodeFSP.writeFile(filePath, "data");
+    await NodeFSP.utimes(filePath, 0, 0);
+  };
+
+  for (const patch of [1001, 1002, 1003, 1004, 1005, 1006]) {
+    await writeAged(NodePath.join(macDir, name(patch)));
+  }
+  await writeAged(NodePath.join(macArchiveDir, name(900)));
+  for (const patch of [950, 960, 970, 980, 990, 1000]) {
+    await writeAged(NodePath.join(winDir, name(patch, "x64", "exe")));
+  }
+
+  const removed = await cleanupReleaseArtifacts({
+    artifactPath: NodePath.join(macDir, name(1006)),
+    nowMs: NOW,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+  });
+
+  // Only the obsolete artifact directly inside Downloads/mac is pruned; win/ and mac/archive/ are untouched.
+  expect(removed.map((entry) => NodePath.basename(entry.path))).toEqual([name(1001)]);
+  expect(await NodeFSP.readFile(NodePath.join(macArchiveDir, name(900)), "utf8")).toBe("data");
+  expect(await NodeFSP.readFile(NodePath.join(winDir, name(950, "x64", "exe")), "utf8")).toBe(
+    "data",
+  );
+});
+
+it("preserves installed artifact by basename when installedNameOrPath is path-qualified and entries omit path", () => {
+  const macFiles = [1, 2, 3, 4, 5, 6, 7].map((patch) => file(patch));
+  expect(
+    planReleaseCleanup(macFiles, `/repo/release/mac/${name(1)}`, NOW).map((entry) => entry.name),
+  ).toEqual([name(2)]);
+
+  const winFiles = [1, 2, 3, 4, 5, 6, 7].map((patch) => file(patch, "x64", "exe"));
+  expect(
+    planReleaseCleanup(winFiles, `C:\\repo\\release\\win\\${name(1, "x64", "exe")}`, NOW).map(
+      (entry) => entry.name,
+    ),
+  ).toEqual([name(2, "x64", "exe")]);
 });
