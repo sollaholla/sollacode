@@ -131,8 +131,7 @@ export function describeProviderSetupDetection(option: ProviderSetupOption): str
   const provider = option.provider;
   if (provider !== null && provider.enabled && provider.installed) {
     if (provider.auth.status === "authenticated") {
-      const account = providerSetupDetectedAccount(option);
-      return account ? `Signed in as ${account}` : "Installed and signed in";
+      return "Installed and signed in";
     }
     return "Installed on this computer";
   }

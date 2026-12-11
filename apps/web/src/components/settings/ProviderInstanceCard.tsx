@@ -41,7 +41,7 @@ import {
   ProviderInstallPopover,
   ProviderUpdateAdvisoryPopover,
 } from "./ProviderInstanceActionPopovers";
-import { RedactedSensitiveText } from "./RedactedSensitiveText";
+import { RedactedInlineText, RedactedSensitiveText } from "./RedactedSensitiveText";
 import {
   describeProviderStatus,
   describeProviderUpdateOutcome,
@@ -124,6 +124,7 @@ function ProviderAuthEmail(props: {
       {props.separator ? <span aria-hidden>·</span> : null}
       {props.prefix ? <span className="text-muted-foreground">{props.prefix}</span> : null}
       <RedactedSensitiveText
+        inline
         value={trimmed}
         ariaLabel="Toggle account email visibility"
         revealTooltip="Click to reveal email"
@@ -428,23 +429,23 @@ export function ProviderInstanceCard({
     headerAction || onDelete ? (
       <span className="inline-flex shrink-0 items-center gap-2 max-md:gap-3 pointer-coarse:gap-3">
         {headerAction ? (
-          <span className="inline-flex size-6 shrink-0 items-center justify-center max-md:size-11 pointer-coarse:size-11">
+          <span className="inline-flex size-6 shrink-0 items-center justify-center">
             {headerAction}
           </span>
         ) : null}
         {onDelete ? (
-          <span className="inline-flex size-6 shrink-0 items-center justify-center max-md:size-11 pointer-coarse:size-11">
+          <span className="inline-flex size-6 shrink-0 items-center justify-center">
             <Tooltip>
               <TooltipTrigger
                 render={
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="size-6 rounded-sm p-0 text-muted-foreground max-md:size-11 pointer-coarse:size-11 hover:text-destructive"
+                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-destructive pointer-coarse:after:-inset-2"
                     onClick={() => setRemoveAccountConfirmOpen(true)}
                     aria-label={`Remove ${displayName} account`}
                   >
-                    <Trash2Icon className="size-3 max-md:size-4 pointer-coarse:size-4" />
+                    <Trash2Icon className="size-3" />
                   </Button>
                 }
               />
@@ -465,6 +466,7 @@ export function ProviderInstanceCard({
             <>
               {" "}
               <RedactedSensitiveText
+                inline
                 value={sensitiveAuthLabel}
                 ariaLabel="Toggle account label visibility"
                 revealTooltip="Click to reveal account label"
@@ -488,6 +490,7 @@ export function ProviderInstanceCard({
             <>
               {" "}
               <RedactedSensitiveText
+                inline
                 value={sensitiveAuthLabel}
                 ariaLabel="Toggle account label visibility"
                 revealTooltip="Click to reveal account label"
@@ -500,7 +503,7 @@ export function ProviderInstanceCard({
       {summary.detail ? (
         <>
           {" · "}
-          {summary.detail}
+          <RedactedInlineText text={summary.detail} />
         </>
       ) : null}
       {modelAccessUrl ? (
@@ -569,7 +572,7 @@ export function ProviderInstanceCard({
                 size="sm"
                 variant="ghost"
                 className={cn(
-                  "h-7 max-md:h-11 pointer-coarse:h-11 gap-1.5 px-2 max-md:px-3 pointer-coarse:px-3 text-xs text-muted-foreground hover:text-foreground",
+                  "h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:-inset-y-2",
                   usageOpen && "bg-surface-hover text-foreground",
                 )}
                 onClick={() =>
@@ -592,7 +595,7 @@ export function ProviderInstanceCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 max-md:h-11 pointer-coarse:h-11 gap-1 px-2 max-md:px-3 pointer-coarse:px-3 text-xs text-muted-foreground hover:text-foreground"
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:-inset-y-2"
               onClick={() => {
                 if (!isExpanded) setUsageOpen(false);
                 onExpandedChange(!isExpanded);

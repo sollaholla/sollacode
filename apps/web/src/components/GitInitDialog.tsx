@@ -88,9 +88,15 @@ export function GitInitDialog(props: {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const effectiveEnvironmentId = props.environmentId ?? primaryEnvironmentId ?? undefined;
   if (effectiveEnvironmentId !== undefined) {
-    return <GitInitDialogForEnvironment {...props} environmentId={effectiveEnvironmentId} />;
+    return (
+      <GitInitDialogForEnvironment
+        key={effectiveEnvironmentId}
+        {...props}
+        environmentId={effectiveEnvironmentId}
+      />
+    );
   }
-  return <GitInitDialogForPrimary {...props} />;
+  return <GitInitDialogForPrimary key="primary" {...props} />;
 }
 
 function GitInitDialogContent(
@@ -117,7 +123,7 @@ function GitInitDialogContent(
     setSelection({ instanceId: defaultSelection.instanceId, model: defaultSelection.model });
     // Re-seeding on every selection change would fight the picker.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.open]);
+  }, [props.open, effectiveEnvironmentId]);
 
   const instanceEntries = sortProviderInstanceEntries(
     applyProviderInstanceSettings(deriveProviderInstanceEntries(serverProviders), settings),

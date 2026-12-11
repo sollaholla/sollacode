@@ -227,7 +227,11 @@ function ClaudeAccountRow(props: {
             title="Remove"
             onClick={props.onRemove}
           >
-            <XIcon className="size-3.5" aria-hidden />
+            {props.removing ? (
+              <LoaderCircleIcon className="size-3.5 animate-spin" aria-hidden />
+            ) : (
+              <XIcon className="size-3.5" aria-hidden />
+            )}
           </button>
         ) : null}
       </div>
@@ -241,14 +245,18 @@ function ClaudeAccountRow(props: {
         >
           Finish signing in
         </Button>
-      ) : !props.signingIn && signedOut && props.onSignIn ? (
+      ) : !props.signingIn && !signedIn && props.onSignIn ? (
         <Button
           size="xs"
           variant="outline"
           onClick={props.onSignIn}
-          aria-label={`Sign in to ${name}`}
+          aria-label={
+            providerNeedsAccountRepair(provider)
+              ? `Repair sign-in for ${name}`
+              : `Sign in to ${name}`
+          }
         >
-          Sign in
+          {providerNeedsAccountRepair(provider) ? "Repair sign-in" : "Sign in"}
         </Button>
       ) : !props.signingIn && signedIn && !props.selected && props.onOpenSettings ? (
         <Button
@@ -394,9 +402,30 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
   const [removalId, setRemovalId] = useState<ProviderInstanceId | null>(null);
   const [removingId, setRemovingId] = useState<ProviderInstanceId | null>(null);
   const removeInFlight = useRef(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const removedInstanceIdRef = useRef<ProviderInstanceId | null>(null);
+  useLayoutEffect(() => {
+    const removedId = removedInstanceIdRef.current;
+    if (!removedId) return;
+    if (accounts.some((account) => account.instanceId === removedId)) return;
+    removedInstanceIdRef.current = null;
+    if (
+      document.activeElement === null ||
+      document.activeElement === document.body ||
+      !panelRef.current?.contains(document.activeElement)
+    ) {
+      const fallback =
+        addButtonRef.current ??
+        panelRef.current?.querySelector<HTMLElement>("button:not(:disabled)") ??
+        null;
+      fallback?.focus();
+    }
+  }, [accounts]);
   const runRemoveAccount = async (instanceId: ProviderInstanceId) => {
     if (!props.onRemoveAccount || removeInFlight.current) return;
     removeInFlight.current = true;
+    removedInstanceIdRef.current = instanceId;
     setRemovingId(instanceId);
     try {
       await props.onRemoveAccount(instanceId);
@@ -410,7 +439,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
   };
   const isAdding = adding || props.addingAccount === true;
   return (
-    <div className="flex flex-col gap-3" data-claude-accounts-panel>
+    <div ref={panelRef} className="flex flex-col gap-3" data-claude-accounts-panel>
       <div className="flex items-center justify-between gap-2 px-0.5">
         <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
           Claude accounts
@@ -501,6 +530,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
       <div className="flex flex-col gap-1.5">
         {props.onAddAccount ? (
           <Button
+            ref={addButtonRef}
             type="button"
             size="sm"
             variant="outline"

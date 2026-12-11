@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   ProviderApiKeyAccount,
@@ -33,6 +34,8 @@ export function ProviderApiKeyAccountsView(props: {
   const [validation, setValidation] = useState<string | null>(null);
   const accounts = props.accounts?.accounts ?? [];
   const activeId = props.accounts?.activeAccountId ?? null;
+  const maxAccountsReached = accounts.length >= 20;
+  const maxAccountsHintId = useId();
   const startEdit = (account: ProviderApiKeyAccount | "new") => {
     setEditing(account);
     setName(account === "new" ? "" : account.name);
@@ -96,8 +99,10 @@ export function ProviderApiKeyAccountsView(props: {
       activate,
       ...(nextKey ? { apiKey: nextKey } : {}),
     });
-    setKey("");
-    if (ok) setEditing(null);
+    if (ok) {
+      setKey("");
+      setEditing(null);
+    }
   };
   return (
     <section className="min-w-0 space-y-4" aria-label="Named API-key accounts">
@@ -109,13 +114,20 @@ export function ProviderApiKeyAccountsView(props: {
         <Button
           size="sm"
           variant="outline"
-          disabled={props.pending || accounts.length >= 20}
+          disabled={props.pending || maxAccountsReached}
+          aria-describedby={maxAccountsReached ? maxAccountsHintId : undefined}
+          title={maxAccountsReached ? "Maximum of 20 saved API-key accounts reached" : undefined}
           onClick={() => startEdit("new")}
         >
           <PlusIcon className="size-3.5" />
           Add key
         </Button>
       </div>
+      {maxAccountsReached ? (
+        <p id={maxAccountsHintId} className="text-xs text-muted-foreground">
+          You have reached the maximum of 20 saved API-key accounts. Remove one to add another.
+        </p>
+      ) : null}
       <p className="text-xs leading-relaxed text-muted-foreground">
         Save a name and key for each Deep Code account. The selected account is used for new work
         and balance checks. Running work keeps its current key.
@@ -147,6 +159,7 @@ export function ProviderApiKeyAccountsView(props: {
                 </p>
                 <div className="min-w-0">
                   <RedactedSensitiveText
+                    inline
                     value={account.baseUrl}
                     ariaLabel={`${account.name} API endpoint`}
                     revealTooltip="Click to reveal API endpoint"
@@ -403,7 +416,12 @@ export function ProviderApiKeyAccountsSettings(props: {
         busy.current = false;
         setPending(false);
         if (result._tag === "Failure") {
-          setError("Could not confirm the account update. Check the connection and try again.");
+          const failure = squashAtomCommandFailure(result);
+          setError(
+            failure instanceof Error && failure.message.trim().length > 0
+              ? failure.message
+              : "Could not confirm the account update. Check the connection and try again.",
+          );
           return false;
         }
         return true;

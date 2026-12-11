@@ -262,8 +262,10 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           capability,
           args: capability.statusArgs,
         });
-        lastStatus = capability.parseStatus(result.stdout, result.stderr);
-        if (lastStatus.loggedIn) return lastStatus;
+        if (result.exitCode === 0) {
+          lastStatus = capability.parseStatus(result.stdout, result.stderr);
+          if (lastStatus.loggedIn) return lastStatus;
+        }
         if (attempt + 1 < STATUS_RETRY_COUNT) {
           yield* Effect.sleep(STATUS_RETRY_DELAY_MS);
         }
@@ -373,13 +375,14 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         yield* switchedInstance.adapter.recycleWarmSessions().pipe(Effect.ignore);
       }
       const providers = yield* providerRegistry.refreshInstance(instanceId);
-      // Antigravity stores its Google OAuth login in the host OS credential
-      // store, so every enabled Antigravity instance on this machine shares
-      // that login unless isolated. Recycle and refresh sibling instances too
-      // so stale `agy acp` processes cannot revert the credential store.
+      // Antigravity and Muse store credentials in host-shared locations, so
+      // sibling enabled instances on this machine share that login. Recycle
+      // warm sessions and refresh sibling instances too so stale subprocesses
+      // cannot keep or revert the old account state.
       if (
         instanceRegistry &&
-        switchedInstance?.driverKind === ProviderDriverKind.make("antigravity")
+        (switchedInstance?.driverKind === ProviderDriverKind.make("antigravity") ||
+          switchedInstance?.driverKind === ProviderDriverKind.make("muse"))
       ) {
         const instances = yield* instanceRegistry.listInstances;
         for (const sibling of instances) {
@@ -417,6 +420,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           authUrl?: string;
           verificationUrl?: string;
           waitingForCode?: boolean;
+          message?: string;
         }) => {
           const flow = flows.get(input.instanceId);
           if (!flow || flow.state.id !== input.switchId || !activeStatuses.has(flow.state.status))
@@ -426,9 +430,11 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
             ...(progress.verificationUrl ? { verificationUrl: progress.verificationUrl } : {}),
             ...(progress.authUrl ? { authUrl: progress.authUrl } : {}),
             status: progress.waitingForCode ? "waiting_for_code" : "waiting_for_authentication",
-            message: progress.waitingForCode
-              ? "Open the sign-in link, complete Google sign-in, and paste the authorization code below."
-              : "Complete sign-in in the browser on the host. From your phone, you can use remote control.",
+            message:
+              progress.message ??
+              (progress.waitingForCode
+                ? "Open the sign-in link, finish signing in, and paste the authorization code below."
+                : "Complete sign-in in the browser, then return here."),
             updatedAt: nowIso(),
           };
         },
@@ -498,7 +504,9 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         capability: input.capability,
         args: input.capability.statusArgs,
       });
-      wasAuthenticated = input.capability.parseStatus(current.stdout, current.stderr).loggedIn;
+      wasAuthenticated =
+        current.exitCode === 0 &&
+        input.capability.parseStatus(current.stdout, current.stderr).loggedIn;
     }
     if (wasAuthenticated && input.intent === "sign-in") {
       return yield* new ProviderAccountSwitchFlowError({
@@ -544,9 +552,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     yield* updateState(input.instanceId, input.switchId, {
       status: "succeeded",
       currentAccountLabel,
-      message: currentAccountLabel
-        ? `Signed in as ${currentAccountLabel}.`
-        : "Signed in successfully.",
+      message: "Signed in successfully.",
     });
   });
 
@@ -603,6 +609,15 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         currentAccountLabel: null,
         message: willSignOut ? "Signing out of the current account…" : "Starting provider login…",
       };
+      // Evict stale terminal flows for other instances so the map stays bounded.
+      const cutoffMs = DateTime.toEpochMillis(yield* DateTime.now) - 5 * 60_000;
+      for (const [key, entry] of flows) {
+        if (key === instanceId || activeStatuses.has(entry.state.status)) continue;
+        const updatedMs = Date.parse(entry.state.updatedAt);
+        if (!Number.isFinite(updatedMs) || updatedMs < cutoffMs || flows.size > 32) {
+          flows.delete(key);
+        }
+      }
       const flow: AccountSwitchFlow = { state, interrupt: null, submitAuthCode: null };
       flows.set(instanceId, flow);
 
@@ -614,8 +629,12 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         wasAuthenticated,
         intent,
       }).pipe(
-        Effect.catchCause((cause) =>
-          providerRegistry.refreshInstance(instanceId).pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) {
+            return Effect.void;
+          }
+          return providerRegistry.refreshInstance(instanceId).pipe(
+            Effect.ignore,
             Effect.andThen(
               Effect.sync(() => {
                 const current = flows.get(instanceId);
@@ -634,18 +653,18 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
                 };
               }),
             ),
-          ),
-        ),
+          );
+        }),
         Effect.ensuring(
           Effect.sync(() => {
             const current = flows.get(instanceId);
             if (current?.state.id === switchId) current.interrupt = null;
           }),
         ),
-        Effect.forkDetach({ startImmediately: true }),
+        Effect.forkDetach,
       );
       flow.interrupt = Fiber.interrupt(fiber).pipe(Effect.asVoid);
-      return state;
+      return flow.state;
     },
   );
 
@@ -676,10 +695,15 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         reason: "Paste the authentication code from the browser.",
       });
     }
-    if (/[\r\n]/.test(code)) {
+    if (
+      Array.from(code).some((ch) => {
+        const cp = ch.codePointAt(0) ?? 0;
+        return cp < 0x20 || cp === 0x7f;
+      })
+    ) {
       return yield* new ProviderAccountSwitchError({
         instanceId: input.instanceId,
-        reason: "The authentication code must be a single line.",
+        reason: "The authentication code must be a single line without control characters.",
       });
     }
     if (flow.state.status !== "waiting_for_code" || !flow.submitAuthCode) {

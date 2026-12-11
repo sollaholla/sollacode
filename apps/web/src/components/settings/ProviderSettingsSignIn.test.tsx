@@ -172,7 +172,7 @@ it("rediscovers an active Claude sign-in when provider configuration opens", asy
   fixture.get.mockResolvedValue({ _tag: "Success", value: state });
   await render(vi.fn());
   expect(document.querySelector("[data-claude-accounts-panel]")).toBeNull();
-  expect(document.body.textContent).toContain("Claude sign-in");
+  expect(document.body.textContent).toContain("Sign in to Claude");
   expect(fixture.begin).not.toHaveBeenCalled();
 });
 
@@ -299,8 +299,9 @@ it("offers confirmed repair when the Muse credential needs attention", async () 
 });
 
 it("starts sign-in directly for a signed-out Claude card instead of opening the switcher first", async () => {
+  const { displayName: _omitted, ...claudeWithoutName } = claude;
   const signedOutClaude = {
-    ...claude,
+    ...claudeWithoutName,
     auth: { status: "unauthenticated" },
   } satisfies ServerProvider;
   fixture.providers = [signedOutClaude];
@@ -318,6 +319,7 @@ it("starts sign-in directly for a signed-out Claude card instead of opening the 
       />,
     ),
   );
+  expect(document.body.textContent).not.toContain("undefined");
   await click("Sign in to Claude");
   expect(fixture.begin).toHaveBeenCalledExactlyOnceWith({
     environmentId: "studio",
@@ -360,7 +362,6 @@ it("confirms repair-required Muse sign-in in ProviderSettingsAuthDialog and clos
           instanceId={muse.instanceId}
           displayName="Muse Code"
           provider={muse}
-          intent="sign-in"
           onClose={onClose}
         />,
       ),
@@ -424,7 +425,6 @@ it("keeps ProviderSettingsAuthDialog sign-in flow under React StrictMode", async
           instanceId={signedOutCodex.instanceId}
           displayName="Codex"
           provider={signedOutCodex}
-          intent="sign-in"
           onClose={vi.fn()}
         />
       </StrictMode>,

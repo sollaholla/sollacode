@@ -751,6 +751,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       Effect.fail(missing("respondToRequest")),
     stopSession: (threadId) => stopSession(threadId).pipe(sessionMutex.withPermit),
     stopAll: () => stopAll().pipe(sessionMutex.withPermit),
+    recycleWarmSessions: () => stopAll().pipe(sessionMutex.withPermit, Effect.ignore),
     listSessions: () =>
       Effect.forEach([...hosts.values()], (host) => host.adapter.listSessions()).pipe(
         Effect.map((sessions) => sessions.flat()),

@@ -69,6 +69,7 @@ export function ProviderSettingsSignIn(props: {
         key={`${environment.environmentId}:${props.instanceId}`}
         environmentId={environment.environmentId}
         environmentLabel={environment.label}
+        displayName={props.displayName}
         provider={props.provider}
         signedIn={props.signedIn}
         onSelectAccount={props.onSelectClaudeAccount}
@@ -120,6 +121,9 @@ export function SettingsClaudeAccountsProvider(props: {
     [providers],
   );
   const [activeCardInstanceId, setActiveCardInstanceId] = useState<ProviderInstanceId | null>(null);
+  useEffect(() => {
+    setActiveCardInstanceId(null);
+  }, [environmentId]);
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
   const accountSwitch = useChatProviderAccountSwitch({
     environmentId,
@@ -197,9 +201,13 @@ export function SettingsClaudeAccountsProvider(props: {
       />
       {showFlow ? (
         <Dialog open onOpenChange={(next) => !next && accountSwitch.dismissProviderAccountSwitch()}>
-          <DialogPopup className="max-h-[90dvh] max-w-xl overflow-y-auto">
+          <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
             <DialogHeader>
-              <DialogTitle>Claude sign-in</DialogTitle>
+              <DialogTitle>
+                Sign in to{" "}
+                {providers.find((account) => account.instanceId === flow.instanceId)?.displayName ??
+                  "Claude"}
+              </DialogTitle>
               <DialogDescription>Authentication runs on {environmentLabel}.</DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-5">
@@ -233,16 +241,21 @@ export function SettingsClaudeAccountsProvider(props: {
 
 function SettingsClaudeAccountsCard(props: {
   readonly environmentLabel: string;
+  readonly displayName: string;
   readonly provider: ServerProvider;
   readonly signedIn: boolean;
   readonly controller: SettingsClaudeAccountsContextValue;
 }) {
-  const { environmentLabel, provider, signedIn, controller } = props;
+  const { environmentLabel, displayName, provider, signedIn, controller } = props;
+  const resolvedName = provider.displayName?.trim() || displayName;
+  const needsRepair = providerNeedsAccountRepair(provider);
   const hasHiddenActiveFlow = controller.hiddenActiveInstanceId === provider.instanceId;
   return (
     <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">Account</span>
+        <span className="text-xs font-medium text-foreground">
+          {needsRepair ? "Repair sign-in" : "Account"}
+        </span>
         <Button
           type="button"
           size="sm"
@@ -258,13 +271,17 @@ function SettingsClaudeAccountsCard(props: {
           <LogInIcon className="size-3.5" />
           {hasHiddenActiveFlow
             ? "Finish signing in"
-            : signedIn
-              ? "Switch account"
-              : `Sign in to ${provider.displayName}`}
+            : needsRepair
+              ? "Repair sign-in"
+              : signedIn
+                ? "Switch account"
+                : `Sign in to ${resolvedName}`}
         </Button>
       </div>
       <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-        Sign-in runs on {environmentLabel}, where {provider.displayName} is installed.
+        {needsRepair
+          ? `${resolvedName} sign-in on ${environmentLabel} needs repair. Confirm replacing the saved credential to sign in again.`
+          : `Sign-in runs on ${environmentLabel}, where ${resolvedName} is installed.`}
       </p>
     </div>
   );
@@ -273,6 +290,7 @@ function SettingsClaudeAccountsCard(props: {
 function SettingsClaudeAccounts(props: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
+  readonly displayName: string;
   readonly provider: ServerProvider;
   readonly signedIn: boolean;
   readonly onSelectAccount: (instanceId: ProviderInstanceId) => void;
@@ -282,6 +300,7 @@ function SettingsClaudeAccounts(props: {
     return (
       <SettingsClaudeAccountsCard
         environmentLabel={props.environmentLabel}
+        displayName={props.displayName}
         provider={props.provider}
         signedIn={props.signedIn}
         controller={shared}
@@ -296,6 +315,7 @@ function SettingsClaudeAccounts(props: {
     >
       <SettingsClaudeAccountsInner
         environmentLabel={props.environmentLabel}
+        displayName={props.displayName}
         provider={props.provider}
         signedIn={props.signedIn}
       />
@@ -305,6 +325,7 @@ function SettingsClaudeAccounts(props: {
 
 function SettingsClaudeAccountsInner(props: {
   readonly environmentLabel: string;
+  readonly displayName: string;
   readonly provider: ServerProvider;
   readonly signedIn: boolean;
 }) {
@@ -331,11 +352,7 @@ function ProviderSettingsNativeSignIn(
       <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-medium text-foreground">
-            {needsCredentialRepair
-              ? "Repair sign-in"
-              : replacesLogin
-                ? "Change account"
-                : "Sign in"}
+            {needsCredentialRepair ? "Repair sign-in" : replacesLogin ? "Switch user" : "Sign in"}
           </span>
           <Button type="button" size="sm" variant="outline" disabled aria-label={label}>
             <LogInIcon className="size-3.5" />
@@ -436,7 +453,7 @@ function ProviderSettingsNativeSignInConnected(
     <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">
-          {needsCredentialRepair ? "Repair sign-in" : replacesLogin ? "Change account" : "Sign in"}
+          {needsCredentialRepair ? "Repair sign-in" : replacesLogin ? "Switch user" : "Sign in"}
         </span>
         <Button
           type="button"
@@ -464,7 +481,9 @@ function ProviderSettingsNativeSignInConnected(
         {needsProject
           ? `${props.displayName} uses a terminal to sign in. Choose a project on ${environment.label} first; sign-in will continue there.`
           : needsCredentialRepair
-            ? `${props.displayName} sign-in on ${environment.label} needs repair. Confirm replacing the saved credential to sign in again.`
+            ? props.supportsAccountSwitch
+              ? `${props.displayName} sign-in on ${environment.label} needs repair. Confirm replacing the saved credential to sign in again.`
+              : `${props.displayName} sign-in on ${environment.label} needs repair. Open a terminal on ${environment.label} to sign in again.`
             : `Sign-in runs on ${environment.label}, where ${props.displayName} is installed.`}
       </p>
       {error ? (
@@ -484,7 +503,7 @@ function ProviderSettingsNativeSignInConnected(
       />
       {showFlow ? (
         <Dialog open onOpenChange={(open) => !open && accountSwitch.dismissProviderAccountSwitch()}>
-          <DialogPopup className="max-h-[90dvh] max-w-xl overflow-y-auto">
+          <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Sign in to {props.displayName}</DialogTitle>
               <DialogDescription>Authentication runs on {environment.label}.</DialogDescription>
@@ -516,19 +535,14 @@ function ProviderSettingsNativeSignInConnected(
   );
 }
 
-export function ProviderSettingsAuthDialog(
-  props: {
-    readonly environmentId: EnvironmentId;
-    readonly environmentLabel: string;
-    readonly instanceId: ProviderInstanceId;
-    readonly displayName: string;
-    readonly provider: ServerProvider | null;
-    readonly onClose: () => void;
-  } & (
-    | { readonly intent?: "sign-in" }
-    | { readonly intent: "reauthenticate"; readonly onRetryReauthentication: () => void }
-  ),
-) {
+export function ProviderSettingsAuthDialog(props: {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly instanceId: ProviderInstanceId;
+  readonly displayName: string;
+  readonly provider: ServerProvider | null;
+  readonly onClose: () => void;
+}) {
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
   const providers = useMemo(
     () => (props.provider ? [props.provider] : EMPTY_PROVIDERS),
@@ -544,22 +558,24 @@ export function ProviderSettingsAuthDialog(
     autoDismiss: false,
     newClaudeAccountLoginRef,
   });
-  const [starting, setStarting] = useState(true);
-  const startedRef = useRef(false);
+  const [starting, setStarting] = useState(props.provider !== null);
+  const startedKeyRef = useRef<string | null>(null);
   const onCloseRef = useLatestRef(props.onClose);
 
   useEffect(() => {
-    if (startedRef.current || props.provider === null) return;
-    startedRef.current = true;
+    const key = `${props.environmentId}:${props.instanceId}`;
+    if (props.provider === null) {
+      setStarting(false);
+      return;
+    }
+    if (startedKeyRef.current === key) return;
+    startedKeyRef.current = key;
+    setStarting(true);
     void (async () => {
-      if (props.intent === "reauthenticate") {
-        accountSwitch.requestProviderAccountSwitch(props.instanceId, "reauthenticate");
-      } else {
-        await accountSwitch.beginProviderAccountSwitch(props.instanceId);
-      }
+      await accountSwitch.beginProviderAccountSwitch(props.instanceId);
       setStarting(false);
     })();
-  }, [accountSwitch, props.instanceId, props.intent, props.provider]);
+  }, [accountSwitch, props.environmentId, props.instanceId, props.provider]);
 
   const flow = accountSwitch.providerAccountSwitch;
   const terminalStatus =
@@ -601,19 +617,16 @@ export function ProviderSettingsAuthDialog(
 
   const retry = () => {
     accountSwitch.dismissProviderAccountSwitch();
-    if (props.intent === "reauthenticate") {
-      props.onRetryReauthentication();
-    } else {
-      setStarting(true);
-      void accountSwitch.beginProviderAccountSwitch(props.instanceId).finally(() => {
-        setStarting(false);
-      });
-    }
+    if (props.provider === null) return;
+    setStarting(true);
+    void accountSwitch.beginProviderAccountSwitch(props.instanceId).finally(() => {
+      setStarting(false);
+    });
   };
 
   return (
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
-      <DialogPopup className="max-h-[90dvh] max-w-xl overflow-y-auto">
+      <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Sign in to {props.displayName}</DialogTitle>
           <DialogDescription>Authentication runs on {props.environmentLabel}.</DialogDescription>

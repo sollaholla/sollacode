@@ -245,6 +245,12 @@ export default function GitActionsControl({
 
   const initAction = useVcsInitAction(sourceControlScope);
   const [gitInitDialogOpen, setGitInitDialogOpen] = useState(false);
+  const activeScopeKey = `${activeEnvironmentId ?? ""}:${activeThreadRef?.threadId ?? ""}:${gitCwd ?? ""}`;
+  const activeScopeKeyRef = useRef(activeScopeKey);
+  activeScopeKeyRef.current = activeScopeKey;
+  useEffect(() => {
+    setGitInitDialogOpen(false);
+  }, [activeScopeKey]);
 
   /**
    * Runs `git init` and reports whether the repository now exists, so the
@@ -723,12 +729,14 @@ export default function GitActionsControl({
               void runGitInit();
             }}
             onAssistedInit={(input) => {
+              const initiatedScopeKey = activeScopeKeyRef.current;
               setGitInitDialogOpen(false);
               void (async () => {
                 // Create the repository first so the provider starts from a real
                 // repo. A failed init leaves nothing to set up, so the request
-                // is only queued once the repo exists.
+                // is only queued once the repo exists and the same thread/repo is active.
                 if (!(await runGitInit())) return;
+                if (activeScopeKeyRef.current !== initiatedScopeKey) return;
                 useGitInitRequestStore.getState().setRequest(input);
               })();
             }}

@@ -112,10 +112,22 @@ describe("RPC authorization scopes", () => {
       AuthTerminalOperateScope,
     );
     expect(requiredScopeForRpcMethod(WS_METHODS.serverStartProviderAccountSwitch)).toBe(
-      AuthOrchestrationOperateScope,
+      AuthTerminalOperateScope,
     );
     expect(requiredScopeForRpcMethod(WS_METHODS.serverLegacyStartProviderAccountSwitch)).toBe(
-      AuthOrchestrationOperateScope,
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverGetProviderAccountSwitch)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverOpenProviderAccountSwitchAuthLink)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverSubmitProviderAccountSwitchCode)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverCancelProviderAccountSwitch)).toBe(
+      AuthTerminalOperateScope,
     );
     expect(requiredScopeForRpcMethod(WS_METHODS.serverUpdateServer)).toBe(AuthAccessWriteScope);
   });

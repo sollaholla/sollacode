@@ -112,7 +112,7 @@ export function SettingResetButton({ label, onClick }: { label: string; onClick:
             size="icon-xs"
             variant="ghost"
             aria-label={`Reset ${label} to default`}
-            className="size-6 max-md:size-11 pointer-coarse:size-11 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+            className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground pointer-coarse:after:-inset-2"
             onClick={(event) => {
               event.stopPropagation();
               onClick();

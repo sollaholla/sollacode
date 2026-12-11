@@ -77,7 +77,7 @@ export const deriveProviderInstanceConfigMap = (
 
   for (const driver of BUILT_IN_DRIVERS) {
     const instanceId = defaultInstanceIdForDriver(driver.driverKind);
-    if (instanceId in merged) {
+    if (Object.hasOwn(merged, instanceId)) {
       // Explicit `providerInstances` entry for this slot — user-authored
       // config always wins over the legacy mirror.
       continue;

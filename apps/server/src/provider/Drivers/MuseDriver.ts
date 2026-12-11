@@ -102,7 +102,6 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
     const serverConfig = yield* ServerConfig;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const serverSettings = yield* ServerSettingsService;
-    const fs = yield* FileSystem.FileSystem;
     const environment = mergeProviderInstanceEnvironment(input.environment);
     const binaryPath = input.config.binaryPath || MUSE_DEFAULT_BINARY;
     const continuationIdentity = defaultProviderContinuationIdentity({
@@ -144,7 +143,7 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
       const versionReady = installed && versionResult.success.code === 0;
       const available = versionReady;
       const version = versionReady ? parseMuseVersion(versionResult.success.stdout) : null;
-      const authStatus = yield* readMuseAuthStatus({ environment, fs });
+      const authStatus = yield* readMuseAuthStatus({ environment });
       const authenticated = authStatus.loggedIn;
       const needsCredentialRepair =
         authStatus.credential === "empty" ||
@@ -229,7 +228,7 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
                 url: MUSE_PLAN_URL,
               },
             }
-          : available && authStatus.credential === "missing"
+          : available && (authStatus.credential === "missing" || authStatus.credential === "empty")
             ? {
                 modelAccess: {
                   state: "signed-out" as const,

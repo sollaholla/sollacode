@@ -63,9 +63,10 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
     useState<ReadonlySet<ProviderDriverKind> | null>(null);
   const selection = explicitSelection ?? defaultProviderSetupSelection(options);
   const [chosen, setChosen] = useState<ReadonlyArray<ProviderDriverKind>>([]);
+  const [savingSelection, setSavingSelection] = useState(false);
 
   const finish = useCallback(() => {
-    updateSettings({ providerSetupVersion: PROVIDER_SETUP_VERSION });
+    void updateSettings({ providerSetupVersion: PROVIDER_SETUP_VERSION });
     onDone();
   }, [onDone, updateSettings]);
 
@@ -76,9 +77,18 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
     setExplicitSelection(next);
   };
 
-  const continueToSignIn = () => {
+  const continueToSignIn = async () => {
+    if (savingSelection) return;
     const patch = buildProviderSetupEnablementPatch({ settings, options, selection });
-    if (patch) updateSettings(patch);
+    if (patch) {
+      setSavingSelection(true);
+      try {
+        const saved = await updateSettings(patch);
+        if (!saved) return;
+      } finally {
+        setSavingSelection(false);
+      }
+    }
     setChosen(options.filter((option) => selection.has(option.driver)).map((o) => o.driver));
     setStep("sign-in");
   };
@@ -120,8 +130,12 @@ export function ProviderSetup({ onDone }: { readonly onDone: () => void }) {
               {selection.size === 0 ? (
                 <span className="text-xs text-muted-foreground">Choose at least one</span>
               ) : null}
-              <Button disabled={selection.size === 0} onClick={continueToSignIn}>
-                Continue <ArrowRightIcon aria-hidden className="size-4" />
+              <Button
+                disabled={selection.size === 0 || savingSelection}
+                onClick={() => void continueToSignIn()}
+              >
+                {savingSelection ? "Saving…" : "Continue"}{" "}
+                <ArrowRightIcon aria-hidden className="size-4" />
               </Button>
             </div>
           </div>
@@ -162,9 +176,9 @@ function ProviderChoiceRow({
   return (
     <li>
       <div className="flex items-center gap-3 px-4 py-3.5 transition-colors hover:bg-muted/30 sm:px-5">
-        <label htmlFor={checkboxId} className="shrink-0 cursor-pointer">
+        <span className="shrink-0" aria-hidden>
           <ProviderIcon option={option} />
-        </label>
+        </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <label
@@ -185,6 +199,7 @@ function ProviderChoiceRow({
                 <span>Signed in as</span>
                 <span className="inline-flex min-w-0">
                   <RedactedSensitiveText
+                    inline
                     value={detectedAccount}
                     ariaLabel={`Toggle ${option.definition.label} account visibility`}
                     revealTooltip="Click to reveal account"
@@ -194,9 +209,7 @@ function ProviderChoiceRow({
                 </span>
               </>
             ) : (
-              <label htmlFor={checkboxId} className="cursor-pointer truncate">
-                {describeProviderSetupDetection(option)}
-              </label>
+              <span className="truncate">{describeProviderSetupDetection(option)}</span>
             )}
           </div>
         </div>
@@ -204,7 +217,6 @@ function ProviderChoiceRow({
           id={checkboxId}
           checked={checked}
           onCheckedChange={(next) => onCheckedChange(next === true)}
-          aria-label={`Use ${option.definition.label}`}
         />
       </div>
     </li>
@@ -231,7 +243,10 @@ function ProviderSignInStep({
     reportFailure: false,
   });
   const [busy, setBusy] = useState<ReadonlySet<ProviderInstanceId>>(new Set());
-  const [signingIn, setSigningIn] = useState<ProviderSetupOption | null>(null);
+  const [signingInInstanceId, setSigningInInstanceId] = useState<ProviderInstanceId | null>(null);
+  const signingIn = signingInInstanceId
+    ? (options.find((option) => option.instanceId === signingInInstanceId) ?? null)
+    : null;
   const needs = options.map((option) => ({ option, need: deriveProviderSetupNeed(option) }));
   const pendingCount = needs.filter(({ need }) => need.kind !== "ready").length;
 
@@ -315,11 +330,11 @@ function ProviderSignInStep({
             key={option.driver}
             option={option}
             need={need}
-            busy={busy.has(option.instanceId)}
+            busy={environmentId === null || busy.has(option.instanceId)}
             environmentLabel={environmentLabel}
             onInstall={() => void install(option)}
             onRefresh={() => void refresh(option.instanceId)}
-            onSignIn={() => setSigningIn(option)}
+            onSignIn={() => setSigningInInstanceId(option.instanceId)}
           />
         ))}
       </ul>
@@ -336,7 +351,7 @@ function ProviderSignInStep({
       </div>
       {signingIn && environmentId ? (
         <ProviderSettingsAuthDialog
-          key={signingIn.instanceId}
+          key={`${environmentId}:${signingIn.instanceId}`}
           environmentId={environmentId}
           environmentLabel={environmentLabel}
           instanceId={signingIn.instanceId}
@@ -344,7 +359,7 @@ function ProviderSignInStep({
           provider={signingIn.provider}
           onClose={() => {
             const instanceId = signingIn.instanceId;
-            setSigningIn(null);
+            setSigningInInstanceId(null);
             void refresh(instanceId);
           }}
         />
@@ -417,6 +432,7 @@ function ProviderSignInRow({
             <>
               <span>Signed in as</span>
               <RedactedSensitiveText
+                inline
                 value={need.account}
                 ariaLabel={`Toggle ${label} account visibility`}
                 revealTooltip="Click to reveal account"

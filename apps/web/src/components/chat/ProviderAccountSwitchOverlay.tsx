@@ -14,7 +14,7 @@ import { memo } from "react";
 
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import { RedactedInlineText, RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 
 import { isProviderAccountSwitchActive } from "./providerAccountSwitchState";
@@ -89,7 +89,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
       }
       data-provider-account-switch-overlay
       role={active ? "status" : "alert"}
-      aria-live="assertive"
+      aria-live={active ? "polite" : "assertive"}
     >
       <div
         className={
@@ -148,10 +148,14 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
                   />
                 </>
               ) : (
-                (props.state.message ??
-                (active
-                  ? `Complete the ${providerName} login in your browser.`
-                  : "The account switch has finished."))
+                <RedactedInlineText
+                  text={
+                    props.state.message ??
+                    (active
+                      ? `Complete the ${providerName} login in your browser.`
+                      : "The account switch has finished.")
+                  }
+                />
               )}
             </p>
           </div>

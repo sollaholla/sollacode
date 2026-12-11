@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
 import { museAuthFilePath } from "./museProtocol.ts";
@@ -108,6 +109,8 @@ function statsMatch(a: NodeFS.Stats, b: NodeFS.Stats): boolean {
   );
 }
 
+const MAX_MUSE_AUTH_FILE_BYTES = 256 * 1024;
+
 function readRegularFileNoFollow(filePath: string) {
   return Effect.tryPromise({
     try: async () => {
@@ -135,7 +138,29 @@ function readRegularFileNoFollow(filePath: string) {
           err.code = "EISDIR";
           throw err;
         }
-        const content = await handle.readFile("utf8");
+        if (info.size > MAX_MUSE_AUTH_FILE_BYTES) {
+          const err = new Error("Muse credential file is too large") as NodeJS.ErrnoException;
+          err.code = "EFBIG";
+          throw err;
+        }
+        const maxBuffer = Buffer.allocUnsafe(MAX_MUSE_AUTH_FILE_BYTES + 1);
+        let offset = 0;
+        while (offset < maxBuffer.length) {
+          const { bytesRead } = await handle.read(
+            maxBuffer,
+            offset,
+            maxBuffer.length - offset,
+            null,
+          );
+          if (bytesRead === 0) break;
+          offset += bytesRead;
+          if (offset > MAX_MUSE_AUTH_FILE_BYTES) {
+            const err = new Error("Muse credential file is too large") as NodeJS.ErrnoException;
+            err.code = "EFBIG";
+            throw err;
+          }
+        }
+        const content = maxBuffer.subarray(0, offset).toString("utf8");
         return { content, info };
       } finally {
         await handle.close();
@@ -154,50 +179,100 @@ function readRegularFileNoFollow(filePath: string) {
 /** Muse has no status command. Read identity and credential state from its auth file. */
 export const readMuseAuthStatus = Effect.fn("readMuseAuthStatus")(function* (config: {
   readonly environment: NodeJS.ProcessEnv;
-  readonly fs: FileSystem.FileSystem;
+  readonly fs?: FileSystem.FileSystem;
 }): Effect.fn.Return<MuseAuthStatus> {
-  const credentialPath = museAuthFilePath(config.environment);
+  const platform = yield* HostProcessPlatform;
+  const credentialPath = museAuthFilePath(config.environment, platform);
+  if (credentialPath === null) {
+    return { credential: "missing", loggedIn: false, accountLabel: null };
+  }
   const direct = yield* readRegularFileNoFollow(credentialPath).pipe(Effect.result);
   if (direct._tag === "Success") {
     return yield* parseMuseCredential(direct.success.content);
   }
   const code = direct.failure.code;
+  if (code === "ENOENT") {
+    return { credential: "missing", loggedIn: false, accountLabel: null };
+  }
+  if (code === "EFBIG") {
+    return { credential: "invalid", loggedIn: false, accountLabel: null };
+  }
   // ELOOP (symlink) or EISDIR / non-regular file: surface distinctly so UI does not
   // offer an automatic repair flow that switchAccount will refuse.
   if (code === "ELOOP" || code === "EISDIR") {
     return { credential: "non-regular", loggedIn: false, accountLabel: null };
   }
-  if (code !== "ENOENT") {
-    // Distinguish unreadable regular files from symlinks/directories on platforms
-    // that return EACCES before checking type.
-    const lstatResult = yield* lstatFile(credentialPath).pipe(Effect.result);
-    if (
-      lstatResult._tag === "Success" &&
-      (lstatResult.success.isSymbolicLink() || !lstatResult.success.isFile())
-    ) {
-      return { credential: "non-regular", loggedIn: false, accountLabel: null };
-    }
-    return { credential: "unreadable", loggedIn: false, accountLabel: null };
-  }
-  // Fallback to injected FileSystem for virtual/mock callers when the OS path is absent.
-  const virtualStat = yield* config.fs.stat(credentialPath).pipe(Effect.result);
-  if (virtualStat._tag === "Failure") {
-    const credential = virtualStat.failure.reason._tag === "NotFound" ? "missing" : "unreadable";
-    return { credential, loggedIn: false, accountLabel: null };
-  }
-  if (virtualStat.success.type !== "File") {
+  // Distinguish unreadable regular files from symlinks/directories on platforms
+  // that return EACCES before checking type.
+  const lstatResult = yield* lstatFile(credentialPath).pipe(Effect.result);
+  if (
+    lstatResult._tag === "Success" &&
+    (lstatResult.success.isSymbolicLink() || !lstatResult.success.isFile())
+  ) {
     return { credential: "non-regular", loggedIn: false, accountLabel: null };
   }
-  const result = yield* config.fs.readFileString(credentialPath).pipe(Effect.result);
-  if (result._tag === "Failure") {
-    const credential = result.failure.reason._tag === "NotFound" ? "missing" : "unreadable";
-    return { credential, loggedIn: false, accountLabel: null };
-  }
-  return yield* parseMuseCredential(result.success);
+  return { credential: "unreadable", loggedIn: false, accountLabel: null };
 });
 
-/** Meta's device-code page, as `muse login` prints it. */
-const MUSE_AUTH_URL_PATTERN = /https:\/\/[^\s]*auth\.meta\.com\/[^\s]*/i;
+function validateMuseAuthUrl(raw: string): string | null {
+  const cleaned = raw.trim().replace(/[),.;]+$/, "");
+  try {
+    const parsed = new URL(cleaned);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.hostname.toLowerCase() !== "auth.meta.com" ||
+      parsed.username.length > 0 ||
+      parsed.password.length > 0 ||
+      parsed.port.length > 0
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+const ESC = String.fromCharCode(0x1b);
+const BEL = String.fromCharCode(0x07);
+const OSC8_PATTERN = new RegExp(
+  `${ESC}\\]8;[^;${BEL}${ESC}]*;([^${BEL}${ESC}]+)(?:${BEL}|${ESC}\\\\)`,
+  "g",
+);
+const COMPLETE_OSC_PATTERN = new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, "g");
+const TRAILING_OSC_PATTERN = new RegExp(`${ESC}\\][^${BEL}${ESC}]*$`);
+const ANSI_CSI_PATTERN = new RegExp(`${ESC}\\[[0-9;?]*[ -/]*[@-~]`, "g");
+const TRAILING_ESC_PATTERN = new RegExp(`${ESC}(?:\\[[0-9;?]*)?$`);
+const CONTROL_CHARS = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}`;
+const PLAIN_URL_PATTERN = new RegExp(
+  `https://[^\\s<>"'${CONTROL_CHARS}]+(?=[\\s<>"'${CONTROL_CHARS}])`,
+  "gi",
+);
+
+/**
+ * Extract a complete, host-validated Meta device-code sign-in URL from CLI output.
+ *
+ * Plain URLs require a trailing delimiter so a chunk split mid-URL never publishes
+ * a truncated link; OSC-8 hyperlinks require their closing terminator.
+ */
+export function extractMuseAuthUrl(output: string): string | null {
+  for (const match of output.matchAll(OSC8_PATTERN)) {
+    const candidate = match[1];
+    if (!candidate) continue;
+    const validated = validateMuseAuthUrl(candidate);
+    if (validated) return validated;
+  }
+  const stripped = output
+    .replace(COMPLETE_OSC_PATTERN, "")
+    .replace(TRAILING_OSC_PATTERN, "")
+    .replace(ANSI_CSI_PATTERN, "")
+    .replace(TRAILING_ESC_PATTERN, "");
+  for (const match of stripped.matchAll(PLAIN_URL_PATTERN)) {
+    const validated = validateMuseAuthUrl(match[0]);
+    if (validated) return validated;
+  }
+  return null;
+}
 
 /**
  * Sign in to, or switch, the Meta account Muse Code uses.
@@ -227,7 +302,13 @@ export function makeMuseAccountAuth(config: {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
       const fs = yield* FileSystem.FileSystem;
-      const credentialPath = museAuthFilePath(config.environment);
+      const platform = yield* HostProcessPlatform;
+      const credentialPath = museAuthFilePath(config.environment, platform);
+      if (credentialPath === null) {
+        return yield* authError(
+          "Could not determine where Muse stores its credentials on this host.",
+        );
+      }
       const initialRead = yield* readRegularFileNoFollow(credentialPath).pipe(Effect.result);
       let existing:
         | { readonly kind: "missing" }
@@ -296,20 +377,23 @@ export function makeMuseAccountAuth(config: {
         Effect.mapError(() => authError("Could not prepare a private Muse sign-in directory.")),
       );
 
-      // Verify hard-link support on this filesystem before spending up to 10 minutes
-      // waiting for browser device-code approval.
-      yield* Effect.gen(function* () {
-        const probeSrc = path.join(temporaryConfigHome, "link-probe-src");
-        const probeDst = path.join(temporaryConfigHome, "link-probe-dst");
-        yield* fs.writeFileString(probeSrc, "");
-        yield* fs.link(probeSrc, probeDst);
-        yield* fs.remove(probeDst, { force: true });
-        yield* fs.remove(probeSrc, { force: true });
-      }).pipe(
-        Effect.mapError(() =>
-          authError("Could not prepare atomic Muse credential installation on this filesystem."),
-        ),
-      );
+      // When no credential exists yet, we install via fs.link so we never overwrite a
+      // credential created concurrently. Verify hard-link support before waiting for login.
+      if (existing.kind === "missing") {
+        yield* Effect.gen(function* () {
+          const probeSrc = path.join(temporaryConfigHome, "link-probe-src");
+          const probeDst = path.join(temporaryConfigHome, "link-probe-dst");
+          yield* fs.writeFileString(probeSrc, "");
+          yield* fs.link(probeSrc, probeDst);
+          yield* fs.remove(probeDst, { force: true });
+          yield* fs.remove(probeSrc, { force: true });
+        }).pipe(
+          Effect.mapError(() =>
+            authError("Could not prepare atomic Muse credential installation on this filesystem."),
+          ),
+        );
+      }
+      const stagedPath = path.join(temporaryConfigHome, "muse", "auth.json");
       const loginEnvironment = {
         ...config.environment,
         XDG_CONFIG_HOME: temporaryConfigHome,
@@ -318,7 +402,7 @@ export function makeMuseAccountAuth(config: {
         APPDATA: temporaryConfigHome,
         LOCALAPPDATA: temporaryConfigHome,
         // Keep both the launcher and native CLI away from the host's credentials.
-        MUSE_AUTH_PATH: museAuthFilePath({ XDG_CONFIG_HOME: temporaryConfigHome }),
+        MUSE_AUTH_PATH: stagedPath,
         TBH_CREDENTIAL_BACKEND: "file",
       };
 
@@ -338,29 +422,40 @@ export function makeMuseAccountAuth(config: {
       yield* Effect.addFinalizer(() => child.kill().pipe(Effect.ignore));
 
       const urlSeen = yield* Deferred.make<void>();
-      let buffered = "";
+      let stdoutBuffered = "";
+      let stderrBuffered = "";
       let announced = false;
-      const scan = (chunk: string) => {
+      const scanStream = (stream: "stdout" | "stderr", chunk: string) => {
         if (announced) return;
-        // Bounded: the URL is in the first lines, and an unbounded buffer on
-        // a process that waits indefinitely is a slow leak.
-        buffered = (buffered + chunk).slice(-8_000);
-        const match = buffered.match(MUSE_AUTH_URL_PATTERN);
-        if (!match) return;
+        // Bounded per stream so stdout/stderr never interleave mid-URL.
+        const next = ((stream === "stdout" ? stdoutBuffered : stderrBuffered) + chunk).slice(
+          -8_000,
+        );
+        if (stream === "stdout") {
+          stdoutBuffered = next;
+        } else {
+          stderrBuffered = next;
+        }
+        const authUrl = extractMuseAuthUrl(next);
+        if (!authUrl) return;
         announced = true;
-        input.onProgress({ authUrl: match[0] });
+        input.onProgress({
+          authUrl,
+          message:
+            "Open the sign-in link in your browser and approve the code to finish signing in.",
+        });
         Deferred.doneUnsafe(urlSeen, Effect.void);
       };
 
       yield* child.stdout.pipe(
         Stream.decodeText(),
-        Stream.runForEach((chunk) => Effect.sync(() => scan(chunk))),
+        Stream.runForEach((chunk) => Effect.sync(() => scanStream("stdout", chunk))),
         Effect.ignore,
         Effect.forkScoped,
       );
       yield* child.stderr.pipe(
         Stream.decodeText(),
-        Stream.runForEach((chunk) => Effect.sync(() => scan(chunk))),
+        Stream.runForEach((chunk) => Effect.sync(() => scanStream("stderr", chunk))),
         Effect.ignore,
         Effect.forkScoped,
       );
@@ -385,9 +480,11 @@ export function makeMuseAccountAuth(config: {
         );
       }
 
-      const stagedPath = museAuthFilePath(loginEnvironment);
-      const stagedRaw = yield* fs.readFileString(stagedPath).pipe(Effect.orElseSucceed(() => ""));
-      const stagedStatus = yield* parseMuseCredential(stagedRaw);
+      const stagedRead = yield* readRegularFileNoFollow(stagedPath).pipe(Effect.result);
+      const stagedStatus =
+        stagedRead._tag === "Success"
+          ? yield* parseMuseCredential(stagedRead.success.content)
+          : { credential: "missing" as const, loggedIn: false, accountLabel: null };
       if (stagedStatus.credential !== "present") {
         return yield* authError(
           "Muse reported a completed sign-in but wrote no usable credential.",
@@ -399,17 +496,12 @@ export function makeMuseAccountAuth(config: {
       );
       // Tighten permissions before touching the live credential file.
       yield* fs.chmod(stagedPath, 0o600).pipe(Effect.mapError(() => installFailure));
-      // A hard link never overwrites a destination. For a confirmed replacement,
-      // set aside the file briefly and verify the file moved was the one approved.
-      const install = fs
-        .link(stagedPath, credentialPath)
-        .pipe(Effect.mapError(() => installFailure));
       if (existing.kind === "missing") {
-        yield* install;
+        // A hard link never overwrites a destination, preserving any concurrent login.
+        yield* fs.link(stagedPath, credentialPath).pipe(Effect.mapError(() => installFailure));
       } else if (existing.kind === "readable") {
         const expectedContent = existing.content;
         const expectedInfo = existing.info;
-        const previousPath = path.join(temporaryConfigHome, "previous-credential");
         yield* Effect.gen(function* () {
           const current = yield* readRegularFileNoFollow(credentialPath).pipe(
             Effect.mapError(() => installFailure),
@@ -417,26 +509,12 @@ export function makeMuseAccountAuth(config: {
           if (!statsMatch(current.info, expectedInfo) || current.content !== expectedContent) {
             return yield* installFailure;
           }
-          yield* fs
-            .rename(credentialPath, previousPath)
-            .pipe(Effect.mapError(() => installFailure));
-          yield* Effect.gen(function* () {
-            const moved = yield* readRegularFileNoFollow(previousPath).pipe(
-              Effect.mapError(() => installFailure),
-            );
-            if (!statsMatch(moved.info, expectedInfo) || moved.content !== expectedContent) {
-              return yield* installFailure;
-            }
-            yield* install;
-          }).pipe(
-            // Never rename back over a destination: fs.link fails with EEXIST if another
-            // process wrote a fresh credential concurrently, preserving that new login.
-            Effect.tapError(() => fs.link(previousPath, credentialPath).pipe(Effect.ignore)),
-          );
+          // Single atomic rename avoids any missing-file window and never moves or
+          // destroys a swapped directory/symlink (rename(file, dir) fails safely).
+          yield* fs.rename(stagedPath, credentialPath).pipe(Effect.mapError(() => installFailure));
         }).pipe(Effect.uninterruptible);
       } else {
         const expectedInfo = existing.info;
-        const previousPath = path.join(temporaryConfigHome, "previous-credential");
         yield* Effect.gen(function* () {
           // If another process made the file readable (or swapped it to a symlink) during sign-in, preserve it.
           const reread = yield* readRegularFileNoFollow(credentialPath).pipe(Effect.result);
@@ -451,20 +529,7 @@ export function makeMuseAccountAuth(config: {
           ) {
             return yield* installFailure;
           }
-          yield* fs
-            .rename(credentialPath, previousPath)
-            .pipe(Effect.mapError(() => installFailure));
-          yield* Effect.gen(function* () {
-            const movedInfo = yield* lstatFile(previousPath).pipe(
-              Effect.mapError(() => installFailure),
-            );
-            if (!statsMatch(movedInfo, expectedInfo)) return yield* installFailure;
-            yield* install;
-          }).pipe(
-            // Never rename back over a destination: fs.link fails with EEXIST if another
-            // process wrote a fresh credential concurrently, preserving that new login.
-            Effect.tapError(() => fs.link(previousPath, credentialPath).pipe(Effect.ignore)),
-          );
+          yield* fs.rename(stagedPath, credentialPath).pipe(Effect.mapError(() => installFailure));
         }).pipe(Effect.uninterruptible);
       }
       return {

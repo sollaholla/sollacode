@@ -5,7 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import { expect, vi } from "vite-plus/test";
 
 import { PtyAdapter } from "../terminal/PtyAdapter.ts";
-import { makeMuseAccountAuth, readMuseAuthStatus } from "./museAccountAuth.ts";
+import { extractMuseAuthUrl, makeMuseAccountAuth, readMuseAuthStatus } from "./museAccountAuth.ts";
 import { museAuthFilePath, museConfigDir } from "./museProtocol.ts";
 
 const authUrl = "https://auth.meta.com/oauth/device/?code=FIXTURE";
@@ -30,7 +30,7 @@ it.effect.each([
       const command = configDir + "/fixture-muse";
       const marker = configDir + "/login-started";
       const hostEnvironment = { XDG_CONFIG_HOME: configDir };
-      const hostCredential = museAuthFilePath(hostEnvironment);
+      const hostCredential = museAuthFilePath(hostEnvironment)!;
       const alreadySignedOut = credentialTiming === "signed-out file";
       const needsRepair =
         credentialTiming === "empty" || alreadySignedOut || credentialTiming === "confirmed repair";
@@ -39,7 +39,7 @@ it.effect.each([
         : needsRepair
           ? ""
           : oldCredential;
-      yield* fs.makeDirectory(museConfigDir(hostEnvironment));
+      yield* fs.makeDirectory(museConfigDir(hostEnvironment)!);
       if (credentialTiming === "before sign-in" || needsRepair) {
         yield* fs.writeFileString(hostCredential, existingCredential);
       }
@@ -113,7 +113,7 @@ printf '%s\n' '${authUrl}'
         });
       }
       if (expectedLaunch) {
-        expect(onProgress).toHaveBeenCalledWith({ authUrl });
+        expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({ authUrl }));
       }
     }).pipe(
       Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),
@@ -134,12 +134,12 @@ it.effect.each([
       const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "solla-muse-replace-" });
       const command = configDir + "/fixture-muse";
       const hostEnvironment = { XDG_CONFIG_HOME: configDir };
-      const hostCredential = museAuthFilePath(hostEnvironment);
+      const hostCredential = museAuthFilePath(hostEnvironment)!;
       const concurrentCredential =
         '{"providers":{"meta":{"access_token":"tok-concurrent","user_email":"other@example.com"}}}';
       const emptyTokenCredential = '{"providers":{"meta":{"user_email":"new@example.com"}}}';
 
-      yield* fs.makeDirectory(museConfigDir(hostEnvironment));
+      yield* fs.makeDirectory(museConfigDir(hostEnvironment)!);
       yield* fs.writeFileString(hostCredential, oldCredential);
       yield* fs.writeFileString(
         command,
@@ -183,7 +183,7 @@ fi
         })
         .pipe(Effect.result);
 
-      expect(onProgress).toHaveBeenCalledWith({ authUrl });
+      expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({ authUrl }));
       if (scenario === "succeeds") {
         expect(result).toMatchObject({
           _tag: "Success",
@@ -220,8 +220,8 @@ it.effect("classifies tokenless and malformed Muse auth files as invalid (not lo
     const fs = yield* FileSystem.FileSystem;
     const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "solla-muse-invalid-" });
     const hostEnvironment = { XDG_CONFIG_HOME: configDir };
-    const hostCredential = museAuthFilePath(hostEnvironment);
-    yield* fs.makeDirectory(museConfigDir(hostEnvironment));
+    const hostCredential = museAuthFilePath(hostEnvironment)!;
+    yield* fs.makeDirectory(museConfigDir(hostEnvironment)!);
 
     for (const raw of [
       '{"providers":{"meta":{}}}',
@@ -244,8 +244,8 @@ it.effect(
       const command = configDir + "/fixture-muse";
       const marker = configDir + "/login-started";
       const hostEnvironment = { XDG_CONFIG_HOME: configDir };
-      const hostCredential = museAuthFilePath(hostEnvironment);
-      yield* fs.makeDirectory(museConfigDir(hostEnvironment), { mode: 0o755 });
+      const hostCredential = museAuthFilePath(hostEnvironment)!;
+      yield* fs.makeDirectory(museConfigDir(hostEnvironment)!, { mode: 0o755 });
       yield* fs.writeFileString(hostCredential, oldCredential);
       yield* fs.chmod(hostCredential, 0o000);
       yield* Effect.addFinalizer(() => fs.chmod(hostCredential, 0o600).pipe(Effect.ignore));
@@ -316,7 +316,7 @@ printf '%s\n' '${authUrl}'
       const credStat = yield* fs.stat(hostCredential);
       expect(credStat.mode & 0o777).toBe(0o600);
       // Pre-existing configDir permissions are not blindly overwritten.
-      const dirStat = yield* fs.stat(museConfigDir(hostEnvironment));
+      const dirStat = yield* fs.stat(museConfigDir(hostEnvironment)!);
       expect(dirStat.mode & 0o777).toBe(0o755);
     }).pipe(
       Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),
@@ -333,7 +333,7 @@ it.effect(
       const command = configDir + "/fixture-muse";
       const marker = configDir + "/login-started";
       const hostEnvironment = { XDG_CONFIG_HOME: configDir };
-      const hostCredential = museAuthFilePath(hostEnvironment);
+      const hostCredential = museAuthFilePath(hostEnvironment)!;
       yield* fs.makeDirectory(hostCredential, { recursive: true });
       yield* fs.writeFileString(command, `#!/bin/sh\nprintf started > "$MUSE_TEST_MARKER"\n`);
       yield* fs.chmod(command, 0o700);
@@ -369,9 +369,9 @@ it.effect.each(["live symlink", "dangling symlink"] as const)(
       const command = configDir + "/fixture-muse";
       const marker = configDir + "/login-started";
       const hostEnvironment = { XDG_CONFIG_HOME: configDir };
-      const hostCredential = museAuthFilePath(hostEnvironment);
+      const hostCredential = museAuthFilePath(hostEnvironment)!;
       const targetPath = configDir + "/target-auth.json";
-      yield* fs.makeDirectory(museConfigDir(hostEnvironment), { recursive: true });
+      yield* fs.makeDirectory(museConfigDir(hostEnvironment)!, { recursive: true });
       if (kind === "live symlink") {
         yield* fs.writeFileString(targetPath, oldCredential);
       }
@@ -404,4 +404,34 @@ it.effect.each(["live symlink", "dangling symlink"] as const)(
       Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),
       Effect.provide(NodeServices.layer),
     ),
+);
+
+it("extractMuseAuthUrl rejects spoofed hosts, waits for trailing delimiter, and handles ANSI/OSC-8", () => {
+  expect(extractMuseAuthUrl("https://evil.com/?q=auth.meta.com/x\n")).toBeNull();
+  expect(extractMuseAuthUrl("https://auth.meta.com.evil.com/oauth/device\n")).toBeNull();
+  expect(extractMuseAuthUrl("https://auth.meta.com/oauth/device/?code=AB")).toBeNull();
+  expect(extractMuseAuthUrl("https://auth.meta.com/oauth/device/?code=ABCD-1234\n")).toBe(
+    "https://auth.meta.com/oauth/device/?code=ABCD-1234",
+  );
+  expect(
+    extractMuseAuthUrl(
+      "\u001b]8;;https://auth.meta.com/oauth/device/?code=OSC8-9999\u0007Sign in\u001b]8;;\u0007",
+    ),
+  ).toBe("https://auth.meta.com/oauth/device/?code=OSC8-9999");
+});
+
+it.effect("rejects oversized Muse credential files without loading them into memory", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "solla-muse-big-" });
+    const hostEnvironment = { XDG_CONFIG_HOME: configDir };
+    const hostCredential = museAuthFilePath(hostEnvironment)!;
+    yield* fs.makeDirectory(museConfigDir(hostEnvironment)!, { recursive: true });
+    yield* fs.writeFileString(hostCredential, "x".repeat(300 * 1024));
+    expect(yield* readMuseAuthStatus({ environment: hostEnvironment })).toEqual({
+      credential: "invalid",
+      loggedIn: false,
+      accountLabel: null,
+    });
+  }).pipe(Effect.provide(NodeServices.layer)),
 );

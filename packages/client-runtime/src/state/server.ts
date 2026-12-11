@@ -441,6 +441,8 @@ export function createServerEnvironmentAtoms<R, E>(
     createClaudeAccount: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:create-claude-account",
       tag: WS_METHODS.serverCreateClaudeAccount,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
     }),
     getProviderAccountSwitch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:get-provider-account-switch",

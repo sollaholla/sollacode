@@ -611,17 +611,24 @@ export function parseMuseVersion(stdout: string): string | null {
 // Paths
 // ---------------------------------------------------------------------------
 
-function homeDir(environment: NodeJS.ProcessEnv): string {
-  return environment["HOME"] ?? environment["USERPROFILE"] ?? "";
+function homeDir(environment: NodeJS.ProcessEnv, platform?: NodeJS.Platform): string | null {
+  const home = environment["HOME"]?.trim() ?? "";
+  const userProfile = environment["USERPROFILE"]?.trim() ?? "";
+  const resolved = platform === "win32" ? userProfile || home : home || userProfile;
+  return resolved.length > 0 ? resolved : null;
 }
 
 /** Where the CLI keeps its own configuration, including credentials. */
-export function museConfigDir(environment: NodeJS.ProcessEnv): string {
-  const configHome = environment["XDG_CONFIG_HOME"];
-  if (configHome && configHome.trim().length > 0) {
+export function museConfigDir(
+  environment: NodeJS.ProcessEnv,
+  platform?: NodeJS.Platform,
+): string | null {
+  const configHome = environment["XDG_CONFIG_HOME"]?.trim();
+  if (configHome && configHome.length > 0) {
     return `${configHome}/muse`;
   }
-  return `${homeDir(environment)}/.config/muse`;
+  const home = homeDir(environment, platform);
+  return home ? `${home}/.config/muse` : null;
 }
 
 /**
@@ -632,8 +639,16 @@ export function museConfigDir(environment: NodeJS.ProcessEnv): string {
  * run and so says nothing about whether anyone has signed in - reading that
  * one reports every account as signed out forever.
  */
-export function museAuthFilePath(environment: NodeJS.ProcessEnv): string {
-  return `${museConfigDir(environment)}/auth.json`;
+export function museAuthFilePath(
+  environment: NodeJS.ProcessEnv,
+  platform?: NodeJS.Platform,
+): string | null {
+  const explicit = environment["MUSE_AUTH_PATH"]?.trim();
+  if (explicit && explicit.length > 0) {
+    return explicit;
+  }
+  const dir = museConfigDir(environment, platform);
+  return dir ? `${dir}/auth.json` : null;
 }
 
 /**

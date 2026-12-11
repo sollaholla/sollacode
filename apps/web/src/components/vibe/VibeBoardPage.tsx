@@ -1594,9 +1594,43 @@ export function VibeBoardPage({
       triggerAddClaudeAccount,
     ],
   );
-  const renderUsageClaudeAccounts = useMemo(
-    () => renderClaudeAccountsForTarget("builder"),
-    [renderClaudeAccountsForTarget],
+  const renderUsageClaudeAccounts = useCallback(
+    (provider: ServerProvider, close: () => void) => {
+      const roleSelections: ReadonlyArray<
+        readonly [VibeClaudeAccountTarget, ModelSelection | null | undefined]
+      > = [
+        ["builder", effectiveBuilderSelection],
+        ["advisor", draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection],
+        ["reviewer", effectiveReviewerSelection],
+        ["release", draftRelease !== undefined ? draftRelease : board?.releaseModelSelection],
+        ["deploy", draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection],
+      ];
+      const exactRole = roleSelections.find(
+        ([, selection]) => selection?.instanceId === provider.instanceId,
+      );
+      const claudeRole =
+        exactRole ??
+        roleSelections.find(([, selection]) => {
+          if (!selection) return false;
+          return (
+            envProviders.find((entry) => entry.instanceId === selection.instanceId)?.driver ===
+            "claudeAgent"
+          );
+        });
+      return renderClaudeAccountsForTarget(claudeRole?.[0] ?? "builder")(provider, close);
+    },
+    [
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+      envProviders,
+      renderClaudeAccountsForTarget,
+    ],
   );
   const renderDialogClaudeAccounts = useMemo(
     () => renderClaudeAccountsForTarget(pendingClaudeTarget),
@@ -3913,7 +3947,7 @@ export function VibeBoardPage({
       />
       {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
         <Dialog open onOpenChange={(next) => !next && accountSwitch.dismissProviderAccountSwitch()}>
-          <DialogContent className="max-h-[90dvh] max-w-xl overflow-y-auto">
+          <DialogContent showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Provider sign-in</DialogTitle>
               <DialogDescription>

@@ -26,7 +26,10 @@ import {
   type UnifiedSettings,
 } from "@t3tools/contracts/settings";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { toastManager } from "../components/ui/toast";
 import { APP_STAGE_LABEL } from "~/branding";
 import { resolveSidebarV2Enabled } from "~/branding.logic";
@@ -456,7 +459,8 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
         if (result?._tag !== "Success") {
           if (
             serverPatch.providerInstanceChanges !== undefined &&
-            options?.reportFailure !== false
+            options?.reportFailure !== false &&
+            !(result && isAtomCommandInterrupted(result))
           ) {
             const error = result ? squashAtomCommandFailure(result) : null;
             toastManager.add({

@@ -127,6 +127,7 @@ export function useChatProviderAccountSwitch(
     useState<PendingProviderAccountAction | null>(null);
   const dismissedProviderAccountSwitchIdRef = useRef<string | null>(null);
   const environmentGenerationRef = useRef(0);
+  const startRequestIdRef = useRef(0);
   const lastEnvironmentIdRef = useRef(environmentId);
   const [stateEnvironmentId, setStateEnvironmentId] = useState(environmentId);
   const mountedRef = useRef(true);
@@ -158,6 +159,7 @@ export function useChatProviderAccountSwitch(
   const startProviderAuthentication = useCallback(
     async (instanceId: ProviderInstanceId, intent: ProviderAccountAuthenticationIntent) => {
       const generation = environmentGenerationRef.current;
+      const requestId = ++startRequestIdRef.current;
       const pendingLogin = newClaudeAccountLoginRef.current;
       if (
         pendingLogin !== null &&
@@ -175,7 +177,11 @@ export function useChatProviderAccountSwitch(
         environmentId,
         input: { instanceId, intent },
       });
-      if (!mountedRef.current || environmentGenerationRef.current !== generation) {
+      if (
+        !mountedRef.current ||
+        environmentGenerationRef.current !== generation ||
+        startRequestIdRef.current !== requestId
+      ) {
         return;
       }
       if (result._tag === "Failure") {
@@ -278,7 +284,8 @@ export function useChatProviderAccountSwitch(
       !consumeSignInRequests ||
       pendingSignIn === null ||
       !pendingSignIn.supportsAccountSwitch ||
-      pendingSignIn.environmentId !== environmentId
+      pendingSignIn.environmentId !== environmentId ||
+      !providerStatuses.some((entry) => entry.instanceId === pendingSignIn.instanceId)
     ) {
       return;
     }
@@ -292,6 +299,7 @@ export function useChatProviderAccountSwitch(
     consumeSignInRequests,
     environmentId,
     pendingSignIn,
+    providerStatuses,
     requestProviderAccountSwitch,
   ]);
 

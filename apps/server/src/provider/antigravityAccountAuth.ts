@@ -344,7 +344,7 @@ export function makeAntigravityAccountAuth(config: {
       if (!ready)
         return yield* Effect.fail(
           authError(
-            "Antigravity CLI needs its one-time setup. Run agy in a host terminal, review its terms and data-sharing choices, then retry Switch user. Your current account has not been signed out.",
+            "Antigravity CLI needs its one-time setup. Run agy in a host terminal, review its terms and data-sharing choices, then try signing in again. Your current account has not been signed out.",
           ),
         );
     }
@@ -419,7 +419,9 @@ export function makeAntigravityAccountAuth(config: {
       }
       if (screen.needsSetup) {
         complete(
-          authError("Complete Antigravity CLI setup in a host terminal, then retry Switch user."),
+          authError(
+            "Complete Antigravity CLI setup in a host terminal, then try signing in again.",
+          ),
         );
         return;
       }
@@ -436,9 +438,7 @@ export function makeAntigravityAccountAuth(config: {
         return;
       }
       if (screen.failed) {
-        complete(
-          authError("Antigravity rejected sign-in. Retry Switch user to request a fresh code."),
-        );
+        complete(authError("Antigravity rejected sign-in. Try again to request a fresh code."));
         return;
       }
       if (
@@ -482,7 +482,12 @@ export function makeAntigravityAccountAuth(config: {
       }
       if (screen.waitingForCode && !sawCodePrompt) {
         sawCodePrompt = true;
-        input.onProgress({ waitingForCode: true });
+        input.onProgress({
+          waitingForCode: true,
+          message:
+            "Open the sign-in link, complete Google sign-in, and paste the authorization code below.",
+        });
+        Deferred.doneUnsafe(authPrompt, Effect.void);
       }
       if (screen.authenticated || (submitted && screen.ready)) complete();
     });
@@ -491,7 +496,7 @@ export function makeAntigravityAccountAuth(config: {
         authError(
           exitCode === 0
             ? "Antigravity login closed before authentication was confirmed."
-            : "Antigravity login ended unexpectedly. Retry Switch user.",
+            : "Antigravity login ended unexpectedly. Try signing in again.",
         ),
       ),
     );
@@ -503,19 +508,20 @@ export function makeAntigravityAccountAuth(config: {
         output = "";
       }),
     );
-    input.onSubmitCode((code) =>
-      Effect.try({
+    input.onSubmitCode((code) => {
+      if (!sawCodePrompt || finished || submitted) {
+        return Effect.fail(authError("Antigravity is not waiting for an authentication code."));
+      }
+      return Effect.try({
         try: () => {
-          if (!sawCodePrompt || finished || submitted)
-            throw authError("Antigravity is not waiting for an authentication code.");
           submitted = true;
           // Never retain or publish the code or the PTY's echoed output.
           output = "";
           child.write(`${code}\r`);
         },
         catch: () => authError("Could not send the authentication code to Antigravity."),
-      }),
-    );
+      });
+    });
     const opened = yield* Deferred.await(authPrompt).pipe(
       Effect.as(true),
       Effect.timeout(AUTH_PROMPT_TIMEOUT),
@@ -534,7 +540,7 @@ export function makeAntigravityAccountAuth(config: {
       Effect.catchTag("TimeoutError", () =>
         Effect.fail(
           authError(
-            "Antigravity sign-in did not complete. Retry Switch user or finish signing in in a host terminal.",
+            "Antigravity sign-in did not complete. Try again or finish signing in in a host terminal.",
           ),
         ),
       ),
@@ -588,11 +594,12 @@ export function makeAntigravityAccountAuth(config: {
   });
   return {
     switchAccount: Effect.fn("AntigravityAccountAuth.switchAccount")(function* (input) {
-      // Clear any abandoned Solla sign-in processes before starting a fresh
-      // OAuth flow so an earlier unkilled PTY cannot overwrite the new token.
-      yield* reapStaleSollaAgyAuthProcesses({ includeLiveParentAuthProcesses: true }).pipe(
-        Effect.ignore,
-      );
+      // Clear abandoned Solla sign-in processes before starting a fresh OAuth
+      // flow. Only reap live parent auth processes on confirmed replacements so
+      // an unconfirmed sign-in request cannot terminate an active host switch.
+      yield* reapStaleSollaAgyAuthProcesses({
+        includeLiveParentAuthProcesses: input.allowLogout,
+      }).pipe(Effect.ignore);
       const status = yield* Effect.scoped(attempt(input, input.allowLogout));
       if (status !== null) return status;
       const fresh = yield* Effect.scoped(attempt(input, false));

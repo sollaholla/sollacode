@@ -75,7 +75,7 @@ describe("provider setup", () => {
       describeProviderSetupDetection(
         option(codex, [provider(codex, { auth: { status: "authenticated", email: "a@b.c" } })]),
       ),
-    ).toBe("Signed in as a@b.c");
+    ).toBe("Installed and signed in");
     expect(
       providerSetupDetectedAccount(
         option(codex, [provider(codex, { auth: { status: "authenticated", email: "a@b.c" } })]),

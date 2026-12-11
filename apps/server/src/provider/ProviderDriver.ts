@@ -107,6 +107,7 @@ export interface ProviderInteractiveAccountAuthInput {
     authUrl?: string;
     verificationUrl?: string;
     waitingForCode?: boolean;
+    message?: string;
   }) => void;
   readonly onSubmitCode: (submit: (code: string) => Effect.Effect<void, Error>) => void;
 }

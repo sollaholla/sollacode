@@ -153,7 +153,9 @@ function restoreRedactedProviderInstancePasswords(
     const incomingPassword =
       typeof restConfig.serverPassword === "string" ? restConfig.serverPassword.trim() : "";
     if (serverPasswordRedacted === true && incomingPassword.length === 0) {
-      const previousConfig = current.providerInstances[ProviderInstanceId.make(instanceId)]?.config;
+      const previousConfig = Object.hasOwn(current.providerInstances, instanceId)
+        ? current.providerInstances[ProviderInstanceId.make(instanceId)]?.config
+        : undefined;
       const previousPassword =
         previousConfig !== null &&
         typeof previousConfig === "object" &&
@@ -307,14 +309,16 @@ const makeTest = (overrides: DeepPartial<ServerSettings> = {}) =>
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
           Effect.map(resolveTextGenerationProvider),
         ),
-      createClaudeAccount: Ref.modify(currentSettingsRef, (current) => {
+      createClaudeAccount: Effect.gen(function* () {
+        const current = yield* Ref.get(currentSettingsRef);
         const { instanceId, instance } = allocateClaudeAccount(current);
-        return [
-          { instanceId },
+        const nextSettings = yield* normalizeServerSettings(
           applyServerSettingsPatch(current, {
             providerInstanceChanges: { [instanceId]: instance },
           }),
-        ];
+        );
+        yield* Ref.set(currentSettingsRef, nextSettings);
+        return { instanceId };
       }),
       streamChanges: Stream.empty,
       subscribeChanges: Effect.succeed(Stream.empty),
@@ -724,11 +728,12 @@ const make = Effect.gen(function* () {
 
           nextSecretKeys.add(secretName);
           // Match the provider environment's last-value-wins behavior for duplicate names.
-          const previous = variable.valueRedacted
-            ? current.providerInstances[ProviderInstanceId.make(instanceId)]?.environment?.findLast(
-                (entry) => entry.name === variable.name,
-              )
-            : undefined;
+          const previous =
+            variable.valueRedacted && Object.hasOwn(current.providerInstances, instanceId)
+              ? current.providerInstances[
+                  ProviderInstanceId.make(instanceId)
+                ]?.environment?.findLast((entry) => entry.name === variable.name)
+              : undefined;
           const inlineValue =
             previous?.sensitive && !previous.valueRedacted && previous.value.length > 0
               ? previous.value

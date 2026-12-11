@@ -1,8 +1,9 @@
 "use client";
 
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { CheckIcon } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import {
   ProviderInstanceId,
   ProviderDriverKind,
@@ -143,8 +144,13 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
   // they update live so fixing the problem clears the message in place.
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
 
+  const instanceIdErrorId = useId();
   const existingIds = useMemo(
-    () => new Set(Object.keys(settings.providerInstances ?? {})),
+    () =>
+      new Set<string>([
+        ...Object.keys(settings.providerInstances ?? {}),
+        ...DRIVER_OPTIONS.map((option) => defaultInstanceIdForDriver(option.value)),
+      ]),
     [settings.providerInstances],
   );
 
@@ -352,9 +358,16 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                     setInstanceIdOverride(event.target.value);
                   }}
                   aria-invalid={showInstanceIdError}
+                  aria-describedby={showInstanceIdError ? instanceIdErrorId : undefined}
                 />
                 {showInstanceIdError ? (
-                  <span className="text-[11px] text-destructive">{instanceIdError}</span>
+                  <span
+                    id={instanceIdErrorId}
+                    role="alert"
+                    className="text-[11px] text-destructive"
+                  >
+                    {instanceIdError}
+                  </span>
                 ) : (
                   <span className="text-[11px] text-muted-foreground">
                     Routing key used by threads and sessions. Letters, digits, '-', or '_'.
@@ -387,6 +400,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                           )}
                           style={{ backgroundColor: swatch }}
                           onClick={() => setAccentColor(swatch)}
+                          aria-pressed={selected}
                           aria-label={`Use ${swatch} accent`}
                         />
                       );

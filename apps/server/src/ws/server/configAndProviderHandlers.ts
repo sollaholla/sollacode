@@ -204,9 +204,30 @@ export const makeConfigAndProviderServerHandlers = (
           { "rpc.aggregate": "server" },
         ),
       [WS_METHODS.serverCreateClaudeAccount]: () =>
-        observeRpcEffect(WS_METHODS.serverCreateClaudeAccount, serverSettings.createClaudeAccount, {
-          "rpc.aggregate": "server",
-        }),
+        observeRpcEffect(
+          WS_METHODS.serverCreateClaudeAccount,
+          Effect.scoped(
+            Effect.gen(function* () {
+              const changes = yield* providerRegistry.subscribeChanges;
+              const created = yield* serverSettings.createClaudeAccount;
+              const currentProviders = yield* providerRegistry.getProviders;
+              if (currentProviders.some((provider) => provider.instanceId === created.instanceId)) {
+                return created;
+              }
+              yield* changes.pipe(
+                Stream.filter((providers) =>
+                  providers.some((provider) => provider.instanceId === created.instanceId),
+                ),
+                Stream.runHead,
+                Effect.timeoutOption(Duration.seconds(5)),
+              );
+              return created;
+            }),
+          ),
+          {
+            "rpc.aggregate": "server",
+          },
+        ),
       [WS_METHODS.serverGetProviderAccountSwitch]: (input) =>
         observeRpcEffect(
           WS_METHODS.serverGetProviderAccountSwitch,
@@ -218,7 +239,14 @@ export const makeConfigAndProviderServerHandlers = (
           WS_METHODS.serverOpenProviderAccountSwitchAuthLink,
           Effect.gen(function* () {
             const state = yield* providerAccountSwitch.get(input);
-            if (!state || !state.authUrl) {
+            const isActive =
+              state !== null &&
+              (state.status === "logging_out" ||
+                state.status === "starting_login" ||
+                state.status === "waiting_for_authentication" ||
+                state.status === "waiting_for_code" ||
+                state.status === "refreshing_account");
+            if (!state || !isActive || !state.authUrl) {
               return yield* new ProviderAccountSwitchError({
                 instanceId: input.instanceId,
                 reason: "The provider login link is not available yet.",

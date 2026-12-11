@@ -236,7 +236,9 @@ export function buildEnableProviderInstancePatch(
   driver: ProviderDriverKind,
   instanceId: ProviderInstanceId,
 ): ServerSettingsPatch | null {
-  const existingInstance = settings.providerInstances[instanceId];
+  const existingInstance = Object.hasOwn(settings.providerInstances, instanceId)
+    ? settings.providerInstances[instanceId]
+    : undefined;
   if (existingInstance !== undefined) {
     const configEnabled =
       existingInstance.config !== undefined &&

@@ -572,11 +572,14 @@ export function ProviderSettingsPanel() {
     >;
     const defaultInstanceId = defaultInstanceIdForDriver(driverKind);
     const defaultLegacyProvider = defaultLegacyProviders[driverKind];
-    if (defaultLegacyProvider === undefined) return;
     const saved = await updateSettings({
-      providers: {
-        [driverKind]: defaultLegacyProvider,
-      } as typeof settings.providers,
+      ...(defaultLegacyProvider !== undefined
+        ? {
+            providers: {
+              [driverKind]: defaultLegacyProvider,
+            } as typeof settings.providers,
+          }
+        : {}),
       providerInstanceChanges: { [defaultInstanceId]: null },
     });
     if (saved) clearLocalProviderPreferences(defaultInstanceId);
@@ -596,7 +599,7 @@ export function ProviderSettingsPanel() {
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="size-11 rounded-sm p-0 text-muted-foreground hover:text-foreground md:size-6"
+                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground pointer-coarse:after:-inset-2"
                     // Without an environment the refresh has nothing to ask;
                     // it used to look live and silently do nothing.
                     disabled={isRefreshingProviders || !primaryEnvironment}
@@ -604,9 +607,9 @@ export function ProviderSettingsPanel() {
                     aria-label="Refresh provider status"
                   >
                     {isRefreshingProviders ? (
-                      <LoaderIcon className="size-4 animate-spin md:size-3.5" />
+                      <LoaderIcon className="size-3.5 animate-spin" />
                     ) : (
-                      <RefreshCwIcon className="size-4 md:size-3.5" />
+                      <RefreshCwIcon className="size-3.5" />
                     )}
                   </Button>
                 }
@@ -626,7 +629,7 @@ export function ProviderSettingsPanel() {
             <Button
               size="sm"
               variant="outline"
-              className="h-11 gap-1.5 px-3 text-xs md:h-7 md:px-2.5"
+              className="h-7 gap-1.5 px-2.5 text-xs pointer-coarse:after:-inset-y-2"
               onClick={() => setIsAddInstanceDialogOpen(true)}
               aria-label="Add provider instance"
             >
