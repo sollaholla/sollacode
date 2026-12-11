@@ -16,15 +16,6 @@ import { memo, useEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
-import {
-  AlertDialog,
-  AlertDialogClose,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogPopup,
-  AlertDialogTitle,
-} from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -120,6 +111,9 @@ function ClaudeAccountRow(props: {
   readonly onShowSignIn: (() => void) | undefined;
   readonly onSignIn: (() => void) | undefined;
   readonly onRemove: (() => void) | undefined;
+  readonly confirmingRemoval: boolean;
+  readonly onConfirmRemove: (() => void) | undefined;
+  readonly onCancelRemove: (() => void) | undefined;
 }) {
   const { provider } = props;
   const name = accountName(provider);
@@ -142,6 +136,7 @@ function ClaudeAccountRow(props: {
         "flex flex-col gap-2 rounded-xl border px-3 py-2.5",
         props.selected ? "border-gold-500/40 bg-gold-500/[0.07]" : "border-border/60 bg-muted/20",
       )}
+      aria-current={props.selected ? "true" : undefined}
       data-claude-account={provider.instanceId}
     >
       <div className="flex min-w-0 items-start gap-2.5">
@@ -234,6 +229,26 @@ function ClaudeAccountRow(props: {
           Use account
         </Button>
       ) : null}
+      {props.confirmingRemoval ? (
+        <div
+          role="region"
+          aria-label={`Confirm removing ${name}`}
+          className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs"
+        >
+          <p className="text-foreground">
+            Remove {name} from this environment’s provider list? Chats and Vibe roles that use it
+            will need another account.
+          </p>
+          <div className="flex items-center justify-end gap-1.5">
+            <Button size="xs" variant="outline" onClick={props.onCancelRemove}>
+              Cancel
+            </Button>
+            <Button size="xs" variant="destructive" onClick={props.onConfirmRemove}>
+              Remove account
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -316,10 +331,6 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
       ? "Open account settings to view or edit a saved login on this host."
       : undefined);
   const [removalId, setRemovalId] = useState<ProviderInstanceId | null>(null);
-  const accountToRemove = accounts.find(
-    (provider) =>
-      provider.instanceId === removalId && provider.instanceId !== props.activeInstanceId,
-  );
   return (
     <div className="flex flex-col gap-3" data-claude-accounts-panel>
       <div className="flex items-center justify-between gap-2 px-0.5">
@@ -397,6 +408,14 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
                     }
                   : undefined
               }
+              confirmingRemoval={
+                removalId === provider.instanceId && provider.instanceId !== props.activeInstanceId
+              }
+              onConfirmRemove={() => {
+                props.onRemoveAccount?.(provider.instanceId);
+                setRemovalId(null);
+              }}
+              onCancelRemove={() => setRemovalId(null)}
             />
           );
         })}
@@ -434,31 +453,6 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
           </button>
         ) : null}
       </div>
-      {accountToRemove ? (
-        <AlertDialog open onOpenChange={(open) => !open && setRemovalId(null)}>
-          <AlertDialogPopup>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Remove {accountName(accountToRemove)}?</AlertDialogTitle>
-              <AlertDialogDescription>
-                This removes the account from this environment’s provider list. Chats and Vibe roles
-                that use this account will need another one.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
-              <Button
-                variant="destructive"
-                onClick={() => {
-                  props.onRemoveAccount?.(accountToRemove.instanceId);
-                  setRemovalId(null);
-                }}
-              >
-                Remove account
-              </Button>
-            </AlertDialogFooter>
-          </AlertDialogPopup>
-        </AlertDialog>
-      ) : null}
     </div>
   );
 }

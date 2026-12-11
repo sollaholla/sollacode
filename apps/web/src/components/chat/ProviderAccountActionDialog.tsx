@@ -4,7 +4,10 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
 } from "@t3tools/contracts";
-import type { RequestProviderAccountAction } from "./providerAccountActions";
+import {
+  providerNeedsAccountRepair,
+  type RequestProviderAccountAction,
+} from "./providerAccountActions";
 import { Button } from "../ui/button";
 import type { ReactNode } from "react";
 import { ProviderApiKeyAccountDialog } from "../settings/ProviderApiKeyAccounts";
@@ -56,6 +59,7 @@ export function ProviderAccountActionDialog(props: {
       return (
         <ProviderAccountSwitchConfirmation
           open
+          mode={providerNeedsAccountRepair(provider) ? "repair" : "switch"}
           environmentLabel={props.environmentLabel}
           displayName={provider.displayName ?? providerName}
           instanceId={provider.instanceId}

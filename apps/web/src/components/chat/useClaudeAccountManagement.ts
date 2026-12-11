@@ -134,9 +134,12 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
   }, [pendingAdd]);
 
   const removeClaudeAccount = useCallback(
-    (instanceId: ProviderInstanceId) => {
+    (instanceId: ProviderInstanceId, options?: { readonly reportFailure?: boolean }) => {
       if (instanceId === "claudeAgent") return Promise.resolve(false);
-      return updateEnvironmentSettings({ providerInstanceChanges: { [instanceId]: null } });
+      return updateEnvironmentSettings(
+        { providerInstanceChanges: { [instanceId]: null } },
+        options,
+      );
     },
     [updateEnvironmentSettings],
   );
@@ -170,12 +173,12 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
       const scope = scopeRef.current;
       newClaudeAccountLoginRef.current = null;
       setCompletion(null);
-      void removeClaudeAccount(login.instanceId).then((removed) => {
+      void removeClaudeAccount(login.instanceId, { reportFailure: false }).then((removed) => {
         if (removed || scopeRef.current !== scope) return;
         toastManager.add({
           type: "warning",
           title: "Claude account kept",
-          description: "Use Remove account in the account chooser after reconnecting.",
+          description: "Use Remove in the account chooser after reconnecting.",
         });
       });
       return;

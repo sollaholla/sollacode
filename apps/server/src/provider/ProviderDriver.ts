@@ -103,6 +103,7 @@ export interface ProviderInteractiveAccountAuthCapability {
   readonly switchAccount: (input: {
     readonly wasAuthenticated: boolean;
     readonly allowLogout: boolean;
+    readonly legacyClient?: boolean | undefined;
     readonly onProgress: (progress: {
       authUrl?: string;
       verificationUrl?: string;

@@ -1,6 +1,7 @@
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -46,11 +47,46 @@ const decodeMuseAuthFile = Schema.decodeUnknownEffect(
 );
 
 type MuseAuthStatus = ProviderAccountAuthStatus & {
-  readonly credential: "missing" | "empty" | "unreadable" | "present";
+  readonly credential: "missing" | "empty" | "invalid" | "unreadable" | "present";
 };
 
 const credentialRepairMessage =
   "The Muse credential file has no usable login or cannot be read. Confirm an account replacement to repair it.";
+
+const legacyUpgradeMessage = "Update your Solla Code client before replacing a signed-in account.";
+
+const parseMuseCredential = Effect.fn("parseMuseCredential")(function* (
+  raw: string,
+): Effect.fn.Return<MuseAuthStatus> {
+  if (raw.trim().length === 0) {
+    return { credential: "empty", loggedIn: false, accountLabel: null };
+  }
+  const parsed = yield* decodeMuseAuthFile(raw).pipe(Effect.orElseSucceed(() => null));
+  if (parsed === null) {
+    return { credential: "invalid", loggedIn: false, accountLabel: null };
+  }
+  const meta = parsed.providers?.meta;
+  // Native logout can leave the file behind with an empty providers map.
+  if (parsed.providers !== undefined && meta === undefined) {
+    return { credential: "empty", loggedIn: false, accountLabel: null };
+  }
+  if (!meta?.access_token?.trim() && !meta?.api_key?.trim()) {
+    return { credential: "invalid", loggedIn: false, accountLabel: null };
+  }
+  const label = meta.user_email?.trim() || meta.user_full_name?.trim() || null;
+  return { credential: "present", loggedIn: true, accountLabel: label };
+});
+
+function fileInfoMatches(a: FileSystem.File.Info, b: FileSystem.File.Info): boolean {
+  return (
+    a.type === b.type &&
+    Equal.equals(a.dev, b.dev) &&
+    Equal.equals(a.ino, b.ino) &&
+    Equal.equals(a.size, b.size) &&
+    a.mode === b.mode &&
+    Equal.equals(a.mtime, b.mtime)
+  );
+}
 
 /** Muse has no status command. Read identity and credential state from its auth file. */
 export const readMuseAuthStatus = Effect.fn("readMuseAuthStatus")(function* (config: {
@@ -64,18 +100,7 @@ export const readMuseAuthStatus = Effect.fn("readMuseAuthStatus")(function* (con
     const credential = result.failure.reason._tag === "NotFound" ? "missing" : "unreadable";
     return { credential, loggedIn: false, accountLabel: null };
   }
-  if (result.success.trim().length === 0) {
-    return { credential: "empty", loggedIn: false, accountLabel: null };
-  }
-  const parsed = yield* decodeMuseAuthFile(result.success).pipe(Effect.orElseSucceed(() => null));
-  const meta = parsed?.providers?.meta;
-  // Native logout can leave the file behind with an empty providers map.
-  if (parsed?.providers !== undefined && meta === undefined) {
-    return { credential: "empty", loggedIn: false, accountLabel: null };
-  }
-  const label = meta?.user_email?.trim() || meta?.user_full_name?.trim() || null;
-  // Unrecognized nonempty credentials still require confirmation before replacement.
-  return { credential: "present", loggedIn: true, accountLabel: label };
+  return yield* parseMuseCredential(result.success);
 });
 
 /** Meta's device-code page, as `muse login` prints it. */
@@ -110,11 +135,43 @@ export function makeMuseAccountAuth(config: {
       const fs = yield* FileSystem.FileSystem;
       const credentialPath = museAuthFilePath(config.environment);
       const original = yield* fs.readFileString(credentialPath).pipe(Effect.result);
-      if (original._tag === "Failure" && original.failure.reason._tag !== "NotFound") {
-        return yield* authError("Could not verify the existing Muse credential.");
+      let existing:
+        | { readonly kind: "missing" }
+        | { readonly kind: "readable"; readonly content: string }
+        | { readonly kind: "unreadable"; readonly info: FileSystem.File.Info };
+
+      if (original._tag === "Success") {
+        existing = { kind: "readable", content: original.success };
+      } else if (original.failure.reason._tag === "NotFound") {
+        existing = { kind: "missing" };
+      } else {
+        if (!input.allowLogout) {
+          return yield* authError(
+            input.legacyClient ? legacyUpgradeMessage : credentialRepairMessage,
+          );
+        }
+        const statResult = yield* fs.stat(credentialPath).pipe(Effect.result);
+        if (statResult._tag === "Failure") {
+          if (statResult.failure.reason._tag === "NotFound") {
+            existing = { kind: "missing" };
+          } else {
+            return yield* authError("Could not inspect the existing Muse credential.");
+          }
+        } else {
+          if (statResult.success.type !== "File") {
+            return yield* authError(
+              "The Muse credential path is not a regular file and cannot be repaired automatically.",
+            );
+          }
+          existing = { kind: "unreadable", info: statResult.success };
+        }
       }
-      if (original._tag === "Success" && !input.allowLogout) {
-        const current = yield* readMuseAuthStatus({ environment: config.environment, fs });
+
+      if (existing.kind === "readable" && !input.allowLogout) {
+        if (input.legacyClient) {
+          return yield* authError(legacyUpgradeMessage);
+        }
+        const current = yield* parseMuseCredential(existing.content);
         return yield* authError(
           current.loggedIn
             ? "Muse is already signed in. Confirm an account replacement to use a different login."
@@ -126,9 +183,28 @@ export function makeMuseAccountAuth(config: {
       const configDir = path.dirname(credentialPath);
       const temporaryConfigHome = yield* Effect.gen(function* () {
         yield* fs.makeDirectory(configDir, { recursive: true, mode: 0o700 });
-        return yield* fs.makeTempDirectoryScoped({ directory: configDir, prefix: ".solla-login-" });
+        yield* fs.chmod(configDir, 0o700);
+        return yield* fs.makeTempDirectoryScoped({
+          directory: configDir,
+          prefix: ".solla-login-",
+        });
       }).pipe(
         Effect.mapError(() => authError("Could not prepare a private Muse sign-in directory.")),
+      );
+
+      // Verify hard-link support on this filesystem before spending up to 10 minutes
+      // waiting for browser device-code approval.
+      yield* Effect.gen(function* () {
+        const probeSrc = path.join(temporaryConfigHome, "link-probe-src");
+        const probeDst = path.join(temporaryConfigHome, "link-probe-dst");
+        yield* fs.writeFileString(probeSrc, "");
+        yield* fs.link(probeSrc, probeDst);
+        yield* fs.remove(probeDst, { force: true });
+        yield* fs.remove(probeSrc, { force: true });
+      }).pipe(
+        Effect.mapError(() =>
+          authError("Could not prepare atomic Muse credential installation on this filesystem."),
+        ),
       );
       const loginEnvironment = {
         ...config.environment,
@@ -206,12 +282,9 @@ export function makeMuseAccountAuth(config: {
       }
 
       const stagedPath = museAuthFilePath(loginEnvironment);
-      const parsed = yield* fs.readFileString(stagedPath).pipe(
-        Effect.flatMap(decodeMuseAuthFile),
-        Effect.orElseSucceed(() => null),
-      );
-      const meta = parsed?.providers?.meta;
-      if (!meta?.access_token?.trim() && !meta?.api_key?.trim()) {
+      const stagedRaw = yield* fs.readFileString(stagedPath).pipe(Effect.orElseSucceed(() => ""));
+      const stagedStatus = yield* parseMuseCredential(stagedRaw);
+      if (stagedStatus.credential !== "present") {
         return yield* authError(
           "Muse reported a completed sign-in but wrote no usable credential.",
         );
@@ -220,25 +293,23 @@ export function makeMuseAccountAuth(config: {
       const installFailure = authError(
         "Could not install the new Muse login. Any credential added during sign-in was kept. Try again.",
       );
+      // Tighten permissions before touching the live credential file.
+      yield* fs.chmod(stagedPath, 0o600).pipe(Effect.mapError(() => installFailure));
       // A hard link never overwrites a destination. For a confirmed replacement,
       // set aside the file briefly and verify the file moved was the one approved.
-      const install = fs.chmod(stagedPath, 0o600).pipe(
-        Effect.andThen(fs.link(stagedPath, credentialPath)),
-        Effect.mapError(() => installFailure),
-      );
-      if (original._tag === "Failure") {
+      const install = fs
+        .link(stagedPath, credentialPath)
+        .pipe(Effect.mapError(() => installFailure));
+      if (existing.kind === "missing") {
         yield* install;
-      } else {
+      } else if (existing.kind === "readable") {
+        const expectedContent = existing.content;
         const previousPath = path.join(temporaryConfigHome, "previous-credential");
         yield* Effect.gen(function* () {
           const current = yield* fs
             .readFileString(credentialPath)
             .pipe(Effect.mapError(() => installFailure));
-          if (current !== original.success) return yield* installFailure;
-          // Verify hard links are supported before moving the live credential.
-          yield* fs
-            .link(stagedPath, path.join(temporaryConfigHome, "staged-credential"))
-            .pipe(Effect.mapError(() => installFailure));
+          if (current !== expectedContent) return yield* installFailure;
           yield* fs
             .rename(credentialPath, previousPath)
             .pipe(Effect.mapError(() => installFailure));
@@ -246,14 +317,36 @@ export function makeMuseAccountAuth(config: {
             const moved = yield* fs
               .readFileString(previousPath)
               .pipe(Effect.mapError(() => installFailure));
-            if (moved !== original.success) return yield* installFailure;
+            if (moved !== expectedContent) return yield* installFailure;
+            yield* install;
+          }).pipe(Effect.tapError(() => fs.link(previousPath, credentialPath).pipe(Effect.ignore)));
+        }).pipe(Effect.uninterruptible);
+      } else {
+        const expectedInfo = existing.info;
+        const previousPath = path.join(temporaryConfigHome, "previous-credential");
+        yield* Effect.gen(function* () {
+          // If another process made the file readable during sign-in, preserve it.
+          const reread = yield* fs.readFileString(credentialPath).pipe(Effect.result);
+          if (reread._tag === "Success") return yield* installFailure;
+          const currentInfo = yield* fs
+            .stat(credentialPath)
+            .pipe(Effect.mapError(() => installFailure));
+          if (!fileInfoMatches(currentInfo, expectedInfo)) return yield* installFailure;
+          yield* fs
+            .rename(credentialPath, previousPath)
+            .pipe(Effect.mapError(() => installFailure));
+          yield* Effect.gen(function* () {
+            const movedInfo = yield* fs
+              .stat(previousPath)
+              .pipe(Effect.mapError(() => installFailure));
+            if (!fileInfoMatches(movedInfo, expectedInfo)) return yield* installFailure;
             yield* install;
           }).pipe(Effect.tapError(() => fs.link(previousPath, credentialPath).pipe(Effect.ignore)));
         }).pipe(Effect.uninterruptible);
       }
       return {
         loggedIn: true,
-        accountLabel: meta?.user_email?.trim() || meta?.user_full_name?.trim() || null,
+        accountLabel: stagedStatus.accountLabel,
       };
     }),
   };

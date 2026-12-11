@@ -92,6 +92,23 @@ describe("describeProviderModelAccess", () => {
         label: "Repair sign-in",
         intent: "reauthenticate",
       });
+      const readOnlyNotice = describeProviderModelAccess(
+        provider(
+          legacy
+            ? {
+                auth: { status: "unknown" },
+                modelAccess: {
+                  state: "signed-out",
+                  detail: "Sign in to your Meta account to load Muse models.",
+                },
+              }
+            : { auth: { status: "unknown", recovery: "repair-required" } },
+        ),
+        { canSwitchAccount: false, environmentLabel: "Workshop PC" },
+      );
+      expect(readOnlyNotice?.action).toBeNull();
+      expect(readOnlyNotice?.detail).toContain("Workshop PC");
+      expect(readOnlyNotice?.detail).toContain("Settings");
     },
   );
 

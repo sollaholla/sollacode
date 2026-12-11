@@ -56,7 +56,7 @@ the session, weekly and Fable limits Claude reports for that login. The login th
 - **Add account** creates another login on the current host. After you sign in, the chat or
   board stages the new login for the model you were configuring. Cancelling the first sign-in
   in the view where you added the login asks the host to remove the entry. If the host cannot
-  remove it, or you reload or leave that view before cancelling, use **Remove account** in the
+  remove it, or you reload or leave that view before cancelling, use **Remove** in the
   chooser after reconnecting. If sign-in fails, choose **Try again** or use **Sign in** from the chooser.
 - **Sign in** appears for signed-out logins, including the selected login. It starts a
   login with no permission to sign out an existing account.

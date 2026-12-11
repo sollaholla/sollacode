@@ -354,14 +354,15 @@ describe("useClaudeAccountManagement", () => {
       expect(stage).not.toHaveBeenCalled();
       expect(mocks.toastAdd).not.toHaveBeenCalled();
       if (cancelled) {
-        expect(mocks.updateEnvironmentSettings).toHaveBeenCalledExactlyOnceWith({
-          providerInstanceChanges: { [CLAUDE_2]: null },
-        });
+        expect(mocks.updateEnvironmentSettings).toHaveBeenCalledExactlyOnceWith(
+          { providerInstanceChanges: { [CLAUDE_2]: null } },
+          { reportFailure: false },
+        );
         await act(async () => acknowledge(outcome === "remove"));
         if (outcome === "keep") {
           expect(mocks.toastAdd).toHaveBeenCalledExactlyOnceWith(
             expect.objectContaining({
-              description: expect.stringContaining("Remove account"),
+              description: expect.stringContaining("Use Remove"),
             }),
           );
         } else {

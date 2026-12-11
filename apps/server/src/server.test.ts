@@ -2950,6 +2950,46 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
+  it.effect(
+    "returns EnvironmentAuthorizationError before legacy providerInstances rejection when terminal:operate is missing",
+    () =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest();
+        const { body: tokenBody } = yield* exchangeAccessToken(defaultDesktopBootstrapToken, {
+          scope: "orchestration:read orchestration:operate",
+        });
+        const wsTicketResponse = yield* HttpClient.post("/api/auth/websocket-ticket", {
+          headers: { authorization: `Bearer ${tokenBody.access_token ?? ""}` },
+        });
+        const wsTicketBody = (yield* wsTicketResponse.json) as { readonly ticket: string };
+        const wsUrl = `${yield* getWsServerUrl("/ws", { authenticated: false })}?wsTicket=${encodeURIComponent(wsTicketBody.ticket)}`;
+
+        const legacyError = yield* Effect.flip(
+          Effect.scoped(
+            withWsRpcClient(wsUrl, (client) =>
+              client[WS_METHODS.serverUpdateSettings]({
+                patch: { providerInstances: {} },
+              }),
+            ),
+          ),
+        );
+        assert.equal(legacyError._tag, "EnvironmentAuthorizationError");
+        if (legacyError._tag === "EnvironmentAuthorizationError") {
+          assert.equal(legacyError.requiredScope, "terminal:operate");
+        }
+
+        const createError = yield* Effect.flip(
+          Effect.scoped(
+            withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverCreateClaudeAccount]({})),
+          ),
+        );
+        assert.equal(createError._tag, "EnvironmentAuthorizationError");
+        if (createError._tag === "EnvironmentAuthorizationError") {
+          assert.equal(createError.requiredScope, "terminal:operate");
+        }
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
   it.effect("accepts websocket rpc handshake with a bootstrapped browser session cookie", () =>
     Effect.gen(function* () {
       yield* buildAppUnderTest();

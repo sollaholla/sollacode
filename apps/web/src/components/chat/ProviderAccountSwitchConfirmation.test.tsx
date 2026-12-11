@@ -38,8 +38,9 @@ it.each(["Primary host", "Remote Windows", null])(
       ),
     );
     expect(document.body.textContent).toContain(
-      "This signs out Work (claude_work) on " + (environmentLabel ?? "the host machine"),
+      "This signs out Work on " + (environmentLabel ?? "the host machine"),
     );
+    expect(document.body.textContent).not.toContain("claude_work");
     expect(document.body.textContent).toContain("This instance uses Claude.");
     expect(document.body.textContent).not.toContain("This chat");
     expect(confirm).not.toHaveBeenCalled();
@@ -53,3 +54,32 @@ it.each(["Primary host", "Remote Windows", null])(
     expect(confirm).toHaveBeenCalledTimes(1);
   },
 );
+
+it("uses repair-specific copy when mode is repair", async () => {
+  const confirm = vi.fn();
+  await act(async () =>
+    root.render(
+      <ProviderAccountSwitchConfirmation
+        open
+        mode="repair"
+        displayName="Muse Code"
+        providerName="Muse Code"
+        instanceId="muse"
+        environmentLabel="Studio Mac"
+        authenticationPaused={false}
+        onConfirm={confirm}
+        onClose={vi.fn()}
+      />,
+    ),
+  );
+  expect(document.body.textContent).toContain("Repair provider sign-in?");
+  expect(document.body.textContent).toContain(
+    "This replaces the saved credential for Muse Code on Studio Mac",
+  );
+  expect(document.body.textContent).not.toContain("Sign out and switch");
+  const buttons = Array.from(document.querySelectorAll("button"));
+  await act(async () =>
+    buttons.find((button) => button.textContent === "Repair and sign in")!.click(),
+  );
+  expect(confirm).toHaveBeenCalledTimes(1);
+});

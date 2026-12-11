@@ -130,8 +130,28 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
     );
     // Sorted by name, whatever order the host sent.
     expect(rows).toEqual(["claude_work", "claude_account_2", "claude_account_3"]);
+    expect(
+      document.querySelector('[data-claude-account="claude_work"]')?.getAttribute("aria-current"),
+    ).toBe("true");
+    expect(
+      document
+        .querySelector('[data-claude-account="claude_account_2"]')
+        ?.getAttribute("aria-current"),
+    ).toBeNull();
     expect(document.body.textContent).toContain("Max");
     expect(document.body.textContent).toContain("Signed out");
+
+    // Signed-in removal confirms inline inside the row without an AlertDialog portal.
+    await clickButton("Remove Claude 2");
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(
+      document.querySelector('[role="region"][aria-label="Confirm removing Claude 2"]'),
+    ).not.toBeNull();
+    await clickButton("Cancel");
+    expect(onRemoveAccount).not.toHaveBeenCalled();
+    await clickButton("Remove Claude 2");
+    await clickButton("Remove account");
+    expect(onRemoveAccount).toHaveBeenCalledWith(signedIn.instanceId);
 
     // The account in use cannot be picked again.
     await clickRow("claude_work");

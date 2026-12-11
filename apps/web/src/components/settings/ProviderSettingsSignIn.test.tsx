@@ -229,10 +229,37 @@ it("offers confirmed repair when the Muse credential needs attention", async () 
       />,
     ),
   );
-  expect(document.body.textContent).toContain(
-    "The Muse credential file on Studio Mac needs repair.",
-  );
+  expect(document.body.textContent).toContain("Muse Code sign-in on Studio Mac needs repair.");
   await click("Repair sign-in");
-  expect(document.body.textContent).toContain("Sign out and switch provider account?");
+  expect(document.body.textContent).toContain("Repair provider sign-in?");
+  expect(document.body.textContent).not.toContain("Sign out and switch");
   expect(fixture.begin).not.toHaveBeenCalled();
+});
+
+it("starts sign-in directly for a signed-out Claude card instead of opening the switcher first", async () => {
+  const signedOutClaude = {
+    ...claude,
+    auth: { status: "unauthenticated" },
+  } satisfies ServerProvider;
+  fixture.providers = [signedOutClaude];
+  await act(async () =>
+    root.render(
+      <ProviderSettingsSignIn
+        command="claude auth login"
+        displayName="Claude"
+        driver="claudeAgent"
+        instanceId={signedOutClaude.instanceId}
+        supportsAccountSwitch
+        signedIn={false}
+        provider={signedOutClaude}
+        onSelectClaudeAccount={vi.fn()}
+      />,
+    ),
+  );
+  await click("Sign in to Claude");
+  expect(fixture.begin).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "studio",
+    input: { instanceId: signedOutClaude.instanceId, intent: "sign-in" },
+  });
+  expect(document.body.textContent).not.toContain("Switch Claude account");
 });

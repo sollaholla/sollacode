@@ -38,7 +38,7 @@ it.effect.each([
         ? '{"schema_version":1,"providers":{}}'
         : needsRepair
           ? ""
-          : "credential supplied outside Solla Code";
+          : oldCredential;
       yield* fs.makeDirectory(museConfigDir(hostEnvironment));
       if (credentialTiming === "before sign-in" || needsRepair) {
         yield* fs.writeFileString(hostCredential, existingCredential);
@@ -209,6 +209,150 @@ fi
         });
         expect(yield* fs.readFileString(hostCredential)).toBe(concurrentCredential);
       }
+    }).pipe(
+      Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),
+      Effect.provide(NodeServices.layer),
+    ),
+);
+
+it.effect("classifies tokenless and malformed Muse auth files as invalid (not logged in)", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "solla-muse-invalid-" });
+    const hostEnvironment = { XDG_CONFIG_HOME: configDir };
+    const hostCredential = museAuthFilePath(hostEnvironment);
+    yield* fs.makeDirectory(museConfigDir(hostEnvironment));
+
+    for (const raw of [
+      '{"providers":{"meta":{}}}',
+      "{not-json",
+      '{"providers":{"meta":{"user_email":"a@example.com"}}}',
+    ]) {
+      yield* fs.writeFileString(hostCredential, raw);
+      const status = yield* readMuseAuthStatus({ environment: hostEnvironment, fs });
+      expect(status).toEqual({ credential: "invalid", loggedIn: false, accountLabel: null });
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "repairs an unreadable Muse credential on confirmed replacement and rejects legacy or unconfirmed attempts",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "solla-muse-unreadable-" });
+      const command = configDir + "/fixture-muse";
+      const marker = configDir + "/login-started";
+      const hostEnvironment = { XDG_CONFIG_HOME: configDir };
+      const hostCredential = museAuthFilePath(hostEnvironment);
+      yield* fs.makeDirectory(museConfigDir(hostEnvironment), { mode: 0o755 });
+      yield* fs.writeFileString(hostCredential, oldCredential);
+      yield* fs.chmod(hostCredential, 0o000);
+      yield* Effect.addFinalizer(() => fs.chmod(hostCredential, 0o600).pipe(Effect.ignore));
+
+      const status = yield* readMuseAuthStatus({ environment: hostEnvironment, fs });
+      expect(status).toEqual({ credential: "unreadable", loggedIn: false, accountLabel: null });
+
+      yield* fs.writeFileString(
+        command,
+        `#!/bin/sh
+set -eu
+printf started > "$MUSE_TEST_MARKER"
+destination="$MUSE_AUTH_PATH"
+/bin/mkdir -p "$(/usr/bin/dirname "$destination")"
+printf '%s' '${newCredential}' > "$destination"
+printf '%s\n' '${authUrl}'
+`,
+      );
+      yield* fs.chmod(command, 0o700);
+
+      const auth = makeMuseAccountAuth({
+        binaryPath: command,
+        environment: { ...hostEnvironment, MUSE_TEST_MARKER: marker },
+      });
+
+      const unconfirmed = yield* auth
+        .switchAccount({
+          wasAuthenticated: false,
+          allowLogout: false,
+          onProgress: vi.fn(),
+          onSubmitCode: () => {},
+        })
+        .pipe(Effect.result);
+      expect(unconfirmed).toMatchObject({
+        _tag: "Failure",
+        failure: { message: expect.stringContaining("no usable login") },
+      });
+      expect(yield* fs.exists(marker)).toBe(false);
+
+      const legacy = yield* auth
+        .switchAccount({
+          wasAuthenticated: false,
+          allowLogout: false,
+          legacyClient: true,
+          onProgress: vi.fn(),
+          onSubmitCode: () => {},
+        })
+        .pipe(Effect.result);
+      expect(legacy).toMatchObject({
+        _tag: "Failure",
+        failure: { message: expect.stringContaining("Update your Solla Code client") },
+      });
+      expect(yield* fs.exists(marker)).toBe(false);
+
+      const repaired = yield* auth
+        .switchAccount({
+          wasAuthenticated: false,
+          allowLogout: true,
+          onProgress: vi.fn(),
+          onSubmitCode: () => {},
+        })
+        .pipe(Effect.result);
+      expect(repaired).toMatchObject({
+        _tag: "Success",
+        success: { loggedIn: true, accountLabel: "new@example.com" },
+      });
+      expect(yield* fs.readFileString(hostCredential)).toBe(newCredential);
+      const credStat = yield* fs.stat(hostCredential);
+      expect(credStat.mode & 0o777).toBe(0o600);
+      const dirStat = yield* fs.stat(museConfigDir(hostEnvironment));
+      expect(dirStat.mode & 0o777).toBe(0o700);
+    }).pipe(
+      Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),
+      Effect.provide(NodeServices.layer),
+    ),
+);
+
+it.effect(
+  "refuses to repair a non-regular file at the Muse credential path before spawning login",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "solla-muse-dir-" });
+      const command = configDir + "/fixture-muse";
+      const marker = configDir + "/login-started";
+      const hostEnvironment = { XDG_CONFIG_HOME: configDir };
+      const hostCredential = museAuthFilePath(hostEnvironment);
+      yield* fs.makeDirectory(hostCredential, { recursive: true });
+      yield* fs.writeFileString(command, `#!/bin/sh\nprintf started > "$MUSE_TEST_MARKER"\n`);
+      yield* fs.chmod(command, 0o700);
+
+      const result = yield* makeMuseAccountAuth({
+        binaryPath: command,
+        environment: { ...hostEnvironment, MUSE_TEST_MARKER: marker },
+      })
+        .switchAccount({
+          wasAuthenticated: false,
+          allowLogout: true,
+          onProgress: vi.fn(),
+          onSubmitCode: () => {},
+        })
+        .pipe(Effect.result);
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { message: expect.stringContaining("not a regular file") },
+      });
+      expect(yield* fs.exists(marker)).toBe(false);
     }).pipe(
       Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),
       Effect.provide(NodeServices.layer),

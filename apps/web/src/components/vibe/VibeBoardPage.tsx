@@ -1293,12 +1293,28 @@ export function VibeBoardPage({
   );
   const rolePresets = useMemo(() => buildVibeRolePresets(instanceEntries), [instanceEntries]);
 
+  const boardDiscoveryInstanceIds = useMemo(
+    () =>
+      envProviders.filter((provider) => provider.enabled).map((provider) => provider.instanceId),
+    [envProviders],
+  );
   const accountSwitch = useChatProviderAccountSwitch({
     environmentId,
     providerStatuses: envProviders,
     activeProviderStatus: activeBuilderProvider,
+    discoverInstanceIds: boardDiscoveryInstanceIds,
     newClaudeAccountLoginRef,
   });
+  const [pendingClaudeTarget, setPendingClaudeTarget] =
+    useState<VibeClaudeAccountTarget>("builder");
+  const requestRoleProviderAccountSwitch = useCallback(
+    (target: VibeClaudeAccountTarget): RequestProviderAccountAction =>
+      (instanceId, intent) => {
+        setPendingClaudeTarget(target);
+        accountSwitch.requestProviderAccountSwitch(instanceId, intent);
+      },
+    [accountSwitch],
+  );
 
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const openProviderSettings = useCallback(() => {
@@ -1389,47 +1405,90 @@ export function VibeBoardPage({
     [addClaudeAccount],
   );
 
-  const renderUsageClaudeAccounts = useCallback(
-    (provider: ServerProvider, close: () => void) => (
-      <ClaudeAccountsPanel
-        providers={envProviders}
-        activeInstanceId={effectiveBuilderSelection.instanceId}
-        activeModel={effectiveBuilderSelection.model}
-        reauthInstanceId={provider.instanceId}
-        activeSwitch={accountSwitch.providerAccountSwitch}
-        environmentId={environmentId}
-        onUseAccount={(instanceId, model) => {
-          setDraftBuilder(
-            selectAppModelWithHighEffort(
-              effectiveBuilderSelection,
-              createModelSelection(instanceId, model),
-              envProviders,
-            ),
-          );
-        }}
-        onSwitchUser={accountSwitch.requestProviderAccountSwitch}
-        onSignInAccount={(instanceId) => void accountSwitch.beginProviderAccountSwitch(instanceId)}
-        onAddAccount={() => triggerAddClaudeAccount("builder", effectiveBuilderSelection.model)}
-        selectionContext={roleAccountSelectionContext("Builder", config?.environment.label)}
-        onRemoveAccount={claudeAccounts.removeClaudeAccount}
-        onManageAccounts={manageProviderAccounts}
-        onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-        close={close}
-      />
-    ),
+  const renderClaudeAccountsForTarget = useCallback(
+    (target: VibeClaudeAccountTarget) => (provider: ServerProvider, close: () => void) => {
+      const selection =
+        target === "advisor"
+          ? ((draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection) ??
+            effectiveBuilderSelection)
+          : target === "reviewer"
+            ? effectiveReviewerSelection
+            : target === "release"
+              ? ((draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+                effectiveReviewerSelection)
+              : target === "deploy"
+                ? ((draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+                  board?.releaseModelSelection ??
+                  effectiveReviewerSelection)
+                : target === "autoIntake"
+                  ? effectiveAutoIntakeSelection
+                  : effectiveBuilderSelection;
+      const roleLabel =
+        target === "advisor"
+          ? "Advisor"
+          : target === "reviewer"
+            ? "Reviewer"
+            : target === "release"
+              ? "Release"
+              : target === "deploy"
+                ? "Deploy"
+                : target === "autoIntake"
+                  ? "Auto-route"
+                  : "Builder";
+      return (
+        <ClaudeAccountsPanel
+          providers={envProviders}
+          activeInstanceId={selection.instanceId}
+          activeModel={selection.model}
+          reauthInstanceId={provider.instanceId}
+          activeSwitch={accountSwitch.providerAccountSwitch}
+          environmentId={environmentId}
+          onUseAccount={(instanceId, model) =>
+            handleClaudeAccountAddedAndSignedIn(instanceId, model, target)
+          }
+          onSwitchUser={requestRoleProviderAccountSwitch(target)}
+          onSignInAccount={(instanceId) =>
+            void accountSwitch.beginProviderAccountSwitch(instanceId)
+          }
+          onAddAccount={() => triggerAddClaudeAccount(target, selection.model)}
+          selectionContext={roleAccountSelectionContext(roleLabel, config?.environment.label)}
+          onRemoveAccount={claudeAccounts.removeClaudeAccount}
+          onManageAccounts={manageProviderAccounts}
+          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+          close={close}
+        />
+      );
+    },
     [
       accountSwitch.beginProviderAccountSwitch,
       accountSwitch.providerAccountSwitch,
-      accountSwitch.requestProviderAccountSwitch,
       accountSwitch.showProviderAccountSwitch,
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
       claudeAccounts.removeClaudeAccount,
       config?.environment.label,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveAutoIntakeSelection,
       effectiveBuilderSelection,
+      effectiveReviewerSelection,
       envProviders,
       environmentId,
+      handleClaudeAccountAddedAndSignedIn,
       manageProviderAccounts,
+      requestRoleProviderAccountSwitch,
       triggerAddClaudeAccount,
     ],
+  );
+  const renderUsageClaudeAccounts = useMemo(
+    () => renderClaudeAccountsForTarget("builder"),
+    [renderClaudeAccountsForTarget],
+  );
+  const renderDialogClaudeAccounts = useMemo(
+    () => renderClaudeAccountsForTarget(pendingClaudeTarget),
+    [pendingClaudeTarget, renderClaudeAccountsForTarget],
   );
 
   const handleRefreshProvider = useCallback(
@@ -2570,7 +2629,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftBuilder(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("builder")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -2609,7 +2668,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftAdvisor(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("advisor")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -2647,7 +2706,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftReviewer(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("reviewer")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -2685,7 +2744,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftRelease(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("release")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -2725,7 +2784,7 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftDeploy(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("deploy")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
@@ -3741,7 +3800,7 @@ export function VibeBoardPage({
         pending={accountSwitch.pendingProviderAccountAction}
         onClose={accountSwitch.clearPendingProviderAccountSwitch}
         onConfirm={accountSwitch.confirmProviderAccountSwitch}
-        renderClaudeAccounts={renderUsageClaudeAccounts}
+        renderClaudeAccounts={renderDialogClaudeAccounts}
       />
       {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
         <ProviderAccountSwitchOverlay
@@ -3897,7 +3956,7 @@ export function VibeBoardPage({
                         triggerVariant="outline"
                         triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         triggerAriaLabel="Auto-route model"
-                        onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                        onSwitchProviderAccount={requestRoleProviderAccountSwitch("autoIntake")}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveAutoIntakeSelection,
@@ -3934,7 +3993,7 @@ export function VibeBoardPage({
                         activeModel={effectiveAutoIntakeSelection.model}
                         environmentId={environmentId}
                         triggerLabel="Auto-intake provider account"
-                        onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+                        onSwitchUser={requestRoleProviderAccountSwitch("autoIntake")}
                         onUseAccount={(instanceId, model) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveAutoIntakeSelection,

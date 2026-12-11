@@ -456,7 +456,9 @@ export function makeAntigravityAccountAuth(config: {
             authError(
               input.allowLogout
                 ? "Antigravity kept the previous session open after sign-out. Try signing out in the host CLI."
-                : "Antigravity did not offer first-time sign-in. Use Switch user to replace an existing login.",
+                : input.legacyClient
+                  ? "Update your Solla Code client before replacing a signed-in account."
+                  : "Antigravity did not offer first-time sign-in. Use Switch user to replace an existing login.",
             ),
           );
           return;

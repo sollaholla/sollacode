@@ -416,6 +416,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
       const status = yield* input.capability
         .switchAccount({
           allowLogout: input.intent === "reauthenticate",
+          legacyClient: input.legacyClient,
           wasAuthenticated: input.wasAuthenticated,
           onProgress: (progress) => {
             const flow = flows.get(input.instanceId);

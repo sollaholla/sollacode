@@ -45,6 +45,9 @@ export interface UseChatProviderAccountSwitchInput {
   readonly environmentId: EnvironmentId;
   readonly providerStatuses: ReadonlyArray<ServerProvider>;
   readonly discoverOtherClaudeAccounts?: boolean;
+  readonly discoverHostSwitches?: boolean;
+  readonly discoverInstanceIds?: ReadonlyArray<ProviderInstanceId>;
+  readonly consumeSignInRequests?: boolean;
   readonly activeProviderStatus: ServerProvider | null;
   readonly newClaudeAccountLoginRef: RefObject<PendingClaudeAccountLogin | null>;
 }
@@ -88,6 +91,9 @@ export function useChatProviderAccountSwitch(
     activeProviderStatus,
     newClaudeAccountLoginRef,
     discoverOtherClaudeAccounts = true,
+    discoverHostSwitches = true,
+    discoverInstanceIds,
+    consumeSignInRequests = true,
   } = input;
 
   const startProviderAccountSwitch = useAtomCommand(serverEnvironment.startProviderAccountSwitch, {
@@ -233,6 +239,7 @@ export function useChatProviderAccountSwitch(
   const consumeSignInRequest = useProviderSignInRequestStore((state) => state.consumeIf);
   useEffect(() => {
     if (
+      !consumeSignInRequests ||
       pendingSignIn === null ||
       !pendingSignIn.supportsAccountSwitch ||
       pendingSignIn.environmentId !== environmentId
@@ -244,7 +251,13 @@ export function useChatProviderAccountSwitch(
     );
     if (request === null) return;
     requestProviderAccountSwitch(request.instanceId);
-  }, [consumeSignInRequest, environmentId, pendingSignIn, requestProviderAccountSwitch]);
+  }, [
+    consumeSignInRequest,
+    consumeSignInRequests,
+    environmentId,
+    pendingSignIn,
+    requestProviderAccountSwitch,
+  ]);
 
   const dismissProviderAccountSwitch = useCallback(() => {
     if (providerAccountSwitch && isProviderAccountSwitchActive(providerAccountSwitch)) {
@@ -456,7 +469,13 @@ export function useChatProviderAccountSwitch(
   }, [dismissProviderAccountSwitch, providerAccountSwitch]);
 
   const accountSwitchDiscoveryIds = useMemo(() => {
-    const ids = activeProviderStatus ? [activeProviderStatus.instanceId] : [];
+    if (!discoverHostSwitches) return [];
+    const ids: ProviderInstanceId[] = activeProviderStatus ? [activeProviderStatus.instanceId] : [];
+    if (discoverInstanceIds) {
+      for (const instanceId of discoverInstanceIds) {
+        if (!ids.includes(instanceId)) ids.push(instanceId);
+      }
+    }
     if (!discoverOtherClaudeAccounts) return ids;
     for (const provider of providerStatuses) {
       if (
@@ -469,7 +488,13 @@ export function useChatProviderAccountSwitch(
       }
     }
     return ids;
-  }, [activeProviderStatus, discoverOtherClaudeAccounts, providerStatuses]);
+  }, [
+    activeProviderStatus,
+    discoverHostSwitches,
+    discoverInstanceIds,
+    discoverOtherClaudeAccounts,
+    providerStatuses,
+  ]);
   const accountSwitchDiscoveryKey = accountSwitchDiscoveryIds.join("\0");
   const accountSwitchOwnInstanceId = activeProviderStatus?.instanceId ?? null;
 

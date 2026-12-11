@@ -444,14 +444,20 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
     "server settings update",
   );
   return useCallback(
-    async (patch: UnifiedSettingsPatch): Promise<boolean> => {
+    async (
+      patch: UnifiedSettingsPatch,
+      options?: { readonly reportFailure?: boolean },
+    ): Promise<boolean> => {
       const { serverPatch, clientPatch } = splitEnvironmentSettingsPatch(patch);
       if (Object.keys(serverPatch).length > 0) {
         const result = environmentId
           ? await persistServerSettings({ environmentId, input: { patch: serverPatch } })
           : null;
         if (result?._tag !== "Success") {
-          if (serverPatch.providerInstanceChanges !== undefined) {
+          if (
+            serverPatch.providerInstanceChanges !== undefined &&
+            options?.reportFailure !== false
+          ) {
             const error = result ? squashAtomCommandFailure(result) : null;
             toastManager.add({
               type: "error",

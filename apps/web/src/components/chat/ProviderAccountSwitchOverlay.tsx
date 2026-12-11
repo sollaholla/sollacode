@@ -1,5 +1,9 @@
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
-import type { ProviderAccountSwitchState, ServerProvider } from "@t3tools/contracts";
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type ProviderAccountSwitchState,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import {
   CheckCircle2Icon,
   ExternalLinkIcon,
@@ -73,11 +77,8 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
   const succeeded = props.state.status === "succeeded";
   const providerName =
     props.provider?.displayName?.trim() ||
-    (props.state.driver === "claudeAgent"
-      ? "Claude"
-      : props.state.driver === "antigravity"
-        ? "Antigravity"
-        : "Codex");
+    PROVIDER_DISPLAY_NAMES[props.state.driver] ||
+    props.state.driver;
 
   return (
     <div

@@ -14,8 +14,18 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import { LogInIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
+import { isLoopbackHostname } from "~/environments/primary/target";
 import {
   providerAccountActionSurface,
   providerNeedsAccountRepair,
@@ -26,6 +36,7 @@ import { useProviderSignInRequestStore } from "../../providerSignInRequestStore"
 import { useListedProjects } from "../../state/entities";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
+import { usePreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ClaudeAccountsPanel } from "../chat/ProviderAccountSwitcher";
 import {
@@ -82,22 +93,48 @@ export function ProviderSettingsSignIn(props: {
   );
 }
 
-function SettingsClaudeAccounts(props: {
+interface SettingsClaudeAccountsContextValue {
+  readonly openChooser: (instanceId: ProviderInstanceId) => void;
+  readonly startSignIn: (instanceId: ProviderInstanceId) => void;
+}
+
+const SettingsClaudeAccountsContext = createContext<SettingsClaudeAccountsContextValue | null>(
+  null,
+);
+
+/**
+ * Owns one Claude account-switch controller for the Settings providers list so
+ * multiple expanded Claude cards share a single chooser/sign-in dialog and
+ * never steal chat-route sign-in requests.
+ */
+export function SettingsClaudeAccountsProvider(props: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
-  readonly provider: ServerProvider;
-  readonly signedIn: boolean;
-  readonly onSelectAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onSelectAccount: (
+    fromInstanceId: ProviderInstanceId | null,
+    toInstanceId: ProviderInstanceId,
+  ) => void;
+  readonly children: ReactNode;
 }) {
-  const { environmentId, environmentLabel, provider, onSelectAccount } = props;
+  const { environmentId, environmentLabel, onSelectAccount, children } = props;
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_PROVIDERS;
+  const claudeInstanceIds = useMemo(
+    () =>
+      providers
+        .filter((provider) => provider.enabled && provider.driver === "claudeAgent")
+        .map((provider) => provider.instanceId),
+    [providers],
+  );
+  const [activeCardInstanceId, setActiveCardInstanceId] = useState<ProviderInstanceId | null>(null);
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
   const accountSwitch = useChatProviderAccountSwitch({
     environmentId,
     providerStatuses: providers,
-    activeProviderStatus: provider,
+    activeProviderStatus: null,
     discoverOtherClaudeAccounts: false,
+    discoverInstanceIds: claudeInstanceIds,
+    consumeSignInRequests: false,
     newClaudeAccountLoginRef,
   });
   const { addClaudeAccount, removeClaudeAccount } = useClaudeAccountManagement({
@@ -106,28 +143,28 @@ function SettingsClaudeAccounts(props: {
     newClaudeAccountLoginRef,
     providerAccountSwitch: accountSwitch.providerAccountSwitch,
     beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
-    onAccountAddedAndSignedIn: (instanceId) => onSelectAccount(instanceId),
+    onAccountAddedAndSignedIn: (instanceId) => onSelectAccount(activeCardInstanceId, instanceId),
   });
   const flow = accountSwitch.providerAccountSwitch;
   const showFlow = flow !== null && !accountSwitch.providerAccountSwitchHidden;
 
+  const contextValue = useMemo<SettingsClaudeAccountsContextValue>(
+    () => ({
+      openChooser: (instanceId) => {
+        setActiveCardInstanceId(instanceId);
+        accountSwitch.requestProviderAccountSwitch(instanceId, "choose");
+      },
+      startSignIn: (instanceId) => {
+        setActiveCardInstanceId(instanceId);
+        void accountSwitch.beginProviderAccountSwitch(instanceId);
+      },
+    }),
+    [accountSwitch],
+  );
+
   return (
-    <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-medium text-foreground">Account</span>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          onClick={() => accountSwitch.requestProviderAccountSwitch(provider.instanceId)}
-        >
-          <LogInIcon className="size-3.5" />
-          {props.signedIn ? "Switch account" : `Sign in to ${provider.displayName}`}
-        </Button>
-      </div>
-      <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-        Sign-in runs on {environmentLabel}, where {provider.displayName} is installed.
-      </p>
+    <SettingsClaudeAccountsContext.Provider value={contextValue}>
+      {children}
       <ProviderAccountActionDialog
         environmentId={environmentId}
         environmentLabel={environmentLabel}
@@ -139,11 +176,13 @@ function SettingsClaudeAccounts(props: {
           <ClaudeAccountsPanel
             environmentId={environmentId}
             providers={providers}
-            activeInstanceId={provider.instanceId}
+            activeInstanceId={activeCardInstanceId ?? target.instanceId}
             reauthInstanceId={target.instanceId}
             activeSwitch={flow}
             close={close}
-            onOpenAccountSettings={onSelectAccount}
+            onOpenAccountSettings={(instanceId) =>
+              onSelectAccount(activeCardInstanceId ?? target.instanceId, instanceId)
+            }
             onAddAccount={addClaudeAccount}
             onRemoveAccount={removeClaudeAccount}
             onSignInAccount={accountSwitch.beginProviderAccountSwitch}
@@ -184,8 +223,82 @@ function SettingsClaudeAccounts(props: {
           </DialogPopup>
         </Dialog>
       ) : null}
+    </SettingsClaudeAccountsContext.Provider>
+  );
+}
+
+function SettingsClaudeAccountsCard(props: {
+  readonly environmentLabel: string;
+  readonly provider: ServerProvider;
+  readonly signedIn: boolean;
+  readonly controller: SettingsClaudeAccountsContextValue;
+}) {
+  const { environmentLabel, provider, signedIn, controller } = props;
+  return (
+    <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">Account</span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() =>
+            signedIn
+              ? controller.openChooser(provider.instanceId)
+              : controller.startSignIn(provider.instanceId)
+          }
+        >
+          <LogInIcon className="size-3.5" />
+          {signedIn ? "Switch account" : `Sign in to ${provider.displayName}`}
+        </Button>
+      </div>
+      <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
+        Sign-in runs on {environmentLabel}, where {provider.displayName} is installed.
+      </p>
     </div>
   );
+}
+
+function SettingsClaudeAccounts(props: {
+  readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly provider: ServerProvider;
+  readonly signedIn: boolean;
+  readonly onSelectAccount: (instanceId: ProviderInstanceId) => void;
+}) {
+  const shared = useContext(SettingsClaudeAccountsContext);
+  if (shared) {
+    return (
+      <SettingsClaudeAccountsCard
+        environmentLabel={props.environmentLabel}
+        provider={props.provider}
+        signedIn={props.signedIn}
+        controller={shared}
+      />
+    );
+  }
+  return (
+    <SettingsClaudeAccountsProvider
+      environmentId={props.environmentId}
+      environmentLabel={props.environmentLabel}
+      onSelectAccount={(_from, to) => props.onSelectAccount(to)}
+    >
+      <SettingsClaudeAccountsInner
+        environmentLabel={props.environmentLabel}
+        provider={props.provider}
+        signedIn={props.signedIn}
+      />
+    </SettingsClaudeAccountsProvider>
+  );
+}
+
+function SettingsClaudeAccountsInner(props: {
+  readonly environmentLabel: string;
+  readonly provider: ServerProvider;
+  readonly signedIn: boolean;
+}) {
+  const controller = useContext(SettingsClaudeAccountsContext)!;
+  return <SettingsClaudeAccountsCard {...props} controller={controller} />;
 }
 
 function ProviderSettingsNativeSignIn(
@@ -250,7 +363,7 @@ function ProviderSettingsNativeSignIn(
     <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">
-          {replacesLogin ? "Change account" : "Sign in"}
+          {needsCredentialRepair ? "Repair sign-in" : replacesLogin ? "Change account" : "Sign in"}
         </span>
         <Button
           type="button"
@@ -278,7 +391,7 @@ function ProviderSettingsNativeSignIn(
           : needsProject
             ? `${props.displayName} uses a terminal to sign in. Choose a project on ${environment.label} first; sign-in will continue there.`
             : needsCredentialRepair
-              ? `The Muse credential file on ${environment.label} needs repair. Confirm an account replacement to sign in.`
+              ? `${props.displayName} sign-in on ${environment.label} needs repair. Confirm replacing the saved credential to sign in again.`
               : `Sign-in runs on ${environment.label}, where ${props.displayName} is installed.`}
       </p>
       {error ? (
@@ -288,6 +401,7 @@ function ProviderSettingsNativeSignIn(
       ) : null}
       <ProviderAccountSwitchConfirmation
         open={confirmationOpen}
+        mode={needsCredentialRepair ? "repair" : "switch"}
         environmentLabel={environment?.label ?? null}
         authenticationPaused={false}
         displayName={props.displayName}
@@ -354,8 +468,29 @@ export function ProviderSettingsAuthDialog(
     reportFailure: false,
   });
   const [flow, setFlow] = useState<ProviderAccountSwitchState | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [submittingCode, setSubmittingCode] = useState(false);
+  const [openingLink, setOpeningLink] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const preparedConnection = usePreparedConnection(props.environmentId);
+  const authOpensHere = useMemo(() => {
+    if (preparedConnection._tag === "None") return false;
+    const { target, httpBaseUrl } = preparedConnection.value;
+    if (target._tag === "SshConnectionTarget" || target._tag === "RelayConnectionTarget") {
+      return true;
+    }
+    try {
+      return !isLoopbackHostname(new URL(httpBaseUrl).hostname);
+    } catch {
+      return false;
+    }
+  }, [preparedConnection]);
+  const openAuthLinkHere = useCallback(() => {
+    const authUrl = flow?.authUrl;
+    if (!authUrl?.startsWith("https://")) return;
+    window.open(authUrl, "_blank", "noopener,noreferrer");
+  }, [flow?.authUrl]);
   const startedRef = useRef(false);
   const generationRef = useRef(0);
   const mountedRef = useRef(false);
@@ -370,13 +505,13 @@ export function ProviderSettingsAuthDialog(
     const generation = ++generationRef.current;
     setError(null);
     setFlow(null);
-    setBusy(true);
+    setStarting(true);
     const result = await start({
       environmentId: props.environmentId,
       input: { instanceId: props.instanceId, intent: props.intent ?? "sign-in" },
     });
     if (!mountedRef.current || generation !== generationRef.current) return;
-    setBusy(false);
+    setStarting(false);
     if (result._tag === "Failure") {
       setError(failureMessage(result));
     } else {
@@ -431,18 +566,27 @@ export function ProviderSettingsAuthDialog(
   }, [activeId, get, props.environmentId, props.instanceId]);
 
   const actOnFlow = async (action: "cancel" | "open" | "code", code?: string) => {
-    if (!flow || busy) return false;
+    if (!flow) return false;
     const switchId = flow.id;
     const input = { instanceId: props.instanceId, switchId };
-    setBusy(true);
-    setError(null);
     if (action === "open") {
+      if (openingLink) return false;
+      setOpeningLink(true);
+      setError(null);
       const result = await openLink({ environmentId: props.environmentId, input });
       if (!mountedRef.current) return false;
-      setBusy(false);
+      setOpeningLink(false);
       if (result._tag === "Failure") setError(failureMessage(result));
       return result._tag !== "Failure";
     }
+    if (action === "cancel") {
+      if (cancelling) return false;
+      setCancelling(true);
+    } else {
+      if (submittingCode) return false;
+      setSubmittingCode(true);
+    }
+    setError(null);
     const result =
       action === "cancel"
         ? await cancel({ environmentId: props.environmentId, input })
@@ -451,7 +595,8 @@ export function ProviderSettingsAuthDialog(
             input: { ...input, code: code ?? "" },
           });
     if (!mountedRef.current) return false;
-    setBusy(false);
+    if (action === "cancel") setCancelling(false);
+    else setSubmittingCode(false);
     if (result._tag === "Failure") {
       setError(failureMessage(result));
       return false;
@@ -484,24 +629,25 @@ export function ProviderSettingsAuthDialog(
               environmentLabel={props.environmentLabel}
               state={flow}
               provider={props.provider}
-              cancelling={busy}
-              submittingCode={busy}
+              cancelling={cancelling}
+              submittingCode={submittingCode}
               onCancel={() => void actOnFlow("cancel")}
               onDismiss={props.onClose}
               onOpenAuthLink={() => void actOnFlow("open")}
+              onOpenAuthLinkHere={authOpensHere ? openAuthLinkHere : undefined}
               onRetry={retry}
               onSubmitAuthCode={(code) => actOnFlow("code", code)}
             />
           ) : (
             <div className="space-y-4 py-4">
               <p role="status" className="text-sm text-muted-foreground">
-                {busy ? "Opening provider sign-in…" : "Sign-in did not start."}
+                {starting ? "Opening provider sign-in…" : "Sign-in did not start."}
               </p>
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" onClick={props.onClose}>
                   Close
                 </Button>
-                {!busy ? <Button onClick={retry}>Try again</Button> : null}
+                {!starting ? <Button onClick={retry}>Try again</Button> : null}
               </div>
             </div>
           )}

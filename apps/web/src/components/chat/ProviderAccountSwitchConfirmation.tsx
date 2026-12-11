@@ -16,21 +16,34 @@ export function ProviderAccountSwitchConfirmation(props: {
   readonly providerName?: string;
   readonly instanceId: string;
   readonly authenticationPaused: boolean;
+  readonly mode?: "switch" | "repair";
   readonly onClose: () => void;
   readonly onConfirm: () => void;
 }) {
+  const isRepair = props.mode === "repair";
+  const host = props.environmentLabel || "the host machine";
   return (
     <AlertDialog open={props.open} onOpenChange={(open) => !open && props.onClose()}>
       <AlertDialogPopup>
         <AlertDialogHeader>
-          <AlertDialogTitle>Sign out and switch provider account?</AlertDialogTitle>
+          <AlertDialogTitle>
+            {isRepair ? "Repair provider sign-in?" : "Sign out and switch provider account?"}
+          </AlertDialogTitle>
           <AlertDialogDescription>
-            This signs out <strong>{props.displayName}</strong> (<code>{props.instanceId}</code>) on{" "}
-            <strong>{props.environmentLabel || "the host machine"}</strong>.{" "}
+            {isRepair ? (
+              <>
+                This replaces the saved credential for <strong>{props.displayName}</strong> on{" "}
+                <strong>{host}</strong> and starts a fresh sign-in.{" "}
+              </>
+            ) : (
+              <>
+                This signs out <strong>{props.displayName}</strong> on <strong>{host}</strong>.{" "}
+              </>
+            )}
             {props.providerName && props.providerName !== props.displayName
               ? `This instance uses ${props.providerName}. `
               : null}
-            You’ll need to sign in again to use this provider instance.{" "}
+            {!isRepair ? "You’ll need to sign in again to use this provider instance. " : null}
             {props.authenticationPaused
               ? "This chat will resume automatically after successful sign-in."
               : null}
@@ -39,7 +52,7 @@ export function ProviderAccountSwitchConfirmation(props: {
         <AlertDialogFooter>
           <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
           <Button variant="destructive" onClick={props.onConfirm}>
-            Sign out and continue
+            {isRepair ? "Repair and sign in" : "Sign out and continue"}
           </Button>
         </AlertDialogFooter>
       </AlertDialogPopup>

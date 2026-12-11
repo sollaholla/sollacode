@@ -147,7 +147,7 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
       const authStatus = yield* readMuseAuthStatus({ environment, fs });
       const authenticated = authStatus.loggedIn;
       const needsCredentialRepair =
-        authStatus.credential === "empty" || authStatus.credential === "unreadable";
+        authStatus.credential !== "missing" && authStatus.credential !== "present";
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
       // Muse's catalog is served by the signed-in account over MSP, so it is
       // read from the live host rather than baked into this build. A signed-out
@@ -266,7 +266,9 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
               ? hasNoServedModels
                 ? "Signed in, but this account served no Muse models."
                 : "Ready."
-              : "Not signed in."
+              : needsCredentialRepair
+                ? "Sign-in needs repair."
+                : "Not signed in."
             : installed
               ? "Installed, but `muse --version` failed."
               : "Not installed.",
