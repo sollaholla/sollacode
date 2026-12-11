@@ -2860,7 +2860,7 @@ export function VibeBoardPage({
               data-slot="vibe-board-toolbar-row"
               className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
             >
-              <div className="shrink-0 md:mr-auto">
+              <div className="flex shrink-0 items-center md:mr-auto">
                 <VibeBoardStatusBadge
                   status={displayStatus}
                   className="max-md:h-6.5 max-md:px-1.5 max-md:py-0"
@@ -2878,6 +2878,7 @@ export function VibeBoardPage({
                   }
                   className={cn(
                     "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
+                    (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:gap-1.5",
                     (failedDeployCount > 0 ||
                       activeDeployCount > 0 ||
                       readyToReleaseItems.length > 0) &&
@@ -2890,13 +2891,19 @@ export function VibeBoardPage({
                   onClick={() => openReleaseDialog()}
                 >
                   <RocketIcon className="size-3" aria-hidden="true" />
-                  Release
+                  <span
+                    className={cn(
+                      (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:sr-only",
+                    )}
+                  >
+                    Release
+                  </span>
                   {failedDeployCount > 0 ? (
-                    <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1 text-[10px] font-semibold leading-none tabular-nums text-white sm:px-1.5">
+                    <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
                       Deploy failed
                     </span>
                   ) : activeDeployCount > 0 ? (
-                    <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300 sm:px-1.5">
+                    <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
                       Deploying
                     </span>
                   ) : readyToReleaseItems.length > 0 ? (
@@ -3087,7 +3094,7 @@ export function VibeBoardPage({
                               ? "Auto-apply tags is already running"
                               : "Auto-apply tags to untagged items"
                           }
-                          className="size-6.5 shrink-0 text-primary sm:size-6.5 md:size-8 md:rounded-lg"
+                          className="size-6.5 shrink-0 text-primary sm:size-6.5 md:size-8 md:rounded-lg md:before:rounded-[calc(var(--radius-lg)-1px)]"
                           onClick={() => void handleAutoTagBoard()}
                         />
                       }

@@ -3214,11 +3214,19 @@ describe("VibeBoardPage", () => {
         priority: "medium",
         tags: ["ui" as VibeTag],
       };
+      const untaggedItem = makeItem("untagged-1", "queued");
       const baseSnapshot = makeSnapshot({
         status: "running",
         usesWorktrees: true,
-        items: [workingItem],
+        items: [workingItem, untaggedItem],
       });
+      const snapshotWithAMinus: VibeBoardSnapshot = {
+        ...baseSnapshot,
+        board: {
+          ...baseSnapshot.board,
+          targetGrade: "A-",
+        },
+      };
       const failedRelease: VibeReleaseHistoryEntry = {
         releaseId: "release-fail-1" as VibeReleaseHistoryEntry["releaseId"],
         projectId: PROJECT_ID,
@@ -3229,8 +3237,8 @@ describe("VibeBoardPage", () => {
         itemIds: [],
         itemTitles: [],
         landedCommits: [],
-        createdAt: baseSnapshot.board.createdAt,
-        shippedAt: baseSnapshot.board.updatedAt,
+        createdAt: snapshotWithAMinus.board.createdAt,
+        shippedAt: snapshotWithAMinus.board.updatedAt,
         deployStatus: "failed",
         deployThreadId: null,
         deploySummary: null,
@@ -3249,7 +3257,7 @@ describe("VibeBoardPage", () => {
         },
       ];
       fixture.boardResult = AsyncResult.success({
-        ...baseSnapshot,
+        ...snapshotWithAMinus,
         recentReleases: [failedRelease],
       });
 
@@ -3277,67 +3285,11 @@ describe("VibeBoardPage", () => {
       };
 
       try {
-        // 1. Narrow phone (375px) with Deploy failed + Filter + Models + long project name.
+        // 1. Narrow phone (375px) with combined long states: Running + Deploy failed + Filter 1 + 2× · A- + Auto-tag + long project name.
         await page.viewport(375, 812);
         await render();
 
         const header = container.querySelector<HTMLElement>("header")!;
-        const headerRect = header.getBoundingClientRect();
-        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
-        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
-
-        const heading = header.querySelector<HTMLElement>("h1")!;
-        const status = header.querySelector<HTMLElement>(
-          '[data-testid="vibe-board-status-badge"]',
-        )!;
-        const mobileButtons = visibleButtons(header);
-        const pauseBtn = mobileButtons.find(
-          (b) => b.getAttribute("aria-label") === "Pause Vibe board",
-        )!;
-        const newBtn = mobileButtons.find((b) => b.textContent?.trim() === "New")!;
-        const releaseBtn = mobileButtons.find((b) => b.textContent?.includes("Deploy failed"))!;
-        const filterBtn = mobileButtons.find((b) => b.textContent?.trim() === "Filter")!;
-        const modelsBtn = mobileButtons.find(
-          (b) => b.getAttribute("aria-label") === "Models and board settings",
-        )!;
-
-        // Every mobile header control stays compact (<= 30px tall, never bloated to 44px) and inside header bounds.
-        for (const el of [pauseBtn, newBtn, releaseBtn, filterBtn, modelsBtn, status]) {
-          const rect = el.getBoundingClientRect();
-          expect(rect.height).toBeLessThanOrEqual(30);
-          expect(rect.height).toBeGreaterThanOrEqual(24);
-          expect(rect.right).toBeLessThanOrEqual(headerRect.right + 0.5);
-          expect(rect.left).toBeGreaterThanOrEqual(headerRect.left - 0.5);
-        }
-
-        // Row 1 pairs identity with primary Pause + New controls on one line; long title truncates cleanly.
-        const row1Rows = distinctRowCenters([heading, pauseBtn, newBtn]);
-        expect(row1Rows).toHaveLength(1);
-        expect(heading.getBoundingClientRect().height).toBeLessThanOrEqual(24);
-
-        // Row 2 aligns status badge + Release [Deploy failed] + Filter + Models on a single second row with equal heights.
-        const row2Controls = [status, releaseBtn, filterBtn, modelsBtn];
-        const row2Rows = distinctRowCenters(row2Controls);
-        expect(row2Rows).toHaveLength(1);
-        for (const el of row2Controls) {
-          expect(
-            Math.abs(el.getBoundingClientRect().height - status.getBoundingClientRect().height),
-          ).toBeLessThanOrEqual(1);
-        }
-
-        // Total header stays strictly 2 rows and compact vertically (< 92px).
-        expect(distinctRowCenters([heading, pauseBtn, newBtn, ...row2Controls])).toHaveLength(2);
-        expect(headerRect.height).toBeLessThanOrEqual(92);
-
-        // 2. Large phone (430px) with active Deploying state + active Filter badge + untagged Auto-tag button.
-        await page.viewport(430, 932);
-        fixture.boardResult = AsyncResult.success({
-          ...baseSnapshot,
-          activeDeployCount: 1,
-          items: [workingItem, makeItem("untagged-1", "queued")],
-        });
-        await render();
-
         await act(async () => {
           visibleButtons(header)
             .find((b) => b.textContent?.trim() === "Filter")!
@@ -3355,12 +3307,106 @@ describe("VibeBoardPage", () => {
             .click();
         });
 
+        const headerRect = header.getBoundingClientRect();
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+
+        const heading = header.querySelector<HTMLElement>("h1")!;
+        const status = header.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-badge"]',
+        )!;
+        const mobileButtons = visibleButtons(header);
+        const pauseBtn = mobileButtons.find(
+          (b) => b.getAttribute("aria-label") === "Pause Vibe board",
+        )!;
+        const newBtn = mobileButtons.find((b) => b.textContent?.trim() === "New")!;
+        const releaseBtn = mobileButtons.find((b) => b.textContent?.includes("Deploy failed"))!;
+        const filterBtn = mobileButtons.find((b) => b.textContent?.trim() === "Filter1")!;
+        const modelsBtn = mobileButtons.find(
+          (b) => b.getAttribute("aria-label") === "Models and board settings",
+        )!;
+        const autoTagBtn = mobileButtons.find(
+          (b) => b.getAttribute("aria-label") === "Auto-apply tags to untagged items",
+        )!;
+
+        // Accessible text stays intact even when the Release label is visually sr-only at narrow widths.
+        expect(releaseBtn.textContent?.trim()).toBe("ReleaseDeploy failed");
+        expect(modelsBtn.textContent?.trim()).toBe("2× · A-");
+
+        // Every mobile header control stays compact (<= 30px tall, never bloated to 44px) and inside header bounds.
+        for (const el of [pauseBtn, newBtn, releaseBtn, filterBtn, modelsBtn, autoTagBtn, status]) {
+          const rect = el.getBoundingClientRect();
+          expect(rect.height).toBeLessThanOrEqual(30);
+          expect(rect.height).toBeGreaterThanOrEqual(24);
+          expect(rect.right).toBeLessThanOrEqual(headerRect.right + 0.5);
+          expect(rect.left).toBeGreaterThanOrEqual(headerRect.left - 0.5);
+        }
+
+        // Row 1 pairs identity with primary Pause + New controls on one line; long title truncates cleanly.
+        const row1Rows = distinctRowCenters([heading, pauseBtn, newBtn]);
+        expect(row1Rows).toHaveLength(1);
+        expect(heading.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+
+        // Row 2 aligns status badge + Release [Deploy failed] + Filter 1 + 2× · A- + Auto-tag on a single second row with equal heights.
+        const row2Controls = [status, releaseBtn, filterBtn, modelsBtn, autoTagBtn];
+        const row2Rows = distinctRowCenters(row2Controls);
+        expect(row2Rows).toHaveLength(1);
+        for (const el of row2Controls) {
+          expect(
+            Math.abs(el.getBoundingClientRect().height - status.getBoundingClientRect().height),
+          ).toBeLessThanOrEqual(1);
+        }
+
+        // Total header stays strictly 2 rows and compact vertically (<= 92px).
+        expect(distinctRowCenters([heading, pauseBtn, newBtn, ...row2Controls])).toHaveLength(2);
+        expect(headerRect.height).toBeLessThanOrEqual(92);
+
+        // 2. Standard phone (390px) in Paused state with Resume + Deploy failed + Filter 1 + 2× · A- + Auto-tag.
+        await page.viewport(390, 844);
+        fixture.boardResult = AsyncResult.success({
+          ...snapshotWithAMinus,
+          board: { ...snapshotWithAMinus.board, status: "paused" },
+          items: [{ ...workingItem, status: "queued" }, untaggedItem],
+          recentReleases: [failedRelease],
+        });
+        await render();
+        const header390 = container.querySelector<HTMLElement>("header")!;
+        expect(header390.scrollWidth).toBeLessThanOrEqual(header390.clientWidth);
+        const buttons390 = visibleButtons(header390);
+        const resumeBtn = buttons390.find(
+          (b) => b.getAttribute("aria-label") === "Resume Vibe board",
+        )!;
+        const row2Controls390 = [
+          header390.querySelector<HTMLElement>('[data-testid="vibe-board-status-badge"]')!,
+          buttons390.find((b) => b.textContent?.includes("Deploy failed"))!,
+          buttons390.find((b) => b.textContent?.trim() === "Filter1")!,
+          buttons390.find((b) => b.getAttribute("aria-label") === "Models and board settings")!,
+          buttons390.find(
+            (b) => b.getAttribute("aria-label") === "Auto-apply tags to untagged items",
+          )!,
+        ];
+        expect(distinctRowCenters([heading, resumeBtn, newBtn, ...row2Controls390])).toHaveLength(
+          2,
+        );
+        expect(header390.getBoundingClientRect().height).toBeLessThanOrEqual(92);
+
+        // 3. Large phone (430px) with active Deploying state + active Filter 1 + 2× · A- + Auto-tag (Release text visually shown).
+        await page.viewport(430, 932);
+        fixture.boardResult = AsyncResult.success({
+          ...snapshotWithAMinus,
+          activeDeployCount: 1,
+          recentReleases: [],
+        });
+        await render();
+
         const header430 = container.querySelector<HTMLElement>("header")!;
         expect(header430.scrollWidth).toBeLessThanOrEqual(header430.clientWidth);
         const buttons430 = visibleButtons(header430);
         const deployingRelease = buttons430.find((b) => b.textContent?.includes("Deploying"))!;
+        const releaseLabel430 = deployingRelease.querySelector("span")!;
+        expect(releaseLabel430.getBoundingClientRect().width).toBeGreaterThan(20);
         const activeFilter = buttons430.find((b) => b.textContent?.trim() === "Filter1")!;
-        const autoTagBtn = buttons430.find(
+        const autoTagBtn430 = buttons430.find(
           (b) => b.getAttribute("aria-label") === "Auto-apply tags to untagged items",
         )!;
         const models430 = buttons430.find(
@@ -3370,15 +3416,11 @@ describe("VibeBoardPage", () => {
           '[data-testid="vibe-board-status-badge"]',
         )!;
         expect(
-          distinctRowCenters([status430, deployingRelease, activeFilter, models430, autoTagBtn]),
+          distinctRowCenters([status430, deployingRelease, activeFilter, models430, autoTagBtn430]),
         ).toHaveLength(1);
-        expect(
-          Math.abs(
-            autoTagBtn.getBoundingClientRect().height - status430.getBoundingClientRect().height,
-          ),
-        ).toBeLessThanOrEqual(1);
+        expect(header430.getBoundingClientRect().height).toBeLessThanOrEqual(92);
 
-        // 3. Desktop (1280px with normal project title): single-row layout with status next to title and desktop controls on right.
+        // 4. Desktop (1280px with normal project title): single-row layout with status centered next to title and desktop controls on right.
         fixture.projects = [
           {
             environmentId: ENV_ID,
@@ -3401,12 +3443,15 @@ describe("VibeBoardPage", () => {
           expect(distinctRowCenters([heading, status430, desktopPause!, desktopNew!])).toHaveLength(
             1,
           );
-          expect(status430.getBoundingClientRect().left).toBeGreaterThan(
-            heading.getBoundingClientRect().right - 1,
-          );
-          expect(desktopNew!.getBoundingClientRect().left).toBeGreaterThan(
-            status430.getBoundingClientRect().right + 40,
-          );
+          const headingRect = heading.getBoundingClientRect();
+          const statusRect = status430.getBoundingClientRect();
+          expect(
+            Math.abs(
+              statusRect.top + statusRect.height / 2 - (headingRect.top + headingRect.height / 2),
+            ),
+          ).toBeLessThanOrEqual(1.5);
+          expect(statusRect.left).toBeGreaterThan(headingRect.right - 1);
+          expect(desktopNew!.getBoundingClientRect().left).toBeGreaterThan(statusRect.right + 40);
         });
       } finally {
         await unmount();
