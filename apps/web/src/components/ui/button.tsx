@@ -48,22 +48,18 @@ const buttonVariants = cva(
   },
 );
 
-const touchTargetClass =
-  "max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11";
-
 interface ButtonProps extends useRender.ComponentProps<"button"> {
   variant?: VariantProps<typeof buttonVariants>["variant"];
-  touchTarget?: boolean;
   size?: VariantProps<typeof buttonVariants>["size"];
 }
 
-function Button({ className, variant, size, render, touchTarget, ...props }: ButtonProps) {
+function Button({ className, variant, size, render, ...props }: ButtonProps) {
   const typeValue: React.ButtonHTMLAttributes<HTMLButtonElement>["type"] = render
     ? undefined
     : "button";
 
   const defaultProps = {
-    className: cn(buttonVariants({ size, variant }), touchTarget && touchTargetClass, className),
+    className: cn(buttonVariants({ size, variant }), className),
     "data-slot": "button",
     type: typeValue,
   };
@@ -75,4 +71,4 @@ function Button({ className, variant, size, render, touchTarget, ...props }: But
   });
 }
 
-export { Button, buttonVariants, touchTargetClass };
+export { Button, buttonVariants };

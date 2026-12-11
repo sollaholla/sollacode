@@ -5,7 +5,6 @@ import type {
 } from "@t3tools/contracts";
 import { ChevronLeftIcon } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { cn } from "~/lib/utils";
 import { useLatestRef } from "~/hooks/useLatestRef";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { isProviderUsageRefreshEligible } from "../../settings/providerUsageRefresh";
@@ -164,7 +163,6 @@ export function ProviderUsageBadge({
   summary,
   compactMetric,
   detailsSide,
-  triggerClassName,
   onRefreshProvider,
   onSwitchUser,
   onUseReset,
@@ -175,7 +173,6 @@ export function ProviderUsageBadge({
   compactMetric: CompactProviderUsageMetric;
   renderAccounts?: RenderProviderAccounts;
   detailsSide: "top" | "bottom";
-  triggerClassName?: string;
   onRefreshProvider?: (provider: ServerProvider) => Promise<void>;
   onSwitchUser?: (instanceId: ProviderInstanceId) => void;
   onUseReset?: (
@@ -232,10 +229,7 @@ export function ProviderUsageBadge({
         closeDelay={150}
         aria-label={`Show ${usageDetailsLabel}; ${compactUsageLabel}: ${compactStatusWithPace}`}
         data-provider-usage-compact-driver={provider.driver}
-        className={cn(
-          "flex min-h-6 shrink-0 items-center justify-center gap-1 rounded-full px-0.5 outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-1",
-          triggerClassName,
-        )}
+        className="flex min-h-6 shrink-0 items-center justify-center gap-1 rounded-full px-0.5 outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-1"
       >
         <ProviderInstanceIcon
           driverKind={provider.driver}

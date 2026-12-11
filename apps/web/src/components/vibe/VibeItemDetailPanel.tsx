@@ -264,7 +264,7 @@ function VibeAttachmentTile({
           disabled={removing}
           aria-label={`Remove ${attachment.name}`}
           onClick={onRemove}
-          className="absolute top-1.5 right-1.5 flex size-11 md:pointer-fine:size-6 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border/70 transition-colors hover:bg-destructive hover:text-destructive-foreground"
+          className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border/70 transition-colors hover:bg-destructive hover:text-destructive-foreground"
         >
           <XIcon className="size-3.5" />
         </button>
@@ -354,7 +354,7 @@ function VibeReviewCard({
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
-          className="flex min-h-11 min-w-0 flex-[1_1_10rem] items-center gap-1.5 text-left md:pointer-fine:min-h-0 font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5 text-left font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           {expanded ? (
             <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -377,7 +377,7 @@ function VibeReviewCard({
               type="button"
               size="xs"
               variant="outline"
-              className="h-6 max-md:min-h-11 pointer-coarse:min-h-11 border-emerald-500/40 bg-emerald-500/10 px-2 text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+              className="h-6 border-emerald-500/40 bg-emerald-500/10 px-2 text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
               onClick={() => onAcceptReview(review)}
             >
               <CheckCircle2Icon className="size-3" />
@@ -387,7 +387,7 @@ function VibeReviewCard({
           <Link
             to="/$environmentId/$threadId"
             params={buildThreadRouteParams(reviewThreadRef)}
-            className="inline-flex min-h-11 shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline md:pointer-fine:min-h-0"
+            className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
           >
             Review chat
             <ExternalLinkIcon className="size-3" />
@@ -460,9 +460,9 @@ const SCREENSHOT_PAGE_SIZE = 4;
 const ACTIVITY_PAGE_SIZE = 10;
 
 const metadataTriggerClass =
-  "min-h-11 w-auto min-w-0 max-w-full flex-[1_1_8rem] text-base sm:min-h-11 sm:text-base md:pointer-fine:min-h-7 md:pointer-fine:w-28 md:pointer-fine:flex-none md:pointer-fine:text-xs";
+  "w-auto min-w-0 max-w-full flex-[1_1_8rem] text-xs md:pointer-fine:w-28 md:pointer-fine:flex-none";
 const metadataPopupClass = "max-w-[min(20rem,var(--available-width))]";
-const metadataOptionClass = "min-h-11 wrap-anywhere sm:min-h-11 md:pointer-fine:min-h-7";
+const metadataOptionClass = "wrap-anywhere";
 
 function MobileDetailFocusTrap({ panelRef }: { panelRef: RefObject<HTMLElement | null> }) {
   useModalFocusTrap(panelRef);
@@ -922,11 +922,11 @@ export function VibeItemDetailPanel({
             </h2>
           </div>
           <Button
-            touchTarget
             type="button"
             variant="ghost"
             size="icon-xs"
             aria-label="Close"
+            className="shrink-0 max-md:size-9"
             ref={closeButtonRef}
             onClick={onClose}
           >
@@ -958,7 +958,6 @@ export function VibeItemDetailPanel({
               <div className="flex flex-wrap gap-2">
                 {onOpenRelease ? (
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
                     variant="outline"
@@ -972,7 +971,6 @@ export function VibeItemDetailPanel({
                   </Button>
                 ) : null}
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   disabled={saving}
@@ -993,7 +991,6 @@ export function VibeItemDetailPanel({
                   Approve &amp; Ship
                 </Button>
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="ghost"
@@ -1026,7 +1023,6 @@ export function VibeItemDetailPanel({
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   disabled={saving}
@@ -1037,7 +1033,6 @@ export function VibeItemDetailPanel({
                 </Button>
                 {item.attention.kind !== "merge-blocked" ? (
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
                     variant="outline"
@@ -1062,7 +1057,6 @@ export function VibeItemDetailPanel({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {canStartNow ? (
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -1076,7 +1070,6 @@ export function VibeItemDetailPanel({
               ) : null}
               {canAcceptAsIs ? (
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -1092,7 +1085,6 @@ export function VibeItemDetailPanel({
               ) : null}
               {canReturnToQueue ? (
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -1109,7 +1101,7 @@ export function VibeItemDetailPanel({
                   params={buildThreadRouteParams(
                     scopeThreadRef(environmentId, item.workerThreadId),
                   )}
-                  className="inline-flex min-h-11 md:pointer-fine:min-h-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
                 >
                   <HammerIcon className="size-3 text-sky-500" />
                   Builder chat
@@ -1122,7 +1114,7 @@ export function VibeItemDetailPanel({
                   params={buildThreadRouteParams(
                     scopeThreadRef(environmentId, item.advisorThreadId),
                   )}
-                  className="inline-flex min-h-11 md:pointer-fine:min-h-0 items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 font-medium text-violet-700 transition-colors hover:bg-violet-500/15 dark:text-violet-300"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 font-medium text-violet-700 transition-colors hover:bg-violet-500/15 dark:text-violet-300"
                 >
                   <CompassIcon className="size-3" />
                   Advisor chat
@@ -1159,7 +1151,6 @@ export function VibeItemDetailPanel({
                   <TooltipTrigger
                     render={
                       <Button
-                        touchTarget
                         type="button"
                         size="icon-xs"
                         variant="ghost"
@@ -1300,7 +1291,7 @@ export function VibeItemDetailPanel({
                         tags: itemTags.filter((entry) => entry !== tag),
                       })
                     }
-                    className="grid size-11 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100 md:pointer-fine:size-4"
+                    className="grid size-4 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100"
                   >
                     <XIcon className="size-2.5" />
                   </button>
@@ -1322,7 +1313,7 @@ export function VibeItemDetailPanel({
                   }}
                   placeholder="+ Add tag"
                   aria-label="Add custom tag"
-                  className="h-11 w-40 min-w-0 max-w-full rounded-full border border-dashed border-border/80 bg-transparent px-2 text-base md:pointer-fine:h-6 md:pointer-fine:w-24 md:pointer-fine:text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                  className="h-7 w-28 min-w-0 max-w-full rounded-full border border-dashed border-border/80 bg-transparent px-2 text-base md:pointer-fine:h-6 md:pointer-fine:w-24 md:pointer-fine:text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                 />
               ) : null}
             </div>
@@ -1336,7 +1327,6 @@ export function VibeItemDetailPanel({
               </h3>
               {canEditBrief ? (
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="ghost"
@@ -1351,7 +1341,7 @@ export function VibeItemDetailPanel({
                 <Input
                   size="sm"
                   value={title}
-                  className="sm:max-md:[&_input]:h-11 sm:max-md:[&_input]:text-base"
+                  className="sm:max-md:[&_input]:text-base"
                   aria-label="Item title"
                   onChange={(event) => setTitle(event.target.value)}
                 />
@@ -1367,7 +1357,6 @@ export function VibeItemDetailPanel({
                 {isDirty ? (
                   <div className="flex justify-end gap-2">
                     <Button
-                      touchTarget
                       type="button"
                       size="xs"
                       variant="ghost"
@@ -1381,7 +1370,6 @@ export function VibeItemDetailPanel({
                       Cancel
                     </Button>
                     <Button
-                      touchTarget
                       type="button"
                       size="xs"
                       disabled={saving || title.trim().length === 0}
@@ -1435,7 +1423,6 @@ export function VibeItemDetailPanel({
                     }}
                   />
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
                     variant="outline"
@@ -1518,7 +1505,6 @@ export function VibeItemDetailPanel({
                 {visibleScreenshotCount < images.length ? (
                   <div className="mt-2 flex justify-center">
                     <Button
-                      touchTarget
                       type="button"
                       size="xs"
                       variant="ghost"
@@ -1582,7 +1568,7 @@ export function VibeItemDetailPanel({
                     params={buildThreadRouteParams(
                       scopeThreadRef(environmentId, item.releaseThreadId),
                     )}
-                    className="inline-flex min-h-11 shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline md:pointer-fine:min-h-0"
+                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
                   >
                     Release chat
                     <ExternalLinkIcon className="size-3" />
@@ -1698,7 +1684,6 @@ export function VibeItemDetailPanel({
                 {visibleNoteCount < orderedNotes.length ? (
                   <li className="flex shrink-0 justify-center py-0.5">
                     <Button
-                      touchTarget
                       type="button"
                       size="xs"
                       variant="ghost"
@@ -1726,7 +1711,6 @@ export function VibeItemDetailPanel({
                 <span className="font-medium text-destructive">Delete this item?</span>
                 <div className="flex gap-2">
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
                     variant="ghost"
@@ -1736,7 +1720,6 @@ export function VibeItemDetailPanel({
                     Cancel
                   </Button>
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
                     variant="destructive"
@@ -1749,7 +1732,6 @@ export function VibeItemDetailPanel({
               </div>
             ) : (
               <Button
-                touchTarget
                 type="button"
                 size="xs"
                 variant="ghost"
@@ -1768,7 +1750,7 @@ export function VibeItemDetailPanel({
         open={pendingAcceptReview !== null}
         onOpenChange={(open) => !open && setPendingAcceptReview(null)}
       >
-        <DialogContent className="sm:max-w-md" closeButtonTouchTarget>
+        <DialogContent className="sm:max-w-md">
           {(() => {
             const target =
               pendingAcceptReview === "latest" ? latestGradedReview : pendingAcceptReview;
@@ -1799,7 +1781,6 @@ export function VibeItemDetailPanel({
                 </DialogHeader>
                 <DialogFooter>
                   <Button
-                    touchTarget
                     type="button"
                     size="sm"
                     variant="ghost"
@@ -1809,7 +1790,6 @@ export function VibeItemDetailPanel({
                     Cancel
                   </Button>
                   <Button
-                    touchTarget
                     type="button"
                     size="sm"
                     disabled={saving}

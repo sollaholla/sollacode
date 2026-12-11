@@ -393,7 +393,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         'button[aria-label="Clear deploy alert for release v2.0.0"]',
       )!;
       const otherControls = [...document.querySelectorAll("button")];
-      expect(clearAlert.className).toContain("pointer-coarse:min-h-11");
+      expect(clearAlert.className).not.toMatch(/\b(min-h-11|h-11|pointer-coarse:min-h-11)\b/);
       let finishAcknowledge!: (result: { _tag: string }) => void;
       fixture.acknowledgeCommand.mockImplementationOnce(
         () =>
@@ -823,8 +823,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(autoApproveBtn?.getAttribute("aria-pressed")).toBe("false");
       expect(approveManuallyBtn?.querySelector("span.truncate")).not.toBeNull();
       expect(autoApproveBtn?.querySelector("span.truncate")).not.toBeNull();
-      expect(approveManuallyBtn?.className).toContain("pointer-coarse:min-h-11");
-      expect(autoApproveBtn?.className).toContain("pointer-coarse:min-h-11");
+      expect(approveManuallyBtn?.className).not.toContain("pointer-coarse:min-h-11");
+      expect(autoApproveBtn?.className).not.toContain("pointer-coarse:min-h-11");
 
       // 1c. Deploy tab exposes accessible non-color-only mode indicator on mobile and desktop.
       const deployTabInitial = Array.from(

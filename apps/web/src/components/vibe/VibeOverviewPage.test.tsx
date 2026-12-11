@@ -177,6 +177,16 @@ describe("VibeOverviewPage", () => {
       expect(scrollport?.parentElement?.classList.contains("max-md:pb-safe")).toBe(true);
       expect(content?.classList.contains("py-4")).toBe(true);
       expect(content?.classList.contains("sm:py-6")).toBe(true);
+      const sidebarToggle = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Toggle sidebar"]',
+      );
+      expect(sidebarToggle?.classList.contains("size-11")).toBe(false);
+      const refreshButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Refresh stats"));
+      expect(refreshButton?.className).not.toMatch(
+        /\b(min-h-11|h-11|max-md:min-h-11|pointer-coarse:min-h-11)\b/,
+      );
     } finally {
       await act(async () => root.unmount());
       container.remove();

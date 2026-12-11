@@ -950,8 +950,9 @@ describe("VibeBoardPage", () => {
       await expect.element(help).toBeVisible();
       for (const radio of [reuse, fresh]) {
         const { height, width } = radio.element().getBoundingClientRect();
-        expect(height).toBeGreaterThanOrEqual(44);
-        expect(width).toBeGreaterThanOrEqual(44);
+        expect(height).toBeGreaterThanOrEqual(20);
+        expect(height).toBeLessThan(40);
+        expect(width).toBeGreaterThan(0);
       }
       await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
       const panel = getSettingsScrollport();
@@ -1595,7 +1596,8 @@ describe("VibeBoardPage", () => {
       expect(titleInput?.hasAttribute("autofocus")).toBe(false);
       const tagInput = document.querySelector<HTMLInputElement>('input[aria-label="Add tag"]');
       expect(tagInput?.classList.contains("text-base")).toBe(true);
-      expect(tagInput?.classList.contains("h-11")).toBe(true);
+      expect(tagInput?.classList.contains("h-8")).toBe(true);
+      expect(tagInput?.classList.contains("h-11")).toBe(false);
 
       // Manual description textarea also preserves responsive min-height, fine-pointer resize, and scrollable expansion.
       expect(descriptionTextarea?.className).toContain("min-w-0");

@@ -301,7 +301,6 @@ export function ReleaseHistoryRow({
               size="xs"
               variant="outline"
               ref={bindAcknowledgeButton}
-              touchTarget
               aria-label={`Clear deploy alert for ${releaseLabel}`}
               aria-disabled={pending}
               onClick={() => void clearDeployAlert()}
@@ -390,13 +389,7 @@ function DeployChatLink({
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   return threadId && onOpenThread ? (
-    <Button
-      type="button"
-      size="xs"
-      variant="outline"
-      touchTarget
-      onClick={() => onOpenThread(threadId)}
-    >
+    <Button type="button" size="xs" variant="outline" onClick={() => onOpenThread(threadId)}>
       <ExternalLinkIcon className="size-3" />
       Open Deploy chat
     </Button>
@@ -423,7 +416,6 @@ function PageNavigation({
       <Button
         size="xs"
         variant="outline"
-        touchTarget
         className="aria-disabled:cursor-default aria-disabled:opacity-64"
         aria-disabled={!newer}
         onClick={newer}
@@ -433,7 +425,6 @@ function PageNavigation({
       <Button
         size="xs"
         variant="outline"
-        touchTarget
         className="aria-disabled:cursor-default aria-disabled:opacity-64"
         aria-disabled={!older}
         onClick={older}
@@ -480,7 +471,7 @@ export function VibeReleaseHistoryPages({
     <div className="flex flex-col gap-2.5">
       {releases.map(renderRelease)}
       {AsyncResult.isFailure(result) ? (
-        <Button size="xs" variant="outline" touchTarget onClick={() => refresh()}>
+        <Button size="xs" variant="outline" onClick={() => refresh()}>
           Reload {failuresOnly ? "deploy failures" : "release history"}
         </Button>
       ) : releases.length === 0 ? (
@@ -516,7 +507,6 @@ function PreviousDeployAttempts({
       <Button
         size="xs"
         variant="ghost"
-        touchTarget
         aria-expanded={expanded}
         className="self-start"
         onClick={() => setExpanded(!expanded)}
@@ -595,7 +585,7 @@ function DeployAttemptPages({
         </div>
       ))}
       {AsyncResult.isFailure(result) ? (
-        <Button size="xs" variant="outline" touchTarget onClick={() => refresh()}>
+        <Button size="xs" variant="outline" onClick={() => refresh()}>
           Reload previous attempts
         </Button>
       ) : !page ? (
