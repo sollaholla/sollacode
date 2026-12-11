@@ -4,6 +4,12 @@ Open **Vibe** in the sidebar and select a project. The board keeps its project n
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
+## Quick Start, Stop & Reordering
+
+- **Start / Swap any queued item**: Every queued card (and its detail panel) offers a compact **Start** button even when **Auto** dequeue is enabled. When an agent slot is open, **Start** launches the item immediately; when all concurrency slots are busy, **Start** (or dragging a queued card onto **In progress**) lets you atomically swap with an active **In progress** or **In review** item, pausing and returning it to the front of the queue without having to drag items to the top first.
+- **Stop without racing Auto**: Every **In progress** and **In review** card offers a compact **Stop** button (alongside **Return to queue** in item details and dragging back to **Queue**). When **Auto** dequeue is on, stopping an active item switches dequeue to **Manual** while keeping the board running so Auto does not immediately launch an unwanted item from the top of the queue, with a one-click **Re-enable Auto** toast action whenever you are ready to resume automatic dequeue.
+- **Smooth drag-and-drop**: Dragging a card floats its preview in a top-level overlay above all board columns and headers, and queue reorders apply immediately without snapping back while the server update finishes.
+
 Tap **Filter** to narrow the board by type, priority, or tag. The pencil beside a label opens its editor, where you can also merge a legacy tag into one of the board's curated tags. Saving a new name for an active tag keeps that filter selected. Close the editor to return to the filter sheet.
 
 ## Curated agent tags

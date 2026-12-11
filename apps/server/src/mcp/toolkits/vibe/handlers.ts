@@ -360,6 +360,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .moveItem({
           itemId,
           beforeItemId: input.beforeItemId ?? null,
+          ...(input.pauseAutoDequeue === true ? { pauseAutoDequeue: true } : {}),
         })
         .pipe(Effect.mapError(mapErr));
       return {
@@ -428,10 +429,18 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "start_item": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
-      const item = yield* boards.startItem(itemId).pipe(Effect.mapError(mapErr));
+      const item = yield* boards
+        .startItem(
+          itemId,
+          input.replaceItemId != null ? { replaceItemId: input.replaceItemId } : undefined,
+        )
+        .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Started "${item.title}" from the queue.`,
+        detail:
+          input.replaceItemId != null
+            ? `Started "${item.title}" from the queue (swapped active slot).`
+            : `Started "${item.title}" from the queue.`,
         item,
       };
     }

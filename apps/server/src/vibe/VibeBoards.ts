@@ -369,7 +369,10 @@ export interface VibeBoardsShape {
     options?: { readonly stashTargetChanges?: boolean },
   ) => Effect.Effect<VibeItem, VibeError>;
   readonly acceptItem: (input: VibeItemAcceptInput) => Effect.Effect<VibeItem, VibeError>;
-  readonly startItem: (itemId: VibeItemId) => Effect.Effect<VibeItem, VibeError>;
+  readonly startItem: (
+    itemId: VibeItemId,
+    options?: { readonly replaceItemId?: VibeItemId },
+  ) => Effect.Effect<VibeItem, VibeError>;
   readonly itemImages: (itemId: VibeItemId) => Effect.Effect<VibeItemImagesResult, VibeError>;
   readonly itemDetail: (itemId: VibeItemId) => Effect.Effect<VibeItemDetailResult, VibeError>;
   readonly clearDone: (input: VibeClearDoneInput) => Effect.Effect<VibeClearDoneResult, VibeError>;
@@ -2655,7 +2658,9 @@ export const make = Effect.gen(function* () {
           if (item.workerThreadId !== null) threadsToInterrupt.push(item.workerThreadId);
         }
 
-        const { next, placedAtFront } = yield* store
+        const board = returningToQueue ? yield* ensureBoard(item.projectId) : null;
+        const pauseAutoDequeue = returningToQueue && input.pauseAutoDequeue === true;
+        const { next, placedAtFront, pausedBoard, switchedToManual } = yield* store
           .withTransaction(
             Effect.gen(function* () {
               let bumpedReviewRoundLimit = item.reviewRoundLimit;
@@ -2716,7 +2721,29 @@ export const make = Effect.gen(function* () {
                 : { ...item, position, updatedAt: now };
 
               yield* store.saveItem(next);
-              return { next, placedAtFront };
+
+              let pausedBoard = false;
+              let switchedToManual = false;
+              if (returningToQueue && board !== null) {
+                if (pauseAutoDequeue) {
+                  if (board.autoDequeue !== false) {
+                    yield* store.saveBoard({ ...board, autoDequeue: false, updatedAt: now });
+                    switchedToManual = true;
+                  }
+                } else if (
+                  placedAtFront &&
+                  board.status === "running" &&
+                  board.autoDequeue !== false
+                ) {
+                  // If the returned item is now first in line with Auto enabled, pause the board
+                  // so the scheduler doesn't immediately reclaim the exact same item with a
+                  // confusing resume prompt.
+                  yield* store.saveBoard({ ...board, status: "paused", updatedAt: now });
+                  pausedBoard = true;
+                }
+              }
+
+              return { next, placedAtFront, pausedBoard, switchedToManual };
             }),
           )
           .pipe(Effect.mapError(storeFailure("moving the item")));
@@ -2725,14 +2752,7 @@ export const make = Effect.gen(function* () {
           for (const threadId of threadsToInterrupt) {
             yield* interruptThreadIfRunning(threadId);
           }
-          const board = yield* ensureBoard(item.projectId);
-          // If the returned item is now first in line, pause the board so the
-          // scheduler doesn't immediately reclaim the exact same item with a
-          // confusing resume prompt.
-          if (placedAtFront && board.status === "running") {
-            yield* store
-              .saveBoard({ ...board, status: "paused", updatedAt: now })
-              .pipe(Effect.mapError(storeFailure("pausing the board")));
+          if (pausedBoard) {
             yield* addNote({
               item: next,
               kind: "system",
@@ -2741,14 +2761,34 @@ export const make = Effect.gen(function* () {
                   ? "Returned from review to the front of the queue (board paused)."
                   : "Returned to the front of the queue (board paused).",
             });
-          } else {
+          } else if (switchedToManual) {
+            yield* addNote({
+              item: next,
+              kind: "system",
+              text:
+                item.status === "reviewing"
+                  ? "Returned from review to the queue (auto-dequeue switched to manual)."
+                  : "Stopped and returned to the queue (auto-dequeue switched to manual).",
+            });
+          } else if (pauseAutoDequeue) {
             yield* addNote({
               item: next,
               kind: "system",
               text:
                 item.status === "reviewing"
                   ? "Returned from review to the queue."
-                  : "Returned to the queue.",
+                  : "Stopped and returned to the queue.",
+            });
+          } else {
+            yield* addNote({
+              item: next,
+              kind: "system",
+              text:
+                placedAtFront && item.status === "reviewing"
+                  ? "Returned from review to the front of the queue."
+                  : item.status === "reviewing"
+                    ? "Returned from review to the queue."
+                    : "Returned to the queue.",
             });
           }
         }
@@ -3443,12 +3483,21 @@ export const make = Effect.gen(function* () {
     item: VibeItemRecord,
     board: VibeBoard,
     usesWorktrees: boolean,
-    options?: { readonly ignoreMergePriority?: boolean },
+    options?: {
+      readonly ignoreMergePriority?: boolean;
+      readonly excludeItemId?: VibeItemId;
+    },
   ) =>
     Effect.gen(function* () {
       const capacity = usesWorktrees ? Math.max(1, board.maxConcurrentAgents) : 1;
       const reserved = yield* store.listCapacityItems().pipe(
-        Effect.map((items) => items.filter((entry) => entry.itemId !== item.itemId)),
+        Effect.map((items) =>
+          items.filter(
+            (entry) =>
+              entry.itemId !== item.itemId &&
+              (options?.excludeItemId === undefined || entry.itemId !== options.excludeItemId),
+          ),
+        ),
         Effect.mapError(storeFailure("reading agent capacity")),
       );
       const boardItems = reserved.filter(
@@ -3695,7 +3744,7 @@ export const make = Effect.gen(function* () {
       Effect.map(toVibeItem),
     );
 
-  const startItem: VibeBoardsShape["startItem"] = (itemId) =>
+  const startItem: VibeBoardsShape["startItem"] = (itemId, options) =>
     Effect.gen(function* () {
       const initial = yield* requireItem(itemId);
       const context = yield* requireProject(initial.projectId);
@@ -3714,8 +3763,117 @@ export const make = Effect.gen(function* () {
             });
           }
           yield* requireActivation(item.projectId, itemId);
-          yield* requirePickupCapacity(item, board, context.detection.kind === "worktree");
           const now = yield* nowIso;
+
+          if (options?.replaceItemId !== undefined) {
+            if (options.replaceItemId === itemId) {
+              return yield* new VibeInvalidRequestError({
+                detail: "Choose a different active item to swap out.",
+              });
+            }
+            const replaceItem = yield* requireItem(options.replaceItemId);
+            if (replaceItem.projectId !== item.projectId) {
+              return yield* new VibeInvalidRequestError({
+                detail: "Can only swap with an active item on the same board.",
+              });
+            }
+            if (replaceItem.status !== "working" && replaceItem.status !== "reviewing") {
+              return yield* new VibeInvalidRequestError({
+                detail: "Only in-progress or in-review items can be swapped back to the queue.",
+              });
+            }
+            if (
+              replaceItem.mergePriority ||
+              replaceItem.deployRecovery != null ||
+              replaceItem.releaseApprovedAt != null
+            ) {
+              return yield* new VibeInvalidRequestError({
+                detail: "Priority recovery or release-merge items cannot be swapped out.",
+              });
+            }
+            yield* requirePickupCapacity(item, board, context.detection.kind === "worktree", {
+              excludeItemId: replaceItem.itemId,
+            });
+            const listed = yield* store
+              .listItems(item.projectId)
+              .pipe(Effect.mapError(storeFailure("reading the queue")));
+            const remainingQueue = listed.filter(
+              (entry) =>
+                entry.status === "queued" &&
+                entry.itemId !== item.itemId &&
+                entry.itemId !== replaceItem.itemId,
+            );
+            const threadsToInterrupt: Array<ThreadId> = [];
+            if (replaceItem.advisorThreadId !== null) {
+              threadsToInterrupt.push(replaceItem.advisorThreadId);
+            }
+            if (replaceItem.workerThreadId !== null) {
+              threadsToInterrupt.push(replaceItem.workerThreadId);
+            }
+
+            const { started, returnedReplace } = yield* store
+              .withTransaction(
+                Effect.gen(function* () {
+                  let bumpedReviewRoundLimit = replaceItem.reviewRoundLimit;
+                  if (replaceItem.status === "reviewing" && replaceItem.activeReviewId !== null) {
+                    const abandoned = yield* abandonActiveReview(replaceItem, now);
+                    if (abandoned.reviewerThreadId !== null) {
+                      threadsToInterrupt.push(abandoned.reviewerThreadId);
+                    }
+                    if (abandoned.invalidated) {
+                      bumpedReviewRoundLimit = replaceItem.reviewRoundLimit + 1;
+                    }
+                  }
+
+                  const frontPosition =
+                    remainingQueue.length === 0 ? 1 : (positionBefore(remainingQueue, 0) ?? 0);
+                  const returnedReplace: VibeItemRecord = {
+                    ...replaceItem,
+                    ...CLEARED_REVIEW_FIELDS,
+                    ...CLEARED_PROMPT_FIELDS,
+                    ...CLEARED_ADVISOR_FIELDS,
+                    ...CLEARED_RELEASE_AUDIT_FIELDS,
+                    status: "queued",
+                    position: frontPosition,
+                    attention: null,
+                    reviewRoundLimit: bumpedReviewRoundLimit,
+                    resumeNote:
+                      replaceItem.status === "reviewing"
+                        ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
+                        : "Returned to the queue while in progress. Pick up right where you left off.",
+                    updatedAt: now,
+                  };
+                  const started: VibeItemRecord = {
+                    ...item,
+                    status: "working",
+                    startedAt: item.startedAt ?? now,
+                    promptMessageId: null,
+                    updatedAt: now,
+                  };
+                  yield* store.saveItem(returnedReplace);
+                  yield* store.saveItem(started);
+                  return { started, returnedReplace };
+                }),
+              )
+              .pipe(Effect.mapError(storeFailure("swapping active item")));
+
+            for (const threadId of threadsToInterrupt) {
+              yield* interruptThreadIfRunning(threadId);
+            }
+            yield* addNote({
+              item: returnedReplace,
+              kind: "system",
+              text: `Returned to the front of the queue to start "${item.title}".`,
+            });
+            yield* addNote({
+              item: started,
+              kind: "system",
+              text: `Started from the queue (swapped with "${replaceItem.title}").`,
+            });
+            return started;
+          }
+
+          yield* requirePickupCapacity(item, board, context.detection.kind === "worktree");
           const started: VibeItemRecord = {
             ...item,
             status: "working",

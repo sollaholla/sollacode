@@ -34,6 +34,8 @@ const fixture = vi.hoisted(() => ({
   inspectReviewerEdit: vi.fn(),
   retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  moveItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   acceptItem: vi.fn(
     async (_args?: unknown) => ({ _tag: "Success", value: { status: "merging" } }) as unknown,
   ),
@@ -123,9 +125,13 @@ vi.mock("../../state/use-atom-command", () => ({
           ? fixture.retryItem
           : command._tag === "requeueItem"
             ? fixture.requeueItem
-            : command._tag === "acceptItem"
-              ? fixture.acceptItem
-              : fixture.noopCommand,
+            : command._tag === "moveItem"
+              ? fixture.moveItem
+              : command._tag === "startItem"
+                ? fixture.startItem
+                : command._tag === "acceptItem"
+                  ? fixture.acceptItem
+                  : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -229,6 +235,11 @@ async function renderPanel({
   targetBranch,
   activeMergeCount,
   activeDeployCount,
+  autoDequeue,
+  slotsFull,
+  capacityLabel,
+  swappableActiveItems,
+  onEnableAutoDequeue,
   tagStyles,
   allowedTags,
 }: {
@@ -244,6 +255,13 @@ async function renderPanel({
   readonly targetBranch?: string | null;
   readonly activeMergeCount?: number;
   readonly activeDeployCount?: number;
+  readonly autoDequeue?: boolean;
+  readonly slotsFull?: boolean;
+  readonly capacityLabel?: string;
+  readonly swappableActiveItems?: ComponentProps<
+    typeof VibeItemDetailPanel
+  >["swappableActiveItems"];
+  readonly onEnableAutoDequeue?: () => void;
   readonly tagStyles?: VibeTagStylesMap;
   readonly allowedTags?: ReadonlyArray<VibeTag> | null;
 }) {
@@ -273,6 +291,11 @@ async function renderPanel({
             targetBranch={targetBranch}
             activeMergeCount={activeMergeCount}
             activeDeployCount={activeDeployCount}
+            autoDequeue={autoDequeue}
+            slotsFull={slotsFull}
+            capacityLabel={capacityLabel}
+            swappableActiveItems={swappableActiveItems}
+            onEnableAutoDequeue={onEnableAutoDequeue}
             tagStyles={tagStyles}
             allowedTags={allowedTags}
           />
@@ -3246,6 +3269,58 @@ describe("VibeItemDetailPanel action buttons, chat links, and git metadata", () 
       );
     } finally {
       await manualPanel.unmount();
+    }
+  });
+
+  it("passes pauseAutoDequeue=true when returning an active item to queue with Auto enabled", async () => {
+    fixture.moveItem.mockClear();
+    const { container, unmount } = await renderPanel({
+      item: makeItem({ status: "working" }),
+      autoDequeue: true,
+    });
+    try {
+      const returnButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Return to queue",
+      );
+      expect(returnButton).toBeDefined();
+      await act(async () => returnButton!.click());
+      expect(fixture.moveItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, beforeItemId: null, pauseAutoDequeue: true },
+      });
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("offers a swap menu on Start now when all concurrency slots are full", async () => {
+    fixture.startItem.mockClear();
+    const activeId = "active-item-1" as VibeItemId;
+    const { container, unmount } = await renderPanel({
+      item: makeItem({ status: "queued" }),
+      slotsFull: true,
+      capacityLabel: "1/1",
+      swappableActiveItems: [{ itemId: activeId, title: "Active feature", status: "working" }],
+    });
+    try {
+      const startTrigger = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Start now"),
+      );
+      expect(startTrigger).toBeDefined();
+      await act(async () => startTrigger!.click());
+
+      const swapOption = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes("Active feature"));
+      expect(swapOption).toBeDefined();
+      await act(async () => swapOption!.click());
+
+      expect(fixture.startItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, replaceItemId: activeId },
+      });
+    } finally {
+      await unmount();
     }
   });
 });

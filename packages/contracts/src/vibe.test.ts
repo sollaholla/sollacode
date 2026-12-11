@@ -1,10 +1,18 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { VIBE_DEFAULT_RELEASE_APPROVAL, VibeBoard, VibeReleasePreviewResult } from "./vibe.ts";
+import {
+  VIBE_DEFAULT_RELEASE_APPROVAL,
+  VibeBoard,
+  VibeItemMoveInput,
+  VibeItemStartInput,
+  VibeReleasePreviewResult,
+} from "./vibe.ts";
 
 const decodeVibeBoard = Schema.decodeUnknownSync(VibeBoard);
 const decodeVibeReleasePreviewResult = Schema.decodeUnknownSync(VibeReleasePreviewResult);
+const decodeVibeItemMoveInput = Schema.decodeUnknownSync(VibeItemMoveInput);
+const decodeVibeItemStartInput = Schema.decodeUnknownSync(VibeItemStartInput);
 
 describe("Vibe releaseApproval decoding defaults", () => {
   it("decodes legacy VibeBoard payloads omitting releaseApproval to auto and preserves explicit modes", () => {
@@ -53,5 +61,28 @@ describe("Vibe releaseApproval decoding defaults", () => {
       releaseApproval: "manual",
     });
     expect(manual.releaseApproval).toBe("manual");
+  });
+});
+
+describe("Vibe quick start/stop RPC inputs", () => {
+  it("decodes VibeItemMoveInput with optional pauseAutoDequeue", () => {
+    const basic = decodeVibeItemMoveInput({ itemId: "item-1", beforeItemId: null });
+    expect(basic.pauseAutoDequeue).toBeUndefined();
+
+    const paused = decodeVibeItemMoveInput({
+      itemId: "item-1",
+      beforeItemId: "item-2",
+      pauseAutoDequeue: true,
+    });
+    expect(paused.pauseAutoDequeue).toBe(true);
+    expect(paused.beforeItemId).toBe("item-2");
+  });
+
+  it("decodes VibeItemStartInput with optional replaceItemId", () => {
+    const direct = decodeVibeItemStartInput({ itemId: "item-2" });
+    expect(direct.replaceItemId).toBeUndefined();
+
+    const swapped = decodeVibeItemStartInput({ itemId: "item-2", replaceItemId: "item-1" });
+    expect(swapped.replaceItemId).toBe("item-1");
   });
 });
