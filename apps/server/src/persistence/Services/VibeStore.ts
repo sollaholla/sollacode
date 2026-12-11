@@ -12,6 +12,9 @@ import {
   VibeBoard,
   VibeItem,
   VibeNote,
+  type VibeDeployAttempt,
+  type VibeDeployAttemptsInput,
+  type VibeReleaseHistoryInput,
   VibeReleaseHistoryEntry,
   VibeReview,
   type VibeItemId,
@@ -377,6 +380,24 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     limit: number,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly countActiveDeploys: (
+    projectId: ProjectId,
+  ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
+  readonly countUnacknowledgedDeployFailures: (
+    projectId: ProjectId,
+  ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
+  readonly listReleaseHistory: (
+    input: VibeReleaseHistoryInput,
+    limit: typeof NonNegativeInt.Type,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly listDeployAttempts: (
+    input: VibeDeployAttemptsInput,
+    limit: typeof NonNegativeInt.Type,
+  ) => Effect.Effect<ReadonlyArray<VibeDeployAttempt>, ProjectionRepositoryError>;
+  /** Archive the current completed attempt and queue a new one in the same transaction. */
+  readonly queueDeploy: (
+    release: VibeReleaseRecord,
+  ) => Effect.Effect<VibeReleaseRecord, ProjectionRepositoryError>;
   readonly insertRelease: (
     release: VibeReleaseRecord,
   ) => Effect.Effect<void, ProjectionRepositoryError>;

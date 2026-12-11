@@ -105,6 +105,22 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeReleaseReject, thenWake(boards.rejectReleaseItem(input)), {
           "rpc.aggregate": "vibe-release",
         }),
+      [WS_METHODS.vibeReleaseAcknowledgeDeployFailure]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeReleaseAcknowledgeDeployFailure,
+          boards.acknowledgeDeployFailure(input),
+          { "rpc.aggregate": "vibe-release" },
+        ),
+      [WS_METHODS.vibeReleaseHistorySubscribe]: (input) =>
+        observeRpcStream(
+          WS_METHODS.vibeReleaseHistorySubscribe,
+          latestOnly(boards.releaseHistoryStream(input)),
+          { "rpc.aggregate": "vibe-release" },
+        ),
+      [WS_METHODS.vibeReleaseDeployAttempts]: (input) =>
+        observeRpcEffect(WS_METHODS.vibeReleaseDeployAttempts, boards.deployAttempts(input), {
+          "rpc.aggregate": "vibe-release",
+        }),
       [WS_METHODS.vibeReleaseDeploy]: (input) =>
         observeRpcEffect(WS_METHODS.vibeReleaseDeploy, thenWake(boards.deployRelease(input)), {
           "rpc.aggregate": "vibe-release",

@@ -47,6 +47,8 @@ import {
   type VibeBoardStreamItem,
   type VibeBoardSummary,
   type VibeBoardUpdateInput,
+  type VibeDeployAttemptsInput,
+  type VibeDeployAttemptsPage,
   type VibeDisciplineGrade,
   type VibeError,
   type VibeDeployFailureCategory,
@@ -59,8 +61,11 @@ import {
   type VibeNoteKind,
   type VibeOverview,
   type VibeOverviewStreamItem,
+  type VibeReleaseAcknowledgeDeployFailureInput,
   type VibeReleaseDeployInput,
   type VibeReleaseHistoryEntry,
+  type VibeReleaseHistoryInput,
+  type VibeReleaseHistoryPage,
   type VibeReleasePreviewItem,
   type VibeReleasePreviewResult,
   type VibeReleaseRejectInput,
@@ -252,6 +257,19 @@ export interface VibeBoardsShape {
     input: VibeReleaseDeployInput,
   ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
 
+  readonly releaseHistory: (
+    input: VibeReleaseHistoryInput,
+  ) => Effect.Effect<VibeReleaseHistoryPage, VibeError>;
+  readonly releaseHistoryStream: (
+    input: VibeReleaseHistoryInput,
+  ) => Stream.Stream<VibeReleaseHistoryPage, VibeError>;
+  readonly deployAttempts: (
+    input: VibeDeployAttemptsInput,
+  ) => Effect.Effect<VibeDeployAttemptsPage, VibeError>;
+  readonly acknowledgeDeployFailure: (
+    input: VibeReleaseAcknowledgeDeployFailureInput,
+  ) => Effect.Effect<VibeReleaseHistoryEntry, VibeError>;
+
   /** MCP: a worker or reviewer chat notes its progress on its own item. */
   readonly reportProgress: (input: {
     readonly threadId: ThreadId;
@@ -380,6 +398,11 @@ export function toVibeReleaseHistoryEntry(record: VibeReleaseRecord): VibeReleas
     deployError: record.deployError ?? null,
     deployStartedAt: record.deployStartedAt ?? null,
     deployCompletedAt: record.deployCompletedAt ?? null,
+    deployFailureAcknowledgedAt: record.deployFailureAcknowledgedAt ?? null,
+    ...(record.hasPreviousDeployAttempts ? { hasPreviousDeployAttempts: true } : {}),
+    ...(record.latestArchivedDeployAttemptId === undefined
+      ? {}
+      : { latestArchivedDeployAttemptId: record.latestArchivedDeployAttemptId }),
   };
 }
 
@@ -407,6 +430,7 @@ export function makeInitialReleaseRecord(
     deployError: null,
     deployStartedAt: null,
     deployCompletedAt: null,
+    deployFailureAcknowledgedAt: null,
     deployPromptMessageId: null,
     deployPromptDispatchedAt: null,
     deployPromptAttempts: NonNegativeInt.make(0),
@@ -661,6 +685,8 @@ export const make = Effect.gen(function* () {
         unconfirmedInterruptThreadIds,
         deployHolds,
         heldReleases,
+        failedDeployCount,
+        activeDeployCount,
       ] = yield* Effect.all([
         store.listItems(projectId),
         store.listRecentNotes(projectId, VIBE_SNAPSHOT_NOTES_PER_ITEM),
@@ -671,6 +697,8 @@ export const make = Effect.gen(function* () {
         store.listUnconfirmedInterruptThreads(projectId),
         store.listDeployHolds(projectId),
         store.listHeldReleases(projectId),
+        store.countUnacknowledgedDeployFailures(projectId),
+        store.countActiveDeploys(projectId),
       ]).pipe(Effect.mapError(storeFailure("reading the board")));
       const usesWorktrees = Option.isSome(context) && context.value.detection.kind === "worktree";
       const baseBranch =
@@ -703,6 +731,8 @@ export const make = Effect.gen(function* () {
               deployError: null,
             })),
         ],
+        failedDeployCount,
+        activeDeployCount,
         usesWorktrees,
         baseBranch,
         availableBranches,
@@ -809,6 +839,48 @@ export const make = Effect.gen(function* () {
         ),
       ),
     );
+
+  const historyPageSize = 20;
+  const historyFetchLimit = NonNegativeInt.make(historyPageSize + 1);
+
+  const readReleaseHistory = Effect.fn("VibeBoards.readReleaseHistory")(function* (
+    input: VibeReleaseHistoryInput,
+  ) {
+    const rows = yield* store
+      .listReleaseHistory(input, historyFetchLimit)
+      .pipe(Effect.mapError(storeFailure("reading release history")));
+    const page = rows.slice(0, historyPageSize);
+    const last = rows.length > historyPageSize ? page.at(-1) : undefined;
+    return {
+      releases: page.map(toVibeReleaseHistoryEntry),
+      next: last ? { createdAt: last.createdAt, releaseId: last.releaseId } : null,
+    } satisfies VibeReleaseHistoryPage;
+  });
+
+  const releaseHistory: VibeBoardsShape["releaseHistory"] = (input) =>
+    requireProject(input.projectId).pipe(Effect.andThen(readReleaseHistory(input)));
+
+  const releaseHistoryStream: VibeBoardsShape["releaseHistoryStream"] = (input) =>
+    Stream.unwrap(
+      requireProject(input.projectId).pipe(
+        Effect.as(changeStream((id) => id === input.projectId, readReleaseHistory(input))),
+      ),
+    );
+
+  const deployAttempts: VibeBoardsShape["deployAttempts"] = Effect.fn("VibeBoards.deployAttempts")(
+    function* (input) {
+      yield* requireProject(input.projectId);
+      const rows = yield* store
+        .listDeployAttempts(input, historyFetchLimit)
+        .pipe(Effect.mapError(storeFailure("reading previous deploy attempts")));
+      const attempts = rows.slice(0, historyPageSize);
+      return {
+        attempts,
+        nextBeforeAttemptId:
+          rows.length > historyPageSize ? (attempts.at(-1)?.attemptId ?? null) : null,
+      };
+    },
+  );
 
   const overviewStream: VibeBoardsShape["overviewStream"] = changeStream(
     () => true,
@@ -2921,15 +2993,15 @@ export const make = Effect.gen(function* () {
           deployError: null,
           deployStartedAt: null,
           deployCompletedAt: null,
+          deployFailureAcknowledgedAt: null,
           deployPromptMessageId: null,
           deployPromptDispatchedAt: null,
           deployPromptAttempts: NonNegativeInt.make(0),
           deployNudgedAt: null,
         };
-        yield* store
-          .saveRelease(next)
+        return yield* store
+          .queueDeploy(next)
           .pipe(Effect.mapError(storeFailure("queueing release deploy")));
-        return next;
       }),
     ).pipe(
       Effect.tap((record) => finishChange(record.projectId)),
@@ -3153,6 +3225,7 @@ export const make = Effect.gen(function* () {
       deploySummary: result.summary,
       deployError: result.error,
       deployCompletedAt: now,
+      deployFailureAcknowledgedAt: null,
     };
     const context =
       result.status === "failed" ? yield* projectContext(release.projectId) : Option.none();
@@ -3220,6 +3293,43 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(storeFailure("clearing the interrupt hold")));
       }),
     ).pipe(Effect.tap(() => finishChange(projectId)));
+
+  const acknowledgeDeployFailure: VibeBoardsShape["acknowledgeDeployFailure"] = Effect.fn(
+    "VibeBoards.acknowledgeDeployFailure",
+  )(function* (input) {
+    const stored = yield* store
+      .getRelease(input.releaseId)
+      .pipe(Effect.mapError(storeFailure("loading the release")));
+    if (Option.isNone(stored)) {
+      return yield* new VibeNotFoundError({ detail: "That release no longer exists." });
+    }
+    const release = stored.value;
+    if (input.projectId !== undefined && input.projectId !== release.projectId) {
+      return yield* new VibeNotFoundError({
+        detail: "That release does not belong to this project.",
+      });
+    }
+    yield* requireProject(release.projectId);
+    if (
+      release.deployStatus !== "failed" ||
+      release.deployCompletedAt !== input.deployCompletedAt ||
+      release.deployThreadId !== input.deployThreadId
+    ) {
+      return yield* new VibeInvalidRequestError({
+        detail: "This deploy failure is no longer current. Review the latest deploy status.",
+      });
+    }
+    if (release.deployFailureAcknowledgedAt !== null) return toVibeReleaseHistoryEntry(release);
+    const updated = { ...release, deployFailureAcknowledgedAt: yield* nowIso };
+    yield* store
+      .saveRelease(updated)
+      .pipe(
+        Effect.mapError(storeFailure("acknowledging the deploy failure")),
+        Effect.andThen(changed(updated.projectId)),
+        Effect.uninterruptible,
+      );
+    return toVibeReleaseHistoryEntry(updated);
+  }, withLock);
 
   const submitDeployResult: VibeBoardsShape["submitDeployResult"] = (input) =>
     withLock(
@@ -3294,6 +3404,10 @@ export const make = Effect.gen(function* () {
     shipRelease,
     rejectReleaseItem,
     deployRelease,
+    releaseHistory,
+    releaseHistoryStream,
+    deployAttempts,
+    acknowledgeDeployFailure,
     reportProgress,
     submitWork,
     submitReview,

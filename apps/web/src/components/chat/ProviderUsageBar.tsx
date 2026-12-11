@@ -117,7 +117,6 @@ export function ProviderUsageBar(props: {
   activities: ReadonlyArray<OrchestrationThreadActivity>;
   selectedModelSelection?: ModelSelection | null;
   detailsSide?: "top" | "bottom";
-  triggerClassName?: string;
   onRefreshProvider?: (provider: ServerProvider) => Promise<void>;
   onSwitchUser?: (instanceId: ProviderInstanceId) => void;
   onUseReset?: (
@@ -170,7 +169,6 @@ export function ProviderUsageBar(props: {
           summary={summary}
           compactMetric={compactMetric}
           detailsSide={props.detailsSide ?? "top"}
-          {...(props.triggerClassName ? { triggerClassName: props.triggerClassName } : {})}
           {...(props.onRefreshProvider ? { onRefreshProvider: props.onRefreshProvider } : {})}
           {...(props.onSwitchUser ? { onSwitchUser: props.onSwitchUser } : {})}
           {...(props.onUseReset ? { onUseReset: props.onUseReset } : {})}

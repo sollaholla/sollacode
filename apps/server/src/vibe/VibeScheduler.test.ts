@@ -3008,7 +3008,7 @@ describe("VibeBoards", () => {
   );
 
   it.effect(
-    "auto-triggers Deploy Agent after release lands when deployMode is auto and keeps release shipped on deploy failure for retry",
+    "auto-deploys after shipping, acknowledges failed deploys, and alerts again when a retry fails",
     () => {
       const world = newWorld();
       const repo = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-auto-"));
@@ -3067,12 +3067,66 @@ describe("VibeBoards", () => {
         const failedRelease = failedSnap.recentReleases.find(
           (entry) => entry.releaseId === shipped.releaseId,
         );
-        assert.strictEqual(failedRelease?.status, "shipped");
-        assert.strictEqual(failedRelease?.deployStatus, "failed");
-        assert.strictEqual(failedRelease?.deployError, "Transient registry timeout");
+        assert.ok(failedRelease);
+        assert.strictEqual(failedRelease.status, "shipped");
+        assert.strictEqual(failedRelease.deployStatus, "failed");
+        assert.strictEqual(failedRelease.deployError, "Transient registry timeout");
 
-        // Retry deploy launches a fresh Deploy Agent thread.
-        yield* boards.deployRelease({ releaseId: shipped.releaseId });
+        const attempt = {
+          releaseId: shipped.releaseId,
+          deployCompletedAt: failedRelease.deployCompletedAt,
+          deployThreadId: firstThreadId,
+        };
+        const before = yield* boards.overview;
+        assert.strictEqual(before.boards[0]?.deployFailures?.[0]?.releaseId, shipped.releaseId);
+
+        const acknowledged = yield* boards.acknowledgeDeployFailure(attempt);
+        assert.ok(acknowledged.deployFailureAcknowledgedAt);
+        assert.deepStrictEqual(acknowledged, {
+          ...failedRelease,
+          deployFailureAcknowledgedAt: acknowledged.deployFailureAcknowledgedAt,
+        });
+        assert.deepStrictEqual(yield* boards.acknowledgeDeployFailure(attempt), acknowledged);
+
+        // Fresh reads show the persisted history and no overview alert.
+        const updated = yield* boards.snapshot(projectId);
+        assert.deepStrictEqual(
+          updated.recentReleases.find((entry) => entry.releaseId === shipped.releaseId),
+          acknowledged,
+        );
+        const overview = yield* boards.overview;
+        assert.strictEqual(overview.boards[0]?.deployFailures, undefined);
+
+        // Retry clears the acknowledgment and launches a fresh Deploy Agent thread.
+        const queued = yield* boards.deployRelease({ releaseId: shipped.releaseId });
+        assert.strictEqual(queued.deployStatus, "queued");
+        assert.strictEqual(queued.deployFailureAcknowledgedAt, null);
+        assert.strictEqual(queued.hasPreviousDeployAttempts, true);
+        const history = yield* boards.deployAttempts({ projectId, releaseId: shipped.releaseId });
+        const archived = history.attempts[0];
+        assert.ok(archived);
+        assert.deepStrictEqual(history.attempts, [
+          {
+            attemptId: archived.attemptId,
+            deployStatus: "failed",
+            deployThreadId: firstThreadId,
+            deploySummary: failedRelease.deploySummary,
+            deployError: failedRelease.deployError,
+            deployStartedAt: failedRelease.deployStartedAt,
+            deployCompletedAt: failedRelease.deployCompletedAt,
+            deployFailureAcknowledgedAt: acknowledged.deployFailureAcknowledgedAt,
+          },
+        ]);
+        assert.deepStrictEqual(
+          (yield* boards.deployAttempts({
+            projectId,
+            releaseId: shipped.releaseId,
+            beforeAttemptId: archived.attemptId,
+          })).attempts,
+          [],
+        );
+        const invalidWhileQueued = yield* Effect.flip(boards.acknowledgeDeployFailure(attempt));
+        assert.strictEqual(invalidWhileQueued._tag, "VibeInvalidRequestError");
         yield* scheduler.drain;
 
         const retriedSnap = yield* boards.snapshot(projectId);
@@ -3082,6 +3136,16 @@ describe("VibeBoards", () => {
         assert.strictEqual(retriedRelease?.deployStatus, "running");
         assert.ok(retriedRelease?.deployThreadId);
         assert.notStrictEqual(retriedRelease.deployThreadId, firstThreadId);
+
+        yield* boards.submitDeployResult({
+          threadId: retriedRelease.deployThreadId,
+          status: "failed",
+          summary: "New attempt failed.",
+        });
+        const stale = yield* Effect.flip(boards.acknowledgeDeployFailure(attempt));
+        assert.strictEqual(stale._tag, "VibeInvalidRequestError");
+        const newFailure = yield* boards.overview;
+        assert.strictEqual(newFailure.boards[0]?.deployFailures?.[0]?.error, "New attempt failed.");
       }).pipe(
         Effect.ensuring(Effect.sync(() => NodeFS.rmSync(repo, { recursive: true, force: true }))),
         Effect.provide(makeLayer(world, { realGit: true })),

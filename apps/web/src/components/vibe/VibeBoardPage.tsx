@@ -54,6 +54,7 @@ import {
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import {
+  hasUnacknowledgedDeployFailure,
   lowestVibeGrade,
   vibeActivationBlocker,
   vibeCanActivate,
@@ -142,7 +143,7 @@ import {
   useChatProviderAccountSwitch,
   type PendingClaudeAccountLogin,
 } from "../chat/useChatProviderAccountSwitch";
-import { Button, touchTargetClass } from "../ui/button";
+import { Button } from "../ui/button";
 import {
   Dialog,
   DialogContent,
@@ -195,7 +196,7 @@ const CUSTOM_AGENTS_VALUE = "__custom__";
 const FRESH_CHAT_TRADEOFF =
   "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 const TICKET_CHAT_OPTION_CLASS =
-  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring max-md:min-h-11 pointer-coarse:min-h-11";
+  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
 const AUTO_INTAKE_MODEL_STORAGE_PREFIX = "solla:vibe:autoIntakeModel:";
 
 function readRememberedAutoIntakeModel(
@@ -570,7 +571,7 @@ function RoleModelCard({
                 size="xs"
                 variant="ghost"
                 disabled={applying}
-                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11"
+                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
                 onClick={onRevert}
               >
                 <Undo2Icon className="size-3" />
@@ -580,7 +581,7 @@ function RoleModelCard({
                 type="button"
                 size="xs"
                 disabled={applying}
-                className="h-6 px-2 text-[11px] max-md:min-h-11 pointer-coarse:min-h-11"
+                className="h-6 px-2 text-[11px]"
                 onClick={onApply}
               >
                 <CheckIcon className="size-3" />
@@ -596,7 +597,7 @@ function RoleModelCard({
                     size="icon-xs"
                     variant="ghost"
                     aria-label={resetLabel}
-                    className="shrink-0 text-muted-foreground hover:text-foreground max-md:size-11 pointer-coarse:size-11"
+                    className="shrink-0 text-muted-foreground hover:text-foreground"
                     onClick={() => onChangeDraft(null)}
                   />
                 }
@@ -622,7 +623,7 @@ function RoleModelCard({
           modelOptionsByInstance={modelOptionsByInstance}
           {...(showPlaceholder && placeholderLabel ? { placeholderLabel } : {})}
           triggerVariant="outline"
-          triggerClassName="h-8 max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+          triggerClassName="h-8 max-md:min-h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
           triggerAriaLabel={`${role} model`}
           onSwitchProviderAccount={onSwitchProviderAccount}
           onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
@@ -645,7 +646,7 @@ function RoleModelCard({
               modelOptions={effectiveSelection.options}
               allowPromptInjectedEffort={false}
               triggerVariant="outline"
-              triggerClassName="h-8 max-md:min-h-11 pointer-coarse:min-h-11 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+              triggerClassName="h-8 max-md:min-h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
               onModelOptionsChange={(nextOptions) => {
                 onChangeDraft(
                   createModelSelection(
@@ -657,7 +658,6 @@ function RoleModelCard({
               }}
             />
             <ProviderAccountSwitcher
-              triggerClassName={touchTargetClass}
               providers={envProviders}
               activeInstanceId={effectiveSelection.instanceId}
               activeSwitch={activeAccountSwitch}
@@ -761,7 +761,7 @@ function VibeItemCard({
           aria-label={dragHandleLabel ?? `Drag ${item.title}`}
           className={cn(
             "mt-0.5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing",
-            hasMobileActions ? "hidden md:flex" : "flex max-md:size-11",
+            hasMobileActions ? "hidden md:flex" : "flex max-md:size-9",
           )}
           {...dragHandleProps}
         >
@@ -772,7 +772,7 @@ function VibeItemCard({
         <Menu>
           <MenuTrigger
             aria-label={`Reorder or move ${item.title}`}
-            className="mt-0.5 flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
+            className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
             onClick={(event) => event.stopPropagation()}
           >
             <GripVerticalIcon className="size-4" />
@@ -798,7 +798,7 @@ function VibeItemCard({
       <button
         type="button"
         onClick={onSelect}
-        className="flex min-h-11 min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
       >
         <div className="flex w-full flex-wrap items-start justify-between gap-x-2 gap-y-1">
           <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-[13px] font-medium leading-snug text-foreground">
@@ -938,7 +938,7 @@ function VibeItemCard({
           variant="outline"
           aria-label={`Start ${item.title}`}
           disabled={startDisabled}
-          className="h-6 max-md:min-h-11 pointer-coarse:min-h-11 shrink-0 self-start border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+          className="h-6 shrink-0 self-start border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
           onClick={(event) => {
             event.stopPropagation();
             onStart();
@@ -2039,15 +2039,14 @@ export function VibeBoardPage({
   const recentReleases = snapshot?.recentReleases ?? [];
   const activeDeployCount = useMemo(
     () =>
+      snapshot?.activeDeployCount ??
       recentReleases.filter(
         (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
       ).length,
-    [recentReleases],
+    [recentReleases, snapshot?.activeDeployCount],
   );
-  const failedDeployCount = useMemo(
-    () => recentReleases.filter((entry) => entry.deployStatus === "failed").length,
-    [recentReleases],
-  );
+  const failedDeployCount =
+    snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
     resolveDetailFocus?: () => HTMLButtonElement | null,
@@ -2168,11 +2167,11 @@ export function VibeBoardPage({
         >
           <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center">
             <div className="flex min-w-0 items-center gap-1.5 md:gap-2.5">
-              <SidebarTrigger className="size-11 shrink-0 md:hidden" aria-label="Toggle sidebar" />
+              <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
               <Link
                 to={"/vibe" as never}
                 aria-label="Projects"
-                className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:min-h-0 md:min-w-0 md:px-2"
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-md:min-h-8 md:px-2"
               >
                 <ArrowLeftIcon className="size-3.5" />
                 <span className="max-sm:hidden">Projects</span>
@@ -2215,7 +2214,7 @@ export function VibeBoardPage({
                   size="xs"
                   variant={isSchedulerEnabled ? "outline" : "default"}
                   aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                  className="h-11 px-3 text-xs md:hidden"
+                  className="h-8 px-2.5 text-xs md:hidden"
                   onClick={() =>
                     void updateBoard({
                       environmentId,
@@ -2233,7 +2232,7 @@ export function VibeBoardPage({
                 <Button
                   type="button"
                   size="xs"
-                  className="h-11 px-3 text-xs md:hidden"
+                  className="h-8 px-2.5 text-xs md:hidden"
                   onClick={() => setCreateOpen(true)}
                 >
                   <PlusIcon className="size-3.5" />
@@ -2256,7 +2255,7 @@ export function VibeBoardPage({
                         : "outline"
                     }
                     className={cn(
-                      "h-11 shrink-0 px-2.5 text-xs",
+                      "h-8 shrink-0 px-2.5 text-xs",
                       failedDeployCount > 0
                         ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
                         : readyToReleaseItems.length > 0 &&
@@ -2288,7 +2287,7 @@ export function VibeBoardPage({
                     size="xs"
                     variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
                     className={cn(
-                      "h-11 shrink-0 px-2.5 text-xs",
+                      "h-8 shrink-0 px-2.5 text-xs",
                       activeTagFilterCount > 0 && "border-primary/40 bg-primary/12 text-primary",
                     )}
                     onClick={() => setMobileTagFilterOpen(true)}
@@ -2391,7 +2390,7 @@ export function VibeBoardPage({
                   type="button"
                   size="xs"
                   variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
-                  className="h-11 shrink-0 px-2.5 text-xs md:hidden"
+                  className="h-8 shrink-0 px-2.5 text-xs md:hidden"
                   aria-label="Models and board settings"
                   aria-expanded={mobileModelsOpen}
                   aria-controls="vibe-board-model-settings"
@@ -2421,7 +2420,7 @@ export function VibeBoardPage({
                               ? "Auto-apply tags is already running"
                               : "Auto-apply tags to untagged items"
                           }
-                          className="size-11 shrink-0 text-primary md:size-8 pointer-coarse:size-11"
+                          className="h-8 w-8 shrink-0 text-primary"
                           onClick={() => void handleAutoTagBoard()}
                         />
                       }
@@ -2529,7 +2528,7 @@ export function VibeBoardPage({
                       key={threadId}
                       to="/$environmentId/$threadId"
                       params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
-                      className="inline-flex min-h-11 items-center gap-1 rounded-md border border-amber-500/40 bg-background/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent md:pointer-fine:min-h-0"
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
                     >
                       {label}
                     </Link>
@@ -2544,7 +2543,7 @@ export function VibeBoardPage({
                   size="xs"
                   variant="outline"
                   disabled={clearingInterruptHold}
-                  className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+                  className="shrink-0"
                   onClick={() => void handleClearInterruptHold()}
                 >
                   Confirm stopped & release hold
@@ -2555,7 +2554,7 @@ export function VibeBoardPage({
                   type="button"
                   size="xs"
                   variant="outline"
-                  className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+                  className="shrink-0"
                   onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
                 >
                   Open blocker
@@ -2602,7 +2601,7 @@ export function VibeBoardPage({
                 <SelectTrigger
                   size="sm"
                   aria-label="Concurrent agents"
-                  className="min-h-11 w-full min-w-0 text-base sm:min-h-11 sm:text-base"
+                  className="h-9 w-full min-w-0 text-xs"
                 >
                   {board.maxConcurrentAgents} {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
                 </SelectTrigger>
@@ -2635,7 +2634,7 @@ export function VibeBoardPage({
                 <SelectTrigger
                   size="sm"
                   aria-label="Target grade"
-                  className="min-h-11 w-full min-w-0 text-base sm:min-h-11 sm:text-base"
+                  className="h-9 w-full min-w-0 text-xs"
                 >
                   Target {board.targetGrade}
                 </SelectTrigger>
@@ -2658,7 +2657,7 @@ export function VibeBoardPage({
                     input: { projectId, autoDequeue: !autoDequeue },
                   })
                 }
-                className="col-span-2 flex min-h-11 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
+                className="col-span-2 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
               >
                 <span className="font-medium text-foreground">Auto-dequeue queue</span>
                 <span
@@ -2725,7 +2724,6 @@ export function VibeBoardPage({
                                   }}
                                   className={cn(
                                     "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors",
-                                    touchTargetClass,
                                     matches
                                       ? "border-primary/60 bg-primary/12 text-foreground"
                                       : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
@@ -2747,7 +2745,6 @@ export function VibeBoardPage({
 
                   {envProviders.length > 0 ? (
                     <ProviderUsageBar
-                      triggerClassName={touchTargetClass}
                       environmentId={environmentId}
                       providers={envProviders}
                       activities={[]}
@@ -2772,7 +2769,6 @@ export function VibeBoardPage({
                       size="xs"
                       variant="ghost"
                       disabled={applyingModels}
-                      touchTarget
                       className="h-6 px-2 text-[11px]"
                       onClick={() => {
                         setDraftBuilder(undefined);
@@ -2789,7 +2785,6 @@ export function VibeBoardPage({
                       type="button"
                       size="xs"
                       disabled={applyingModels}
-                      touchTarget
                       className="h-6 px-2.5 text-[11px]"
                       onClick={() =>
                         void applyModelChanges({
@@ -3026,7 +3021,7 @@ export function VibeBoardPage({
                 type="button"
                 size="xs"
                 variant="outline"
-                className="border-rose-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                className="border-rose-500/40 bg-background/80 text-xs"
                 onClick={(event) => openItem(priorityBlocker.itemId, event.currentTarget)}
               >
                 Inspect blocker
@@ -3058,7 +3053,7 @@ export function VibeBoardPage({
                 type="button"
                 size="xs"
                 variant="outline"
-                className="border-emerald-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                className="border-emerald-500/40 bg-background/80 text-xs"
                 onClick={() => openReleaseDialog("current")}
               >
                 Review changes
@@ -3066,7 +3061,6 @@ export function VibeBoardPage({
               <Button
                 type="button"
                 size="xs"
-                className="max-md:min-h-11 pointer-coarse:min-h-11"
                 disabled={quickShipping}
                 onClick={() => void handleQuickShipAll()}
               >
@@ -3099,7 +3093,7 @@ export function VibeBoardPage({
                 type="button"
                 size="xs"
                 variant="outline"
-                className="border-amber-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                className="border-amber-500/40 bg-background/80 text-xs"
                 onClick={(event) => openItem(leadAttention.itemId, event.currentTarget)}
               >
                 Inspect item
@@ -3166,7 +3160,7 @@ export function VibeBoardPage({
                   tabIndex={active ? 0 : -1}
                   onClick={() => setMobileColumn(tab.key)}
                   className={cn(
-                    "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
+                    "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
                     active
                       ? tab.warn
                         ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
@@ -3212,13 +3206,7 @@ export function VibeBoardPage({
                       Solla Code on that machine is updated and connected.
                     </p>
                   </div>
-                  <Button
-                    touchTarget
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => refreshBoard()}
-                  >
+                  <Button type="button" size="sm" variant="outline" onClick={() => refreshBoard()}>
                     <RotateCcwIcon className="size-3.5" />
                     Retry
                   </Button>
@@ -3314,7 +3302,7 @@ export function VibeBoardPage({
                             input: { projectId, autoDequeue: true },
                           })
                         }
-                        className="min-h-11 min-w-11 shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
+                        className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
                       >
                         Auto
                       </button>
@@ -3704,7 +3692,7 @@ export function VibeBoardPage({
                       <button
                         type="button"
                         onClick={() => setShowShippedArchive((prev) => !prev)}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] max-md:min-h-11 pointer-coarse:min-h-11 font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                       >
                         <span className="inline-flex items-center gap-1.5">
                           <RocketIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
@@ -3796,6 +3784,8 @@ export function VibeBoardPage({
           deployPrompt={board?.deployPrompt ?? null}
           deployModelSelection={board?.deployModelSelection ?? null}
           recentReleases={snapshot.recentReleases ?? []}
+          failedDeployTotal={snapshot.failedDeployCount}
+          activeDeployTotal={snapshot.activeDeployCount}
           instanceEntries={instanceEntries}
           envProviders={envProviders}
           environmentSettings={environmentSettings}
@@ -3814,7 +3804,7 @@ export function VibeBoardPage({
         open={pendingDoneDropItem !== null}
         onOpenChange={(open) => !open && setPendingDoneDropItem(null)}
       >
-        <DialogContent className="sm:max-w-md" closeButtonTouchTarget>
+        <DialogContent className="sm:max-w-md">
           {(() => {
             const targetItem = pendingDoneDropItem;
             if (!targetItem) return null;
@@ -3849,7 +3839,6 @@ export function VibeBoardPage({
                 </DialogHeader>
                 <DialogFooter>
                   <Button
-                    touchTarget
                     type="button"
                     size="sm"
                     variant="ghost"
@@ -3859,7 +3848,6 @@ export function VibeBoardPage({
                     Cancel
                   </Button>
                   <Button
-                    touchTarget
                     type="button"
                     size="sm"
                     disabled={acceptingDoneDrop}
@@ -3912,7 +3900,7 @@ export function VibeBoardPage({
       </Dialog>
 
       <Dialog open={customAgentsOpen} onOpenChange={setCustomAgentsOpen}>
-        <DialogContent className="sm:max-w-xs" closeButtonTouchTarget>
+        <DialogContent className="sm:max-w-xs">
           <DialogHeader>
             <DialogTitle className="text-base">Custom concurrent agents</DialogTitle>
             <DialogDescription className="text-xs">
@@ -3923,7 +3911,7 @@ export function VibeBoardPage({
           <DialogPanel className="flex flex-col gap-2">
             <Input
               type="number"
-              className="sm:max-md:[&_input]:h-11 sm:max-md:[&_input]:text-base"
+              className="sm:max-md:[&_input]:text-base"
               inputMode="numeric"
               min={1}
               max={VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}
@@ -3960,16 +3948,10 @@ export function VibeBoardPage({
             ) : null}
           </DialogPanel>
           <DialogFooter>
-            <Button
-              touchTarget
-              type="button"
-              variant="ghost"
-              onClick={() => setCustomAgentsOpen(false)}
-            >
+            <Button type="button" variant="ghost" onClick={() => setCustomAgentsOpen(false)}>
               Cancel
             </Button>
             <Button
-              touchTarget
               type="button"
               onClick={() => {
                 const parsed = Number.parseInt(customAgentsInput.trim(), 10);
@@ -4045,7 +4027,6 @@ export function VibeBoardPage({
         <DialogContent
           focusPopupOnOpen
           className="max-w-lg"
-          closeButtonTouchTarget
           onPaste={handleCreateDialogPaste}
           onDragOver={(event) => {
             if (Array.from(event.dataTransfer.types).includes("Files")) {
@@ -4097,7 +4078,7 @@ export function VibeBoardPage({
                     setCreateError(null);
                   }}
                   className={cn(
-                    "inline-flex min-h-11 items-center gap-1 rounded-md px-2.5 py-1 font-medium md:pointer-fine:min-h-0 transition-colors",
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
                     createMode === "auto"
                       ? "bg-background text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -4119,7 +4100,7 @@ export function VibeBoardPage({
                     setCreateError(null);
                   }}
                   className={cn(
-                    "inline-flex min-h-11 items-center gap-1 rounded-md px-2.5 py-1 font-medium md:pointer-fine:min-h-0 transition-colors",
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
                     createMode === "manual"
                       ? "bg-background text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -4168,7 +4149,7 @@ export function VibeBoardPage({
                         instanceEntries={instanceEntries}
                         modelOptionsByInstance={autoIntakeModelOptionsByInstance}
                         triggerVariant="outline"
-                        triggerClassName="h-9 max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                        triggerClassName="h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         triggerAriaLabel="Auto-route model"
                         onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
@@ -4189,7 +4170,7 @@ export function VibeBoardPage({
                         modelOptions={effectiveAutoIntakeSelection.options}
                         allowPromptInjectedEffort={false}
                         triggerVariant="outline"
-                        triggerClassName="h-9 max-md:min-h-11 pointer-coarse:min-h-11 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                        triggerClassName="h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         onModelOptionsChange={(nextOptions) => {
                           updateAutoIntakeModel(
                             createModelSelection(
@@ -4201,7 +4182,6 @@ export function VibeBoardPage({
                         }}
                       />
                       <ProviderAccountSwitcher
-                        triggerClassName={touchTargetClass}
                         providers={envProviders}
                         activeInstanceId={effectiveAutoIntakeSelection.instanceId}
                         activeSwitch={accountSwitch.providerAccountSwitch}
@@ -4296,7 +4276,7 @@ export function VibeBoardPage({
                       <SelectTrigger
                         size="sm"
                         aria-label="New item type"
-                        className="w-full min-w-0 text-base sm:text-xs max-md:min-h-11 max-md:text-base pointer-coarse:min-h-11 pointer-coarse:text-base"
+                        className="w-full min-w-0 text-xs"
                       >
                         {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
                       </SelectTrigger>
@@ -4323,7 +4303,7 @@ export function VibeBoardPage({
                       <SelectTrigger
                         size="sm"
                         aria-label="New item priority"
-                        className="w-full min-w-0 text-base sm:text-xs max-md:min-h-11 max-md:text-base pointer-coarse:min-h-11 pointer-coarse:text-base"
+                        className="w-full min-w-0 text-xs"
                       >
                         {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
                       </SelectTrigger>
@@ -4385,7 +4365,7 @@ export function VibeBoardPage({
                           onClick={() =>
                             setNewTags((prev) => prev.filter((entry) => entry !== tag))
                           }
-                          className="grid size-11 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100 md:pointer-fine:size-4"
+                          className="grid size-4 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100"
                         >
                           <XIcon className="size-2.5" />
                         </button>
@@ -4408,7 +4388,7 @@ export function VibeBoardPage({
                         }}
                         placeholder="+ Add tag (Enter)"
                         aria-label="Add tag"
-                        className="h-11 min-w-0 max-w-full flex-[1_1_10rem] rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-base md:pointer-fine:h-7 md:pointer-fine:text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                        className="h-8 min-w-0 max-w-full flex-[1_1_10rem] rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-base md:pointer-fine:h-7 md:pointer-fine:text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                       />
                     ) : null}
                   </div>
@@ -4436,7 +4416,6 @@ export function VibeBoardPage({
                   }}
                 />
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -4466,7 +4445,7 @@ export function VibeBoardPage({
                         type="button"
                         aria-label={`Remove ${upload.name}`}
                         onClick={() => removeNewAttachment(id)}
-                        className="absolute top-1 right-1 flex size-11 items-center md:pointer-fine:size-5 justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
+                        className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
                       >
                         <XIcon className="size-3" />
                       </button>
@@ -4490,7 +4469,6 @@ export function VibeBoardPage({
             </span>
             <div className="flex flex-col-reverse gap-2 sm:flex-row max-md:in-[[data-keyboard-open=true]]:flex-row max-md:in-[[data-keyboard-open=true]]:justify-end">
               <Button
-                touchTarget
                 type="button"
                 variant="ghost"
                 disabled={creating}
@@ -4500,7 +4478,6 @@ export function VibeBoardPage({
               </Button>
               {createMode === "auto" ? (
                 <Button
-                  touchTarget
                   type="button"
                   disabled={
                     creating || (autoPrompt.trim().length === 0 && newAttachments.length === 0)
@@ -4512,7 +4489,6 @@ export function VibeBoardPage({
                 </Button>
               ) : (
                 <Button
-                  touchTarget
                   type="button"
                   disabled={creating || newTitle.trim().length === 0}
                   onClick={() => void handleCreateItem()}

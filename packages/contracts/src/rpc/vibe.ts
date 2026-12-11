@@ -11,6 +11,8 @@ import {
   VibeBoardSnapshot,
   VibeBoardStreamItem,
   VibeBoardUpdateInput,
+  VibeDeployAttemptsInput,
+  VibeDeployAttemptsPage,
   VibeError,
   VibeItem,
   VibeItemAcceptInput,
@@ -21,9 +23,12 @@ import {
   VibeItemRef,
   VibeItemUpdateInput,
   VibeOverviewStreamItem,
+  VibeReleaseAcknowledgeDeployFailureInput,
   VibeReleaseDeployInput,
   VibeReleaseHistoryEntry,
   VibeReleasePreviewInput,
+  VibeReleaseHistoryInput,
+  VibeReleaseHistoryPage,
   VibeReleasePreviewResult,
   VibeReleaseRejectInput,
   VibeReleaseShipInput,
@@ -160,6 +165,19 @@ export const WsVibeReleaseRejectRpc = Rpc.make(WS_METHODS.vibeReleaseReject, {
   error: VibeRpcError,
 });
 
+export const WsVibeReleaseHistorySubscribeRpc = Rpc.make(WS_METHODS.vibeReleaseHistorySubscribe, {
+  payload: VibeReleaseHistoryInput,
+  success: VibeReleaseHistoryPage,
+  error: VibeRpcError,
+  stream: true,
+});
+
+export const WsVibeReleaseDeployAttemptsRpc = Rpc.make(WS_METHODS.vibeReleaseDeployAttempts, {
+  payload: VibeDeployAttemptsInput,
+  success: VibeDeployAttemptsPage,
+  error: VibeRpcError,
+});
+
 /** Manually triggers or retries the Deploy Agent for a shipped release. */
 export const WsVibeReleaseDeployRpc = Rpc.make(WS_METHODS.vibeReleaseDeploy, {
   payload: VibeReleaseDeployInput,
@@ -173,3 +191,12 @@ export const WsVibeClearInterruptHoldRpc = Rpc.make(WS_METHODS.vibeClearInterrup
   success: Schema.Void,
   error: VibeRpcError,
 });
+
+export const WsVibeReleaseAcknowledgeDeployFailureRpc = Rpc.make(
+  WS_METHODS.vibeReleaseAcknowledgeDeployFailure,
+  {
+    payload: VibeReleaseAcknowledgeDeployFailureInput,
+    success: VibeReleaseHistoryEntry,
+    error: VibeRpcError,
+  },
+);

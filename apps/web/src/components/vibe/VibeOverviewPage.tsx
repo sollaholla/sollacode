@@ -446,7 +446,7 @@ export function VibeOverviewPage() {
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
             <div className="flex min-w-0 items-center gap-3">
-              <SidebarTrigger className="size-11 shrink-0 md:hidden" aria-label="Toggle sidebar" />
+              <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
               <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
                 <KanbanSquareIcon className="size-4.5" />
               </div>
@@ -476,10 +476,10 @@ export function VibeOverviewPage() {
                 </div>
               ) : null}
               <Button
-                touchTarget
                 type="button"
                 variant="outline"
                 size="sm"
+                className="max-md:min-h-9"
                 onClick={() => projectOverviews.refresh()}
               >
                 <RefreshCwIcon className="size-3.5" />

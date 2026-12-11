@@ -283,6 +283,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
       baseBranch,
       itemType: "bug",
       priority: "high",
+      tags: ["road", "props"],
     });
     const { container, unmount } = await renderPanel({
       item,
@@ -302,14 +303,31 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
         ["Item priority", priorityLabel],
       ]) {
         const trigger = container.querySelector(`[aria-label="${name}"]`);
-        expect(trigger?.classList.contains("min-h-11")).toBe(true);
+        expect(trigger?.classList.contains("min-h-11")).toBe(false);
+        expect(trigger?.classList.contains("h-11")).toBe(false);
         expect(trigger?.querySelector(".truncate")?.textContent).toBe(label);
+      }
+      const removeRoadBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove tag road"]',
+      );
+      expect(removeRoadBtn).not.toBeNull();
+      expect(removeRoadBtn?.classList.contains("size-4")).toBe(true);
+      expect(removeRoadBtn?.classList.contains("size-11")).toBe(false);
+      for (const label of ["Add image", "Delete item", "Approve & Ship"]) {
+        const btn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((el) =>
+          el.textContent?.includes(label),
+        );
+        expect(btn).toBeDefined();
+        expect(btn?.className).not.toMatch(
+          /\b(min-h-11|h-11|max-md:min-h-11|pointer-coarse:min-h-11)\b/,
+        );
       }
       const input = container.querySelector<HTMLInputElement>(
         'input[aria-label="Add custom tag"]',
       )!;
       expect(input.classList.contains("text-base")).toBe(true);
-      expect(input.classList.contains("h-11")).toBe(true);
+      expect(input.classList.contains("h-7")).toBe(true);
+      expect(input.classList.contains("h-11")).toBe(false);
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
           input,
@@ -322,7 +340,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
       );
       expect(fixture.noopCommand).toHaveBeenCalledWith({
         environmentId: ENV_ID,
-        input: { itemId: ITEM_ID, tags: ["phone"] },
+        input: { itemId: ITEM_ID, tags: ["road", "props", "phone"] },
       });
     } finally {
       await unmount();

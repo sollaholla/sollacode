@@ -293,7 +293,10 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeAutoTag]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeTagRename]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeReleaseShip]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseAcknowledgeDeployFailure]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeReleaseReject]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseHistorySubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeReleaseDeployAttempts]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeReleaseDeploy]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeClearInterruptHold]: AuthOrchestrationOperateScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;

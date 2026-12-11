@@ -12,6 +12,8 @@ import {
   VibeAttentionKind,
   type VibeBoard,
   VibeBoardStatus,
+  VibeDeployAttempt,
+  VibeDeployAttemptsInput,
   VibeDeployMode,
   VibeDeployRecovery,
   VibeDeployWorkflowFile,
@@ -27,6 +29,7 @@ import {
   VibeReleaseApprovalMode,
   VibeReleaseDeployStatus,
   VibeReleaseId,
+  VibeReleaseHistoryInput,
   VibeReleaseStatus,
   VibeReviewId,
   VibeReviewStatus,
@@ -57,6 +60,8 @@ import {
 const IMAGE_SCAN_ROWS_PER_THREAD = 2_000;
 /** Largest tool-result payload parsed for image references. */
 const IMAGE_PAYLOAD_MAX_CHARS = 256_000;
+
+const UNACKNOWLEDGED_DEPLOY = "deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL";
 
 const NullableString = Schema.NullOr(Schema.String);
 
@@ -119,6 +124,8 @@ const ReleaseDbRow = Schema.Struct({
   deployError: NullableString,
   deployStartedAt: Schema.NullOr(IsoDateTime),
   deployCompletedAt: Schema.NullOr(IsoDateTime),
+  deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime),
+  latestArchivedDeployAttemptId: Schema.NullOr(NonNegativeInt),
   deployPromptMessageId: Schema.NullOr(MessageId),
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   deployPromptAttempts: NonNegativeInt,
@@ -144,6 +151,13 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deployError: nonEmptyOrNull(row.deployError),
   deployStartedAt: row.deployStartedAt,
   deployCompletedAt: row.deployCompletedAt,
+  deployFailureAcknowledgedAt: row.deployFailureAcknowledgedAt,
+  ...(row.latestArchivedDeployAttemptId === null
+    ? {}
+    : {
+        hasPreviousDeployAttempts: true,
+        latestArchivedDeployAttemptId: row.latestArchivedDeployAttemptId,
+      }),
   deployPromptMessageId: row.deployPromptMessageId,
   deployPromptDispatchedAt: row.deployPromptDispatchedAt,
   deployPromptAttempts: row.deployPromptAttempts,
@@ -426,10 +440,14 @@ const RELEASE_COLUMNS = `
   deploy_error AS "deployError",
   deploy_started_at AS "deployStartedAt",
   deploy_completed_at AS "deployCompletedAt",
+  deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt",
   deploy_prompt_message_id AS "deployPromptMessageId",
   deploy_prompt_dispatched_at AS "deployPromptDispatchedAt",
   deploy_prompt_attempts AS "deployPromptAttempts",
-  deploy_nudged_at AS "deployNudgedAt"
+  deploy_nudged_at AS "deployNudgedAt",
+  (SELECT attempts.attempt_id FROM vibe_deploy_attempts AS attempts
+    WHERE attempts.release_id = vibe_releases.release_id
+    ORDER BY attempts.attempt_id DESC LIMIT 1) AS "latestArchivedDeployAttemptId"
 `;
 
 interface ImageBlock {
@@ -640,6 +658,31 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const archiveDeployAttempt = SqlSchema.findOneOption({
+    Request: VibeReleaseId,
+    Result: Schema.Struct({ attemptId: NonNegativeInt }),
+    execute: (releaseId) => sql`
+      INSERT INTO vibe_deploy_attempts (
+        release_id, deploy_status, deploy_thread_id, deploy_summary, deploy_error,
+        deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
+      )
+      SELECT release_id, deploy_status, deploy_thread_id, deploy_summary, deploy_error,
+        deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
+      FROM vibe_releases
+      WHERE release_id = ${releaseId} AND deploy_status IN ('succeeded', 'failed')
+      RETURNING attempt_id AS "attemptId"
+    `,
+  });
+
+  const countActiveDeployRows = SqlSchema.findOne({
+    Request: ProjectId,
+    Result: Schema.Struct({ count: NonNegativeInt }),
+    execute: (projectId) => sql`
+      SELECT COUNT(*) AS count FROM vibe_releases
+      WHERE project_id = ${projectId} AND deploy_status IN ('queued', 'running')
+    `,
+  });
+
   const listActiveDeployRows = SqlSchema.findAll({
     Request: Schema.Void,
     Result: ReleaseDbRow,
@@ -656,7 +699,47 @@ const makeVibeStore = Effect.gen(function* () {
     execute: ({ projectId, limit }) => sql`
       SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
       WHERE project_id = ${projectId}
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, release_id DESC
+      LIMIT ${limit}
+    `,
+  });
+
+  const listReleaseHistoryRows = SqlSchema.findAll({
+    Request: Schema.Struct({ ...VibeReleaseHistoryInput.fields, limit: NonNegativeInt }),
+    Result: ReleaseDbRow,
+    execute: ({ projectId, before, failuresOnly, limit }) => sql`
+      SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
+      WHERE project_id = ${projectId}
+      ${failuresOnly ? sql`AND ${sql.literal(UNACKNOWLEDGED_DEPLOY)}` : sql``}
+      ${before ? sql`AND (created_at, release_id) < (${before.createdAt}, ${before.releaseId})` : sql``}
+      ORDER BY created_at DESC, release_id DESC
+      LIMIT ${limit}
+    `,
+  });
+
+  const countUnacknowledgedDeployRows = SqlSchema.findOne({
+    Request: ProjectId,
+    Result: Schema.Struct({ count: NonNegativeInt }),
+    execute: (projectId) => sql`
+      SELECT COUNT(*) AS count FROM vibe_releases
+      WHERE project_id = ${projectId} AND ${sql.literal(UNACKNOWLEDGED_DEPLOY)}
+    `,
+  });
+
+  const listDeployAttemptRows = SqlSchema.findAll({
+    Request: Schema.Struct({ ...VibeDeployAttemptsInput.fields, limit: NonNegativeInt }),
+    Result: VibeDeployAttempt,
+    execute: ({ projectId, releaseId, beforeAttemptId, limit }) => sql`
+      SELECT attempt_id AS "attemptId", attempts.deploy_status AS "deployStatus",
+        attempts.deploy_thread_id AS "deployThreadId", attempts.deploy_summary AS "deploySummary",
+        attempts.deploy_error AS "deployError", attempts.deploy_started_at AS "deployStartedAt",
+        attempts.deploy_completed_at AS "deployCompletedAt",
+        attempts.deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt"
+      FROM vibe_deploy_attempts AS attempts
+      JOIN vibe_releases AS release ON release.release_id = attempts.release_id
+      WHERE release.project_id = ${projectId} AND attempts.release_id = ${releaseId}
+      ${beforeAttemptId === undefined ? sql`` : sql`AND attempt_id < ${beforeAttemptId}`}
+      ORDER BY attempt_id DESC
       LIMIT ${limit}
     `,
   });
@@ -1010,7 +1093,7 @@ const makeVibeStore = Effect.gen(function* () {
         deploy_completed_at AS "deployCompletedAt",
         created_at AS "createdAt"
       FROM vibe_releases
-      WHERE deploy_status = 'failed'
+      WHERE ${sql.literal(UNACKNOWLEDGED_DEPLOY)}
       ORDER BY COALESCE(deploy_completed_at, created_at) DESC
     `,
   });
@@ -1562,13 +1645,48 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map(toReleaseRecord)),
         Effect.mapError(mapStoreError("VibeStore.listReleases")),
       ),
+    countActiveDeploys: (projectId) =>
+      countActiveDeployRows(projectId).pipe(
+        Effect.map((row) => row.count),
+        Effect.mapError(mapStoreError("VibeStore.countActiveDeploys")),
+      ),
+    countUnacknowledgedDeployFailures: (projectId) =>
+      countUnacknowledgedDeployRows(projectId).pipe(
+        Effect.map((row) => row.count),
+        Effect.mapError(mapStoreError("VibeStore.countUnacknowledgedDeployFailures")),
+      ),
+    listReleaseHistory: (input, limit) =>
+      listReleaseHistoryRows({ ...input, limit }).pipe(
+        Effect.map((rows) => rows.map(toReleaseRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listReleaseHistory")),
+      ),
+    listDeployAttempts: (input, limit) =>
+      listDeployAttemptRows({ ...input, limit }).pipe(
+        Effect.mapError(mapStoreError("VibeStore.listDeployAttempts")),
+      ),
+    queueDeploy: (next) =>
+      archiveDeployAttempt(next.releaseId).pipe(
+        Effect.tap(() => store.saveRelease(next)),
+        Effect.map((archived) =>
+          Option.isSome(archived)
+            ? {
+                ...next,
+                hasPreviousDeployAttempts: true,
+                latestArchivedDeployAttemptId: archived.value.attemptId,
+              }
+            : next,
+        ),
+        sql.withTransaction,
+        Effect.mapError(mapStoreError("VibeStore.queueDeploy")),
+      ),
     insertRelease: (release) =>
       sql`
         INSERT INTO vibe_releases (
           release_id, project_id, base_branch, release_version, status, auto_approved,
           item_ids_json, item_titles_json, landed_commits_json, created_at, shipped_at,
           deploy_status, deploy_thread_id, deploy_summary, deploy_error,
-          deploy_started_at, deploy_completed_at, deploy_prompt_message_id,
+          deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
+          deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at
         ) VALUES (
           ${release.releaseId}, ${release.projectId}, ${release.baseBranch},
@@ -1578,6 +1696,7 @@ const makeVibeStore = Effect.gen(function* () {
           ${release.deployStatus ?? null}, ${release.deployThreadId ?? null},
           ${release.deploySummary ?? null}, ${release.deployError ?? null},
           ${release.deployStartedAt ?? null}, ${release.deployCompletedAt ?? null},
+          ${release.deployFailureAcknowledgedAt ?? null},
           ${release.deployPromptMessageId ?? null}, ${release.deployPromptDispatchedAt ?? null},
           ${release.deployPromptAttempts ?? 0}, ${release.deployNudgedAt ?? null}
         )
@@ -1599,6 +1718,7 @@ const makeVibeStore = Effect.gen(function* () {
           deploy_error = ${release.deployError ?? null},
           deploy_started_at = ${release.deployStartedAt ?? null},
           deploy_completed_at = ${release.deployCompletedAt ?? null},
+          deploy_failure_acknowledged_at = ${release.deployFailureAcknowledgedAt ?? null},
           deploy_prompt_message_id = ${release.deployPromptMessageId ?? null},
           deploy_prompt_dispatched_at = ${release.deployPromptDispatchedAt ?? null},
           deploy_prompt_attempts = ${release.deployPromptAttempts ?? 0},
