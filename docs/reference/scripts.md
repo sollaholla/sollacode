@@ -121,6 +121,24 @@ handoff and Azure Trusted Signing are all already wired.
 
 Worktrees derive a preferred port offset from their path. The runner shifts both ports together when either is occupied or the web port is blocked by browsers, so treat the `[dev-runner]` output as authoritative.
 
+### Vibe responsive browser regression
+
+Use a fresh directory under `.t3` and a Chromium installation. Start the isolated app once to migrate its database, stop it, then seed the synthetic projects and restart it.
+
+```bash
+mkdir -p .t3/vibe-responsive-local
+pnpm exec vp run dev --home-dir .t3/vibe-responsive-local
+# After the server is ready, stop it with Ctrl+C before seeding.
+node scripts/test-vibe-responsive.mjs .t3/vibe-responsive-local --seed
+pnpm exec vp run dev --home-dir .t3/vibe-responsive-local
+```
+
+In another terminal, substitute the web port reported by the runner. Use `VIBE_TEST_CHROMIUM` to supply the Chromium executable path if Playwright's Chromium is unavailable. The fixture uses the local provider inventory, which needs a model preset and a provider usage badge. Captures are saved to the fixture's `evidence` directory.
+
+```bash
+node scripts/test-vibe-responsive.mjs .t3/vibe-responsive-local http://127.0.0.1:5733
+```
+
 ## Running multiple dev instances
 
 Set `T3CODE_DEV_INSTANCE` to any value to deterministically shift all dev ports together.

@@ -60,7 +60,7 @@ import {
 } from "react";
 
 import { displayAssetThumbnailUrl, markDisplayedImage, useAssetUrl } from "../../assets/assetUrls";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
@@ -84,6 +84,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { useModalFocusTrap } from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
@@ -463,6 +464,11 @@ const metadataTriggerClass =
 const metadataPopupClass = "max-w-[min(20rem,var(--available-width))]";
 const metadataOptionClass = "min-h-11 wrap-anywhere sm:min-h-11 md:pointer-fine:min-h-7";
 
+function MobileDetailFocusTrap({ panelRef }: { panelRef: RefObject<HTMLElement | null> }) {
+  useModalFocusTrap(panelRef);
+  return null;
+}
+
 export function VibeItemDetailPanel({
   environmentId,
   workspaceRoot,
@@ -472,6 +478,7 @@ export function VibeItemDetailPanel({
   tagStyles,
   autoTagRunning,
   onOpenRelease,
+  returnFocus,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
@@ -482,6 +489,7 @@ export function VibeItemDetailPanel({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly autoTagRunning?: boolean | undefined;
   readonly onOpenRelease?: (() => void) | undefined;
+  readonly returnFocus?: () => HTMLElement | null;
   readonly onClose: () => void;
 }) {
   const [title, setTitle] = useState(item.title);
@@ -497,6 +505,12 @@ export function VibeItemDetailPanel({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lightboxRef = useRef<VibeLightboxHostHandle | null>(null);
+  const isMobile = useIsMobile();
+  const panelRef = useRef<HTMLElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const setPanelRef = useCallback((node: HTMLElement | null) => {
+    panelRef.current = node;
+  }, []);
   const isCompactMobileViewer = useMediaQuery(COMPACT_MOBILE_IMAGE_VIEWER_MEDIA_QUERY);
   const openExpandedImage = useCallback((preview: ExpandedImagePreview) => {
     lightboxRef.current?.open(preview);
@@ -849,12 +863,23 @@ export function VibeItemDetailPanel({
     if (preview) openExpandedImage(preview);
   }
 
-  return (
+  const Surface = isMobile ? DialogContent : "aside";
+  const content = (
     <ExpandedImagePreviewProvider
       fullScreenMobile={isCompactMobileViewer}
       onOpen={openExpandedImage}
     >
-      <aside
+      <Surface
+        {...(isMobile
+          ? {
+              render: <aside />,
+              bottomStickOnMobile: false,
+              showCloseButton: false,
+              initialFocus: closeButtonRef,
+              finalFocus: () => returnFocus?.() ?? true,
+            }
+          : {})}
+        ref={setPanelRef}
         aria-label="Item details"
         onPaste={handlePaste}
         onDragOver={(event) => {
@@ -863,7 +888,12 @@ export function VibeItemDetailPanel({
           }
         }}
         onDrop={handleDrop}
-        className="flex h-full w-full min-w-0 flex-col bg-card max-md:fixed max-md:inset-0 max-md:z-40 max-md:pt-[env(safe-area-inset-top)] max-md:pb-[env(safe-area-inset-bottom)] md:w-[29rem] md:max-w-lg md:shrink-0 md:border-l md:border-border/80"
+        className={cn(
+          "flex h-full w-full min-w-0 flex-col bg-card",
+          isMobile
+            ? "fixed inset-0 max-h-none max-w-none translate-none scale-none rounded-none border-0 bg-card! shadow-none! backdrop-filter-none! pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] opacity-100"
+            : "w-[29rem] max-w-lg shrink-0 border-l border-border/80",
+        )}
       >
         <div className="flex items-start justify-between gap-3 border-b border-border/80 px-4 py-3.5">
           <div className="min-w-0 flex-1 space-y-1.5">
@@ -887,18 +917,19 @@ export function VibeItemDetailPanel({
             </h2>
           </div>
           <Button
+            touchTarget
             type="button"
             variant="ghost"
             size="icon-xs"
-            className="shrink-0 max-md:size-11 pointer-coarse:size-11"
             aria-label="Close"
+            ref={closeButtonRef}
             onClick={onClose}
           >
             <XIcon className="size-4" />
           </Button>
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-4 [&_.chat-markdown_:not(pre)>code]:box-decoration-slice! max-md:[&_button[data-slot=button]]:min-h-11 pointer-coarse:[&_button[data-slot=button]]:min-h-11">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-4 [&_.chat-markdown_:not(pre)>code]:box-decoration-slice!">
           {error ? (
             <div className="wrap-anywhere rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
               {error}
@@ -922,6 +953,7 @@ export function VibeItemDetailPanel({
               <div className="flex flex-wrap gap-2">
                 {onOpenRelease ? (
                   <Button
+                    touchTarget
                     type="button"
                     size="xs"
                     variant="outline"
@@ -932,6 +964,7 @@ export function VibeItemDetailPanel({
                   </Button>
                 ) : null}
                 <Button
+                  touchTarget
                   type="button"
                   size="xs"
                   disabled={saving}
@@ -952,6 +985,7 @@ export function VibeItemDetailPanel({
                   Approve &amp; Ship
                 </Button>
                 <Button
+                  touchTarget
                   type="button"
                   size="xs"
                   variant="ghost"
@@ -984,6 +1018,7 @@ export function VibeItemDetailPanel({
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button
+                  touchTarget
                   type="button"
                   size="xs"
                   disabled={saving}
@@ -994,6 +1029,7 @@ export function VibeItemDetailPanel({
                 </Button>
                 {item.attention.kind !== "merge-blocked" ? (
                   <Button
+                    touchTarget
                     type="button"
                     size="xs"
                     variant="outline"
@@ -1018,6 +1054,7 @@ export function VibeItemDetailPanel({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {canStartNow ? (
                 <Button
+                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -1031,6 +1068,7 @@ export function VibeItemDetailPanel({
               ) : null}
               {canAcceptAsIs ? (
                 <Button
+                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -1046,6 +1084,7 @@ export function VibeItemDetailPanel({
               ) : null}
               {canReturnToQueue ? (
                 <Button
+                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -1112,6 +1151,7 @@ export function VibeItemDetailPanel({
                   <TooltipTrigger
                     render={
                       <Button
+                        touchTarget
                         type="button"
                         size="icon-xs"
                         variant="ghost"
@@ -1288,6 +1328,7 @@ export function VibeItemDetailPanel({
               </h3>
               {canEditBrief ? (
                 <Button
+                  touchTarget
                   type="button"
                   size="xs"
                   variant="ghost"
@@ -1318,6 +1359,7 @@ export function VibeItemDetailPanel({
                 {isDirty ? (
                   <div className="flex justify-end gap-2">
                     <Button
+                      touchTarget
                       type="button"
                       size="xs"
                       variant="ghost"
@@ -1331,6 +1373,7 @@ export function VibeItemDetailPanel({
                       Cancel
                     </Button>
                     <Button
+                      touchTarget
                       type="button"
                       size="xs"
                       disabled={saving || title.trim().length === 0}
@@ -1384,6 +1427,7 @@ export function VibeItemDetailPanel({
                     }}
                   />
                   <Button
+                    touchTarget
                     type="button"
                     size="xs"
                     variant="outline"
@@ -1466,6 +1510,7 @@ export function VibeItemDetailPanel({
                 {visibleScreenshotCount < images.length ? (
                   <div className="mt-2 flex justify-center">
                     <Button
+                      touchTarget
                       type="button"
                       size="xs"
                       variant="ghost"
@@ -1513,7 +1558,7 @@ export function VibeItemDetailPanel({
                     Release
                   </h3>
                   {item.releaseVersion ? (
-                    <span className="max-w-full truncate rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    <span className="max-w-full min-w-0 truncate rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                       {item.releaseVersion}
                     </span>
                   ) : null}
@@ -1645,6 +1690,7 @@ export function VibeItemDetailPanel({
                 {visibleNoteCount < orderedNotes.length ? (
                   <li className="flex shrink-0 justify-center py-0.5">
                     <Button
+                      touchTarget
                       type="button"
                       size="xs"
                       variant="ghost"
@@ -1664,13 +1710,15 @@ export function VibeItemDetailPanel({
           </section>
         </div>
 
+        {isMobile ? <MobileDetailFocusTrap panelRef={panelRef} /> : null}
         {canDelete ? (
-          <div className="flex shrink-0 items-center justify-between border-t border-border/80 px-4 py-3 max-md:[&_button]:min-h-11 pointer-coarse:[&_button]:min-h-11">
+          <div className="flex shrink-0 items-center justify-between border-t border-border/80 px-4 py-3">
             {confirmDelete ? (
               <div className="flex w-full flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-medium text-destructive">Delete this item?</span>
                 <div className="flex gap-2">
                   <Button
+                    touchTarget
                     type="button"
                     size="xs"
                     variant="ghost"
@@ -1680,6 +1728,7 @@ export function VibeItemDetailPanel({
                     Cancel
                   </Button>
                   <Button
+                    touchTarget
                     type="button"
                     size="xs"
                     variant="destructive"
@@ -1692,6 +1741,7 @@ export function VibeItemDetailPanel({
               </div>
             ) : (
               <Button
+                touchTarget
                 type="button"
                 size="xs"
                 variant="ghost"
@@ -1704,13 +1754,13 @@ export function VibeItemDetailPanel({
             )}
           </div>
         ) : null}
-      </aside>
+      </Surface>
 
       <Dialog
         open={pendingAcceptReview !== null}
         onOpenChange={(open) => !open && setPendingAcceptReview(null)}
       >
-        <DialogContent className="sm:max-w-md max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 pointer-coarse:[&_button]:min-h-11 pointer-coarse:[&_button]:min-w-11">
+        <DialogContent className="sm:max-w-md" closeButtonTouchTarget>
           {(() => {
             const target =
               pendingAcceptReview === "latest" ? latestGradedReview : pendingAcceptReview;
@@ -1741,6 +1791,7 @@ export function VibeItemDetailPanel({
                 </DialogHeader>
                 <DialogFooter>
                   <Button
+                    touchTarget
                     type="button"
                     size="sm"
                     variant="ghost"
@@ -1750,6 +1801,7 @@ export function VibeItemDetailPanel({
                     Cancel
                   </Button>
                   <Button
+                    touchTarget
                     type="button"
                     size="sm"
                     disabled={saving}
@@ -1769,5 +1821,12 @@ export function VibeItemDetailPanel({
 
       <VibeLightboxHost fullScreenMobile={isCompactMobileViewer} hostRef={lightboxRef} />
     </ExpandedImagePreviewProvider>
+  );
+  return isMobile ? (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      {content}
+    </Dialog>
+  ) : (
+    content
   );
 }

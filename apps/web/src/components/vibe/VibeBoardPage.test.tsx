@@ -247,7 +247,8 @@ describe("VibeBoardPage", () => {
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
     fixture.updateBoard.mockClear();
     fixture.autoTag.mockClear();
-    fixture.renameTag.mockClear();
+    fixture.renameTag.mockReset();
+    fixture.renameTag.mockResolvedValue({ _tag: "Success" });
     fixture.autoIntake.mockReset();
     fixture.autoIntake.mockImplementation(async () => ({
       _tag: "Success" as const,
@@ -375,6 +376,54 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("moves focus and selection between linked mobile column panels", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      query === "(max-width: 767px)"
+        ? {
+            ...matchMedia(query),
+            matches: true,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          }
+        : matchMedia(query),
+    );
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [makeItem("attention", "needs-you")] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const tabs = [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          '[aria-label="Board columns"] [role="tab"]',
+        ),
+      ];
+      const queue = tabs[0]!;
+      const needsYou = tabs[1]!;
+      expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([queue]);
+      queue.focus();
+      await act(async () =>
+        queue.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })),
+      );
+      expect(document.activeElement).toBe(needsYou);
+      expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([needsYou]);
+      expect(needsYou.getAttribute("aria-selected")).toBe("true");
+      const panel = document.getElementById(needsYou.getAttribute("aria-controls")!)!;
+      expect(panel.getAttribute("role")).toBe("tabpanel");
+      expect(panel.getAttribute("aria-labelledby")).toBe(needsYou.id);
+      await act(async () =>
+        needsYou.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })),
+      );
+      expect(document.activeElement).toBe(tabs.at(-1));
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("returns focus to the filter sheet and keeps a renamed custom tag selected", async () => {
     const tag = "LongCustomTagForNarrowViewports" as VibeTag;
     const renamed = "Client layouts" as VibeTag;
@@ -421,6 +470,13 @@ describe("VibeBoardPage", () => {
         );
         input.dispatchEvent(new Event("input", { bubbles: true }));
       });
+      let completeRename!: () => void;
+      fixture.renameTag.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            completeRename = () => resolve({ _tag: "Success" });
+          }),
+      );
       await act(async () => buttonWithText(editor(), "Save").click());
       expect(fixture.renameTag).toHaveBeenCalledWith({
         environmentId: ENV_ID,
@@ -432,6 +488,11 @@ describe("VibeBoardPage", () => {
         items: [{ ...item, tags: [renamed] }],
       });
       await render();
+      expect(pencil.isConnected).toBe(false);
+      const replacement = sheet.querySelector(`[aria-label="Edit ${renamed} tag"]`);
+      expect(replacement).not.toBeNull();
+      await act(async () => completeRename());
+      expect(document.activeElement).toBe(buttonWithText(sheet, "Done"));
       expect(buttonWithText(sheet, `${renamed}1`).getAttribute("aria-pressed")).toBe("true");
     } finally {
       await unmount();

@@ -1222,10 +1222,11 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     ];
 
     const onClose = vi.fn();
-    const { container, unmount } = await renderInAppRoot({ onClose });
+    const { unmount } = await renderInAppRoot({ onClose });
 
     try {
-      const tileButton = container.querySelector<HTMLButtonElement>(
+      const panel = document.querySelector('[role="dialog"][aria-label="Item details"]')!;
+      const tileButton = panel.querySelector<HTMLButtonElement>(
         'button[aria-label="Preview Downtown view"]',
       )!;
       expect(tileButton).not.toBeNull();
@@ -1375,10 +1376,11 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
         },
       ],
     });
-    const { container, rerender, unmount } = await renderInAppRoot({ item: itemA, notes: [] });
+    const { rerender, unmount } = await renderInAppRoot({ item: itemA, notes: [] });
 
     try {
-      const tileButton = container.querySelector<HTMLButtonElement>(
+      const panel = document.querySelector('[role="dialog"][aria-label="Item details"]')!;
+      const tileButton = panel.querySelector<HTMLButtonElement>(
         'button[aria-label="Preview shot.png"]',
       )!;
       await act(async () => {

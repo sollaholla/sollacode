@@ -122,8 +122,9 @@ export function VibeTagFilterBar({
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const renameTag = useAtomCommand(vibeEnvironment.renameTag, { reportFailure: false });
 
-  const filterSheetRef = useRef<HTMLDivElement>(null);
+  const filterDoneRef = useRef<HTMLButtonElement>(null);
   const editTriggerRef = useRef<HTMLButtonElement>(null);
+  const desktopFilterRef = useRef<HTMLDivElement>(null);
   const [editing, setEditing] = useState<EditableTagTarget | null>(null);
   const [nameDraft, setNameDraft] = useState("");
   const [colorDraft, setColorDraft] = useState<VibeTagColor | null>(null);
@@ -246,11 +247,15 @@ export function VibeTagFilterBar({
         // Keep active filter in sync if the renamed tag was toggled on.
         const fromLower = editing.key;
         const toLower = nextTag.trim().toLowerCase();
-        if (fromLower !== toLower && filter.tags.has(fromLower)) {
-          const nextTags = new Set(filter.tags);
-          nextTags.delete(fromLower);
-          nextTags.add(toLower);
-          onChangeFilter({ ...filter, tags: nextTags });
+        if (fromLower !== toLower) {
+          // The old pencil is removed when the renamed tag arrives in the snapshot.
+          editTriggerRef.current = null;
+          if (filter.tags.has(fromLower)) {
+            const nextTags = new Set(filter.tags);
+            nextTags.delete(fromLower);
+            nextTags.add(toLower);
+            onChangeFilter({ ...filter, tags: nextTags });
+          }
         }
       } else {
         const styleKey = `${editing.kind}:${editing.key}`;
@@ -479,7 +484,13 @@ export function VibeTagFilterBar({
   return (
     <>
       {/* Desktop inline tag filter bar (hidden on mobile where tags open in a popup) */}
-      <div className="hidden flex-wrap items-center gap-1.5 border-b border-border/70 bg-card/30 px-5 py-2 md:flex">
+      <div
+        role="group"
+        aria-label="Tag filters"
+        ref={desktopFilterRef}
+        tabIndex={-1}
+        className="hidden flex-wrap items-center gap-1.5 border-b border-border/70 bg-card/30 px-5 py-2 md:flex"
+      >
         <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
           <TagIcon className="size-3" />
           <span>Filter</span>
@@ -556,10 +567,7 @@ export function VibeTagFilterBar({
         open={Boolean(mobilePopupOpen)}
         onOpenChange={(open) => onMobilePopupOpenChange?.(open)}
       >
-        <DialogContent
-          ref={filterSheetRef}
-          className="sm:max-w-md max-md:[&_button[data-slot=button]]:min-h-11 max-md:[&_button[data-slot=button]]:min-w-11 pointer-coarse:[&_button[data-slot=button]]:min-h-11 pointer-coarse:[&_button[data-slot=button]]:min-w-11"
-        >
+        <DialogContent className="sm:max-w-md" closeButtonTouchTarget>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 pr-8 text-base">
               <TagIcon className="size-4 shrink-0 text-muted-foreground" />
@@ -608,6 +616,7 @@ export function VibeTagFilterBar({
           <DialogFooter className="flex-row flex-wrap items-center justify-between gap-2">
             {activeFilter ? (
               <Button
+                touchTarget
                 type="button"
                 size="sm"
                 variant="ghost"
@@ -621,7 +630,13 @@ export function VibeTagFilterBar({
                 {items.length} {items.length === 1 ? "item" : "items"}
               </span>
             )}
-            <Button type="button" size="sm" onClick={() => onMobilePopupOpenChange?.(false)}>
+            <Button
+              touchTarget
+              ref={filterDoneRef}
+              type="button"
+              size="sm"
+              onClick={() => onMobilePopupOpenChange?.(false)}
+            >
               Done
             </Button>
           </DialogFooter>
@@ -631,11 +646,12 @@ export function VibeTagFilterBar({
       {/* Edit tag name & color dialog */}
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>
         <DialogContent
-          className="sm:max-w-sm max-md:[&_button[data-slot=button]]:min-h-11 max-md:[&_button[data-slot=button]]:min-w-11 pointer-coarse:[&_button[data-slot=button]]:min-h-11 pointer-coarse:[&_button[data-slot=button]]:min-w-11"
+          className="sm:max-w-sm"
+          closeButtonTouchTarget
           finalFocus={() =>
             editTriggerRef.current?.isConnected
               ? editTriggerRef.current
-              : (filterSheetRef.current ?? true)
+              : (filterDoneRef.current ?? desktopFilterRef.current ?? true)
           }
         >
           <DialogHeader>
@@ -712,6 +728,7 @@ export function VibeTagFilterBar({
           ) : null}
           <DialogFooter className="flex-row flex-wrap items-center justify-between gap-2 sm:justify-between">
             <Button
+              touchTarget
               type="button"
               size="sm"
               variant="ghost"
@@ -723,6 +740,7 @@ export function VibeTagFilterBar({
             </Button>
             <div className="flex items-center gap-2">
               <Button
+                touchTarget
                 type="button"
                 size="sm"
                 variant="ghost"
@@ -732,6 +750,7 @@ export function VibeTagFilterBar({
                 Cancel
               </Button>
               <Button
+                touchTarget
                 type="button"
                 size="sm"
                 disabled={saving || nameDraft.trim().length === 0}
