@@ -629,7 +629,7 @@ describe("VibeBoardPage", () => {
     "browser geometry keeps the Done archive control above the gesture area",
     async () => {
       fixture.boardResult = AsyncResult.success({
-        ...makeSnapshot({ items: [makeItem("shipped", "done")] }),
+        ...makeSnapshot({ items: [{ ...makeItem("shipped", "done"), workspaceKind: "worktree" }] }),
         usesWorktrees: true,
       });
       const { page } = await import("vite-plus/test/browser");
@@ -1423,7 +1423,7 @@ describe("VibeBoardPage", () => {
       const badge = container.querySelector('[data-testid="vibe-board-status-badge"]');
       expect(badge?.textContent?.trim()).toBe("Deploying");
       expect(badge?.getAttribute("aria-label")).toBe(
-        "Deploying: 1 release deployment queued or running",
+        "Deploying — 1 release deployment queued or running, 1 active agent running",
       );
 
       // Done column counts merging + ready-to-release (2), while shipped worktree item moves to Shipped archive (1).

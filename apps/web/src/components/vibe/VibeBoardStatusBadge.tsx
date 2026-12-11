@@ -77,11 +77,11 @@ export function VibeBoardStatusBadge({
         data-testid="vibe-board-status-badge"
         data-status-kind={status.kind}
         data-draining={status.isDraining ? "true" : undefined}
-        aria-label={description}
         className={badgeClassName}
       >
         <StatusIcon kind={status.kind} />
-        {status.label}
+        <span aria-hidden="true">{status.label}</span>
+        <span className="sr-only">{description}</span>
       </span>
     );
   }

@@ -90,8 +90,17 @@ export function formatVibeBoardDisplayStatusTitle(status: VibeBoardDisplayStatus
   switch (status.kind) {
     case "deploying": {
       const deployment = status.activeDeployCount === 1 ? "deployment" : "deployments";
-      const activity = `Deploying: ${status.activeDeployCount} release ${deployment} queued or running`;
-      return status.isSchedulerEnabled ? activity : `${activity}. The item scheduler is paused.`;
+      const activity = `Deploying — ${status.activeDeployCount} release ${deployment} queued or running`;
+      if (!status.isSchedulerEnabled) {
+        if (status.isDraining) {
+          return `${activity} (board is paused — ${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} finishing)`;
+        }
+        return `${activity} (board is paused)`;
+      }
+      if (status.activeAgents > 0) {
+        return `${activity}, ${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} running`;
+      }
+      return activity;
     }
     case "running":
       return `${status.activeAgents} active ${status.activeAgents === 1 ? "agent" : "agents"} running`;

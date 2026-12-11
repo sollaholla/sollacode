@@ -348,10 +348,13 @@ describe("VibeOverviewPage", () => {
       const summary = cards.map((card) => {
         const badge = card.querySelector('[data-testid="vibe-board-status-badge"]');
         const icon = badge?.querySelector("svg");
+        const visibleLabel = badge?.querySelector<HTMLElement>('span[aria-hidden="true"]');
+        const srDescription = badge?.querySelector<HTMLElement>(".sr-only");
         return {
           title: card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent,
-          badge: badge?.textContent?.trim(),
-          ariaLabel: badge?.getAttribute("aria-label"),
+          badge: visibleLabel?.textContent?.trim(),
+          srDescription: srDescription?.textContent?.trim(),
+          hasAriaLabel: badge?.hasAttribute("aria-label"),
           hasNativeTitle: badge?.hasAttribute("title"),
           iconAriaHidden: icon?.getAttribute("aria-hidden"),
         };
@@ -361,42 +364,48 @@ describe("VibeOverviewPage", () => {
         {
           title: "Gamma Active",
           badge: "Running",
-          ariaLabel: "2 active agents running",
+          srDescription: "2 active agents running",
+          hasAriaLabel: false,
           hasNativeTitle: false,
           iconAriaHidden: "true",
         },
         {
           title: "Zeta Draining",
           badge: "Pausing",
-          ariaLabel: "Board is paused — 1 active agent finishing",
+          srDescription: "Board is paused — 1 active agent finishing",
+          hasAriaLabel: false,
           hasNativeTitle: false,
           iconAriaHidden: "true",
         },
         {
           title: "Epsilon Reviewing",
           badge: "Running",
-          ariaLabel: "1 active agent running",
+          srDescription: "1 active agent running",
+          hasAriaLabel: false,
           hasNativeTitle: false,
           iconAriaHidden: "true",
         },
         {
           title: "Beta Unopened",
           badge: "Idle",
-          ariaLabel: "Board is enabled and idle — no active agents",
+          srDescription: "Board is enabled and idle — no active agents",
+          hasAriaLabel: false,
           hasNativeTitle: false,
           iconAriaHidden: "true",
         },
         {
           title: "Alpha Empty",
           badge: "Idle",
-          ariaLabel: "Board is enabled and idle — no active agents",
+          srDescription: "Board is enabled and idle — no active agents",
+          hasAriaLabel: false,
           hasNativeTitle: false,
           iconAriaHidden: "true",
         },
         {
           title: "Delta Paused",
           badge: "Paused",
-          ariaLabel: "Board is paused — queued items will not start automatically",
+          srDescription: "Board is paused — queued items will not start automatically",
+          hasAriaLabel: false,
           hasNativeTitle: false,
           iconAriaHidden: "true",
         },
@@ -407,13 +416,19 @@ describe("VibeOverviewPage", () => {
     }
   });
 
-  it("shows Deploying badge during active deploys, counts merging under Done and active agents, and preserves passed-reviews footer when shipped", async () => {
+  it("shows Deploying badge during active deploys, counts merging under Done and active agents, and handles shipped vs failed-only review footers", async () => {
     fixture.projects = [
       {
         environmentId: "env-1" as EnvironmentId,
         id: "proj-deploying" as ProjectId,
         title: "Acme Deploying",
         workspaceRoot: "/Users/me/acme-deploying",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-needs-you" as ProjectId,
+        title: "Acme Needs You",
+        workspaceRoot: "/Users/me/acme-needs-you",
       },
       {
         environmentId: "env-1" as EnvironmentId,
@@ -427,6 +442,12 @@ describe("VibeOverviewPage", () => {
         title: "Acme Shipped",
         workspaceRoot: "/Users/me/acme-shipped",
       },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-revised-only" as ProjectId,
+        title: "Acme Revised Only",
+        workspaceRoot: "/Users/me/acme-revised-only",
+      },
     ];
 
     fixture.boards = [
@@ -434,6 +455,10 @@ describe("VibeOverviewPage", () => {
         status: "paused",
         counts: { queued: 0, working: 0, reviewing: 0, merging: 0, done: 0, needsYou: 0 },
         activeDeployCount: 1,
+      }),
+      makeBoardSummary("proj-needs-you", {
+        status: "running",
+        counts: { queued: 0, working: 0, reviewing: 0, merging: 0, done: 0, needsYou: 1 },
       }),
       makeBoardSummary("proj-merging", {
         status: "running",
@@ -454,6 +479,12 @@ describe("VibeOverviewPage", () => {
         reviewsPassed: 4,
         reviewsFailed: 1,
       }),
+      makeBoardSummary("proj-revised-only", {
+        status: "paused",
+        counts: { queued: 0, working: 0, reviewing: 0, merging: 0, done: 0, needsYou: 0 },
+        reviewsPassed: 0,
+        reviewsFailed: 2,
+      }),
     ];
     fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
 
@@ -472,7 +503,7 @@ describe("VibeOverviewPage", () => {
       const cards = [...container.querySelectorAll("button")].filter((btn) =>
         btn.querySelector('[data-testid="vibe-board-status-badge"]'),
       );
-      expect(cards).toHaveLength(3);
+      expect(cards).toHaveLength(5);
 
       const byTitle = new Map(
         cards.map((card) => [
@@ -481,19 +512,30 @@ describe("VibeOverviewPage", () => {
         ]),
       );
 
-      // Both active-agent and deploying boards rank above the idle shipped board.
+      // Active-agent board sorts first, actively deploying board tie-breaks ahead of idle needsYou, then idle boards.
       const orderedTitles = cards.map(
         (card) => card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent,
       );
-      expect(orderedTitles).toEqual(["Acme Merging", "Acme Deploying", "Acme Shipped"]);
+      expect(orderedTitles).toEqual([
+        "Acme Merging",
+        "Acme Deploying",
+        "Acme Needs You",
+        "Acme Revised Only",
+        "Acme Shipped",
+      ]);
 
-      // Deploying card shows "Deploying" badge even with 0 active item agents and paused scheduler.
-      const deployingBadge = byTitle
-        .get("Acme Deploying")
-        ?.querySelector('[data-testid="vibe-board-status-badge"]');
-      expect(deployingBadge?.textContent?.trim()).toBe("Deploying");
-      expect(deployingBadge?.getAttribute("aria-label")).toBe(
-        "Deploying: 1 release deployment queued or running. The item scheduler is paused.",
+      // Deploying card shows "Deploying" badge via ARIA-valid sr-only description and paused indicator in footer.
+      const deployingCard = byTitle.get("Acme Deploying")!;
+      const deployingBadge = deployingCard.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(deployingBadge?.hasAttribute("aria-label")).toBe(false);
+      expect(deployingBadge?.querySelector('span[aria-hidden="true"]')?.textContent?.trim()).toBe(
+        "Deploying",
+      );
+      expect(deployingBadge?.querySelector(".sr-only")?.textContent?.trim()).toBe(
+        "Deploying — 1 release deployment queued or running (board is paused)",
+      );
+      expect(deployingCard.textContent).toContain(
+        "1 release deployment in progress · Scheduler paused",
       );
 
       // Merging card keeps Review at 0 (not merging, not readyToRelease), Done at 3, and active agents at 1.
@@ -503,10 +545,17 @@ describe("VibeOverviewPage", () => {
       expect(mergingCard.textContent).not.toContain("ready");
       expect(mergingCard.textContent).toContain("3Done");
 
-      // Shipped card has Done at 0 but still shows its passed-reviews summary in the footer.
+      // Shipped card has Done at 0 but still shows its passed-reviews summary with green check icon.
       const shippedCard = byTitle.get("Acme Shipped")!;
       expect(shippedCard.textContent).toContain("0Done");
       expect(shippedCard.textContent).toContain("4 passed · 1 revised");
+      expect(shippedCard.querySelector("svg.text-emerald-500")).not.toBeNull();
+
+      // Failed-only reviews card shows neutral revised count without a green checkmark or "0 passed".
+      const revisedOnlyCard = byTitle.get("Acme Revised Only")!;
+      expect(revisedOnlyCard.textContent).toContain("2 revised");
+      expect(revisedOnlyCard.textContent).not.toContain("0 passed");
+      expect(revisedOnlyCard.querySelector("svg.text-emerald-500")).toBeNull();
     } finally {
       await act(async () => root.unmount());
       container.remove();

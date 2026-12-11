@@ -25,8 +25,10 @@ import {
   ArrowUpRightIcon,
   BotIcon,
   CheckCircle2Icon,
+  CloudUploadIcon,
   KanbanSquareIcon,
   RefreshCwIcon,
+  RotateCcwIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -127,6 +129,9 @@ function compareOverviewEntries(left: OverviewCardEntry, right: OverviewCardEntr
   const leftActiveAgents = left.displayStatus?.activeAgents ?? 0;
   const rightActiveAgents = right.displayStatus?.activeAgents ?? 0;
   if (rightActiveAgents !== leftActiveAgents) return rightActiveAgents - leftActiveAgents;
+  const leftActiveDeploys = left.displayStatus?.activeDeployCount ?? 0;
+  const rightActiveDeploys = right.displayStatus?.activeDeployCount ?? 0;
+  if (rightActiveDeploys !== leftActiveDeploys) return rightActiveDeploys - leftActiveDeploys;
   if (right.needsYou !== left.needsYou) return right.needsYou - left.needsYou;
   if (right.readyToRelease !== left.readyToRelease) {
     return right.readyToRelease - left.readyToRelease;
@@ -289,13 +294,31 @@ function VibeProjectCard({
           Active:{" "}
           <span className="font-medium text-foreground">{board.activeTitles.join(", ")}</span>
         </div>
-      ) : board && (board.reviewsPassed > 0 || board.reviewsFailed > 0) ? (
+      ) : displayStatus?.kind === "deploying" ? (
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" />
+          <CloudUploadIcon
+            className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400"
+            aria-hidden="true"
+          />
+          <span>
+            {displayStatus.activeDeployCount}{" "}
+            {displayStatus.activeDeployCount === 1 ? "release deployment" : "release deployments"}{" "}
+            in progress
+            {!displayStatus.isSchedulerEnabled ? " · Scheduler paused" : ""}
+          </span>
+        </div>
+      ) : board && board.reviewsPassed > 0 ? (
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
           <span>
             {board.reviewsPassed} passed
             {board.reviewsFailed > 0 ? ` · ${board.reviewsFailed} revised` : ""}
           </span>
+        </div>
+      ) : board && board.reviewsFailed > 0 ? (
+        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <RotateCcwIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span>{board.reviewsFailed} revised</span>
         </div>
       ) : (
         <div className="text-xs text-muted-foreground">

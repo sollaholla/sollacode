@@ -230,7 +230,17 @@ describe("formatVibeBoardDisplayStatusTitle", () => {
           activeDeployCount: 1,
         }),
       ),
-    ).toBe("Deploying: 1 release deployment queued or running");
+    ).toBe("Deploying — 1 release deployment queued or running");
+
+    expect(
+      formatVibeBoardDisplayStatusTitle(
+        resolveVibeBoardDisplayStatus({
+          boardStatus: "running",
+          activeAgents: 2,
+          activeDeployCount: 1,
+        }),
+      ),
+    ).toBe("Deploying — 1 release deployment queued or running, 2 active agents running");
 
     expect(
       formatVibeBoardDisplayStatusTitle(
@@ -240,7 +250,19 @@ describe("formatVibeBoardDisplayStatusTitle", () => {
           activeDeployCount: 2,
         }),
       ),
-    ).toBe("Deploying: 2 release deployments queued or running. The item scheduler is paused.");
+    ).toBe("Deploying — 2 release deployments queued or running (board is paused)");
+
+    expect(
+      formatVibeBoardDisplayStatusTitle(
+        resolveVibeBoardDisplayStatus({
+          boardStatus: "paused",
+          activeAgents: 1,
+          activeDeployCount: 1,
+        }),
+      ),
+    ).toBe(
+      "Deploying — 1 release deployment queued or running (board is paused — 1 active agent finishing)",
+    );
 
     expect(
       formatVibeBoardDisplayStatusTitle(
