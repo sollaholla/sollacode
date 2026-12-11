@@ -8375,4 +8375,138 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
         }),
       ),
   );
+
+  it.effect(
+    "moveItem with pauseAutoDequeue stops an active item without Auto launching the next queued item",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const active = yield* startItem(world, "Active item");
+        const topQueued = yield* boards.createItem({
+          projectId,
+          title: "Top queued item",
+          description: "",
+        });
+        const targetQueued = yield* boards.createItem({
+          projectId,
+          title: "Target item to start",
+          description: "",
+        });
+
+        assert.strictEqual((yield* boards.ensureBoard(projectId)).autoDequeue, true);
+
+        // Stop the active item with pauseAutoDequeue=true.
+        const stopped = yield* boards.moveItem({
+          itemId: active.itemId,
+          beforeItemId: null,
+          pauseAutoDequeue: true,
+        });
+        assert.strictEqual(stopped.status, "queued");
+        assert.ok(
+          world.commands.some(
+            (command) =>
+              command.type === "thread.turn.interrupt" &&
+              command.threadId === active.workerThreadId,
+          ),
+        );
+
+        // Board stays running (not paused), but autoDequeue switches to false so Auto does not race.
+        const board = yield* boards.ensureBoard(projectId);
+        assert.strictEqual(board.status, "running");
+        assert.strictEqual(board.autoDequeue, false);
+
+        // Scheduler drain must NOT auto-claim topQueued.
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(topQueued.itemId)).status, "queued");
+        assert.strictEqual((yield* getItem(active.itemId)).status, "queued");
+
+        // User can now start their chosen targetQueued item immediately without resuming the board.
+        const started = yield* boards.startItem(targetQueued.itemId);
+        assert.strictEqual(started.status, "working");
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(targetQueued.itemId)).status, "working");
+        assert.strictEqual((yield* getItem(topQueued.itemId)).status, "queued");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "startItem with replaceItemId atomically swaps an active item back to the front of the queue when slots are full with autoDequeue enabled",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 1, autoDequeue: true });
+
+        const active = yield* startItem(world, "Running item");
+        const topQueued = yield* boards.createItem({
+          projectId,
+          title: "Top queued item",
+          description: "",
+        });
+        const target = yield* boards.createItem({
+          projectId,
+          title: "Urgent bottom item",
+          description: "",
+        });
+
+        // Direct startItem fails when all slots are busy.
+        const busyFailure = yield* Effect.flip(boards.startItem(target.itemId));
+        assert.strictEqual(busyFailure._tag, "VibeInvalidRequestError");
+
+        // Atomic swap stops active (returning it to front of queue) and starts target immediately.
+        const started = yield* boards.startItem(target.itemId, {
+          replaceItemId: active.itemId,
+        });
+        assert.strictEqual(started.status, "working");
+        assert.strictEqual((yield* getItem(active.itemId)).status, "queued");
+        assert.strictEqual((yield* getItem(topQueued.itemId)).status, "queued");
+        assert.isBelow(
+          (yield* getItem(active.itemId)).position,
+          (yield* getItem(topQueued.itemId)).position,
+        );
+        assert.ok(
+          world.commands.some(
+            (command) =>
+              command.type === "thread.turn.interrupt" &&
+              command.threadId === active.workerThreadId,
+          ),
+        );
+
+        // autoDequeue remains enabled, and scheduler drain dispatches target without reclaiming active.
+        assert.strictEqual((yield* boards.ensureBoard(projectId)).autoDequeue, true);
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(target.itemId)).status, "working");
+        assert.ok((yield* getItem(target.itemId)).workerThreadId);
+        assert.strictEqual((yield* getItem(active.itemId)).status, "queued");
+
+        // Swapping out an in-review item interrupts its reviewer and bumps reviewRoundLimit without burning a round.
+        const review = yield* handInAndOpenReview(world, target.itemId);
+        const limitBeforeSwap = (yield* getItem(target.itemId)).reviewRoundLimit;
+        const swappedIn = yield* boards.startItem(topQueued.itemId, {
+          replaceItemId: target.itemId,
+        });
+        assert.strictEqual(swappedIn.status, "working");
+        const returnedReviewItem = yield* getItem(target.itemId);
+        assert.strictEqual(returnedReviewItem.status, "queued");
+        assert.strictEqual(returnedReviewItem.reviewRoundLimit, limitBeforeSwap + 1);
+        assert.ok(
+          world.commands.some(
+            (command) =>
+              command.type === "thread.turn.interrupt" &&
+              command.threadId === review.reviewerThreadId,
+          ),
+        );
+
+        // Rejects swapping a non-active item (already queued).
+        const invalidReplace = yield* Effect.flip(
+          boards.startItem(active.itemId, { replaceItemId: target.itemId }),
+        );
+        assert.strictEqual(invalidReplace._tag, "VibeInvalidRequestError");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });

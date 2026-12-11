@@ -220,6 +220,14 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For move_item: place itemId just before this queued item id, or null/omit to move to the end of the queue.",
   }),
+  pauseAutoDequeue: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For move_item when returning an active item to the queue: pass true to switch autoDequeue to false (Manual) so Auto does not immediately launch the next queued item.",
+  }),
+  replaceItemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
+    description:
+      "For start_item when concurrency slots are full: optional active (working/reviewing) item id on the same board to stop and return to the front of the queue atomically so itemId can take its slot.",
+  }),
   reviewId: Schema.optional(Schema.NullOr(VibeReviewId)).annotate({
     description:
       "For accept_item: optional specific graded review round id to accept and roll back to (reviews before or at a merge conflict or deployment error cannot be accepted). Omit to accept the latest eligible graded review or current work.",

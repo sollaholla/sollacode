@@ -4,9 +4,9 @@ import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   DndContext,
+  DragOverlay,
+  MeasuringStrategy,
   PointerSensor,
-  closestCenter,
-  pointerWithin,
   useDraggable,
   useDroppable,
   useSensor,
@@ -17,6 +17,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { createPortal } from "react-dom";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -103,6 +104,7 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  SquareIcon,
   TagIcon,
   Trash2Icon,
   Undo2Icon,
@@ -210,6 +212,19 @@ import {
   VIBE_PRIORITY_META,
   vibeCustomTagClassName,
 } from "./vibeTags";
+import {
+  applyOptimisticQueueOrder,
+  DONE_DROPPABLE_ID,
+  IN_PROGRESS_DROPPABLE_ID,
+  isVibeItemSwappable,
+  QUEUE_DROPPABLE_ID,
+  reorderQueuedIds,
+  resolveVibeBoardCollision,
+  shouldClearOptimisticQueueOrder,
+  type OptimisticQueueOrder,
+  type VibeDragItemData,
+  type VibeDragItemKind,
+} from "./vibeBoardDnd";
 import { buildVibeRolePresets } from "./vibePresets";
 
 const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
@@ -316,9 +331,6 @@ function writeRememberedAutoIntakeModel(
   map[mapKey] = selection;
   writeAutoIntakeModelMap(map);
 }
-const QUEUE_DROPPABLE_ID = "vibe-column-queue";
-const IN_PROGRESS_DROPPABLE_ID = "vibe-column-in-progress";
-const DONE_DROPPABLE_ID = "vibe-column-done";
 const COLUMN_BODY_CLASS =
   "flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3";
 
@@ -960,6 +972,12 @@ export function stripMarkdownPreview(text: string): string {
     .trim();
 }
 
+interface SwappableActiveOption {
+  readonly itemId: VibeItemId;
+  readonly title: string;
+  readonly status: VibeItem["status"];
+}
+
 function VibeItemCard({
   item,
   latestNote,
@@ -969,21 +987,37 @@ function VibeItemCard({
   onSelect,
   onStart,
   startDisabled,
+  startTooltip,
+  swapOptions,
+  swapCapacityLabel,
+  onSwapStart,
+  onStop,
+  stopDisabled,
+  stopTooltip,
   dragHandleProps,
   dragHandleLabel,
   mobileActions,
+  isOverlay,
 }: {
   readonly item: VibeItem;
   readonly latestNote: VibeNote | undefined;
   readonly latestReview: VibeReview | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
-  readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  readonly onSelect?: ((event: ReactMouseEvent<HTMLButtonElement>) => void) | undefined;
   readonly onStart?: (() => void) | undefined;
   readonly startDisabled?: boolean | undefined;
+  readonly startTooltip?: string | undefined;
+  readonly swapOptions?: ReadonlyArray<SwappableActiveOption> | undefined;
+  readonly swapCapacityLabel?: string | undefined;
+  readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
+  readonly onStop?: (() => void) | undefined;
+  readonly stopDisabled?: boolean | undefined;
+  readonly stopTooltip?: string | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
+  readonly isOverlay?: boolean | undefined;
 }) {
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   const lowest =
@@ -997,180 +1031,232 @@ function VibeItemCard({
   const tags = item.tags ?? [];
   const attachmentsCount = item.attachments?.length ?? 0;
   const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
-  const hasMobileActions = (mobileActions?.length ?? 0) > 0;
+  const hasMetadataRow = Boolean(item.reviewRound > 0 || item.branch || attachmentsCount > 0);
+  const hasMobileActions = !isOverlay && (mobileActions?.length ?? 0) > 0;
+  const hasSwapMenu = !isOverlay && Boolean(onSwapStart && (swapOptions?.length ?? 0) > 0);
+  const hasQuickAction = !isOverlay && Boolean(hasSwapMenu || onStart || onStop);
+
+  const cardBody = (
+    <>
+      <div className="flex w-full flex-wrap items-start justify-between gap-x-2 gap-y-1">
+        <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-[13px] font-medium leading-snug text-foreground">
+          {item.title}
+        </span>
+        {cancelled ? (
+          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+            Cancelled
+          </span>
+        ) : item.mergePriority && item.status !== "done" ? (
+          <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+            <AlertTriangleIcon className="size-2.5" />
+            Merge priority
+          </span>
+        ) : isConsultingAdvisor ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
+            <CompassIcon className="size-2.5" />
+            Advisor
+          </span>
+        ) : item.status === "ready-to-release" ? (
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+            <RocketIcon className="size-2.5" />
+            Ready to release
+          </span>
+        ) : item.status === "merging" ? (
+          <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+            {item.releaseThreadId ? "Release audit…" : "Merging…"}
+          </span>
+        ) : (item.status === "working" || item.status === "reviewing") &&
+          item.releaseApprovedAt != null ? (
+          <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
+            Resolving merge…
+          </span>
+        ) : item.status === "done" ? (
+          <div className="flex min-w-0 max-w-full flex-[0_1_auto] items-center gap-1">
+            {item.releaseVersion ? (
+              <span className="inline-flex min-w-0 items-center gap-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <TagIcon className="size-2.5 shrink-0" />
+                <span className="min-w-0 truncate" title={item.releaseVersion}>
+                  {item.releaseVersion}
+                </span>
+              </span>
+            ) : null}
+            {lowest ? (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <CheckCircle2Icon className="size-2.5" />
+                {lowest}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {hasTagRow ? (
+        <div className="flex flex-wrap items-center gap-1">
+          {item.priority ? (
+            <span
+              className={cn(
+                "block max-w-full truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
+              )}
+            >
+              {resolvePriorityPresentation(item.priority, tagStyles).label}
+            </span>
+          ) : null}
+          {item.itemType ? (
+            <span
+              className={cn(
+                "block max-w-full truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
+              )}
+            >
+              {resolveItemTypePresentation(item.itemType, tagStyles).label}
+            </span>
+          ) : null}
+          {tags.slice(0, 3).map((tag) => (
+            <span
+              key={tag}
+              className={cn(
+                "block max-w-full truncate md:max-w-[min(100%,7.5rem)] rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                vibeCustomTagClassName(tag, tagStyles),
+              )}
+            >
+              {tag}
+            </span>
+          ))}
+          {tags.length > 3 ? (
+            <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+              +{tags.length - 3}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {item.attention ? (
+        <div
+          className={cn(
+            "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed",
+            cancelled
+              ? "border-border bg-muted/40 text-muted-foreground"
+              : "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+          )}
+        >
+          {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
+          <span className="line-clamp-2 min-w-0 wrap-anywhere">{item.attention.message}</span>
+        </div>
+      ) : latestNote ? (
+        <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+          {stripMarkdownPreview(latestNote.text)}
+        </p>
+      ) : item.description ? (
+        <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+          {stripMarkdownPreview(item.description)}
+        </p>
+      ) : null}
+
+      {hasMetadataRow && !hasQuickAction ? (
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+          {item.reviewRound > 0 ? (
+            <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+              Round {item.reviewRound}
+            </span>
+          ) : null}
+          {lowest && item.status !== "done" ? (
+            <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+              Last {lowest}
+            </span>
+          ) : null}
+          {attachmentsCount > 0 ? (
+            <span className="inline-flex items-center gap-0.5 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
+              <PaperclipIcon className="size-2.5" />
+              {attachmentsCount}
+            </span>
+          ) : null}
+          {item.branch ? (
+            <span className="inline-flex min-w-0 max-w-[min(100%,11rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              <GitBranchIcon className="size-2.5 shrink-0" />
+              <span className="truncate">{item.branch}</span>
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </>
+  );
 
   return (
     <div
       className={cn(
-        "group flex min-w-0 items-start gap-1.5 rounded-xl border bg-card p-3.5 text-left shadow-2xs transition-[border-color,background-color,box-shadow]",
-        selected
-          ? "border-primary/70 bg-primary/[0.04] ring-1 ring-primary/35 shadow-sm"
-          : "border-border/80 hover:border-primary/40 hover:shadow-xs",
+        "group flex min-w-0 flex-col gap-2 rounded-xl border bg-card p-3.5 text-left shadow-2xs transition-[border-color,background-color,box-shadow]",
+        isOverlay
+          ? "border-primary/60 bg-card shadow-lg"
+          : selected
+            ? "border-primary/70 bg-primary/[0.04] ring-1 ring-primary/35 shadow-sm"
+            : "border-border/80 hover:border-primary/40 hover:shadow-xs",
       )}
     >
-      {dragHandleProps ? (
-        <button
-          type="button"
-          aria-label={dragHandleLabel ?? `Drag ${item.title}`}
-          className={cn(
-            "mt-0.5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing",
-            hasMobileActions ? "hidden md:flex" : "flex max-md:size-9",
-          )}
-          {...dragHandleProps}
-        >
-          <GripVerticalIcon className="size-3.5" />
-        </button>
-      ) : null}
-      {hasMobileActions ? (
-        <Menu>
-          <MenuTrigger
-            aria-label={`Reorder or move ${item.title}`}
-            className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
-            onClick={(event) => event.stopPropagation()}
+      <div className="flex min-w-0 items-start gap-1.5">
+        {isOverlay ? (
+          <span
+            aria-hidden="true"
+            className="mt-0.5 hidden shrink-0 items-center justify-center rounded-md p-1 text-muted-foreground/70 md:flex"
           >
-            <GripVerticalIcon className="size-4" />
-          </MenuTrigger>
-          <MenuPopup align="start" side="bottom" className="min-w-44">
-            {mobileActions?.map((action) => (
-              <div key={action.id}>
-                {action.separatorBefore ? <MenuSeparator /> : null}
-                <MenuItem
-                  disabled={action.disabled}
-                  onClick={() => {
-                    action.onSelect();
-                  }}
-                >
-                  {action.icon}
-                  <span>{action.label}</span>
-                </MenuItem>
-              </div>
-            ))}
-          </MenuPopup>
-        </Menu>
-      ) : null}
-      <button
-        id={vibeItemCardFocusId(item.itemId)}
-        type="button"
-        onClick={onSelect}
-        className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
-      >
-        <div className="flex w-full flex-wrap items-start justify-between gap-x-2 gap-y-1">
-          <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-[13px] font-medium leading-snug text-foreground">
-            {item.title}
+            <GripVerticalIcon className="size-3.5" />
           </span>
-          {cancelled ? (
-            <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-              Cancelled
-            </span>
-          ) : item.mergePriority && item.status !== "done" ? (
-            <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
-              <AlertTriangleIcon className="size-2.5" />
-              Merge priority
-            </span>
-          ) : isConsultingAdvisor ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300">
-              <CompassIcon className="size-2.5" />
-              Advisor
-            </span>
-          ) : item.status === "ready-to-release" ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-              <RocketIcon className="size-2.5" />
-              Ready to release
-            </span>
-          ) : item.status === "merging" ? (
-            <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
-              {item.releaseThreadId ? "Release audit…" : "Merging…"}
-            </span>
-          ) : (item.status === "working" || item.status === "reviewing") &&
-            item.releaseApprovedAt != null ? (
-            <span className="shrink-0 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:text-sky-300">
-              Resolving merge…
-            </span>
-          ) : item.status === "done" ? (
-            <div className="flex min-w-0 max-w-full flex-[0_1_auto] items-center gap-1">
-              {item.releaseVersion ? (
-                <span className="inline-flex min-w-0 items-center gap-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                  <TagIcon className="size-2.5 shrink-0" />
-                  <span className="min-w-0 truncate" title={item.releaseVersion}>
-                    {item.releaseVersion}
-                  </span>
-                </span>
-              ) : null}
-              {lowest ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                  <CheckCircle2Icon className="size-2.5" />
-                  {lowest}
-                </span>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-
-        {hasTagRow ? (
-          <div className="flex flex-wrap items-center gap-1">
-            {item.priority ? (
-              <span
-                className={cn(
-                  "block max-w-full truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
-                  resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
-                )}
-              >
-                {resolvePriorityPresentation(item.priority, tagStyles).label}
-              </span>
-            ) : null}
-            {item.itemType ? (
-              <span
-                className={cn(
-                  "block max-w-full truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
-                  resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
-                )}
-              >
-                {resolveItemTypePresentation(item.itemType, tagStyles).label}
-              </span>
-            ) : null}
-            {tags.slice(0, 3).map((tag) => (
-              <span
-                key={tag}
-                className={cn(
-                  "block max-w-full truncate md:max-w-[min(100%,7.5rem)] rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none",
-                  vibeCustomTagClassName(tag, tagStyles),
-                )}
-              >
-                {tag}
-              </span>
-            ))}
-            {tags.length > 3 ? (
-              <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
-                +{tags.length - 3}
-              </span>
-            ) : null}
-          </div>
-        ) : null}
-
-        {item.attention ? (
-          <div
+        ) : dragHandleProps ? (
+          <button
+            type="button"
+            aria-label={dragHandleLabel ?? `Drag ${item.title}`}
             className={cn(
-              "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed",
-              cancelled
-                ? "border-border bg-muted/40 text-muted-foreground"
-                : "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+              "mt-0.5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing",
+              hasMobileActions ? "hidden md:flex" : "flex max-md:size-9",
             )}
+            {...dragHandleProps}
           >
-            {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
-            <span className="line-clamp-2 min-w-0 wrap-anywhere">{item.attention.message}</span>
-          </div>
-        ) : latestNote ? (
-          <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
-            {stripMarkdownPreview(latestNote.text)}
-          </p>
-        ) : item.description ? (
-          <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
-            {stripMarkdownPreview(item.description)}
-          </p>
+            <GripVerticalIcon className="size-3.5" />
+          </button>
         ) : null}
-
-        {item.reviewRound > 0 || item.branch || attachmentsCount > 0 ? (
-          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+        {hasMobileActions ? (
+          <Menu>
+            <MenuTrigger
+              aria-label={`Reorder or move ${item.title}`}
+              className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <GripVerticalIcon className="size-4" />
+            </MenuTrigger>
+            <MenuPopup align="start" side="bottom" className="min-w-44">
+              {mobileActions?.map((action) => (
+                <div key={action.id}>
+                  {action.separatorBefore ? <MenuSeparator /> : null}
+                  <MenuItem
+                    disabled={action.disabled}
+                    onClick={() => {
+                      action.onSelect();
+                    }}
+                  >
+                    {action.icon}
+                    <span>{action.label}</span>
+                  </MenuItem>
+                </div>
+              ))}
+            </MenuPopup>
+          </Menu>
+        ) : null}
+        {isOverlay ? (
+          <div className="flex min-w-0 flex-1 flex-col gap-2 text-left">{cardBody}</div>
+        ) : (
+          <button
+            id={vibeItemCardFocusId(item.itemId)}
+            type="button"
+            onClick={onSelect}
+            className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {cardBody}
+          </button>
+        )}
+      </div>
+      {hasQuickAction ? (
+        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-border/50 pt-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
             {item.reviewRound > 0 ? (
               <span className="inline-flex items-center rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-muted-foreground">
                 Round {item.reviewRound}
@@ -1188,30 +1274,90 @@ function VibeItemCard({
               </span>
             ) : null}
             {item.branch ? (
-              <span className="inline-flex min-w-0 max-w-[min(100%,11rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              <span className="inline-flex min-w-0 max-w-[min(100%,10rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                 <GitBranchIcon className="size-2.5 shrink-0" />
                 <span className="truncate">{item.branch}</span>
               </span>
             ) : null}
           </div>
-        ) : null}
-      </button>
-      {onStart ? (
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          aria-label={`Start ${item.title}`}
-          disabled={startDisabled}
-          className="h-6 shrink-0 self-start border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
-          onClick={(event) => {
-            event.stopPropagation();
-            onStart();
-          }}
-        >
-          <PlayIcon className="size-2.5" />
-          Start
-        </Button>
+          {hasSwapMenu ? (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    aria-label={`Start ${item.title}`}
+                    disabled={startDisabled}
+                    title={startTooltip}
+                    className="ml-auto h-6 shrink-0 gap-1 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+                    onClick={(event) => event.stopPropagation()}
+                  />
+                }
+              >
+                <PlayIcon className="size-2.5" aria-hidden="true" />
+                Start
+                <ChevronDownIcon className="size-2.5 opacity-75" aria-hidden="true" />
+              </MenuTrigger>
+              <MenuPopup align="end" side="bottom" className="min-w-52 max-w-72">
+                <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                  {swapCapacityLabel
+                    ? `Slots full (${swapCapacityLabel}) — pause & swap:`
+                    : "Slots full — pause & swap:"}
+                </div>
+                <MenuSeparator />
+                {swapOptions?.map((active) => (
+                  <MenuItem
+                    key={active.itemId}
+                    disabled={startDisabled}
+                    onClick={() => onSwapStart?.(active)}
+                  >
+                    <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <span className="min-w-0 flex-1 truncate">{active.title}</span>
+                    <span className="shrink-0 text-[10px] text-muted-foreground">
+                      {active.status === "reviewing" ? "Review" : "Working"}
+                    </span>
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+          ) : onStart ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              aria-label={`Start ${item.title}`}
+              disabled={startDisabled}
+              title={startTooltip}
+              className="ml-auto h-6 shrink-0 border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+              onClick={(event) => {
+                event.stopPropagation();
+                onStart();
+              }}
+            >
+              <PlayIcon className="size-2.5" aria-hidden="true" />
+              Start
+            </Button>
+          ) : onStop ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              aria-label={`Stop ${item.title}`}
+              disabled={stopDisabled}
+              title={stopTooltip}
+              className="ml-auto h-6 shrink-0 border-border/80 bg-background/80 px-2 text-[11px] text-muted-foreground hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-800 dark:hover:text-amber-300"
+              onClick={(event) => {
+                event.stopPropagation();
+                onStop();
+              }}
+            >
+              <SquareIcon className="size-2.5 fill-current" aria-hidden="true" />
+              Stop
+            </Button>
+          ) : null}
+        </div>
       ) : null}
     </div>
   );
@@ -1226,6 +1372,10 @@ function SortableQueuedCard({
   onSelect,
   onStart,
   startDisabled,
+  startTooltip,
+  swapOptions,
+  swapCapacityLabel,
+  onSwapStart,
   mobileActions,
 }: {
   readonly item: VibeItem;
@@ -1236,18 +1386,30 @@ function SortableQueuedCard({
   readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly onStart?: (() => void) | undefined;
   readonly startDisabled?: boolean | undefined;
+  readonly startTooltip?: string | undefined;
+  readonly swapOptions?: ReadonlyArray<SwappableActiveOption> | undefined;
+  readonly swapCapacityLabel?: string | undefined;
+  readonly onSwapStart?: ((replaceItem: SwappableActiveOption) => void) | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: item.itemId,
+    data: { kind: "queued" } satisfies VibeDragItemData,
   });
   const style = {
-    transform: CSS.Transform.toString(transform),
+    transform: CSS.Translate.toString(transform),
     transition,
-    opacity: isDragging ? 0.5 : 1,
   };
   return (
-    <div ref={setNodeRef} style={style}>
+    <div
+      ref={setNodeRef}
+      style={style}
+      data-dragging={isDragging ? "true" : undefined}
+      className={cn(
+        isDragging &&
+          "opacity-30 [&>div]:border-dashed [&>div]:border-primary/45 [&>div]:bg-primary/[0.03]",
+      )}
+    >
       <VibeItemCard
         item={item}
         latestNote={latestNote}
@@ -1257,6 +1419,10 @@ function SortableQueuedCard({
         onSelect={onSelect}
         onStart={onStart}
         startDisabled={startDisabled}
+        startTooltip={startTooltip}
+        swapOptions={swapOptions}
+        swapCapacityLabel={swapCapacityLabel}
+        onSwapStart={onSwapStart}
         dragHandleProps={{ ...attributes, ...listeners }}
         dragHandleLabel={`Reorder ${item.title}`}
         mobileActions={mobileActions}
@@ -1291,6 +1457,9 @@ function DraggableActiveCard({
   tagStyles,
   selected,
   onSelect,
+  onStop,
+  stopDisabled,
+  stopTooltip,
   mobileActions,
 }: {
   readonly item: VibeItem;
@@ -1299,23 +1468,25 @@ function DraggableActiveCard({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
   readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  readonly onStop?: (() => void) | undefined;
+  readonly stopDisabled?: boolean | undefined;
+  readonly stopTooltip?: string | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
-  const canDrag =
-    item.status === "working" || item.status === "reviewing" || canAcceptNeedsYouItem(item);
-  const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
+  const isActiveStatus = item.status === "working" || item.status === "reviewing";
+  const canDrag = isActiveStatus || canAcceptNeedsYouItem(item);
+  const dragKind: VibeDragItemKind = isActiveStatus ? "active" : "needs-you";
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: item.itemId,
     disabled: !canDrag,
+    data: { kind: dragKind } satisfies VibeDragItemData,
   });
-  const style = transform
-    ? {
-        transform: CSS.Translate.toString(transform),
-        opacity: isDragging ? 0.65 : 1,
-        zIndex: isDragging ? 30 : undefined,
-      }
-    : undefined;
   return (
-    <div ref={setNodeRef} style={style}>
+    <div
+      ref={setNodeRef}
+      data-dragging={isDragging ? "true" : undefined}
+      className={cn(isDragging && "opacity-35 [&>div]:border-dashed [&>div]:border-primary/45")}
+    >
       <VibeItemCard
         item={item}
         latestNote={latestNote}
@@ -1323,6 +1494,9 @@ function DraggableActiveCard({
         tagStyles={tagStyles}
         selected={selected}
         onSelect={onSelect}
+        onStop={onStop}
+        stopDisabled={stopDisabled}
+        stopTooltip={stopTooltip}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
         dragHandleLabel={`Drag ${item.title} to Queue or Done`}
         mobileActions={mobileActions}
@@ -1335,12 +1509,14 @@ function InProgressDropColumn({
   hidden,
   panelProps,
   draggingQueuedItem,
+  dropHint,
   header,
   children,
 }: {
   readonly hidden: boolean;
   readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
   readonly draggingQueuedItem: boolean;
+  readonly dropHint?: string | undefined;
   readonly header: ReactNode;
   readonly children: ReactNode;
 }) {
@@ -1366,7 +1542,7 @@ function InProgressDropColumn({
       <div className={COLUMN_BODY_CLASS}>
         {draggingQueuedItem ? (
           <div className="rounded-xl border border-dashed border-sky-500/50 bg-sky-500/10 px-3 py-2 text-center text-[11px] font-medium text-sky-700 dark:text-sky-300">
-            Drop here to start now
+            {dropHint ?? "Drop here to start now"}
           </div>
         ) : null}
         {children}
@@ -1388,7 +1564,10 @@ function DoneDropColumn({
   readonly header: ReactNode;
   readonly children: ReactNode;
 }) {
-  const { isOver, setNodeRef } = useDroppable({ id: DONE_DROPPABLE_ID });
+  const { isOver, setNodeRef } = useDroppable({
+    id: DONE_DROPPABLE_ID,
+    disabled: !draggingAcceptableItem,
+  });
   return (
     <div
       ref={setNodeRef}
@@ -1420,16 +1599,21 @@ function QueueDropColumn({
   hidden,
   panelProps,
   draggingActiveItem,
+  dropHint,
   header,
   children,
 }: {
   readonly hidden: boolean;
   readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
   readonly draggingActiveItem: boolean;
+  readonly dropHint?: string | undefined;
   readonly header: ReactNode;
   readonly children: ReactNode;
 }) {
-  const { isOver, setNodeRef } = useDroppable({ id: QUEUE_DROPPABLE_ID });
+  const { isOver, setNodeRef } = useDroppable({
+    id: QUEUE_DROPPABLE_ID,
+    disabled: !draggingActiveItem,
+  });
   return (
     <div
       ref={setNodeRef}
@@ -1448,7 +1632,7 @@ function QueueDropColumn({
       <div className={COLUMN_BODY_CLASS}>
         {draggingActiveItem ? (
           <div className="rounded-xl border border-dashed border-primary/50 bg-primary/10 px-3 py-2 text-center text-[11px] font-medium text-primary">
-            Drop here to move back to Queue
+            {dropHint ?? "Drop here to move back to Queue"}
           </div>
         ) : null}
         {children}
@@ -1676,6 +1860,14 @@ export function VibeBoardPage({
   const desktopSettingsToggleRef = useRef<HTMLButtonElement | null>(null);
   const desktopFilterToggleRef = useRef<HTMLButtonElement | null>(null);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
+  const [optimisticQueueOrder, setOptimisticQueueOrder] = useState<OptimisticQueueOrder | null>(
+    null,
+  );
+  const optimisticQueueGenRef = useRef(0);
+  const [pendingSwapItem, setPendingSwapItem] = useState<VibeItem | null>(null);
+  const [pendingItemIds, setPendingItemIds] = useState<ReadonlySet<VibeItemId>>(
+    () => new Set<VibeItemId>(),
+  );
 
   // Local drafts for Builder, Advisor, Reviewer, and Release Agent (Apply / Revert workflow)
   const [draftBuilder, setDraftBuilder] = useState<ModelSelection | null | undefined>(undefined);
@@ -1738,6 +1930,9 @@ export function VibeBoardPage({
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
     setDesktopFilterOpen(false);
     setModelsSettingsOpen(false);
+    setOptimisticQueueOrder(null);
+    setPendingSwapItem(null);
+    setPendingItemIds(new Set());
   }, [environmentId, projectId]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -1768,7 +1963,7 @@ export function VibeBoardPage({
     return items.filter((item) => itemMatchesVibeTagFilter(item, tagFilter));
   }, [snapshot?.items, tagFilter]);
 
-  const columns = useMemo(() => {
+  const serverColumns = useMemo(() => {
     const queued: VibeItem[] = [];
     const inProgress: VibeItem[] = [];
     const inReview: VibeItem[] = [];
@@ -1808,6 +2003,31 @@ export function VibeBoardPage({
     return { queued, inProgress, inReview, done, shippedArchive, needsYou };
   }, [filteredItems, snapshot?.usesWorktrees]);
 
+  useEffect(() => {
+    if (
+      shouldClearOptimisticQueueOrder(
+        serverColumns.queued,
+        optimisticQueueOrder,
+        snapshot?.items ?? [],
+      )
+    ) {
+      setOptimisticQueueOrder(null);
+    }
+  }, [optimisticQueueOrder, serverColumns.queued, snapshot?.items]);
+
+  const displayedQueued = useMemo(
+    () => applyOptimisticQueueOrder(serverColumns.queued, optimisticQueueOrder?.orderedIds ?? null),
+    [optimisticQueueOrder?.orderedIds, serverColumns.queued],
+  );
+  const columns = useMemo(
+    () => ({ ...serverColumns, queued: displayedQueued }),
+    [displayedQueued, serverColumns],
+  );
+  const queuedItemIdSet = useMemo(
+    () => new Set<string>(columns.queued.map((item) => item.itemId)),
+    [columns.queued],
+  );
+
   const selectedItem = useMemo(
     () =>
       selectedItemId
@@ -1828,22 +2048,6 @@ export function VibeBoardPage({
     draggingItem?.status === "working" || draggingItem?.status === "reviewing";
   const draggingAcceptableItem =
     draggingActiveItem || (draggingItem !== null && canAcceptNeedsYouItem(draggingItem));
-
-  // Active / needs-you cards must only hit Queue or Done when the pointer is
-  // actually inside that dropzone — `closestCenter` matched neighboring columns
-  // even when releasing a card in place. For queued cards, prefer pointerWithin
-  // on the In progress dropzone so dragging Queue -> In progress works cleanly.
-  const collisionDetection = useCallback<CollisionDetection>(
-    (args) => {
-      if (draggingAcceptableItem) return pointerWithin(args);
-      if (draggingQueuedItem) {
-        const inside = pointerWithin(args).filter((entry) => entry.id === IN_PROGRESS_DROPPABLE_ID);
-        if (inside.length > 0) return inside;
-      }
-      return closestCenter(args);
-    },
-    [draggingAcceptableItem, draggingQueuedItem],
-  );
 
   const envProviders = useMemo(() => config?.providers ?? [], [config?.providers]);
   const fallbackModelSelection = useMemo(
@@ -2677,6 +2881,206 @@ export function VibeBoardPage({
     }
   }
 
+  const activeAgents = useMemo(
+    () => countActiveVibeAgentsFromItems(snapshot?.items ?? []),
+    [snapshot?.items],
+  );
+  const effectiveCapacity = useMemo(
+    () => (snapshot?.usesWorktrees ? Math.max(1, board?.maxConcurrentAgents ?? 1) : 1),
+    [board?.maxConcurrentAgents, snapshot?.usesWorktrees],
+  );
+  const slotsFull = activeAgents >= effectiveCapacity;
+  const capacityLabel = `${activeAgents}/${effectiveCapacity}`;
+  const swappableActiveItems = useMemo<ReadonlyArray<SwappableActiveOption>>(
+    () =>
+      (snapshot?.items ?? [])
+        .filter(isVibeItemSwappable)
+        .map((item) => ({ itemId: item.itemId, title: item.title, status: item.status })),
+    [snapshot?.items],
+  );
+  useEffect(() => {
+    if (!pendingSwapItem) return;
+    const latest = snapshot?.items.find((item) => item.itemId === pendingSwapItem.itemId);
+    if (!latest || latest.status !== "queued" || !slotsFull || swappableActiveItems.length === 0) {
+      setPendingSwapItem(null);
+    }
+  }, [pendingSwapItem, slotsFull, snapshot?.items, swappableActiveItems.length]);
+  const activeDeployCount = useMemo(
+    () =>
+      snapshot?.activeDeployCount ??
+      snapshot?.recentReleases.filter(
+        (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
+      ).length ??
+      0,
+    [snapshot?.activeDeployCount, snapshot?.recentReleases],
+  );
+  const displayStatus = useMemo(
+    () =>
+      resolveVibeBoardDisplayStatus({
+        boardStatus: board?.status ?? null,
+        activeAgents,
+        activeDeployCount,
+      }),
+    [activeAgents, activeDeployCount, board?.status],
+  );
+  const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
+  const autoDequeue = board?.autoDequeue !== false;
+  const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
+  const pendingInterrupts = snapshot?.pendingInterrupts === true;
+  const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
+  const isPriorityMergeBlocker =
+    blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
+  const heldByBlocker = useCallback(
+    (item: VibeItem) =>
+      !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId),
+    [blocker?.itemId, pendingInterrupts],
+  );
+  const canDropDraggedQueuedToInProgress =
+    Boolean(draggingQueuedItem && draggingItem && !heldByBlocker(draggingItem)) &&
+    (!slotsFull || swappableActiveItems.length > 0);
+  const inProgressDropHint = !slotsFull
+    ? "Drop here to start now"
+    : swappableActiveItems.length === 1
+      ? `Drop here to swap with "${swappableActiveItems[0]!.title}"`
+      : "Drop here to swap with an active item";
+
+  const collisionDetection = useCallback<CollisionDetection>(
+    (args) =>
+      resolveVibeBoardCollision(args, {
+        queuedItemIds: queuedItemIdSet,
+        canDropToInProgress: canDropDraggedQueuedToInProgress,
+        fallbackKind: draggingQueuedItem
+          ? "queued"
+          : draggingActiveItem
+            ? "active"
+            : draggingAcceptableItem
+              ? "needs-you"
+              : null,
+      }),
+    [
+      canDropDraggedQueuedToInProgress,
+      draggingAcceptableItem,
+      draggingActiveItem,
+      draggingQueuedItem,
+      queuedItemIdSet,
+    ],
+  );
+
+  const markItemPending = useCallback((itemId: VibeItemId, pending: boolean) => {
+    setPendingItemIds((current) => {
+      if (pending ? current.has(itemId) : !current.has(itemId)) return current;
+      const next = new Set(current);
+      if (pending) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  }, []);
+
+  const handleEnableAutoDequeue = useCallback(() => {
+    void updateBoard({
+      environmentId,
+      input: { projectId, autoDequeue: true },
+    });
+  }, [environmentId, projectId, updateBoard]);
+
+  async function handleReorderQueuedItem(activeId: VibeItemId, beforeItemId: VibeItemId | null) {
+    const currentDisplayedIds = columns.queued.map((item) => item.itemId);
+    const nextIds = reorderQueuedIds(currentDisplayedIds, activeId, beforeItemId);
+    if (nextIds === null) return;
+
+    const generation = ++optimisticQueueGenRef.current;
+    setOptimisticQueueOrder((current) => ({
+      orderedIds: nextIds,
+      generation,
+      inFlight: (current?.inFlight ?? 0) + 1,
+      settledItem: null,
+    }));
+
+    const result = await moveItem({
+      environmentId,
+      input: {
+        itemId: activeId,
+        beforeItemId,
+      },
+    });
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      setOptimisticQueueOrder((current) => {
+        if (!current) return null;
+        if (current.generation === generation) return null;
+        return { ...current, inFlight: Math.max(0, current.inFlight - 1) };
+      });
+      toastManager.add({
+        type: "error",
+        title: "Could not reorder queue item",
+        description: failure instanceof Error ? failure.message : String(failure),
+      });
+      return;
+    }
+
+    const updatedItem = result.value;
+    setOptimisticQueueOrder((current) => {
+      if (!current) return null;
+      const nextInFlight = Math.max(0, current.inFlight - 1);
+      if (current.generation !== generation) {
+        return { ...current, inFlight: nextInFlight };
+      }
+      return {
+        ...current,
+        inFlight: nextInFlight,
+        settledItem: { itemId: updatedItem.itemId, updatedAt: updatedItem.updatedAt },
+      };
+    });
+  }
+
+  async function handleStopActiveItem(item: VibeItem, beforeItemId: VibeItemId | null = null) {
+    if (pendingItemIds.has(item.itemId)) return;
+    const shouldPauseAuto = autoDequeue;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await moveItem({
+        environmentId,
+        input: {
+          itemId: item.itemId,
+          beforeItemId,
+          ...(shouldPauseAuto ? { pauseAutoDequeue: true } : {}),
+        },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not stop "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+        return;
+      }
+      if (shouldPauseAuto) {
+        const toastId = toastManager.add({
+          type: "info",
+          title: `Stopped "${item.title}"`,
+          description:
+            "Returned to queue. Switched dequeue to Manual so Auto won't start another item.",
+          actionProps: {
+            children: "Re-enable Auto",
+            onClick: () => {
+              toastManager.close(toastId);
+              handleEnableAutoDequeue();
+            },
+          },
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: `Stopped "${item.title}"`,
+          description: "Returned to queue.",
+        });
+      }
+    } finally {
+      markItemPending(item.itemId, false);
+    }
+  }
+
   function handleDragStart(event: DragStartEvent) {
     setDraggingItemId(event.active.id as VibeItemId);
   }
@@ -2706,24 +3110,27 @@ export function VibeBoardPage({
     // Moving an active item (in-progress or in-review) back to the Queue
     if (activeItem.status === "working" || activeItem.status === "reviewing") {
       if (overId === QUEUE_DROPPABLE_ID) {
-        void moveItem({
-          environmentId,
-          input: { itemId: activeId, beforeItemId: null },
-        });
+        void handleStopActiveItem(activeItem, null);
         return;
       }
       const targetQueued = columns.queued.find((item) => item.itemId === overId);
       if (targetQueued) {
-        void moveItem({
-          environmentId,
-          input: { itemId: activeId, beforeItemId: targetQueued.itemId },
-        });
+        void handleStopActiveItem(activeItem, targetQueued.itemId);
       }
       return;
     }
 
-    // Dragging a queued item directly into In progress starts it immediately
+    // Dragging a queued item directly into In progress starts or swaps it immediately
     if (activeItem.status === "queued" && overId === IN_PROGRESS_DROPPABLE_ID) {
+      if (heldByBlocker(activeItem)) return;
+      if (slotsFull) {
+        if (swappableActiveItems.length === 1) {
+          void handleStartQueuedItem(activeItem, swappableActiveItems[0]);
+        } else if (swappableActiveItems.length > 1) {
+          setPendingSwapItem(activeItem);
+        }
+        return;
+      }
       void handleStartQueuedItem(activeItem);
       return;
     }
@@ -2734,56 +3141,15 @@ export function VibeBoardPage({
     if (oldIndex === -1) return;
     if (overId === QUEUE_DROPPABLE_ID) {
       if (oldIndex === columns.queued.length - 1) return;
-      void moveItem({
-        environmentId,
-        input: { itemId: activeId, beforeItemId: null },
-      });
+      void handleReorderQueuedItem(activeId, null);
       return;
     }
     const newIndex = columns.queued.findIndex((item) => item.itemId === overId);
     if (newIndex === -1 || newIndex === oldIndex) return;
     const remaining = columns.queued.filter((item) => item.itemId !== activeId);
     const beforeItem = remaining[newIndex] ?? null;
-    void moveItem({
-      environmentId,
-      input: {
-        itemId: activeId,
-        beforeItemId: beforeItem ? beforeItem.itemId : null,
-      },
-    });
+    void handleReorderQueuedItem(activeId, beforeItem ? beforeItem.itemId : null);
   }
-
-  const activeAgents = useMemo(
-    () => countActiveVibeAgentsFromItems(snapshot?.items ?? []),
-    [snapshot?.items],
-  );
-  const activeDeployCount = useMemo(
-    () =>
-      snapshot?.activeDeployCount ??
-      snapshot?.recentReleases.filter(
-        (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
-      ).length ??
-      0,
-    [snapshot?.activeDeployCount, snapshot?.recentReleases],
-  );
-  const displayStatus = useMemo(
-    () =>
-      resolveVibeBoardDisplayStatus({
-        boardStatus: board?.status ?? null,
-        activeAgents,
-        activeDeployCount,
-      }),
-    [activeAgents, activeDeployCount, board?.status],
-  );
-  const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
-  const autoDequeue = board?.autoDequeue !== false;
-  const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
-  const pendingInterrupts = snapshot?.pendingInterrupts === true;
-  const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
-  const isPriorityMergeBlocker =
-    blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
-  const heldByBlocker = (item: VibeItem) =>
-    !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId);
   const unconfirmedInterruptThreads = useMemo(() => {
     const threadIds = snapshot?.unconfirmedInterruptThreadIds ?? [];
     if (threadIds.length === 0) return [];
@@ -2839,25 +3205,39 @@ export function VibeBoardPage({
       : blocker?.status === "queued" && !autoDequeue
         ? "Start the blocker manually to continue."
         : "Other board work is paused until the blocker is resolved.";
-  const handleStartQueuedItem = async (item: VibeItem) => {
-    if (heldByBlocker(item)) return;
-    const result = await startItem({
-      environmentId,
-      input: { itemId: item.itemId },
-    });
-    if (result._tag === "Failure") {
-      const failure = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: `Could not start "${item.title}"`,
-        description: failure instanceof Error ? failure.message : String(failure),
+  const handleStartQueuedItem = async (
+    item: VibeItem,
+    replaceItem?: Pick<SwappableActiveOption, "itemId" | "title">,
+  ) => {
+    if (heldByBlocker(item) || pendingItemIds.has(item.itemId)) return;
+    markItemPending(item.itemId, true);
+    try {
+      const result = await startItem({
+        environmentId,
+        input: {
+          itemId: item.itemId,
+          ...(replaceItem ? { replaceItemId: replaceItem.itemId } : {}),
+        },
       });
-    } else {
-      toastManager.add({
-        type: "success",
-        title: `Started "${item.title}"`,
-        description: "Moved from Queue into In progress.",
-      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: `Could not start "${item.title}"`,
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        setPendingSwapItem((current) => (current?.itemId === item.itemId ? null : current));
+        toastManager.add({
+          type: "success",
+          title: `Started "${item.title}"`,
+          description: replaceItem
+            ? `Paused "${replaceItem.title}" and returned it to the front of the queue.`
+            : "Moved from Queue into In progress.",
+        });
+      }
+    } finally {
+      markItemPending(item.itemId, false);
     }
   };
   const effectiveMobileColumn: MobileColumnKey =
@@ -4481,6 +4861,7 @@ export function VibeBoardPage({
         <DndContext
           sensors={sensors}
           collisionDetection={collisionDetection}
+          measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
           onDragStart={handleDragStart}
           onDragCancel={() => setDraggingItemId(null)}
           onDragEnd={handleBoardDragEnd}
@@ -4518,6 +4899,11 @@ export function VibeBoardPage({
                   hidden={effectiveMobileColumn !== "queue"}
                   panelProps={columnPanelProps("queue")}
                   draggingActiveItem={draggingActiveItem}
+                  dropHint={
+                    autoDequeue
+                      ? "Drop here to stop & return to Queue (switches to Manual)"
+                      : "Drop here to move back to Queue"
+                  }
                   header={
                     <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
                       <div className="flex items-center gap-2">
@@ -4625,10 +5011,7 @@ export function VibeBoardPage({
                           disabled: isFirst,
                           onSelect: () => {
                             if (isFirst || !topTargetId || topTargetId === item.itemId) return;
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: topTargetId },
-                            });
+                            void handleReorderQueuedItem(item.itemId, topTargetId);
                           },
                         },
                         {
@@ -4638,10 +5021,7 @@ export function VibeBoardPage({
                           disabled: isFirst,
                           onSelect: () => {
                             if (isFirst || !prevTargetId) return;
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: prevTargetId },
-                            });
+                            void handleReorderQueuedItem(item.itemId, prevTargetId);
                           },
                         },
                         {
@@ -4651,10 +5031,7 @@ export function VibeBoardPage({
                           disabled: isLast,
                           onSelect: () => {
                             if (isLast) return;
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: afterNextTargetId },
-                            });
+                            void handleReorderQueuedItem(item.itemId, afterNextTargetId);
                           },
                         },
                         {
@@ -4664,21 +5041,49 @@ export function VibeBoardPage({
                           disabled: isLast,
                           onSelect: () => {
                             if (isLast) return;
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: null },
-                            });
+                            void handleReorderQueuedItem(item.itemId, null);
                           },
                         },
                         {
                           id: "start-now",
-                          label: "Start now",
+                          label:
+                            slotsFull && swappableActiveItems.length === 1
+                              ? `Swap with "${swappableActiveItems[0]!.title}"`
+                              : slotsFull && swappableActiveItems.length > 1
+                                ? "Swap into active slot…"
+                                : "Start now",
                           icon: <PlayIcon className="size-4" />,
                           separatorBefore: true,
-                          disabled: heldByBlocker(item),
-                          onSelect: () => void handleStartQueuedItem(item),
+                          disabled:
+                            heldByBlocker(item) ||
+                            pendingItemIds.has(item.itemId) ||
+                            (slotsFull && swappableActiveItems.length === 0),
+                          onSelect: () => {
+                            if (slotsFull) {
+                              if (swappableActiveItems.length === 1) {
+                                void handleStartQueuedItem(item, swappableActiveItems[0]);
+                              } else if (swappableActiveItems.length > 1) {
+                                setPendingSwapItem(item);
+                              }
+                              return;
+                            }
+                            void handleStartQueuedItem(item);
+                          },
                         },
                       ];
+                      const itemHeld = heldByBlocker(item);
+                      const itemBusy = pendingItemIds.has(item.itemId);
+                      const canSwapStart =
+                        !itemHeld && slotsFull && swappableActiveItems.length > 0;
+                      const startDisabled =
+                        itemHeld || itemBusy || (slotsFull && swappableActiveItems.length === 0);
+                      const startTooltip = itemHeld
+                        ? queueHoldMessage
+                        : slotsFull && swappableActiveItems.length === 0
+                          ? "All agent slots are currently busy with items that cannot be swapped."
+                          : slotsFull
+                            ? `Slots full (${capacityLabel}) — click to pause an active item and start now`
+                            : "Start this item now";
                       return (
                         <SortableQueuedCard
                           key={item.itemId}
@@ -4689,9 +5094,17 @@ export function VibeBoardPage({
                           selected={selectedItemId === item.itemId}
                           onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                           onStart={
-                            !autoDequeue ? () => void handleStartQueuedItem(item) : undefined
+                            canSwapStart ? undefined : () => void handleStartQueuedItem(item)
                           }
-                          startDisabled={heldByBlocker(item)}
+                          startDisabled={startDisabled}
+                          startTooltip={startTooltip}
+                          swapOptions={canSwapStart ? swappableActiveItems : undefined}
+                          swapCapacityLabel={canSwapStart ? capacityLabel : undefined}
+                          onSwapStart={
+                            canSwapStart
+                              ? (replaceItem) => void handleStartQueuedItem(item, replaceItem)
+                              : undefined
+                          }
                           mobileActions={queuedMobileActions}
                         />
                       );
@@ -4811,11 +5224,12 @@ export function VibeBoardPage({
                   </div>
                 ) : null}
 
-                {/* In progress (draggable back to Queue; droppable from Queue to start manually) */}
+                {/* In progress (draggable back to Queue; droppable from Queue to start/swap) */}
                 <InProgressDropColumn
                   hidden={effectiveMobileColumn !== "in-progress"}
                   panelProps={columnPanelProps("in-progress")}
-                  draggingQueuedItem={draggingQueuedItem && !heldByBlocker(draggingItem)}
+                  draggingQueuedItem={canDropDraggedQueuedToInProgress}
+                  dropHint={inProgressDropHint}
                   header={
                     <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
                       <div className="flex items-center gap-2">
@@ -4839,16 +5253,20 @@ export function VibeBoardPage({
                       tagStyles={board?.tagStyles}
                       selected={selectedItemId === item.itemId}
                       onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                      onStop={() => void handleStopActiveItem(item)}
+                      stopDisabled={pendingItemIds.has(item.itemId)}
+                      stopTooltip={
+                        autoDequeue
+                          ? "Stop and return to queue (switches dequeue to Manual so Auto won't start another item)"
+                          : "Stop and return to queue"
+                      }
                       mobileActions={[
                         {
                           id: "return-queue",
-                          label: "Return to queue",
+                          label: "Stop & return to queue",
                           icon: <Undo2Icon className="size-4" />,
-                          onSelect: () =>
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: null },
-                            }),
+                          disabled: pendingItemIds.has(item.itemId),
+                          onSelect: () => void handleStopActiveItem(item),
                         },
                         {
                           id: "accept-done",
@@ -4906,16 +5324,20 @@ export function VibeBoardPage({
                         tagStyles={board?.tagStyles}
                         selected={selectedItemId === item.itemId}
                         onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                        onStop={() => void handleStopActiveItem(item)}
+                        stopDisabled={pendingItemIds.has(item.itemId)}
+                        stopTooltip={
+                          autoDequeue
+                            ? "Stop review and return to queue (switches dequeue to Manual so Auto won't start another item)"
+                            : "Stop review and return to queue"
+                        }
                         mobileActions={[
                           {
                             id: "return-queue",
-                            label: "Return to queue",
+                            label: "Stop & return to queue",
                             icon: <Undo2Icon className="size-4" />,
-                            onSelect: () =>
-                              void moveItem({
-                                environmentId,
-                                input: { itemId: item.itemId, beforeItemId: null },
-                              }),
+                            disabled: pendingItemIds.has(item.itemId),
+                            onSelect: () => void handleStopActiveItem(item),
                           },
                           {
                             id: "accept-done",
@@ -5113,6 +5535,28 @@ export function VibeBoardPage({
               </>
             )}
           </div>
+          {typeof document !== "undefined"
+            ? createPortal(
+                <DragOverlay zIndex={150} dropAnimation={null}>
+                  {draggingItem ? (
+                    <div
+                      data-slot="vibe-drag-overlay"
+                      className="pointer-events-none cursor-grabbing rounded-xl shadow-xl ring-2 ring-primary/45"
+                    >
+                      <VibeItemCard
+                        item={draggingItem}
+                        latestNote={notesByItem.get(draggingItem.itemId)?.at(-1)}
+                        latestReview={reviewsByItem.get(draggingItem.itemId)?.at(-1)}
+                        tagStyles={board?.tagStyles}
+                        selected={selectedItemId === draggingItem.itemId}
+                        isOverlay
+                      />
+                    </div>
+                  ) : null}
+                </DragOverlay>,
+                document.body,
+              )
+            : null}
         </DndContext>
       </div>
 
@@ -5123,6 +5567,11 @@ export function VibeBoardPage({
           workspaceRoot={project?.workspaceRoot}
           item={selectedItem}
           activationHold={heldByBlocker(selectedItem) ? queueHoldMessage : null}
+          autoDequeue={autoDequeue}
+          slotsFull={slotsFull}
+          capacityLabel={capacityLabel}
+          swappableActiveItems={swappableActiveItems}
+          onEnableAutoDequeue={handleEnableAutoDequeue}
           notes={notesByItem.get(selectedItem.itemId) ?? []}
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
           tagStyles={board?.tagStyles}
@@ -5176,6 +5625,63 @@ export function VibeBoardPage({
           autoTagRunning={autoTagRunning}
         />
       ) : null}
+
+      <Dialog
+        open={pendingSwapItem !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingSwapItem(null);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Choose an active item to swap</DialogTitle>
+            <DialogDescription>
+              All {capacityLabel} agent slots are busy. Pick an active item to pause and return to
+              the front of the queue so{" "}
+              <span className="font-medium text-foreground">"{pendingSwapItem?.title}"</span> can
+              start now.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogPanel className="flex flex-col gap-2 py-1">
+            {swappableActiveItems.map((active) => (
+              <Button
+                key={active.itemId}
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={
+                  !pendingSwapItem ||
+                  pendingItemIds.has(pendingSwapItem.itemId) ||
+                  pendingItemIds.has(active.itemId)
+                }
+                className="h-auto justify-between gap-2 px-3 py-2 text-left"
+                onClick={() => {
+                  if (!pendingSwapItem) return;
+                  void handleStartQueuedItem(pendingSwapItem, active);
+                }}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                  <span className="truncate text-xs font-medium">{active.title}</span>
+                </span>
+                <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  {active.status === "reviewing" ? "In review" : "In progress"}
+                </span>
+              </Button>
+            ))}
+          </DialogPanel>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setPendingSwapItem(null)}
+            >
+              Cancel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={confirmClearDoneOpen} onOpenChange={setConfirmClearDoneOpen}>
         <DialogContent className="max-w-md">

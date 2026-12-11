@@ -822,8 +822,25 @@ export type VibeTagRenameInput = typeof VibeTagRenameInput.Type;
 export const VibeItemMoveInput = Schema.Struct({
   itemId: VibeItemId,
   beforeItemId: Schema.NullOr(VibeItemId),
+  /**
+   * When true while returning an active (`working` or `reviewing`) item to the queue,
+   * switches the board's `autoDequeue` to `false` (Manual) instead of letting Auto
+   * immediately start the next queued item or pausing the whole board.
+   */
+  pauseAutoDequeue: Schema.optional(Schema.Boolean),
 });
 export type VibeItemMoveInput = typeof VibeItemMoveInput.Type;
+
+/** Starts a queued item immediately, optionally swapping out an active item when slots are full. */
+export const VibeItemStartInput = Schema.Struct({
+  itemId: VibeItemId,
+  /**
+   * Optional active (`working` or `reviewing`) item on the same board to stop and return
+   * to the front of the queue atomically so this item can take its agent slot.
+   */
+  replaceItemId: Schema.optional(VibeItemId),
+});
+export type VibeItemStartInput = typeof VibeItemStartInput.Type;
 
 export const VibeItemImagesInput = Schema.Struct({
   itemId: VibeItemId,

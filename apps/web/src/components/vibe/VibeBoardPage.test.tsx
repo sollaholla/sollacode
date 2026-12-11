@@ -72,6 +72,23 @@ const fixture = vi.hoisted(() => ({
     value: { threadId: "thread-intake-1" as ThreadId },
   })),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  startItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  moveItem: vi.fn(
+    async (
+      args?: unknown,
+    ): Promise<
+      | { _tag: "Success"; value: { readonly itemId: VibeItemId; readonly updatedAt: string } }
+      | { _tag: "Failure"; cause?: unknown }
+    > => {
+      const itemId =
+        (args as { readonly input?: { readonly itemId?: VibeItemId } } | undefined)?.input
+          ?.itemId ?? ("item-1" as VibeItemId);
+      return {
+        _tag: "Success" as const,
+        value: { itemId, updatedAt: "2026-12-10T12:05:00.000Z" },
+      };
+    },
+  ),
   startProviderAccountSwitch: vi.fn(
     async (_args?: unknown): Promise<{ _tag: "Success"; value: ProviderAccountSwitchState }> => ({
       _tag: "Success" as const,
@@ -211,6 +228,8 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
     if (cmd?._tag === "createItem") return fixture.createItem;
+    if (cmd?._tag === "startItem") return fixture.startItem;
+    if (cmd?._tag === "moveItem") return fixture.moveItem;
     if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
     if (cmd?._tag === "getProviderAccountSwitch") return fixture.getProviderAccountSwitch;
     if (cmd?._tag === "clearInterruptHold") return fixture.clearInterruptHold;
@@ -394,6 +413,18 @@ describe("VibeBoardPage", () => {
       value: makeSnapshot({}),
     }));
     fixture.refreshBoard.mockClear();
+    fixture.startItem.mockReset();
+    fixture.startItem.mockResolvedValue({ _tag: "Success" as const });
+    fixture.moveItem.mockReset();
+    fixture.moveItem.mockImplementation(async (args?: unknown) => {
+      const itemId =
+        (args as { readonly input?: { readonly itemId?: VibeItemId } } | undefined)?.input
+          ?.itemId ?? ("item-1" as VibeItemId);
+      return {
+        _tag: "Success" as const,
+        value: { itemId, updatedAt: "2026-12-10T12:05:00.000Z" },
+      };
+    });
     fixture.autoTag.mockClear();
     fixture.renameTag.mockReset();
     fixture.renameTag.mockResolvedValue({ _tag: "Success" });
@@ -4281,4 +4312,157 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("shows compact quick Start and Stop buttons even with Auto enabled, supports swap when slots are full, and pauses Auto on Stop", async () => {
+    const active = makeItem("active-1", "working");
+    const reviewing = makeItem("review-1", "reviewing");
+    const q1 = { ...makeItem("queued-1", "queued"), position: 1 };
+    const q2 = { ...makeItem("queued-2", "queued"), position: 2 };
+
+    // Case 1: Auto ON with an open slot (2 slots, 1 active) -> direct Start on queued card + Stop on active card.
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [active, q1, q2],
+        autoDequeue: true,
+        usesWorktrees: true,
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const board = renderBoard(container);
+    try {
+      await board.render();
+
+      const startQ2 = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="Start ${q2.title}"]`,
+      );
+      expect(startQ2).not.toBeNull();
+      expect(startQ2!.disabled).toBe(false);
+      // Keeps compact inline chrome (never bloated to 44px).
+      expect(startQ2!.className).toContain("h-6");
+      expect(startQ2!.className).not.toContain("min-h-11");
+      expect(startQ2!.className).not.toContain("h-11");
+
+      await act(async () => startQ2!.click());
+      expect(fixture.startItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: q2.itemId },
+      });
+
+      const stopActive = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="Stop ${active.title}"]`,
+      );
+      expect(stopActive).not.toBeNull();
+      expect(stopActive!.className).toContain("h-6");
+      expect(stopActive!.className).not.toContain("min-h-11");
+
+      await act(async () => stopActive!.click());
+      expect(fixture.moveItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: active.itemId, beforeItemId: null, pauseAutoDequeue: true },
+      });
+
+      // Case 2: Auto ON with all slots full (2/2 busy: working + reviewing) -> Start opens swap menu.
+      fixture.startItem.mockClear();
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [active, reviewing, q1, q2],
+          autoDequeue: true,
+          usesWorktrees: true,
+        }),
+      );
+      await board.render();
+
+      const swapTrigger = container.querySelector<HTMLButtonElement>(
+        `button[aria-label="Start ${q2.title}"]`,
+      );
+      expect(swapTrigger).not.toBeNull();
+      await act(async () => swapTrigger!.click());
+
+      const menuItems = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      );
+      const swapReviewOption = menuItems.find((el) => el.textContent?.includes(reviewing.title));
+      expect(swapReviewOption).toBeDefined();
+
+      await act(async () => swapReviewOption!.click());
+      expect(fixture.startItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: q2.itemId, replaceItemId: reviewing.itemId },
+      });
+    } finally {
+      await board.unmount();
+      container.remove();
+    }
+  });
+
+  it("applies optimistic queue order immediately on reorder without snapping back before stream catchup", async () => {
+    const q1 = { ...makeItem("q-1", "queued"), title: "First queued", position: 1 };
+    const q2 = { ...makeItem("q-2", "queued"), title: "Second queued", position: 2 };
+    let resolveMove!: (value: {
+      readonly _tag: "Success";
+      readonly value: { readonly itemId: VibeItemId; readonly updatedAt: string };
+    }) => void;
+    fixture.moveItem.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveMove = resolve;
+        }),
+    );
+
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [q1, q2], autoDequeue: false }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const board = renderBoard(container);
+    try {
+      await board.render();
+      const cardOrder = () =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('button[id^="vibe-item-card-"]'),
+        ).map((el) => el.id);
+      expect(cardOrder()).toEqual(["vibe-item-card-q-1", "vibe-item-card-q-2"]);
+
+      // Open mobile reorder menu on Second queued -> Move to top.
+      const menuTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reorder or move Second queued"]',
+      );
+      expect(menuTrigger).not.toBeNull();
+      await act(async () => menuTrigger!.click());
+      const moveTop = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((el) => el.textContent?.includes("Move to top"));
+      expect(moveTop).toBeDefined();
+
+      await act(async () => moveTop!.click());
+      // Order updates immediately while RPC is still pending!
+      expect(cardOrder()).toEqual(["vibe-item-card-q-2", "vibe-item-card-q-1"]);
+
+      // Even right after RPC resolves (before stream emits updated snapshot), order stays [q-2, q-1].
+      await act(async () => {
+        resolveMove({
+          _tag: "Success",
+          value: { itemId: q2.itemId, updatedAt: "2026-12-10T12:05:00.000Z" },
+        });
+      });
+      expect(cardOrder()).toEqual(["vibe-item-card-q-2", "vibe-item-card-q-1"]);
+
+      // Once stream snapshot arrives with the updated positions, order remains seamlessly [q-2, q-1].
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          items: [
+            { ...q2, position: 0, updatedAt: "2026-12-10T12:05:00.000Z" },
+            { ...q1, position: 1 },
+          ],
+          autoDequeue: false,
+        }),
+      );
+      await board.render();
+      expect(cardOrder()).toEqual(["vibe-item-card-q-2", "vibe-item-card-q-1"]);
+    } finally {
+      await board.unmount();
+      container.remove();
+    }
+  });
 });

@@ -28,6 +28,7 @@ import {
   VibeItemMoveInput,
   VibeItemRef,
   VibeItemRetryInput,
+  VibeItemStartInput,
   VibeItemUpdateInput,
   VibeOverviewStreamItem,
   VibeReleaseAcknowledgeDeployFailureInput,
@@ -129,9 +130,9 @@ export const WsVibeItemAcceptRpc = Rpc.make(WS_METHODS.vibeItemAccept, {
   error: VibeRpcError,
 });
 
-/** Manually starts a queued item immediately (useful when auto-dequeue is disabled). */
+/** Manually starts a queued item immediately (optionally swapping out an active item). */
 export const WsVibeItemStartRpc = Rpc.make(WS_METHODS.vibeItemStart, {
-  payload: VibeItemRef,
+  payload: VibeItemStartInput,
   success: VibeItem,
   error: VibeRpcError,
 });

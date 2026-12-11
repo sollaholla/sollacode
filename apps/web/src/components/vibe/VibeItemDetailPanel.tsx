@@ -100,6 +100,7 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { Input } from "../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { useModalFocusTrap } from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
@@ -597,6 +598,11 @@ export function VibeItemDetailPanel({
   workspaceRoot,
   item,
   activationHold,
+  autoDequeue,
+  slotsFull,
+  capacityLabel,
+  swappableActiveItems,
+  onEnableAutoDequeue,
   notes: snapshotNotes,
   reviews: snapshotReviews,
   tagStyles,
@@ -613,6 +619,13 @@ export function VibeItemDetailPanel({
   readonly workspaceRoot?: string | undefined;
   readonly item: VibeItem;
   readonly activationHold?: string | null;
+  readonly autoDequeue?: boolean | undefined;
+  readonly slotsFull?: boolean | undefined;
+  readonly capacityLabel?: string | undefined;
+  readonly swappableActiveItems?:
+    | ReadonlyArray<Pick<VibeItem, "itemId" | "title" | "status">>
+    | undefined;
+  readonly onEnableAutoDequeue?: (() => void) | undefined;
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
   readonly tagStyles?: VibeTagStylesMap | undefined;
@@ -1003,14 +1016,17 @@ export function VibeItemDetailPanel({
     }
   }, [canAcceptAsIs, item, pendingAcceptReview]);
 
-  async function handleStartNow() {
+  async function handleStartNow(replaceItem?: Pick<VibeItem, "itemId" | "title">) {
     if (activationHold) return;
     setSaving(true);
     setError(null);
     try {
       const result = await startItem({
         environmentId,
-        input: { itemId: item.itemId },
+        input: {
+          itemId: item.itemId,
+          ...(replaceItem ? { replaceItemId: replaceItem.itemId } : {}),
+        },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
@@ -1023,7 +1039,9 @@ export function VibeItemDetailPanel({
         toastManager.add({
           type: "success",
           title: `Started "${item.title}"`,
-          description: "Moved from Queue into In progress.",
+          description: replaceItem
+            ? `Paused "${replaceItem.title}" and returned it to the front of the queue.`
+            : "Moved from Queue into In progress.",
         });
       }
     } finally {
@@ -1234,13 +1252,38 @@ export function VibeItemDetailPanel({
   async function handleReturnToQueue() {
     setSaving(true);
     setError(null);
+    const shouldPauseAuto = autoDequeue === true;
     const result = await moveItem({
       environmentId,
-      input: { itemId: item.itemId, beforeItemId: null },
+      input: {
+        itemId: item.itemId,
+        beforeItemId: null,
+        ...(shouldPauseAuto ? { pauseAutoDequeue: true } : {}),
+      },
     });
     setSaving(false);
     if (result._tag === "Failure") {
       setError("Could not return this item to the queue.");
+      return;
+    }
+    if (shouldPauseAuto) {
+      const toastId = toastManager.add({
+        type: "info",
+        title: `Stopped "${item.title}"`,
+        description:
+          "Returned to queue. Switched dequeue to Manual so Auto won't start another item.",
+        ...(onEnableAutoDequeue
+          ? {
+              actionProps: {
+                children: "Re-enable Auto",
+                onClick: () => {
+                  toastManager.close(toastId);
+                  onEnableAutoDequeue();
+                },
+              },
+            }
+          : {}),
+      });
     }
   }
 
@@ -1868,17 +1911,63 @@ export function VibeItemDetailPanel({
                       className="flex flex-wrap items-center gap-1.5"
                     >
                       {canStartNow ? (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="secondary"
-                          disabled={saving || Boolean(activationHold)}
-                          className={detailActionPrimarySkyClass}
-                          onClick={() => void handleStartNow()}
-                        >
-                          <PlayIcon className="size-3" aria-hidden="true" />
-                          Start now
-                        </Button>
+                        slotsFull && (swappableActiveItems?.length ?? 0) > 0 ? (
+                          <Menu>
+                            <MenuTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="secondary"
+                                  disabled={saving || Boolean(activationHold)}
+                                  className={detailActionPrimarySkyClass}
+                                />
+                              }
+                            >
+                              <PlayIcon className="size-3" aria-hidden="true" />
+                              Start now
+                              <ChevronDownIcon className="size-3 opacity-75" aria-hidden="true" />
+                            </MenuTrigger>
+                            <MenuPopup align="start" side="bottom" className="min-w-56 max-w-72">
+                              <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                                {capacityLabel
+                                  ? `Slots full (${capacityLabel}) — pause & swap:`
+                                  : "Slots full — pause an active item to start:"}
+                              </div>
+                              <MenuSeparator />
+                              {swappableActiveItems?.map((active) => (
+                                <MenuItem
+                                  key={active.itemId}
+                                  disabled={saving}
+                                  onClick={() => void handleStartNow(active)}
+                                >
+                                  <PlayIcon className="size-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                                  <span className="min-w-0 flex-1 truncate">{active.title}</span>
+                                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                                    {active.status === "reviewing" ? "Review" : "Working"}
+                                  </span>
+                                </MenuItem>
+                              ))}
+                            </MenuPopup>
+                          </Menu>
+                        ) : (
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="secondary"
+                            disabled={saving || Boolean(activationHold) || slotsFull === true}
+                            title={
+                              slotsFull
+                                ? "All agent slots are currently busy with items that cannot be swapped."
+                                : undefined
+                            }
+                            className={detailActionPrimarySkyClass}
+                            onClick={() => void handleStartNow()}
+                          >
+                            <PlayIcon className="size-3" aria-hidden="true" />
+                            Start now
+                          </Button>
+                        )
                       ) : null}
                       {canAcceptAsIs ? (
                         <Button
@@ -1901,6 +1990,11 @@ export function VibeItemDetailPanel({
                           size="xs"
                           variant="secondary"
                           disabled={saving}
+                          title={
+                            autoDequeue
+                              ? "Stops this item, returns it to the queue, and switches dequeue to Manual so Auto won't start another item."
+                              : "Stops this item and returns it to the queue."
+                          }
                           className={detailActionNeutralClass}
                           onClick={() => void handleReturnToQueue()}
                         >
