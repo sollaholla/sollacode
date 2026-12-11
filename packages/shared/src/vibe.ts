@@ -30,6 +30,13 @@ export interface VibeReleaseDeployScopeOptions {
   readonly fallbackWorkspaceRoot?: string | null | undefined;
 }
 
+export interface VibeReleaseLegacyFallbackScopeInput {
+  readonly usesWorktrees: boolean;
+  readonly deployWorkspaceRoot: string | null | undefined;
+  readonly repositoryRoot?: string | null | undefined;
+  readonly targetBranch?: string | null | undefined;
+}
+
 function normalizeOptionalTrimmed(
   value: string | null | undefined,
   fallback?: string | null,
@@ -57,9 +64,34 @@ export function normalizeVibeReleaseWorkspaceRoot(
 }
 
 /**
+ * Resolves the fallback `(workspaceRoot, baseBranch)` scope for legacy releases whose
+ * `workspaceRoot` was not persisted. When `repositoryRoot` is omitted (pre-multi-repo servers),
+ * worktree boards are assumed to deploy from their repository root.
+ */
+export function resolveVibeReleaseLegacyFallbackScope(
+  input: VibeReleaseLegacyFallbackScopeInput,
+): VibeReleaseDeployScopeOptions {
+  const fallbackWorkspaceRoot = normalizeVibeReleaseWorkspaceRoot(input.deployWorkspaceRoot);
+  const normalizedRepositoryRoot = normalizeVibeReleaseWorkspaceRoot(input.repositoryRoot);
+  const deployMatchesRepository =
+    input.repositoryRoot === undefined
+      ? true
+      : fallbackWorkspaceRoot !== null && fallbackWorkspaceRoot === normalizedRepositoryRoot;
+  const fallbackBranch =
+    input.usesWorktrees && deployMatchesRepository
+      ? normalizeVibeReleaseBranch(input.targetBranch)
+      : null;
+  return {
+    fallbackWorkspaceRoot,
+    fallbackBranch,
+  };
+}
+
+/**
  * Computes the canonical `(workspaceRoot, baseBranch)` scope key for deploy superseding.
- * Only applies `fallbackBranch` when the entry belongs to the same workspace as `fallbackWorkspaceRoot`
- * (or when `fallbackWorkspaceRoot` is unset), so Git repo branches never leak onto standalone workspaces.
+ * Applies `fallbackWorkspaceRoot` and `fallbackBranch` only when `entry.workspaceRoot` is unset
+ * (pre-multi-repo legacy rows), so explicit-workspace standalone deploys with `baseBranch: null`
+ * never inherit a Git branch.
  */
 export function vibeReleaseDeployScopeKey(
   entry: Pick<VibeReleaseHistoryEntry, "baseBranch"> & {
@@ -70,13 +102,13 @@ export function vibeReleaseDeployScopeKey(
   const fallbackBranch = typeof scope === "string" || scope == null ? scope : scope.fallbackBranch;
   const fallbackWorkspaceRoot =
     typeof scope === "object" && scope !== null ? scope.fallbackWorkspaceRoot : undefined;
-  const workspace = normalizeVibeReleaseWorkspaceRoot(entry.workspaceRoot, fallbackWorkspaceRoot);
-  const normalizedFallbackWorkspace = normalizeVibeReleaseWorkspaceRoot(fallbackWorkspaceRoot);
-  const effectiveFallbackBranch =
-    normalizedFallbackWorkspace === null || workspace === normalizedFallbackWorkspace
-      ? fallbackBranch
-      : null;
-  const branch = normalizeVibeReleaseBranch(entry.baseBranch, effectiveFallbackBranch);
+  const explicitWorkspace = normalizeVibeReleaseWorkspaceRoot(entry.workspaceRoot);
+  if (explicitWorkspace !== null) {
+    const branch = normalizeVibeReleaseBranch(entry.baseBranch);
+    return `${explicitWorkspace}\0${branch ?? ""}`;
+  }
+  const workspace = normalizeVibeReleaseWorkspaceRoot(fallbackWorkspaceRoot);
+  const branch = normalizeVibeReleaseBranch(entry.baseBranch, fallbackBranch);
   return `${workspace ?? ""}\0${branch ?? ""}`;
 }
 

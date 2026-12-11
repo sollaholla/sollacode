@@ -77,6 +77,7 @@ interface World {
   readonly failProviderStops: Set<ThreadId>;
   readonly deferInterrupts: Set<ThreadId>;
   workspaceRoot: string;
+  onThreadCreate?: ((threadId: ThreadId) => Effect.Effect<void>) | undefined;
 }
 
 const makeShell = (
@@ -212,6 +213,9 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
             }
             if (command.type === "thread.create" && !world.shells.has(command.threadId)) {
               world.shells.set(command.threadId, makeShell(command));
+              if (world.onThreadCreate) {
+                yield* world.onThreadCreate(command.threadId);
+              }
             } else if (command.type === "thread.meta.update" && command.modelSelection) {
               const existing = world.shells.get(command.threadId);
               if (existing) {
@@ -4462,6 +4466,167 @@ describe("VibeBoards", () => {
             (r) => r.releaseId === VibeReleaseId.make("rel-site-b-older"),
           )?.supersededByDeploy,
           false,
+        );
+
+        // Explicit-workspace standalone deploy on the original project root (baseBranch: null) is NOT conflated
+        // with Git main releases even when a legacy (workspaceRoot: null, baseBranch: null) row is present.
+        const rootStandaloneOlder = makeInitialReleaseRecord({
+          releaseId: VibeReleaseId.make("rel-root-standalone-older"),
+          projectId,
+          workspaceRoot: scratch,
+          baseBranch: null,
+          releaseVersion: null,
+          status: "shipped",
+          autoApproved: false,
+          itemIds: [],
+          itemTitles: [],
+          landedCommits: [],
+          createdAt: "2026-12-10T11:00:00.000Z",
+          shippedAt: "2026-12-10T11:01:00.000Z",
+        });
+        yield* store.insertRelease(rootStandaloneOlder);
+        const snapWithRootStandalone = yield* boards.snapshot(projectId);
+        assert.strictEqual(
+          snapWithRootStandalone.recentReleases.find(
+            (r) => r.releaseId === rootStandaloneOlder.releaseId,
+          )?.supersededByDeploy,
+          false,
+        );
+        const queuedStandalone = yield* boards.deployRelease({
+          releaseId: rootStandaloneOlder.releaseId,
+        });
+        assert.strictEqual(queuedStandalone.deployStatus, "queued");
+        // Clean up queued standalone so it doesn't interfere with subsequent assertions.
+        yield* store.saveRelease(rootStandaloneOlder);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+        Effect.provide(makeLayer(world)),
+      );
+    },
+  );
+
+  it.effect(
+    "stepDeploy re-checks superseding, queue order, and paused status under lock and settles orphan threads on TOCTOU races",
+    () => {
+      const scratch = NodeFS.realpathSync(
+        NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-toctou-")),
+      );
+      const world = newWorld();
+      world.workspaceRoot = scratch;
+      return Effect.gen(function* () {
+        yield* runMigrations();
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+
+        yield* boards.updateBoard({
+          projectId,
+          deployMode: "manual",
+          deployPrompt: "Deploy to production.",
+          deployModelSelection: model,
+        });
+
+        const makeRelease = (id: string, ts: string) =>
+          makeInitialReleaseRecord({
+            releaseId: VibeReleaseId.make(id),
+            projectId,
+            workspaceRoot: scratch,
+            baseBranch: "main",
+            releaseVersion: id as never,
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [],
+            itemTitles: [id],
+            landedCommits: [],
+            createdAt: ts,
+            shippedAt: ts,
+          });
+
+        // 1. TOCTOU: newer release finishes deploying while older release is creating its deploy thread.
+        const older1 = makeRelease("rel-toctou-1", "2026-12-10T10:00:00.000Z");
+        const newer1 = makeRelease("rel-toctou-2", "2026-12-10T11:00:00.000Z");
+        yield* store.insertRelease(older1);
+        yield* store.insertRelease(newer1);
+        yield* boards.deployRelease({ releaseId: older1.releaseId });
+
+        let raceThreadId: ThreadId | null = null;
+        world.onThreadCreate = (threadId) =>
+          Effect.gen(function* () {
+            raceThreadId = threadId;
+            world.onThreadCreate = undefined;
+            yield* store.saveRelease({
+              ...newer1,
+              deployStatus: "succeeded",
+              deployCompletedAt: "2026-12-10T11:05:00.000Z",
+            });
+          }).pipe(Effect.orDie);
+        yield* scheduler.drain;
+
+        const older1After = Option.getOrUndefined(yield* store.getRelease(older1.releaseId));
+        assert.strictEqual(older1After?.deployStatus, null);
+        assert.strictEqual(older1After?.deployExecution, null);
+        assert.ok(raceThreadId !== null);
+        assert.ok(
+          world.commands.some(
+            (cmd) => cmd.type === "thread.settle" && cmd.threadId === raceThreadId,
+          ),
+        );
+
+        // 2. TOCTOU: newer release is queued while an older release is creating its deploy thread -> deferred + orphan settled.
+        const older2 = makeRelease("rel-toctou-3", "2026-12-10T12:00:00.000Z");
+        const newer2 = makeRelease("rel-toctou-4", "2026-12-10T13:00:00.000Z");
+        yield* store.insertRelease(older2);
+        yield* store.insertRelease(newer2);
+        yield* boards.deployRelease({ releaseId: older2.releaseId });
+
+        let deferredThreadId: ThreadId | null = null;
+        world.onThreadCreate = (threadId) =>
+          Effect.gen(function* () {
+            deferredThreadId = threadId;
+            world.onThreadCreate = undefined;
+            yield* boards.deployRelease({ releaseId: newer2.releaseId });
+          }).pipe(Effect.orDie);
+        yield* scheduler.drain;
+
+        const older2After = Option.getOrUndefined(yield* store.getRelease(older2.releaseId));
+        assert.strictEqual(older2After?.deployStatus, "queued");
+        assert.strictEqual(older2After?.deployThreadId, null);
+        assert.ok(deferredThreadId !== null);
+        assert.ok(
+          world.commands.some(
+            (cmd) => cmd.type === "thread.settle" && cmd.threadId === deferredThreadId,
+          ),
+        );
+
+        // Clear older2 & newer2 so case 3 runs cleanly.
+        yield* store.saveRelease({ ...older2After!, deployStatus: null, deployExecution: null });
+        const newer2Current = Option.getOrThrow(yield* store.getRelease(newer2.releaseId));
+        yield* store.saveRelease({ ...newer2Current, deployStatus: null, deployExecution: null });
+
+        // 3. TOCTOU: board is paused while release is creating its deploy thread -> stays queued + orphan settled.
+        const pausedRel = makeRelease("rel-toctou-5", "2026-12-10T14:00:00.000Z");
+        yield* store.insertRelease(pausedRel);
+        yield* boards.deployRelease({ releaseId: pausedRel.releaseId });
+
+        let pausedThreadId: ThreadId | null = null;
+        world.onThreadCreate = (threadId) =>
+          Effect.gen(function* () {
+            pausedThreadId = threadId;
+            world.onThreadCreate = undefined;
+            yield* boards.updateBoard({ projectId, status: "paused" });
+          }).pipe(Effect.orDie);
+        yield* scheduler.drain;
+
+        const pausedAfter = Option.getOrUndefined(yield* store.getRelease(pausedRel.releaseId));
+        assert.strictEqual(pausedAfter?.deployStatus, "queued");
+        assert.strictEqual(pausedAfter?.deployThreadId, null);
+        assert.ok(pausedThreadId !== null);
+        assert.ok(
+          world.commands.some(
+            (cmd) => cmd.type === "thread.settle" && cmd.threadId === pausedThreadId,
+          ),
         );
       }).pipe(
         Effect.ensuring(

@@ -3325,34 +3325,45 @@ export const make = Effect.gen(function* () {
           )
             return;
         }
-        const contextOpt = yield* boards.projectContext(release.projectId);
-        if (Option.isSome(contextOpt)) {
-          const board = yield* boards.ensureBoard(release.projectId);
-          const order = yield* boards.queuedDeployOrder(release, board, contextOpt.value);
-          if (order === "superseded") {
-            yield* patchRelease(release, (latest) =>
-              (latest.deployStatus === "running" || latest.deployStatus === "queued") &&
-              (!latest.deployExecution || !latest.workspaceRoot) &&
-              latest.deployThreadId === threadId
-                ? clearCancelledVibeDeploy(latest)
-                : null,
-            );
-            return;
-          }
-        }
-        yield* patchRelease(release, (latest, now) =>
-          (latest.deployStatus === "running" || latest.deployStatus === "queued") &&
-          (!latest.deployExecution || !latest.workspaceRoot) &&
-          latest.deployThreadId === threadId
-            ? {
+        yield* boards.withLock(
+          Effect.gen(function* () {
+            const current = yield* store
+              .getRelease(release.releaseId)
+              .pipe(Effect.mapError(storeFailure("loading the release")));
+            if (Option.isNone(current)) return;
+            const latest = current.value;
+            if (
+              (latest.deployStatus !== "running" && latest.deployStatus !== "queued") ||
+              (latest.deployExecution && latest.workspaceRoot) ||
+              latest.deployThreadId !== threadId
+            ) {
+              return;
+            }
+            const contextOpt = yield* boards.projectContext(release.projectId);
+            if (Option.isSome(contextOpt)) {
+              const board = yield* boards.ensureBoard(release.projectId);
+              const order = yield* boards.queuedDeployOrder(latest, board, contextOpt.value);
+              if (order === "superseded") {
+                yield* store
+                  .saveRelease(clearCancelledVibeDeploy(latest))
+                  .pipe(Effect.mapError(storeFailure("saving the release")));
+                yield* boards.changed(release.projectId);
+                return;
+              }
+            }
+            const now = yield* nowIso;
+            yield* store
+              .saveRelease({
                 ...latest,
                 deployStatus: "approval-required",
                 deployError:
                   latest.deployError ??
                   "No approved deployment inputs could be recovered. Check the previous job before approving another deployment.",
                 deployCompletedAt: now,
-              }
-            : null,
+              })
+              .pipe(Effect.mapError(storeFailure("saving the release")));
+            yield* boards.changed(release.projectId);
+          }),
         );
         return;
       }
@@ -3440,7 +3451,14 @@ export const make = Effect.gen(function* () {
             ) {
               return null;
             }
-            const recheckedOrder = yield* boards.queuedDeployOrder(latest, board, context);
+            const latestBoard = yield* boards.ensureBoard(release.projectId);
+            const latestContextOpt = yield* boards.projectContext(release.projectId);
+            if (Option.isNone(latestContextOpt)) return null;
+            const recheckedOrder = yield* boards.queuedDeployOrder(
+              latest,
+              latestBoard,
+              latestContextOpt.value,
+            );
             if (recheckedOrder === "superseded") {
               yield* store
                 .saveRelease(clearCancelledVibeDeploy(latest))
@@ -3448,7 +3466,7 @@ export const make = Effect.gen(function* () {
               yield* boards.changed(release.projectId);
               return null;
             }
-            if (recheckedOrder === "deferred") return null;
+            if (recheckedOrder === "deferred" || latestBoard.status === "paused") return null;
             const ts = yield* nowIso;
             const next: VibeReleaseRecord = {
               ...latest,

@@ -116,7 +116,7 @@ function deployStatusBadge(
       if (entry.status === "shipped" && deployConfigured && !supersededByDeploy) {
         if (blockedByNewerDeploy) {
           return {
-            label: "Newer deploy in progress",
+            label: "Waiting on newer deploy",
             className: "bg-muted text-muted-foreground",
             icon: "clock",
           };
@@ -282,6 +282,16 @@ export function ReleaseHistoryRow({
                 <CloudUploadIcon className="size-2.5" aria-hidden="true" />
               )}
               {unacknowledgedFailure && pending ? "Clearing deploy alert…" : deployBadge.label}
+            </span>
+          ) : null}
+          {blockedByNewerDeploy &&
+          !supersededByDeploy &&
+          effectiveDeployConfigured &&
+          entry.status === "shipped" &&
+          (entry.deployStatus === "failed" || entry.deployStatus === "succeeded") ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              <ClockIcon className="size-2.5" aria-hidden="true" />
+              Waiting on newer deploy
             </span>
           ) : null}
           <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">

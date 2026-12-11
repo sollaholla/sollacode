@@ -30,6 +30,7 @@ import {
   findSupersedingDeployedReleaseFromMap,
   hasUnacknowledgedDeployFailure,
   hasVibeDeployConfig,
+  resolveVibeReleaseLegacyFallbackScope,
   validateVibeDeployWorkflowPath,
 } from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
@@ -1437,11 +1438,14 @@ export function VibeReleaseDialog({
   };
 
   const legacyFallbackScope = useMemo(
-    () => ({
-      fallbackWorkspaceRoot: deployRoot ?? null,
-      fallbackBranch: canAutoDeploy ? (effectiveTargetBranch ?? null) : null,
-    }),
-    [deployRoot, canAutoDeploy, effectiveTargetBranch],
+    () =>
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: repository?.usesWorktrees === true,
+        deployWorkspaceRoot: deployRoot,
+        repositoryRoot: repository?.repositoryRoot,
+        targetBranch: effectiveTargetBranch,
+      }),
+    [repository?.usesWorktrees, repository?.repositoryRoot, deployRoot, effectiveTargetBranch],
   );
 
   const fallbackLatestDeployedByScope = useMemo(() => {

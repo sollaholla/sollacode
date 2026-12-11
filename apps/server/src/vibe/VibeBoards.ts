@@ -83,6 +83,7 @@ import {
   findSupersedingDeployedReleaseFromMap,
   hasVibeDeployConfig,
   lowestVibeGrade,
+  resolveVibeReleaseLegacyFallbackScope,
   normalizeVibeDeployWorkflowFiles,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
@@ -958,13 +959,15 @@ export const make = Effect.gen(function* () {
         : null;
       const scope =
         original !== null
-          ? {
-              fallbackWorkspaceRoot: original.deployWorkspaceRoot,
-              fallbackBranch:
+          ? resolveVibeReleaseLegacyFallbackScope({
+              usesWorktrees: original.detection.kind === "worktree",
+              deployWorkspaceRoot: original.deployWorkspaceRoot,
+              repositoryRoot: original.workspaceRoot,
+              targetBranch:
                 hasLegacyNullBranch && original.detection.kind === "worktree"
                   ? (originalSettings?.targetBranch ?? original.detection.baseBranch)
                   : null,
-            }
+            })
           : {
               fallbackWorkspaceRoot: null,
               fallbackBranch: null,
@@ -981,17 +984,9 @@ export const make = Effect.gen(function* () {
         latestActiveByScope,
         resolveWorkspaceRoot,
         findSuperseding: (release: VibeReleaseRecord) =>
-          findSupersedingDeployedReleaseFromMap(
-            { ...release, workspaceRoot: resolveWorkspaceRoot(release) },
-            latestDeployedByScope,
-            scope,
-          ),
+          findSupersedingDeployedReleaseFromMap(release, latestDeployedByScope, scope),
         findNewerActive: (release: VibeReleaseRecord) =>
-          findNewerActiveDeployFromMap(
-            { ...release, workspaceRoot: resolveWorkspaceRoot(release) },
-            latestActiveByScope,
-            scope,
-          ),
+          findNewerActiveDeployFromMap(release, latestActiveByScope, scope),
       };
     });
 
@@ -3686,74 +3681,30 @@ export const make = Effect.gen(function* () {
         }
         const projectId =
           "projectId" in input ? input.projectId : Option.getOrThrow(existing).projectId;
-        const context = yield* requireProject(projectId, { fresh: true });
-        if (
-          "workspaceRoot" in input &&
-          input.workspaceRoot !== undefined &&
-          input.workspaceRoot !== context.deployWorkspaceRoot
-        ) {
-          return yield* new VibeInvalidRequestError({
-            detail: "The board working directory changed. Review the Deploy tab and try again.",
-          });
-        }
-        if (
-          Option.isNone(existing) &&
-          "projectId" in input &&
-          input.workspaceRoot === undefined &&
-          context.deployWorkspacePath === null &&
-          context.gitRepoPath !== null &&
-          context.detection.kind !== "worktree"
-        ) {
-          return yield* new VibeInvalidRequestError({ detail: context.detection.reason });
-        }
-        if (Option.isNone(existing)) {
-          const active = yield* store
-            .listProjectActiveDeploys(projectId)
-            .pipe(Effect.mapError(storeFailure("checking active deploys")));
-          if (active.length > 0) {
+        let context: VibeProjectContext;
+        let board: VibeStoredBoard;
+        let release: VibeReleaseRecord;
+        let workspaceRoot: string;
+        if (Option.isSome(existing)) {
+          release = existing.value;
+          if (release.status !== "shipped") {
             return yield* new VibeInvalidRequestError({
-              detail: "This board already has a deployment queued or running.",
+              detail: "Wait for this release to finish shipping before deploying it.",
             });
           }
-        }
-        const now = yield* nowIso;
-        const release = Option.getOrElse(existing, () =>
-          makeInitialReleaseRecord({
-            releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
-            projectId,
-            workspaceRoot: context.deployWorkspaceRoot,
-            baseBranch:
-              context.detection.kind === "worktree" &&
-              context.workspaceRoot === context.deployWorkspaceRoot
-                ? context.detection.baseBranch
-                : null,
-            releaseVersion: null,
-            status: "shipped",
-            autoApproved: false,
-            itemIds: [],
-            itemTitles: [],
-            landedCommits: [],
-            createdAt: now,
-            shippedAt: now,
-          }),
-        );
-        if (release.status !== "shipped") {
-          return yield* new VibeInvalidRequestError({
-            detail: "Wait for this release to finish shipping before deploying it.",
-          });
-        }
-        const board = yield* ensureBoard(release.projectId);
-        if (release.deployStatus === "queued" || release.deployStatus === "running") {
-          return yield* new VibeInvalidRequestError({
-            detail: "A deploy is already queued or running for this release.",
-          });
-        }
-        const originalContext = release.workspaceRoot
-          ? null
-          : yield* requireProject(projectId, { gitRepoPath: null, deployWorkspacePath: null });
-        const workspaceRoot = release.workspaceRoot ?? originalContext!.deployWorkspaceRoot;
-        if (Option.isSome(existing)) {
-          const deployState = yield* loadDeployScopeState(board, context, [release], {
+          if (release.deployStatus === "queued" || release.deployStatus === "running") {
+            return yield* new VibeInvalidRequestError({
+              detail: "A deploy is already queued or running for this release.",
+            });
+          }
+          board = yield* ensureBoard(release.projectId);
+          const cachedContext = yield* requireProject(projectId);
+          const originalContext = release.workspaceRoot
+            ? null
+            : cachedContext.gitRepoPath === null && cachedContext.deployWorkspacePath === null
+              ? cachedContext
+              : yield* requireProject(projectId, { gitRepoPath: null, deployWorkspacePath: null });
+          const deployState = yield* loadDeployScopeState(board, cachedContext, [release], {
             originalContext,
           });
           const superseding = deployState.findSuperseding(release);
@@ -3770,6 +3721,57 @@ export const make = Effect.gen(function* () {
               detail: `Cannot deploy a release while a newer release (${label}) is already queued or running.`,
             });
           }
+          context = yield* requireProject(projectId, { fresh: true });
+          workspaceRoot = release.workspaceRoot ?? originalContext!.deployWorkspaceRoot;
+        } else {
+          context = yield* requireProject(projectId, { fresh: true });
+          if (
+            "workspaceRoot" in input &&
+            input.workspaceRoot !== undefined &&
+            input.workspaceRoot !== context.deployWorkspaceRoot
+          ) {
+            return yield* new VibeInvalidRequestError({
+              detail: "The board working directory changed. Review the Deploy tab and try again.",
+            });
+          }
+          if (
+            "projectId" in input &&
+            input.workspaceRoot === undefined &&
+            context.deployWorkspacePath === null &&
+            context.gitRepoPath !== null &&
+            context.detection.kind !== "worktree"
+          ) {
+            return yield* new VibeInvalidRequestError({ detail: context.detection.reason });
+          }
+          const active = yield* store
+            .listProjectActiveDeploys(projectId)
+            .pipe(Effect.mapError(storeFailure("checking active deploys")));
+          if (active.length > 0) {
+            return yield* new VibeInvalidRequestError({
+              detail: "This board already has a deployment queued or running.",
+            });
+          }
+          const now = yield* nowIso;
+          release = makeInitialReleaseRecord({
+            releaseId: VibeReleaseId.make(NodeCrypto.randomUUID()),
+            projectId,
+            workspaceRoot: context.deployWorkspaceRoot,
+            baseBranch:
+              context.detection.kind === "worktree" &&
+              context.workspaceRoot === context.deployWorkspaceRoot
+                ? context.detection.baseBranch
+                : null,
+            releaseVersion: null,
+            status: "shipped",
+            autoApproved: false,
+            itemIds: [],
+            itemTitles: [],
+            landedCommits: [],
+            createdAt: now,
+            shippedAt: now,
+          });
+          board = yield* ensureBoard(release.projectId);
+          workspaceRoot = context.deployWorkspaceRoot;
         }
         const deployExecution = yield* approveDeploy(board, context, workspaceRoot, "manual");
         if (!deployExecution)

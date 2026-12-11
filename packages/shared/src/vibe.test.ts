@@ -14,10 +14,12 @@ import {
   lowestVibeGrade,
   normalizeVibeDeployWorkflowFiles,
   normalizeVibeReleaseBranch,
+  resolveVibeReleaseLegacyFallbackScope,
   validateVibeDeployWorkflowPath,
   vibeColumnForStatus,
   vibeGradeMeetsTarget,
   vibeItemHoldsAgentSlot,
+  vibeReleaseDeployScopeKey,
   vibeReviewPasses,
 } from "./vibe.ts";
 
@@ -274,5 +276,83 @@ describe("vibe deploy helpers", () => {
     // Repo A main must not supersede Repo B main, and standalone workspace A must not supersede B.
     expect(isVibeReleaseSupersededByDeploy(repoBOlder, all, scope)).toBe(false);
     expect(isVibeReleaseSupersededByDeploy(standaloneBOlder, all, scope)).toBe(false);
+
+    // Explicit-workspace standalone deploy on the project root (baseBranch: null) must NOT inherit fallbackBranch.
+    const explicitRootStandalone = {
+      releaseId: "rel-root-standalone" as never,
+      workspaceRoot: "/Users/me/repo-a",
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    const legacyNullWorkspace = {
+      releaseId: "rel-legacy-null" as never,
+      workspaceRoot: null,
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    expect(vibeReleaseDeployScopeKey(explicitRootStandalone, scope)).toBe("/Users/me/repo-a\0");
+    expect(vibeReleaseDeployScopeKey(legacyNullWorkspace, scope)).toBe("/Users/me/repo-a\0main");
+    expect(isVibeReleaseSupersededByDeploy(explicitRootStandalone, all, scope)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(legacyNullWorkspace, all, scope)).toBe(true);
+  });
+
+  it("resolves legacy fallback scope consistently across pre-multi-repo and multi-repo servers", () => {
+    // Pre-multi-repo server (repositoryRoot omitted): worktree board keeps fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "/Users/me/acme",
+        repositoryRoot: undefined,
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/acme",
+      fallbackBranch: "main",
+    });
+
+    // Multi-repo server where deploy workspace matches repository root: keeps fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "/Users/me/acme",
+        repositoryRoot: "/Users/me/acme",
+        targetBranch: "release",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/acme",
+      fallbackBranch: "release",
+    });
+
+    // Multi-repo server with separate standalone deploy workspace: suppresses fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "/Users/me/site",
+        repositoryRoot: "/Users/me/acme",
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/site",
+      fallbackBranch: null,
+    });
+
+    // Non-worktree board: suppresses fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: false,
+        deployWorkspaceRoot: "/Users/me/site",
+        repositoryRoot: undefined,
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/site",
+      fallbackBranch: null,
+    });
   });
 });
