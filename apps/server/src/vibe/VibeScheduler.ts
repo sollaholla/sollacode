@@ -2656,7 +2656,9 @@ export const make = Effect.gen(function* () {
           const busyOnOtherItem = boardItems.some(
             (other) =>
               other.itemId !== item.itemId &&
-              (other.status === "merging" || vibeItemAwaitsReviewerEditDecision(other)) &&
+              (other.status === "merging" ||
+                vibeItemAwaitsReviewerEditDecision(other) ||
+                other.attention?.kind === "release-commit-blocked") &&
               other.releaseThreadId === canonicalReleaseId,
           );
           if (busyOnOtherItem) {

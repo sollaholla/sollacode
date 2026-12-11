@@ -440,6 +440,48 @@ export function positionBefore(
   return (previous.position + before.position) / 2;
 }
 
+/** Shared field-reset bundles to keep state transitions consistent across board actions. */
+const CLEARED_PROMPT_FIELDS = {
+  promptText: null,
+  promptMessageId: null,
+  promptDispatchedAt: null,
+  promptAttempts: 0,
+} as const satisfies Partial<VibeItemRecord>;
+
+const CLEARED_ADVISOR_FIELDS = {
+  advisorThreadId: null,
+  advisorPromptMessageId: null,
+  advisorPromptDispatchedAt: null,
+  advisorPromptAttempts: 0,
+  advisorReason: null,
+} as const satisfies Partial<VibeItemRecord>;
+
+const CLEARED_REVIEW_FIELDS = {
+  activeReviewId: null,
+  reviewAcknowledgment: null,
+  submittedAt: null,
+} as const satisfies Partial<VibeItemRecord>;
+
+const CLEARED_RELEASE_AUDIT_FIELDS = {
+  releaseThreadId: null,
+  releaseDecision: null,
+  releasePromptMessageId: null,
+  releasePromptDispatchedAt: null,
+  releasePromptAttempts: 0,
+  releaseWorkspaceFingerprint: null,
+  releaseAudit: null,
+  releaseNudgedAt: null,
+  releaseConflictFiles: [] as ReadonlyArray<string>,
+} as const satisfies Partial<VibeItemRecord>;
+
+const CLEARED_RELEASE_STATE = {
+  ...CLEARED_RELEASE_AUDIT_FIELDS,
+  mergePriority: false,
+  releaseApprovedAt: null,
+  releaseSummary: null,
+  releaseVersion: null,
+} as const satisfies Partial<VibeItemRecord>;
+
 export const make = Effect.gen(function* () {
   const store = yield* VibeStore;
   const projections = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
@@ -1644,23 +1686,9 @@ export const make = Effect.gen(function* () {
                 yield* recordReleaseMember(item, { itemId: item.itemId, status: "cancelled" }, now);
                 const cancelled: VibeItemRecord = {
                   ...updated,
-                  activeReviewId: null,
-                  reviewAcknowledgment: null,
-                  submittedAt: null,
+                  ...CLEARED_REVIEW_FIELDS,
+                  ...CLEARED_RELEASE_STATE,
                   reviewRoundLimit: Math.max(item.reviewRoundLimit, item.reviewRound + 1),
-                  mergePriority: false,
-                  releaseApprovedAt: null,
-                  releaseThreadId: null,
-                  releaseDecision: null,
-                  releaseSummary: null,
-                  releaseVersion: null,
-                  releasePromptMessageId: null,
-                  releasePromptDispatchedAt: null,
-                  releasePromptAttempts: 0,
-                  releaseWorkspaceFingerprint: null,
-                  releaseAudit: null,
-                  releaseNudgedAt: null,
-                  releaseConflictFiles: [],
                   attention: {
                     kind: "reviewer-edit-cancelled",
                     message: `You cancelled the paused ${pause.source}. Retry now to start a fresh attempt in the same checkout.`,
@@ -1963,20 +1991,19 @@ export const make = Effect.gen(function* () {
               : `It stopped because: ${item.attention.message}`;
         const next: VibeItemRecord = {
           ...item,
+          ...CLEARED_PROMPT_FIELDS,
+          ...CLEARED_ADVISOR_FIELDS,
           status: "queued",
           position,
           attention: null,
-          activeReviewId:
-            item.reviewAcknowledgment || wasCommitBlocked ? null : item.activeReviewId,
-          reviewAcknowledgment: null,
-          ...(wasReleaseCommitBlocked
-            ? {
-                releaseApprovedAt: null,
-                releaseDecision: null,
-                releaseAudit: null,
-                releaseWorkspaceFingerprint: null,
-              }
-            : {}),
+          ...(wasCommitBlocked
+            ? CLEARED_REVIEW_FIELDS
+            : {
+                activeReviewId: item.reviewAcknowledgment ? null : item.activeReviewId,
+                reviewAcknowledgment: null,
+              }),
+          ...(wasReleaseCommitBlocked ? CLEARED_RELEASE_STATE : {}),
+          ...(wasCommitBlocked || placement === "end" ? { mergePriority: false } : {}),
           // A deleted chat cannot be resumed, and a chat that could not be opened
           // (before any prompt) cannot be opened again under the same command:
           // either way the item starts a new chat in the same worktree.
@@ -1985,29 +2012,25 @@ export const make = Effect.gen(function* () {
             (item.attention.kind === "setup-failed" && item.promptSeq === 0)
               ? null
               : item.workerThreadId,
-          // The next prompt is built fresh from the resume note when the item is picked up.
-          promptText: null,
-          promptMessageId: null,
-          promptDispatchedAt: null,
-          promptAttempts: 0,
-          advisorThreadId: null,
-          advisorPromptMessageId: null,
-          advisorPromptDispatchedAt: null,
-          advisorPromptAttempts: 0,
-          advisorReason: null,
           reviewRoundLimit:
             item.attention.kind === "review-cap"
               ? item.reviewRound + board.maxReviewRounds
-              : item.reviewRoundLimit,
+              : wasCommitBlocked
+                ? Math.max(item.reviewRoundLimit, item.reviewRound + 1)
+                : item.reviewRoundLimit,
           resumeNote,
           updatedAt: now,
         };
-        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("retrying the item")));
-        if (wasReleaseCommitBlocked) {
-          yield* recordReleaseMember(next, { itemId: item.itemId, status: "cancelled" }, now).pipe(
-            Effect.mapError(storeFailure("updating the release")),
-          );
-        }
+        yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* store.saveItem(next);
+              if (wasReleaseCommitBlocked) {
+                yield* recordReleaseMember(next, { itemId: item.itemId, status: "cancelled" }, now);
+              }
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("retrying the item")));
         yield* addNote({
           item,
           kind: "system",
@@ -2185,18 +2208,12 @@ export const make = Effect.gen(function* () {
 
         const next: VibeItemRecord = {
           ...item,
+          ...CLEARED_REVIEW_FIELDS,
+          ...CLEARED_PROMPT_FIELDS,
+          ...CLEARED_ADVISOR_FIELDS,
+          ...CLEARED_RELEASE_AUDIT_FIELDS,
           status: nextStatus,
           attention: null,
-          activeReviewId: null,
-          advisorThreadId: null,
-          advisorPromptMessageId: null,
-          advisorPromptDispatchedAt: null,
-          advisorPromptAttempts: 0,
-          advisorReason: null,
-          promptText: null,
-          promptMessageId: null,
-          promptDispatchedAt: null,
-          promptAttempts: 0,
           releaseApprovedAt: shouldMergeNow ? now : null,
           completedAt: nextStatus === "done" ? now : item.completedAt,
           updatedAt: now,
@@ -3103,25 +3120,16 @@ export const make = Effect.gen(function* () {
 
         const kickedBack: VibeItemRecord = {
           ...item,
+          ...CLEARED_REVIEW_FIELDS,
+          ...CLEARED_PROMPT_FIELDS,
+          ...CLEARED_RELEASE_AUDIT_FIELDS,
           status: "working",
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
           releaseApprovedAt: null,
           releaseDecision: "changes-requested",
           releaseSummary: cleanSummary,
-          releaseThreadId: null,
-          releasePromptMessageId: null,
-          releasePromptDispatchedAt: null,
-          releasePromptAttempts: 0,
-          releaseWorkspaceFingerprint: null,
-          releaseAudit: null,
-          releaseNudgedAt: null,
-          activeReviewId: null,
           promptText,
-          promptMessageId: null,
-          promptDispatchedAt: null,
-          promptAttempts: 0,
-          submittedAt: null,
           updatedAt: now,
         };
         yield* store
@@ -3155,19 +3163,11 @@ export const make = Effect.gen(function* () {
             }
             const paused: VibeItemRecord = {
               ...other,
+              ...CLEARED_REVIEW_FIELDS,
+              ...CLEARED_PROMPT_FIELDS,
+              ...CLEARED_ADVISOR_FIELDS,
               status: "queued",
               position: nextPos--,
-              activeReviewId: null,
-              promptText: null,
-              promptMessageId: null,
-              promptDispatchedAt: null,
-              promptAttempts: 0,
-              advisorThreadId: null,
-              advisorPromptMessageId: null,
-              advisorPromptDispatchedAt: null,
-              advisorPromptAttempts: 0,
-              advisorReason: null,
-              submittedAt: null,
               resumeNote: `Paused while priority merge blocker "${item.title}" was fixed; resuming now.`,
               updatedAt: now,
             };

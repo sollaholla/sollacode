@@ -1082,6 +1082,7 @@ describe("VibeScheduler reviewer-edited decisions", () => {
     "changed-after-inspection",
     "target-moved",
     "commit-fails",
+    "commit-fails-requeue",
   ] as const) {
     it.effect(`holds a Release Agent slot and handles ${outcome}`, () =>
       withReviewerEditRepo((world) =>
@@ -1261,7 +1262,7 @@ describe("VibeScheduler reviewer-edited decisions", () => {
             );
           }
           const hook = NodePath.join(world.workspaceRoot, ".git", "hooks", "pre-commit");
-          if (outcome === "commit-fails") {
+          if (outcome === "commit-fails" || outcome === "commit-fails-requeue") {
             NodeFS.writeFileSync(
               hook,
               "#!/bin/sh\necho 'fixture hook rejected this commit' >&2\nexit 1\n",
@@ -1316,6 +1317,28 @@ describe("VibeScheduler reviewer-edited decisions", () => {
               gitOutput(world.workspaceRoot, "show", "main:audit.txt"),
               "untracked audit change",
             );
+          } else if (outcome === "commit-fails-requeue") {
+            assert.strictEqual(after.attention?.kind, "release-commit-blocked");
+            assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+            // Simulate a priority-merge item being moved to end of queue after commit failure.
+            yield* store.saveItem({ ...after, mergePriority: true });
+            const requeued = yield* boards.retryItem(item.itemId, "end");
+            assert.strictEqual(requeued.status, "queued");
+            assert.strictEqual(requeued.mergePriority, false);
+            assert.strictEqual(requeued.releaseThreadId, null);
+            assert.strictEqual(requeued.releaseApprovedAt, null);
+            assert.strictEqual(requeued.releaseDecision, null);
+            assert.strictEqual(requeued.releaseSummary, null);
+            assert.strictEqual(requeued.releaseVersion, null);
+            assert.isNull((yield* getItem(item.itemId)).submittedAt);
+            const settledRelease = Option.getOrThrow(yield* store.getRelease(release.releaseId));
+            assert.strictEqual(settledRelease.status, "cancelled");
+            assert.deepEqual(settledRelease.memberOutcomes, [
+              { itemId: item.itemId, status: "cancelled" },
+            ]);
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(next.itemId)).status, "working");
+            assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
           } else if (outcome === "commit-fails") {
             assert.strictEqual(after.attention?.kind, "release-commit-blocked");
             assert.include(after.attention?.message ?? "", "fixture hook rejected this commit");

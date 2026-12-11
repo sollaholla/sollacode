@@ -548,6 +548,7 @@ export const commitVibeWorktreeLeftovers = (
       }
       return yield* Effect.scoped(
         Effect.gen(function* () {
+          let committed = false;
           const dir = yield* Effect.acquireRelease(
             Effect.tryPromise({
               try: () => NodeFSP.mkdtemp(NodePath.join(NodePath.dirname(indexPath), "vibe-stage-")),
@@ -557,28 +558,29 @@ export const commitVibeWorktreeLeftovers = (
             (d) => Effect.promise(() => NodeFSP.rm(d, { recursive: true, force: true })),
           );
           const backupIndex = NodePath.join(dir, "original-index");
-          yield* Effect.tryPromise({
-            try: () => copyGitIndexPreservingTimestamps(indexPath, backupIndex),
-            catch: (error) =>
-              new VibeGitError({ operation: "Copy Git index backup", detail: String(error) }),
-          });
-          const restoreBackup = () =>
+          yield* Effect.acquireRelease(
             Effect.tryPromise({
-              try: () => NodeFSP.rename(backupIndex, indexPath),
-              catch: () => undefined,
-            }).pipe(Effect.ignore);
+              try: () => copyGitIndexPreservingTimestamps(indexPath, backupIndex),
+              catch: (error) =>
+                new VibeGitError({ operation: "Copy Git index backup", detail: String(error) }),
+            }),
+            () =>
+              committed
+                ? Effect.void
+                : Effect.tryPromise({
+                    try: () => NodeFSP.rename(backupIndex, indexPath),
+                    catch: () => undefined,
+                  }).pipe(Effect.ignore),
+          );
           const add = yield* git.run(input.worktree, ["add", "--all"]);
           if (add.exitCode !== 0) {
-            yield* restoreBackup();
             return { ok: false as const, detail: brief(add) };
           }
           const staged = yield* git.run(input.worktree, ["write-tree"]);
           if (staged.exitCode !== 0) {
-            yield* restoreBackup();
             return { ok: false as const, detail: brief(staged) };
           }
           if (firstLine(staged.stdout) !== input.expectedTree) {
-            yield* restoreBackup();
             return {
               ok: false as const,
               detail: "The staged changes changed before commit.",
@@ -587,10 +589,10 @@ export const commitVibeWorktreeLeftovers = (
           }
           const head = yield* git.run(input.worktree, ["rev-parse", "HEAD^{tree}"]);
           if (head.exitCode !== 0) {
-            yield* restoreBackup();
             return { ok: false as const, detail: brief(head) };
           }
           if (firstLine(head.stdout) === input.expectedTree) {
+            committed = true;
             return { ok: true as const, committed: false };
           }
           const commit = yield* git.run(input.worktree, [
@@ -599,6 +601,7 @@ export const commitVibeWorktreeLeftovers = (
             `vibe: ${input.title.replace(/\s+/gu, " ").slice(0, 120)}`,
           ]);
           if (commit.exitCode !== 0) return { ok: false as const, detail: brief(commit) };
+          committed = true;
           return { ok: true as const, committed: true };
         }),
       );

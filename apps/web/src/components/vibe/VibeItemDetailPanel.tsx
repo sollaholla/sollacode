@@ -560,11 +560,17 @@ export function VibeItemDetailPanel({
   const retryButton = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const titleFocus = useRef<HTMLHeadingElement>(null);
-  const returnFocus = useRef<HTMLElement | null>(null);
+  // Capture the triggering element synchronously on first render, before child Sheet
+  // layout effects apply initialFocus to the dialog heading.
+  const [capturedOpener] = useState<HTMLElement | null>(() =>
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null,
+  );
   const narrow = useIsMobile();
   const resolveFinalFocus = useCallback((): HTMLElement | false => {
     const candidates = [
-      returnFocus.current,
+      capturedOpener,
       document.getElementById(vibeItemCardFocusId(item.itemId)),
       fallbackFocus?.current,
     ];
@@ -577,11 +583,9 @@ export function VibeItemDetailPanel({
           element.getClientRects().length > 0,
       ) ?? false
     );
-  }, [fallbackFocus, item.itemId]);
+  }, [capturedOpener, fallbackFocus, item.itemId]);
   useEffect(() => {
     if (!narrow) return;
-    returnFocus.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     return () => {
       // Fallback only when the panel is unmounted directly without Sheet's finalFocus hook.
       queueMicrotask(() => {
@@ -696,6 +700,7 @@ export function VibeItemDetailPanel({
     if (currentDiff?.stale && !saving) refreshButton.current?.focus();
   }, [currentDiff?.stale, saving]);
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
+  const commitBlocked = vibeItemHasBlockedCheckoutCommit(item);
   useEffect(() => {
     const pending = pendingDecision.current;
     if (pending === null || pending.pauseId === pauseId) return;
@@ -704,12 +709,14 @@ export function VibeItemDetailPanel({
     setDecisionStatus(
       cancelled
         ? "Attempt cancelled. The checkout was kept and the slot is free."
-        : pauseId
-          ? "The checkout changed again. Review the new pause before continuing."
-          : "Work resumed with the accepted checkout.",
+        : commitBlocked
+          ? "Could not commit the accepted checkout. Fix the issue and retry, or move the item to the end of the queue."
+          : pauseId
+            ? "The checkout changed again. Review the new pause before continuing."
+            : "Work resumed with the accepted checkout.",
     );
-    (cancelled ? retryButton.current : titleFocus.current)?.focus();
-  }, [cancelled, pauseId]);
+    (cancelled || commitBlocked ? retryButton.current : titleFocus.current)?.focus();
+  }, [cancelled, commitBlocked, pauseId]);
   const canAcceptAsIs =
     !awaitsReviewerEdit &&
     !cancelled &&
@@ -1040,7 +1047,12 @@ export function VibeItemDetailPanel({
     const result = await requeueItem({ environmentId, input: { itemId: item.itemId } });
     setSaving(false);
     if (result._tag === "Failure") {
-      setError("Could not move this item to the end of the queue.");
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        failure instanceof Error && failure.message.trim().length > 0
+          ? failure.message
+          : "Could not move this item to the end of the queue.",
+      );
     }
   }
 
@@ -1321,21 +1333,12 @@ export function VibeItemDetailPanel({
                         <div className="min-w-0 space-y-1">
                           <p>
                             {currentDiff.result.against === "check-start"
-                              ? "Changes since the check began"
+                              ? `Changes since the ${editPause.source === "release" ? "release audit" : "review"} began`
                               : currentDiff.result.against === "check-start-commit"
-                                ? "Changes against the commit at the start of the check. The original checkout snapshot is unavailable."
+                                ? `Changes against the commit at the start of the ${editPause.source === "release" ? "release audit" : "review"}. The original checkout snapshot is unavailable.`
                                 : "Changes against the current Git commit. The original checkout snapshot is unavailable."}
                           </p>
-                          {currentDiff.result.diff ? (
-                            <pre
-                              role="region"
-                              tabIndex={0}
-                              aria-label="Checkout diff"
-                              className="max-h-64 overflow-auto rounded-md border border-border bg-background p-2 text-foreground"
-                            >
-                              {currentDiff.result.diff}
-                            </pre>
-                          ) : currentDiff.result.headChanged || currentDiff.result.indexChanged ? (
+                          {currentDiff.result.headChanged || currentDiff.result.indexChanged ? (
                             <div className="space-y-1">
                               {currentDiff.result.headChanged ? (
                                 <p>
@@ -1347,18 +1350,35 @@ export function VibeItemDetailPanel({
                                   <code className="font-mono">
                                     {currentDiff.result.currentHead?.slice(0, 8) ?? "current"}
                                   </code>
-                                  ) without changing working-tree files.
+                                  )
+                                  {currentDiff.result.diff
+                                    ? "."
+                                    : " without changing working-tree files."}
                                 </p>
                               ) : null}
                               {currentDiff.result.indexChanged ? (
                                 <p>
-                                  Staged index state changed without changing working-tree files.
+                                  Staged index state changed
+                                  {currentDiff.result.diff
+                                    ? "."
+                                    : " without changing working-tree files."}
                                 </p>
                               ) : null}
                             </div>
-                          ) : (
+                          ) : null}
+                          {currentDiff.result.diff ? (
+                            <pre
+                              role="region"
+                              tabIndex={0}
+                              aria-label="Checkout diff"
+                              className="max-h-64 overflow-auto rounded-md border border-border bg-background p-2 text-foreground"
+                            >
+                              {currentDiff.result.diff}
+                            </pre>
+                          ) : !currentDiff.result.headChanged &&
+                            !currentDiff.result.indexChanged ? (
                             <p>No file differences in this comparison.</p>
-                          )}
+                          ) : null}
                           {currentDiff.result.truncated ? (
                             <p>
                               Only the first part of the diff is shown. Resume anyway accepts the

@@ -413,6 +413,24 @@ describe("workspaceFingerprint", () => {
       expect(git(repo, "status", "--porcelain=v1")).toContain("?? untracked.txt");
     }),
   );
+
+  it.effect("restores the worktree index when git commit fails under expectedTree", () =>
+    Effect.gen(function* () {
+      initRepo();
+      write(repo, "untracked.txt", "keep unstaged after hook failure\n");
+      const snap = yield* workspaceFingerprint(runner, repo);
+      const expectedTree = snap.split(":")[3]!;
+      const hook = NodePath.join(repo, ".git", "hooks", "pre-commit");
+      NodeFS.writeFileSync(hook, "#!/bin/sh\necho 'hook rejected' >&2\nexit 1\n", { mode: 0o755 });
+      const result = yield* commitVibeWorktreeLeftovers(runner, {
+        worktree: repo,
+        title: "Hook fail test",
+        expectedTree,
+      });
+      expect(result.ok).toBe(false);
+      expect(git(repo, "status", "--porcelain=v1")).toContain("?? untracked.txt");
+    }),
+  );
 });
 
 describe("fastForwardTargetToWorktree", () => {

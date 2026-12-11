@@ -467,7 +467,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
     fixture.inspectReviewerEdit.mockResolvedValueOnce({
       _tag: "Success",
       value: {
-        diff: "",
+        diff: "+file edit",
         truncated: false,
         against: "check-start",
         checkoutToken,
@@ -477,16 +477,34 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
         currentHead: "2".repeat(40),
       },
     });
-    const { container, unmount } = await renderPanel({ item: pausedItem("review") });
+    const { container, rerender, unmount } = await renderPanel({ item: pausedItem("review") });
     try {
       const diffPanel = container.querySelector<HTMLElement>(`#vibe-diff-panel-${ITEM_ID}`);
       expect(diffPanel?.hidden).toBe(true);
       await act(async () => button(container, "Inspect checkout changes").click());
       expect(diffPanel?.hidden).toBe(false);
       expect(diffPanel?.textContent).toContain("HEAD commit changed");
+      expect(diffPanel?.querySelector('pre[role="region"]')?.textContent).toBe("+file edit");
       const resume = button(container, "Resume anyway");
       expect(resume.disabled).toBe(false);
       expect(resume.getAttribute("aria-describedby")).toBe(`vibe-resume-hint-${ITEM_ID}`);
+      await act(async () => resume.click());
+      await rerender({
+        item: makeItem({
+          status: "needs-you",
+          attention: {
+            kind: "review-commit-blocked",
+            at: "2026-12-10T10:07:00.000Z",
+            message: "Could not save the reviewed checkout: hook rejected",
+          },
+        }),
+      });
+      expect(
+        [...container.querySelectorAll('[role="status"]')].map((n) => n.textContent),
+      ).toContain(
+        "Could not commit the accepted checkout. Fix the issue and retry, or move the item to the end of the queue.",
+      );
+      expect(document.activeElement).toBe(button(container, "Retry now"));
     } finally {
       await unmount();
     }
