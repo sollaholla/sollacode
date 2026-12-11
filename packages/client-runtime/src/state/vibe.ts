@@ -76,6 +76,15 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeItemDelete,
       scheduler: mutationScheduler,
     }),
+    inspectReviewerEdit: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:reviewer-edit-diff",
+      tag: WS_METHODS.vibeReviewerEditDiff,
+    }),
+    decideReviewerEdit: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:reviewer-edit-decision",
+      tag: WS_METHODS.vibeReviewerEditDecision,
+      scheduler: mutationScheduler,
+    }),
     retryItem: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:item-retry",
       tag: WS_METHODS.vibeItemRetry,

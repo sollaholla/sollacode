@@ -242,7 +242,14 @@ export function ReleaseHistoryRow({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {entry.releaseVersion ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold",
+                entry.status === "cancelled"
+                  ? "border-border bg-muted text-muted-foreground"
+                  : "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+              )}
+            >
               <TagIcon className="size-2.5" aria-hidden="true" />
               {entry.releaseVersion}
             </span>
@@ -252,15 +259,21 @@ export function ReleaseHistoryRow({
               "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
               entry.status === "shipped"
                 ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+                : entry.status === "cancelled"
+                  ? "bg-muted text-muted-foreground"
+                  : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
             )}
           >
             {entry.status === "shipped" ? (
               <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
-            ) : (
+            ) : entry.status === "cancelled" ? null : (
               <RocketIcon className="size-2.5" aria-hidden="true" />
             )}
-            {entry.status === "shipped" ? "Shipped" : "Shipping…"}
+            {entry.status === "shipped"
+              ? "Shipped"
+              : entry.status === "cancelled"
+                ? "Cancelled"
+                : "Shipping…"}
           </span>
           {deployBadge ||
           (blockedByNewerDeploy &&
@@ -336,21 +349,30 @@ export function ReleaseHistoryRow({
         {entry.itemTitles.map((title, offset) => {
           const itemId = entry.itemIds[offset];
           const redactedTitle = redactSensitiveTextInline(title);
-          return itemId && onInspectItem ? (
+          const outcome = itemId
+            ? entry.memberOutcomes?.find((member) => member.itemId === itemId)
+            : undefined;
+          const label =
+            outcome?.status === "cancelled"
+              ? `${redactedTitle} (Cancelled)`
+              : outcome?.status === "removed"
+                ? `${redactedTitle} (Removed)`
+                : redactedTitle;
+          return itemId && onInspectItem && outcome?.status !== "removed" ? (
             <button
               key={`${entry.releaseId}:${itemId}`}
               type="button"
               onClick={() => onInspectItem(itemId)}
               className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90 transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {redactedTitle}
+              {label}
             </button>
           ) : (
             <span
               key={`${entry.releaseId}:${itemId ?? title}`}
-              className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90"
+              className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-muted-foreground"
             >
-              {redactedTitle}
+              {label}
             </span>
           );
         })}

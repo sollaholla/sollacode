@@ -16,6 +16,9 @@ import {
   VibeError,
   VibeItem,
   VibeItemAcceptInput,
+  VibeReviewerEditDecisionInput,
+  VibeReviewerEditDiff,
+  VibeReviewerEditRef,
   VibeItemCreateInput,
   VibeItemImagesInput,
   VibeItemImagesResult,
@@ -81,6 +84,18 @@ export const WsVibeItemMoveRpc = Rpc.make(WS_METHODS.vibeItemMove, {
 
 export const WsVibeItemDeleteRpc = Rpc.make(WS_METHODS.vibeItemDelete, {
   payload: VibeItemRef,
+  error: VibeRpcError,
+});
+
+export const WsVibeReviewerEditDiffRpc = Rpc.make(WS_METHODS.vibeReviewerEditDiff, {
+  payload: VibeReviewerEditRef,
+  success: VibeReviewerEditDiff,
+  error: VibeRpcError,
+});
+
+export const WsVibeReviewerEditDecisionRpc = Rpc.make(WS_METHODS.vibeReviewerEditDecision, {
+  payload: VibeReviewerEditDecisionInput,
+  success: VibeItem,
   error: VibeRpcError,
 });
 

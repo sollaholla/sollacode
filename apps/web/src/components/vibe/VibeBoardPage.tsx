@@ -63,6 +63,8 @@ import {
   vibeActivationBlocker,
   vibeCanActivate,
   vibeColumnForStatus,
+  vibeItemAwaitsReviewerEditDecision,
+  vibeItemHasBlockedCheckoutCommit,
   vibeItemHoldsAgentSlot,
 } from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
@@ -181,7 +183,7 @@ import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
-import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
+import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
   activeVibeTagFilterCount,
@@ -785,7 +787,14 @@ function VibeItemCard({
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
-  const lowest = latestReview ? lowestVibeGrade(latestReview.grades) : null;
+  const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
+  const lowest =
+    latestReview &&
+    latestReview.status !== "invalid" &&
+    latestReview.status !== "paused" &&
+    !cancelled
+      ? lowestVibeGrade(latestReview.grades)
+      : null;
   const isConsultingAdvisor = item.status === "working" && (item.advisorThreadId ?? null) !== null;
   const tags = item.tags ?? [];
   const attachmentsCount = item.attachments?.length ?? 0;
@@ -842,6 +851,7 @@ function VibeItemCard({
         </Menu>
       ) : null}
       <button
+        id={vibeItemCardFocusId(item.itemId)}
         type="button"
         onClick={onSelect}
         className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
@@ -850,7 +860,11 @@ function VibeItemCard({
           <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-[13px] font-medium leading-snug text-foreground">
             {item.title}
           </span>
-          {item.mergePriority && item.status !== "done" ? (
+          {cancelled ? (
+            <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              Cancelled
+            </span>
+          ) : item.mergePriority && item.status !== "done" ? (
             <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
               <AlertTriangleIcon className="size-2.5" />
               Merge priority
@@ -936,8 +950,15 @@ function VibeItemCard({
         ) : null}
 
         {item.attention ? (
-          <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-            <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+          <div
+            className={cn(
+              "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed",
+              cancelled
+                ? "border-border bg-muted/40 text-muted-foreground"
+                : "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+            )}
+          >
+            {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
             <span className="line-clamp-2 min-w-0 wrap-anywhere">{item.attention.message}</span>
           </div>
         ) : latestNote ? (
@@ -1046,6 +1067,25 @@ function SortableQueuedCard({
   );
 }
 
+export function selectVibeAttentionItem(items: readonly VibeItem[]): VibeItem | null {
+  return (
+    items.find(vibeItemAwaitsReviewerEditDecision) ??
+    items.find(
+      (item) => item.attention !== null && item.attention.kind !== "reviewer-edit-cancelled",
+    ) ??
+    null
+  );
+}
+
+function canAcceptNeedsYouItem(item: VibeItem) {
+  return (
+    item.status === "needs-you" &&
+    !vibeItemAwaitsReviewerEditDecision(item) &&
+    item.attention?.kind !== "reviewer-edit-cancelled" &&
+    !vibeItemHasBlockedCheckoutCommit(item)
+  );
+}
+
 function DraggableActiveCard({
   item,
   latestNote,
@@ -1064,7 +1104,7 @@ function DraggableActiveCard({
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const canDrag =
-    item.status === "working" || item.status === "reviewing" || item.status === "needs-you";
+    item.status === "working" || item.status === "reviewing" || canAcceptNeedsYouItem(item);
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: item.itemId,
     disabled: !canDrag,
@@ -1087,7 +1127,7 @@ function DraggableActiveCard({
         onSelect={onSelect}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
         dragHandleLabel={`Drag ${item.title} to Queue or Done`}
-        mobileActions={canDrag ? mobileActions : undefined}
+        mobileActions={mobileActions}
       />
     </div>
   );
@@ -1521,7 +1561,8 @@ export function VibeBoardPage({
   const draggingQueuedItem = draggingItem?.status === "queued";
   const draggingActiveItem =
     draggingItem?.status === "working" || draggingItem?.status === "reviewing";
-  const draggingAcceptableItem = draggingActiveItem || draggingItem?.status === "needs-you";
+  const draggingAcceptableItem =
+    draggingActiveItem || (draggingItem !== null && canAcceptNeedsYouItem(draggingItem));
 
   // Active / needs-you cards must only hit Queue or Done when the pointer is
   // actually inside that dropzone — `closestCenter` matched neighboring columns
@@ -2253,7 +2294,7 @@ export function VibeBoardPage({
     const overId = String(over.id);
 
     const activeItem = snapshot?.items.find((item) => item.itemId === activeId);
-    if (!activeItem) return;
+    if (!activeItem || vibeItemAwaitsReviewerEditDecision(activeItem)) return;
 
     // Dropping an in-progress, in-review, or needs-you card onto Done prompts confirmation
     // (warning about discarding in-progress work back to the reviewed commit if applicable).
@@ -2261,7 +2302,7 @@ export function VibeBoardPage({
       overId === DONE_DROPPABLE_ID &&
       (activeItem.status === "working" ||
         activeItem.status === "reviewing" ||
-        activeItem.status === "needs-you")
+        canAcceptNeedsYouItem(activeItem))
     ) {
       setPendingDoneDropItem(activeItem);
       return;
@@ -2416,6 +2457,13 @@ export function VibeBoardPage({
   };
   const effectiveMobileColumn: MobileColumnKey =
     mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
+  const attentionItems = columns.needsYou.filter(
+    (item) => item.attention?.kind !== "reviewer-edit-cancelled",
+  );
+  const cancelledItems = columns.needsYou.filter(
+    (item) => item.attention?.kind === "reviewer-edit-cancelled",
+  );
+  const activeColumnFocus = useRef<HTMLButtonElement | null>(null);
   const mobileColumnTabs: ReadonlyArray<{
     readonly key: MobileColumnKey;
     readonly label: string;
@@ -2427,9 +2475,9 @@ export function VibeBoardPage({
       ? [
           {
             key: "needs-you" as const,
-            label: "Needs you",
-            count: columns.needsYou.length,
-            warn: true,
+            label: attentionItems.length > 0 ? "Needs you" : "Cancelled",
+            count: attentionItems.length > 0 ? attentionItems.length : cancelledItems.length,
+            warn: attentionItems.length > 0,
           },
         ]
       : []),
@@ -2448,7 +2496,7 @@ export function VibeBoardPage({
         }
       : undefined;
 
-  const leadAttention = columns.needsYou[0] ?? null;
+  const leadAttention = selectVibeAttentionItem(attentionItems);
   const readyToReleaseItems = useMemo(
     () =>
       (snapshot?.items ?? []).filter(
@@ -3637,8 +3685,8 @@ export function VibeBoardPage({
                   <RedactedInlineText text={leadAttention.attention.message} />
                 </span>
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                  {columns.needsYou.length > 1 ? (
-                    <span className="shrink-0">{columns.needsYou.length} items need attention</span>
+                  {attentionItems.length > 1 ? (
+                    <span className="shrink-0">{attentionItems.length} items need attention</span>
                   ) : null}
                   <span className="min-w-0 flex-1 truncate" title={leadAttention.title}>
                     {leadAttention.title}
@@ -3710,6 +3758,7 @@ export function VibeBoardPage({
               return (
                 <button
                   key={tab.key}
+                  ref={active ? activeColumnFocus : undefined}
                   type="button"
                   role="tab"
                   id={`${columnId}-tab-${tab.key}`}
@@ -3980,28 +4029,54 @@ export function VibeBoardPage({
                   ) : null}
                 </QueueDropColumn>
 
-                {/* Needs you column (only when non-empty) */}
+                {/* Needs you / Cancelled column (only when non-empty) */}
                 {columns.needsYou.length > 0 ? (
                   <div
                     {...columnPanelProps("needs-you")}
                     className={cn(
-                      "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-amber-500/35 md:bg-amber-500/[0.04] md:shadow-2xs",
+                      "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:shadow-2xs",
+                      attentionItems.length > 0
+                        ? "md:border-amber-500/35 md:bg-amber-500/[0.04]"
+                        : "md:border-border/70 md:bg-muted/20",
                       effectiveMobileColumn !== "needs-you" && "max-md:hidden",
                     )}
                   >
-                    <div className="hidden items-center justify-between border-b border-amber-500/25 px-3.5 py-2.5 md:flex">
+                    <div
+                      className={cn(
+                        "hidden items-center justify-between border-b px-3.5 py-2.5 md:flex",
+                        attentionItems.length > 0 ? "border-amber-500/25" : "border-border/70",
+                      )}
+                    >
                       <div className="flex items-center gap-2">
-                        <span className="size-2 rounded-full bg-amber-500" />
-                        <span className="text-xs font-semibold tracking-tight text-amber-800 dark:text-amber-300">
-                          Needs you
+                        {attentionItems.length > 0 ? (
+                          <span className="size-2 rounded-full bg-amber-500" />
+                        ) : null}
+                        <span
+                          className={cn(
+                            "text-xs font-semibold tracking-tight",
+                            attentionItems.length > 0
+                              ? "text-amber-800 dark:text-amber-300"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          {attentionItems.length > 0 ? "Needs you" : "Cancelled"}
                         </span>
-                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-800 dark:text-amber-300">
-                          {columns.needsYou.length}
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
+                            attentionItems.length > 0
+                              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                              : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {attentionItems.length > 0
+                            ? attentionItems.length
+                            : cancelledItems.length}
                         </span>
                       </div>
                     </div>
                     <div className={COLUMN_BODY_CLASS}>
-                      {columns.needsYou.map((item) => (
+                      {attentionItems.map((item) => (
                         <DraggableActiveCard
                           key={item.itemId}
                           item={item}
@@ -4010,16 +4085,40 @@ export function VibeBoardPage({
                           tagStyles={board?.tagStyles}
                           selected={selectedItemId === item.itemId}
                           onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                          mobileActions={[
-                            {
-                              id: "accept-done",
-                              label: "Accept as Done…",
-                              icon: <CheckCircle2Icon className="size-4" />,
-                              onSelect: () => setPendingDoneDropItem(item),
-                            },
-                          ]}
+                          mobileActions={
+                            canAcceptNeedsYouItem(item)
+                              ? [
+                                  {
+                                    id: "accept-done",
+                                    label: "Accept as Done…",
+                                    icon: <CheckCircle2Icon className="size-4" />,
+                                    onSelect: () => setPendingDoneDropItem(item),
+                                  },
+                                ]
+                              : undefined
+                          }
                         />
                       ))}
+                      {cancelledItems.length > 0 ? (
+                        <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
+                          {attentionItems.length > 0 ? (
+                            <h3 className="text-xs font-medium text-muted-foreground">
+                              Cancelled ({cancelledItems.length})
+                            </h3>
+                          ) : null}
+                          {cancelledItems.map((item) => (
+                            <VibeItemCard
+                              key={item.itemId}
+                              item={item}
+                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                              latestReview={undefined}
+                              tagStyles={board?.tagStyles}
+                              selected={selectedItemId === item.itemId}
+                              onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                            />
+                          ))}
+                        </section>
+                      ) : null}
                     </div>
                   </div>
                 ) : null}
@@ -4309,11 +4408,24 @@ export function VibeBoardPage({
                 : { releaseId: recovery.releaseId },
             );
           }}
-          returnFocus={() =>
-            detailTriggerRef.current?.isConnected
-              ? detailTriggerRef.current
-              : boardHeaderRef.current
-          }
+          fallbackFocus={activeColumnFocus}
+          returnFocus={() => {
+            const candidates = [
+              detailTriggerRef.current,
+              document.getElementById(vibeItemCardFocusId(selectedItem.itemId)),
+              activeColumnFocus.current,
+              boardHeaderRef.current,
+            ];
+            return (
+              candidates.find(
+                (element): element is HTMLElement =>
+                  element instanceof HTMLElement &&
+                  element.isConnected &&
+                  !element.closest("[hidden]") &&
+                  element.getClientRects().length > 0,
+              ) ?? null
+            );
+          }}
           onClose={() => setSelectedItemId(null)}
         />
       ) : null}
@@ -4383,7 +4495,12 @@ export function VibeBoardPage({
             const targetItem = pendingDoneDropItem;
             if (!targetItem) return null;
             const graded = (reviewsByItem.get(targetItem.itemId) ?? [])
-              .filter((entry) => entry.grades.length > 0 && entry.status !== "invalid")
+              .filter(
+                (entry) =>
+                  entry.grades.length > 0 &&
+                  entry.status !== "invalid" &&
+                  entry.status !== "paused",
+              )
               .toSorted((left, right) => right.round - left.round)[0];
             const lowest = graded ? lowestVibeGrade(graded.grades) : null;
             const hasInProgressWork =

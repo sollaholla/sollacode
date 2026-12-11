@@ -288,6 +288,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeItemUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemMove]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReviewerEditDiff]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeReviewerEditDecision]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemRetry]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemRequeue]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemAccept]: AuthOrchestrationOperateScope,

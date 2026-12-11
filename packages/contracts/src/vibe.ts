@@ -166,8 +166,13 @@ export const VibeAttentionKind = Schema.Literals([
   "no-submit",
   /** The reviewer stopped without submitting grades. */
   "review-not-submitted",
-  /** The reviewer changed files it was only meant to read. */
+  /** The checkout changed during a review or audit, or could not be verified. */
   "reviewer-edited",
+  "reviewer-edit-cancelled",
+  /** The approved review checkout could not be committed. */
+  "review-commit-blocked",
+  /** The acknowledged release checkout could not be committed. */
+  "release-commit-blocked",
   /** Every allowed review round failed. */
   "review-cap",
   /** The passed work could not land on its base branch. */
@@ -179,10 +184,18 @@ export const VibeAttentionKind = Schema.Literals([
 ]);
 export type VibeAttentionKind = typeof VibeAttentionKind.Type;
 
+export const VibeReviewerEditPause = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  source: Schema.Literals(["review", "release"]),
+  cancelling: Schema.optionalKey(Schema.Boolean),
+  verificationFailed: Schema.optionalKey(Schema.Boolean),
+});
+
 export const VibeAttention = Schema.Struct({
   kind: VibeAttentionKind,
   message: TrimmedNonEmptyString,
   at: IsoDateTime,
+  reviewerEditPause: Schema.optionalKey(VibeReviewerEditPause),
 });
 export type VibeAttention = typeof VibeAttention.Type;
 
@@ -324,6 +337,8 @@ export const VibeItem = Schema.Struct({
   ),
   /** True when the Release Agent sent this item back as a priority merge fix. */
   mergePriority: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** True while an acknowledged reviewer-edit checkout is still awaiting scheduler handoff/commit. */
+  pendingCheckoutHandoff: Schema.optionalKey(Schema.Boolean),
   deployRecovery: Schema.optionalKey(VibeDeployRecovery),
   itemType: Schema.optionalKey(Schema.NullOr(VibeItemType)),
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
@@ -355,7 +370,13 @@ export const VibeDisciplineGrade = Schema.Struct({
 });
 export type VibeDisciplineGrade = typeof VibeDisciplineGrade.Type;
 
-export const VibeReviewStatus = Schema.Literals(["running", "passed", "failed", "invalid"]);
+export const VibeReviewStatus = Schema.Literals([
+  "running",
+  "paused",
+  "passed",
+  "failed",
+  "invalid",
+]);
 export type VibeReviewStatus = typeof VibeReviewStatus.Type;
 
 export const VibeReview = Schema.Struct({
@@ -376,8 +397,14 @@ export const VibeReview = Schema.Struct({
 });
 export type VibeReview = typeof VibeReview.Type;
 
-export const VibeReleaseStatus = Schema.Literals(["shipping", "shipped"]);
+export const VibeReleaseStatus = Schema.Literals(["shipping", "shipped", "cancelled"]);
 export type VibeReleaseStatus = typeof VibeReleaseStatus.Type;
+
+export const VibeReleaseMemberOutcome = Schema.Union([
+  Schema.Struct({ itemId: VibeItemId, status: Schema.Literal("landed"), commit: Schema.String }),
+  Schema.Struct({ itemId: VibeItemId, status: Schema.Literals(["cancelled", "removed"]) }),
+]);
+export type VibeReleaseMemberOutcome = typeof VibeReleaseMemberOutcome.Type;
 
 export const VibeReleaseHistoryEntry = Schema.Struct({
   pendingAutoDeploy: Schema.optionalKey(Schema.Boolean),
@@ -395,6 +422,7 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   autoApproved: Schema.Boolean,
   itemIds: Schema.Array(VibeItemId),
   itemTitles: Schema.Array(Schema.String),
+  memberOutcomes: Schema.optionalKey(Schema.Array(VibeReleaseMemberOutcome)),
   landedCommits: Schema.Array(Schema.String),
   createdAt: IsoDateTime,
   shippedAt: Schema.NullOr(IsoDateTime),
@@ -588,6 +616,39 @@ export type VibeBoardRef = typeof VibeBoardRef.Type;
 
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
+
+export const VibeReviewerEditRef = Schema.Struct({
+  itemId: VibeItemId,
+  pauseId: TrimmedNonEmptyString,
+});
+export type VibeReviewerEditRef = typeof VibeReviewerEditRef.Type;
+
+// Includes the HEAD, index tree and Git-visible working tree from one inspection.
+const VibeCheckoutToken = Schema.String.check(
+  Schema.isPattern(/^tree-v1:(?:(?:[0-9a-f]{40}|[0-9a-f]{64}):){2}(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+);
+
+export const VibeReviewerEditDecisionInput = Schema.Union([
+  Schema.Struct({
+    ...VibeReviewerEditRef.fields,
+    decision: Schema.Literal("resume"),
+    checkoutToken: VibeCheckoutToken,
+  }),
+  Schema.Struct({ ...VibeReviewerEditRef.fields, decision: Schema.Literal("cancel") }),
+]);
+export type VibeReviewerEditDecisionInput = typeof VibeReviewerEditDecisionInput.Type;
+
+export const VibeReviewerEditDiff = Schema.Struct({
+  diff: Schema.String,
+  truncated: Schema.Boolean,
+  against: Schema.Literals(["check-start", "check-start-commit", "head"]),
+  checkoutToken: VibeCheckoutToken,
+  headChanged: Schema.optionalKey(Schema.Boolean),
+  indexChanged: Schema.optionalKey(Schema.Boolean),
+  baselineHead: Schema.optionalKey(Schema.String),
+  currentHead: Schema.optionalKey(Schema.String),
+});
+export type VibeReviewerEditDiff = typeof VibeReviewerEditDiff.Type;
 
 export const VibeItemAcceptInput = Schema.Struct({
   itemId: VibeItemId,
@@ -911,10 +972,20 @@ export class VibeOperationError extends Schema.TaggedErrorClass<VibeOperationErr
   }
 }
 
+export class VibeReviewerEditStaleError extends Schema.TaggedErrorClass<VibeReviewerEditStaleError>()(
+  "VibeReviewerEditStaleError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
 export const VibeError = Schema.Union([
   VibeNotFoundError,
   VibeInvalidRequestError,
   VibeOperationError,
+  VibeReviewerEditStaleError,
 ]);
 export type VibeError = typeof VibeError.Type;
 

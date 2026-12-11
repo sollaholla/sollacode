@@ -112,8 +112,12 @@ const makeShell = (
     hasActionableProposedPlan: false,
   }) as OrchestrationThreadShell;
 
-const runGit = (cwd: string, args: ReadonlyArray<string>) => {
-  const result = NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8" });
+const runGit = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) => {
+  const result = NodeChildProcess.spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
   return { exitCode: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 };
 
@@ -139,7 +143,7 @@ const gitLayer = (real: boolean) =>
     execute: (input) =>
       Effect.sync(() =>
         real
-          ? (runGit(input.cwd, input.args) as never)
+          ? (runGit(input.cwd, input.args, input.env) as never)
           : ({ exitCode: 128, stdout: "", stderr: "not a git repository" } as never),
       ),
     createWorktree: (input) =>
@@ -1199,6 +1203,7 @@ describe("Vibe repository selection", () => {
           [123, "VibeDeployApproval"],
           [124, "VibeDeploySupersededIndexes"],
           [125, "VibeReleaseApprovalAutoDefault"],
+          [126, "VibeReviewerEditDecisions"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -2890,6 +2895,914 @@ describe("VibeScheduler deploy failure recovery", () => {
         }),
       ),
   );
+});
+
+function gitOutput(cwd: string, ...args: Array<string>): string {
+  const result = runGit(cwd, args);
+  assert.strictEqual(result.exitCode, 0, result.stderr);
+  return result.stdout.trim();
+}
+
+const withReviewerEditRepo = <A, E, R>(test: (world: World) => Effect.Effect<A, E, R>) => {
+  const world = newWorld();
+  return Effect.acquireUseRelease(
+    Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-reviewer-edit-"))),
+    (scratch) =>
+      Effect.gen(function* () {
+        const repo = NodePath.join(scratch, "repo");
+        NodeFS.mkdirSync(repo);
+        gitOutput(repo, "init", "--initial-branch=main");
+        gitOutput(repo, "config", "user.name", "Test Author");
+        gitOutput(repo, "config", "user.email", "work@example.com");
+        gitOutput(repo, "config", "commit.gpgsign", "false");
+        NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+        gitOutput(repo, "add", "--all");
+        gitOutput(repo, "commit", "--message", "initial");
+        world.workspaceRoot = repo;
+        return yield* test(world).pipe(Effect.provide(makeLayer(world, { realGit: true })));
+      }),
+    (scratch) => Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+  );
+};
+
+const assertReviewerEditHold = (item: VibeItemRecord, nextItemId: VibeItemId) =>
+  Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    const store = yield* VibeStore;
+    const paused = yield* getItem(item.itemId);
+    const pause = paused.attention?.reviewerEditPause;
+    assert.strictEqual(paused.status, "needs-you");
+    assert.strictEqual(paused.attention?.kind, "reviewer-edited");
+    assert.ok(pause);
+    yield* scheduler.drain;
+    yield* scheduler.drain;
+    assert.strictEqual((yield* getItem(nextItemId)).status, "queued");
+    assert.lengthOf(yield* store.listActiveItems(), 0);
+    const blocked = yield* Effect.all([
+      Effect.result(boards.startItem(nextItemId)),
+      Effect.result(boards.retryItem(item.itemId, "front")),
+      Effect.result(boards.retryItem(item.itemId, "end")),
+      Effect.result(boards.acceptItem({ itemId: item.itemId })),
+      Effect.result(
+        boards.decideReviewerEdit({ itemId: item.itemId, pauseId: "stale", decision: "cancel" }),
+      ),
+    ]);
+    for (const result of blocked) assert.strictEqual(result._tag, "Failure");
+    return pause;
+  });
+
+describe("VibeScheduler reviewer-edited decisions", () => {
+  for (const outcome of [
+    "passed",
+    "failed",
+    "ungraded",
+    "cancel",
+    "legacy",
+    "commit-fails",
+    "changed-after-resume",
+    "failed-changed-after-resume",
+    "changed-after-inspection",
+  ] as const) {
+    it.effect(`holds a review slot and handles a ${outcome} attempt in place`, () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            releaseApproval: "manual",
+          });
+          const item = yield* startItem(world, "First item");
+          assert.ok(item.worktreePath && item.workerThreadId);
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Second item",
+            description: "Waiting in queue.",
+          });
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "edited by reviewer\n");
+          const grades =
+            outcome === "failed" || outcome === "failed-changed-after-resume"
+              ? failingGrades
+              : passingGrades;
+          if (outcome === "ungraded") {
+            yield* settleTurn(world, {
+              threadId: review.reviewerThreadId,
+              messageId: review.promptMessageId,
+              state: "completed",
+            });
+            yield* drainSettled;
+          } else {
+            yield* gradeAndSettle(world, review, grades);
+          }
+          let pauseId = (yield* assertReviewerEditHold(item, next.itemId)).id;
+          const paused = yield* getItem(item.itemId);
+          const saved = Option.getOrThrow(yield* store.getReview(review.reviewId));
+          assert.strictEqual(paused.activeReviewId, review.reviewId);
+          assert.strictEqual(saved.status, "paused");
+          assert.deepEqual(saved.grades, outcome === "ungraded" ? [] : grades);
+          // The round's original target applies even if the board policy changed while paused.
+          if (outcome === "passed") yield* boards.updateBoard({ projectId, targetGrade: "A+" });
+          if (outcome === "legacy") {
+            assert.ok(paused.attention);
+            const { reviewerEditPause: _, ...legacyAttention } = paused.attention;
+            yield* store.saveItem({ ...paused, attention: legacyAttention });
+            yield* store.saveReview({
+              ...saved,
+              status: "invalid",
+              completedAt: legacyAttention.at,
+            });
+            pauseId = legacyAttention.at;
+          }
+          const shell = world.shells.get(item.workerThreadId);
+          assert.ok(shell?.latestTurn);
+          world.shells.set(item.workerThreadId, {
+            ...shell,
+            latestTurn: { ...shell.latestTurn, state: "running" },
+          });
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(item.itemId)).attention?.kind, "reviewer-edited");
+          world.shells.set(item.workerThreadId, shell);
+
+          const ref = { itemId: item.itemId, pauseId };
+          const preview = yield* boards.inspectReviewerEdit(ref);
+          const input =
+            outcome === "cancel"
+              ? { ...ref, decision: "cancel" as const }
+              : { ...ref, decision: "resume" as const, checkoutToken: preview.checkoutToken };
+          if (outcome === "changed-after-inspection") {
+            NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "unseen revision\n");
+            NodeFS.writeFileSync(NodePath.join(item.worktreePath, "unseen.txt"), "new file\n");
+            const decision = yield* Effect.result(boards.decideReviewerEdit(input));
+            assert.strictEqual(decision._tag, "Failure");
+            if (decision._tag === "Failure")
+              assert.strictEqual(decision.failure._tag, "VibeReviewerEditStaleError");
+            yield* assertReviewerEditHold(item, next.itemId);
+            assert.strictEqual(gitOutput(item.worktreePath, "show", "HEAD:app.txt"), "base");
+            const fresh = yield* boards.inspectReviewerEdit(ref);
+            assert.notEqual(fresh.checkoutToken, preview.checkoutToken);
+            assert.include(fresh.diff, "+unseen revision");
+            yield* boards.decideReviewerEdit({
+              ...ref,
+              decision: "resume",
+              checkoutToken: fresh.checkoutToken,
+            });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+            assert.strictEqual(
+              gitOutput(item.worktreePath, "show", "HEAD:app.txt"),
+              "unseen revision",
+            );
+            return;
+          }
+          const resumed = yield* boards.decideReviewerEdit(input);
+          assert.strictEqual(
+            resumed.status,
+            outcome === "cancel" ? "needs-you" : outcome === "ungraded" ? "working" : "reviewing",
+          );
+          assert.strictEqual(
+            (yield* Effect.result(boards.decideReviewerEdit(input)))._tag,
+            "Failure",
+          );
+          const hook = NodePath.join(world.workspaceRoot, ".git", "hooks", "pre-commit");
+          if (outcome === "commit-fails") {
+            NodeFS.writeFileSync(hook, "#!/bin/sh\necho 'review commit rejected' >&2\nexit 1\n", {
+              mode: 0o755,
+            });
+          }
+          if (outcome === "failed-changed-after-resume") {
+            // Delay Builder dispatch while its chat shell is temporarily unprojected.
+            const sql = yield* SqlClient.SqlClient;
+            world.shells.delete(item.workerThreadId);
+            world.acceptedCommandIds.delete(`vibe-thread:${item.workerThreadId}`);
+            yield* sql`DELETE FROM projection_threads WHERE thread_id = ${item.workerThreadId}`;
+            yield* scheduler.drain;
+            world.shells.set(item.workerThreadId, shell);
+            assert.strictEqual((yield* getItem(item.itemId)).status, "working");
+            assert.isNull((yield* getItem(item.itemId)).promptMessageId);
+          }
+          if (outcome === "changed-after-resume" || outcome === "failed-changed-after-resume") {
+            NodeFS.writeFileSync(
+              NodePath.join(item.worktreePath, "app.txt"),
+              "changed after acknowledgement\n",
+            );
+          }
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const after = yield* getItem(item.itemId);
+          assert.strictEqual(after.worktreePath, item.worktreePath);
+          assert.strictEqual(after.workerThreadId, item.workerThreadId);
+          if (outcome === "cancel") {
+            assert.strictEqual(after.attention?.kind, "reviewer-edit-cancelled");
+            assert.strictEqual(after.activeReviewId, null);
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+              "invalid",
+            );
+            const overview = yield* boards.overview;
+            const boardOverview = overview.boards.find((b) => b.projectId === projectId);
+            assert.strictEqual(boardOverview?.counts.needsYou ?? 0, 0);
+            assert.lengthOf(boardOverview?.attentionItems ?? [], 0);
+            assert.strictEqual((yield* getItem(next.itemId)).status, "working");
+            assert.strictEqual(
+              NodeFS.readFileSync(NodePath.join(item.worktreePath, "app.txt"), "utf8"),
+              "edited by reviewer\n",
+            );
+            assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "queued");
+          } else if (outcome === "failed" || outcome === "ungraded") {
+            assert.strictEqual(after.status, "working");
+            assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+            assert.include(
+              lastTurnStart(world).message.text,
+              outcome === "failed" ? failingGrades[1]!.findings : "verify the work again",
+            );
+          } else if (outcome === "commit-fails") {
+            assert.strictEqual(after.attention?.kind, "review-commit-blocked");
+            assert.include(after.attention?.message ?? "", "review commit rejected");
+            assert.strictEqual(gitOutput(item.worktreePath, "show", "HEAD:app.txt"), "base");
+            assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+            assert.lengthOf(yield* store.listActiveItems(), 0);
+            const waiting = yield* getItem(next.itemId);
+            // Model an already occupied board, such as a limit lowered while another item was running.
+            yield* store.saveItem({ ...waiting, status: "working" });
+            const busy = yield* Effect.result(boards.retryItem(item.itemId, "front"));
+            assert.strictEqual(busy._tag, "Failure");
+            if (busy._tag === "Failure") assert.include(busy.failure.message, "currently busy");
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).attention?.kind,
+              "review-commit-blocked",
+            );
+            assert.lengthOf(yield* store.listActiveItems(), 1);
+            yield* store.saveItem(waiting);
+            NodeFS.unlinkSync(hook);
+            assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "reviewing");
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(item.itemId)).status, "ready-to-release");
+            assert.strictEqual(
+              gitOutput(item.worktreePath, "show", "HEAD:app.txt"),
+              "edited by reviewer",
+            );
+          } else if (
+            outcome === "changed-after-resume" ||
+            outcome === "failed-changed-after-resume"
+          ) {
+            assert.strictEqual(after.attention?.kind, "reviewer-edited");
+            assert.notEqual(after.attention?.reviewerEditPause?.id, pauseId);
+            assert.strictEqual(gitOutput(item.worktreePath, "show", "HEAD:app.txt"), "base");
+            assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+          } else {
+            assert.strictEqual(after.status, "ready-to-release");
+            const passedReview = Option.getOrThrow(yield* store.getReview(review.reviewId));
+            assert.strictEqual(passedReview.status, "passed");
+            assert.strictEqual(
+              passedReview.reviewedCommit,
+              gitOutput(item.worktreePath, "rev-parse", "HEAD"),
+            );
+            assert.strictEqual(
+              gitOutput(item.worktreePath, "show", `${passedReview.reviewedCommit}:app.txt`),
+              "edited by reviewer",
+            );
+          }
+        }),
+      ),
+    );
+  }
+
+  it.effect(
+    "pauses an unverified passing review with verificationFailed when checkout is unreadable",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+          const item = yield* startItem(world, "Unreadable passing item");
+          assert.ok(item.worktreePath);
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Queued work",
+            description: "Must wait while unreadable passing review is paused",
+          });
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          // Break Git metadata in the worktree so snapshotVibeCheckout fails on an unverified passing review.
+          NodeFS.unlinkSync(NodePath.join(item.worktreePath, ".git"));
+          yield* gradeAndSettle(world, review, passingGrades);
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.status, "needs-you");
+          assert.strictEqual(paused.attention?.kind, "reviewer-edited");
+          assert.strictEqual(paused.attention?.reviewerEditPause?.verificationFailed, true);
+          assert.strictEqual(
+            Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+            "paused",
+          );
+          const acceptPaused = yield* Effect.result(
+            boards.acceptItem({ itemId: item.itemId, reviewId: review.reviewId }),
+          );
+          assert.strictEqual(acceptPaused._tag, "Failure");
+          assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+        }),
+      ),
+  );
+
+  it.effect("allows moving a commit-blocked item to the end of the queue to free its slot", () =>
+    withReviewerEditRepo((world) =>
+      Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+        const item = yield* startItem(world, "Blocked commit item");
+        assert.ok(item.worktreePath);
+        const next = yield* boards.createItem({
+          projectId,
+          title: "Waiting item",
+          description: "Should start once commit-blocked item moves to queue",
+        });
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "edited by reviewer\n");
+        yield* gradeAndSettle(world, review, passingGrades);
+        const pauseId = (yield* assertReviewerEditHold(item, next.itemId)).id;
+        const hook = NodePath.join(world.workspaceRoot, ".git", "hooks", "pre-commit");
+        NodeFS.writeFileSync(hook, "#!/bin/sh\necho 'blocked hook' >&2\nexit 1\n", { mode: 0o755 });
+        const preview = yield* boards.inspectReviewerEdit({ itemId: item.itemId, pauseId });
+        yield* boards.decideReviewerEdit({
+          itemId: item.itemId,
+          pauseId,
+          decision: "resume",
+          checkoutToken: preview.checkoutToken,
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).attention?.kind, "review-commit-blocked");
+        assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+        // Move the commit-blocked item to the end of the queue to release its reserved slot.
+        const requeued = yield* boards.retryItem(item.itemId, "end");
+        assert.strictEqual(requeued.status, "queued");
+        assert.isNull(requeued.attention);
+        const store = yield* VibeStore;
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
+          "invalid",
+        );
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(next.itemId)).status, "working");
+      }),
+    ),
+  );
+
+  for (const outcome of [
+    "resume",
+    "cancel",
+    "delete",
+    "cancel-active",
+    "changed-after-resume",
+    "changed-after-inspection",
+    "target-moved",
+    "commit-fails",
+    "commit-fails-requeue",
+  ] as const) {
+    it.effect(`holds a Release Agent slot and handles ${outcome}`, () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            releaseApproval: "manual",
+          });
+          const item = yield* startItem(world, "First item");
+          assert.ok(item.worktreePath);
+          const checkout = item.worktreePath;
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "builder changes\n");
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* gradeAndSettle(world, review, passingGrades);
+          const release = yield* boards.shipRelease({ projectId });
+          yield* scheduler.drain;
+          const auditing = yield* getItem(item.itemId);
+          assert.ok(auditing.releaseThreadId);
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Second item",
+            description: "Waiting in queue.",
+          });
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "staged audit change\n");
+          gitOutput(checkout, "add", "app.txt");
+          NodeFS.writeFileSync(
+            NodePath.join(checkout, "app.txt"),
+            "staged and unstaged audit changes\n",
+          );
+          NodeFS.writeFileSync(NodePath.join(checkout, "audit.txt"), "untracked audit change\n");
+          assert.ok(auditing.releasePromptMessageId);
+          const shell = world.shells.get(auditing.releaseThreadId);
+          assert.ok(shell);
+          if (outcome === "cancel-active") {
+            world.shells.set(auditing.releaseThreadId, {
+              ...shell,
+              latestTurn: { turnId: TurnId.make("release-running"), state: "running" } as never,
+            });
+          }
+          yield* boards.submitReleaseDecision({
+            threadId: auditing.releaseThreadId,
+            verdict: "approve",
+            summary: "Release approved.",
+            releaseVersion: "v1.2.3",
+          });
+          yield* scheduler.drain;
+          if (outcome === "cancel-active") {
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).status,
+              "merging",
+              "still-active release cannot pause",
+            );
+            // Model a pause persisted by a previous version while its turn was still active.
+            const current = yield* getItem(item.itemId);
+            yield* store.saveItem({
+              ...current,
+              status: "needs-you",
+              attention: {
+                kind: "reviewer-edited",
+                message: "Pending decision",
+                at: current.updatedAt,
+                reviewerEditPause: { id: "legacy-active", source: "release" },
+              },
+            });
+            const commandsBefore = world.commands.length;
+            const waiting = yield* boards.decideReviewerEdit({
+              itemId: item.itemId,
+              pauseId: "legacy-active",
+              decision: "cancel",
+            });
+            assert.strictEqual(waiting.attention?.reviewerEditPause?.cancelling, true);
+            assert.isTrue(
+              world.commands
+                .slice(commandsBefore)
+                .some(
+                  (command) =>
+                    command.type === "thread.turn.interrupt" &&
+                    command.threadId === auditing.releaseThreadId,
+                ),
+            );
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+            yield* settleTurn(world, {
+              threadId: auditing.releaseThreadId,
+              messageId: auditing.releasePromptMessageId,
+              state: "interrupted",
+            });
+            yield* scheduler.drain;
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).attention?.kind,
+              "reviewer-edit-cancelled",
+            );
+            assert.strictEqual((yield* getItem(next.itemId)).status, "working");
+            assert.strictEqual(
+              Option.getOrThrow(yield* store.getRelease(release.releaseId)).status,
+              "cancelled",
+            );
+            assert.isTrue(NodeFS.existsSync(checkout));
+            return;
+          }
+          const { id: pauseId, source } = yield* assertReviewerEditHold(item, next.itemId);
+          assert.strictEqual(source, "release");
+          assert.strictEqual((yield* getItem(item.itemId)).releaseDecision, "approved");
+
+          if (outcome === "delete" || outcome === "cancel") {
+            if (outcome === "delete") yield* boards.deleteItem(item.itemId);
+            else
+              yield* boards.decideReviewerEdit({
+                itemId: item.itemId,
+                pauseId,
+                decision: "cancel",
+              });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(next.itemId)).status, "working");
+            const abandoned = Option.getOrThrow(yield* store.getRelease(release.releaseId));
+            assert.strictEqual(abandoned.status, "cancelled");
+            assert.deepEqual(abandoned.itemIds, [item.itemId]);
+            assert.deepEqual(abandoned.itemTitles, [item.title]);
+            assert.deepEqual(abandoned.memberOutcomes, [
+              { itemId: item.itemId, status: outcome === "delete" ? "removed" : "cancelled" },
+            ]);
+            assert.isTrue(NodeFS.existsSync(checkout));
+            if (outcome === "delete")
+              assert.isTrue(Option.isNone(yield* store.getItem(item.itemId)));
+            else {
+              const cancelled = yield* getItem(item.itemId);
+              assert.strictEqual(cancelled.attention?.kind, "reviewer-edit-cancelled");
+              assert.strictEqual(cancelled.releaseDecision, null);
+              assert.strictEqual(cancelled.releaseThreadId, null);
+              assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "queued");
+            }
+            return;
+          }
+
+          const ref = { itemId: item.itemId, pauseId };
+          let { checkoutToken } = yield* boards.inspectReviewerEdit(ref);
+          if (outcome === "changed-after-inspection") {
+            NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "unseen tracked edit\n");
+            NodeFS.writeFileSync(NodePath.join(checkout, "audit.txt"), "unseen untracked edit\n");
+            const stale = yield* Effect.result(
+              boards.decideReviewerEdit({ ...ref, decision: "resume", checkoutToken }),
+            );
+            assert.strictEqual(stale._tag, "Failure");
+            if (stale._tag === "Failure")
+              assert.strictEqual(stale.failure._tag, "VibeReviewerEditStaleError");
+            yield* assertReviewerEditHold(item, next.itemId);
+            assert.strictEqual(gitOutput(world.workspaceRoot, "show", "main:app.txt"), "base");
+            assert.notStrictEqual(
+              runGit(world.workspaceRoot, ["show", "main:audit.txt"]).exitCode,
+              0,
+            );
+            const fresh = yield* boards.inspectReviewerEdit(ref);
+            assert.notEqual(fresh.checkoutToken, checkoutToken);
+            assert.include(fresh.diff, "+unseen untracked edit");
+            checkoutToken = fresh.checkoutToken;
+          }
+          const resumed = yield* boards.decideReviewerEdit({
+            ...ref,
+            decision: "resume",
+            checkoutToken,
+          });
+          assert.strictEqual(resumed.status, "merging");
+          assert.strictEqual(resumed.releaseVersion, "v1.2.3");
+          if (outcome === "changed-after-resume") {
+            NodeFS.writeFileSync(
+              NodePath.join(checkout, "audit.txt"),
+              "untracked file changed again\n",
+            );
+          }
+          if (outcome === "target-moved") {
+            gitOutput(
+              world.workspaceRoot,
+              "commit",
+              "--allow-empty",
+              "-m",
+              "Advance target during audit",
+            );
+          }
+          const hook = NodePath.join(world.workspaceRoot, ".git", "hooks", "pre-commit");
+          if (outcome === "commit-fails" || outcome === "commit-fails-requeue") {
+            NodeFS.writeFileSync(
+              hook,
+              "#!/bin/sh\necho 'fixture hook rejected this commit' >&2\nexit 1\n",
+              { mode: 0o755 },
+            );
+          }
+          yield* scheduler.drain;
+          const after = yield* getItem(item.itemId);
+          if (outcome === "changed-after-resume") {
+            assert.strictEqual(after.attention?.kind, "reviewer-edited");
+            assert.notEqual(after.attention?.reviewerEditPause?.id, pauseId);
+            assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+            assert.strictEqual(gitOutput(world.workspaceRoot, "show", "main:app.txt"), "base");
+          } else if (outcome === "target-moved") {
+            assert.strictEqual(after.status, "merging");
+            assert.strictEqual(after.releaseDecision, null);
+            yield* scheduler.drain;
+            const fresh = yield* getItem(item.itemId);
+            assert.ok(fresh.releasePromptMessageId && fresh.releaseThreadId);
+            assert.notEqual(fresh.releasePromptMessageId, auditing.releasePromptMessageId);
+            gitOutput(
+              world.workspaceRoot,
+              "commit",
+              "--allow-empty",
+              "-m",
+              "Move target during fresh audit",
+            );
+            const newestTarget = gitOutput(world.workspaceRoot, "rev-parse", "main");
+            yield* boards.submitReleaseDecision({
+              threadId: fresh.releaseThreadId,
+              verdict: "approve",
+              summary: "Approved.",
+            });
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+            assert.notEqual(gitOutput(world.workspaceRoot, "rev-parse", "main"), newestTarget);
+            assert.strictEqual(
+              gitOutput(world.workspaceRoot, "show", "main:audit.txt"),
+              "untracked audit change",
+            );
+          } else if (outcome === "commit-fails-requeue") {
+            assert.strictEqual(after.attention?.kind, "release-commit-blocked");
+            assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+            // Simulate a priority-merge item being moved to end of queue after commit failure.
+            yield* store.saveItem({ ...after, mergePriority: true });
+            const requeued = yield* boards.retryItem(item.itemId, "end");
+            assert.strictEqual(requeued.status, "queued");
+            assert.strictEqual(requeued.mergePriority, false);
+            assert.strictEqual(requeued.releaseThreadId, null);
+            assert.strictEqual(requeued.releaseApprovedAt, null);
+            assert.strictEqual(requeued.releaseDecision, null);
+            assert.strictEqual(requeued.releaseSummary, null);
+            assert.strictEqual(requeued.releaseVersion, null);
+            assert.isNull((yield* getItem(item.itemId)).submittedAt);
+            const settledRelease = Option.getOrThrow(yield* store.getRelease(release.releaseId));
+            assert.strictEqual(settledRelease.status, "cancelled");
+            assert.deepEqual(settledRelease.memberOutcomes, [
+              { itemId: item.itemId, status: "cancelled" },
+            ]);
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(next.itemId)).status, "working");
+            assert.strictEqual((yield* getItem(item.itemId)).status, "queued");
+          } else if (outcome === "commit-fails") {
+            assert.strictEqual(after.attention?.kind, "release-commit-blocked");
+            assert.include(after.attention?.message ?? "", "fixture hook rejected this commit");
+            assert.strictEqual(gitOutput(world.workspaceRoot, "show", "main:app.txt"), "base");
+            assert.isTrue(NodeFS.existsSync(NodePath.join(checkout, "audit.txt")));
+            assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+            assert.lengthOf(yield* store.listActiveItems(), 0);
+            const waiting = yield* getItem(next.itemId);
+            yield* store.saveItem({ ...waiting, status: "working" });
+            const busy = yield* Effect.result(boards.retryItem(item.itemId, "front"));
+            assert.strictEqual(busy._tag, "Failure");
+            assert.strictEqual(
+              (yield* getItem(item.itemId)).attention?.kind,
+              "release-commit-blocked",
+            );
+            assert.lengthOf(yield* store.listActiveItems(), 1);
+            yield* store.saveItem(waiting);
+            NodeFS.unlinkSync(hook);
+            assert.strictEqual((yield* boards.retryItem(item.itemId, "front")).status, "merging");
+            yield* scheduler.drain;
+            assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+            assert.strictEqual(
+              gitOutput(world.workspaceRoot, "show", "main:app.txt"),
+              "staged and unstaged audit changes",
+            );
+            assert.strictEqual(
+              gitOutput(world.workspaceRoot, "show", "main:audit.txt"),
+              "untracked audit change",
+            );
+          } else {
+            assert.strictEqual(after.status, "done", after.attention?.message);
+            assert.isTrue(after.releaseAudit == null);
+            assert.strictEqual(
+              gitOutput(world.workspaceRoot, "show", "main:app.txt"),
+              outcome === "changed-after-inspection"
+                ? "unseen tracked edit"
+                : "staged and unstaged audit changes",
+            );
+            assert.strictEqual(
+              gitOutput(world.workspaceRoot, "show", "main:audit.txt"),
+              outcome === "changed-after-inspection"
+                ? "unseen untracked edit"
+                : "untracked audit change",
+            );
+            const shipped = Option.getOrThrow(yield* store.getRelease(release.releaseId));
+            assert.strictEqual(shipped.status, "shipped");
+            assert.ok(after.mergedCommit);
+            assert.deepEqual(shipped.landedCommits, [after.mergedCommit]);
+          }
+        }),
+      ),
+    );
+  }
+
+  it.effect(
+    "pauses a Release Agent request_changes kickback on checkout edits and resumes into working preserving feedback",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            releaseApproval: "manual",
+          });
+          const item = yield* startItem(world, "Kickback edit item");
+          assert.ok(item.worktreePath);
+          const checkout = item.worktreePath;
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "builder changes\n");
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* gradeAndSettle(world, review, passingGrades);
+          yield* boards.shipRelease({ projectId });
+          yield* scheduler.drain;
+          const auditing = yield* getItem(item.itemId);
+          assert.ok(auditing.releaseThreadId);
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Waiting item",
+            description: "Should stay queued.",
+          });
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "release agent edit\n");
+          yield* boards.submitReleaseDecision({
+            threadId: auditing.releaseThreadId,
+            verdict: "request_changes",
+            summary: "Fix regression.",
+            issues: "Restore API compatibility.",
+          });
+          yield* scheduler.drain;
+          const { id: pauseId, source } = yield* assertReviewerEditHold(auditing, next.itemId);
+          assert.strictEqual(source, "release");
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.releaseDecision, "changes-requested");
+          assert.include(paused.promptText ?? "", "Restore API compatibility.");
+
+          const inspection = yield* boards.inspectReviewerEdit({ itemId: item.itemId, pauseId });
+          yield* boards.decideReviewerEdit({
+            itemId: item.itemId,
+            pauseId,
+            decision: "resume",
+            checkoutToken: inspection.checkoutToken,
+          });
+          yield* scheduler.drain;
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.include(resumed.promptText ?? "", "Restore API compatibility.");
+          assert.isTrue(resumed.reviewAcknowledgment == null);
+          assert.isNull(resumed.releaseThreadId);
+          assert.isNull(resumed.releaseDecision);
+          assert.isNull(resumed.releaseWorkspaceFingerprint);
+          assert.isTrue(resumed.releaseAudit == null);
+          assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+
+          // A subsequent review round that re-pauses in verifyRevisionCheckout must stay
+          // source="review" with the review diff baseline (never misclassified as source="release").
+          const secondReview = yield* handInAndOpenReview(world, item.itemId);
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "reviewer edit round 2\n");
+          yield* gradeAndSettle(world, secondReview, failingGrades);
+          const secondPause = yield* assertReviewerEditHold(resumed, next.itemId);
+          assert.strictEqual(secondPause.source, "review");
+          const reviewInspection = yield* boards.inspectReviewerEdit({
+            itemId: item.itemId,
+            pauseId: secondPause.id,
+          });
+          assert.strictEqual(reviewInspection.against, "check-start");
+          yield* boards.decideReviewerEdit({
+            itemId: item.itemId,
+            pauseId: secondPause.id,
+            decision: "resume",
+            checkoutToken: reviewInspection.checkoutToken,
+          });
+          NodeFS.writeFileSync(
+            NodePath.join(checkout, "app.txt"),
+            "post-resume edit before builder dispatch\n",
+          );
+          yield* scheduler.drain;
+          const repaused = yield* getItem(item.itemId);
+          assert.strictEqual(repaused.status, "needs-you");
+          assert.strictEqual(repaused.attention?.kind, "reviewer-edited");
+          assert.strictEqual(repaused.attention?.reviewerEditPause?.source, "review");
+          const repauseInspection = yield* boards.inspectReviewerEdit({
+            itemId: item.itemId,
+            pauseId: repaused.attention!.reviewerEditPause!.id,
+          });
+          assert.strictEqual(repauseInspection.against, "check-start");
+          assert.include(repauseInspection.diff, "post-resume edit before builder dispatch");
+        }),
+      ),
+  );
+
+  it.effect(
+    "pauses a Release Agent audit that settles without a decision after edits and commits acknowledged changes on resume",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            releaseApproval: "manual",
+          });
+          const item = yield* startItem(world, "Interrupted audit item");
+          assert.ok(item.worktreePath);
+          const checkout = item.worktreePath;
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "builder changes\n");
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* gradeAndSettle(world, review, passingGrades);
+          yield* boards.shipRelease({ projectId });
+          yield* scheduler.drain;
+          const auditing = yield* getItem(item.itemId);
+          assert.ok(auditing.releaseThreadId);
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Waiting item",
+            description: "Should stay queued.",
+          });
+          NodeFS.writeFileSync(NodePath.join(checkout, "audit-no-decision.txt"), "edited\n");
+          assert.ok(auditing.releasePromptMessageId);
+          yield* settleTurn(world, {
+            threadId: auditing.releaseThreadId,
+            messageId: auditing.releasePromptMessageId,
+            state: "interrupted",
+          });
+          yield* drainSettled;
+          const { id: pauseId, source } = yield* assertReviewerEditHold(auditing, next.itemId);
+          assert.strictEqual(source, "release");
+          assert.isNull((yield* getItem(item.itemId)).releaseDecision);
+
+          const inspection = yield* boards.inspectReviewerEdit({ itemId: item.itemId, pauseId });
+          yield* boards.decideReviewerEdit({
+            itemId: item.itemId,
+            pauseId,
+            decision: "resume",
+            checkoutToken: inspection.checkoutToken,
+          });
+          yield* scheduler.drain;
+          const restarted = yield* getItem(item.itemId);
+          assert.strictEqual(restarted.status, "merging");
+          assert.ok(restarted.releasePromptMessageId);
+          assert.notEqual(restarted.releasePromptMessageId, auditing.releasePromptMessageId);
+          assert.strictEqual(gitOutput(checkout, "show", "HEAD:audit-no-decision.txt"), "edited");
+          assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+        }),
+      ),
+  );
+
+  for (const missingMember of [false, true])
+    it.effect(
+      missingMember
+        ? "settles a cancelled release when another member is missing"
+        : "cancels one release item and ships the remaining batch members",
+      () =>
+        withReviewerEditRepo((world) =>
+          Effect.gen(function* () {
+            const boards = yield* setUp;
+            const scheduler = yield* VibeScheduler;
+            const store = yield* VibeStore;
+            yield* boards.updateBoard({
+              projectId,
+              maxConcurrentAgents: NonNegativeInt.make(1),
+              releaseApproval: "manual",
+              reuseChats: false,
+            });
+            const first = yield* startItem(world, "First release item");
+            assert.ok(first.worktreePath);
+            NodeFS.writeFileSync(NodePath.join(first.worktreePath, "first.txt"), "first item\n");
+            yield* gradeAndSettle(
+              world,
+              yield* handInAndOpenReview(world, first.itemId),
+              passingGrades,
+            );
+            const second = yield* startItem(world, "Second release item");
+            assert.ok(second.worktreePath);
+            NodeFS.writeFileSync(NodePath.join(second.worktreePath, "second.txt"), "second item\n");
+            yield* gradeAndSettle(
+              world,
+              yield* handInAndOpenReview(world, second.itemId),
+              passingGrades,
+            );
+            const { releaseId } = yield* boards.shipRelease({ projectId });
+            yield* scheduler.drain;
+
+            const auditing = yield* getItem(first.itemId);
+            assert.ok(auditing.releaseThreadId);
+            NodeFS.writeFileSync(NodePath.join(first.worktreePath, "first.txt"), "audit edit\n");
+            yield* boards.submitReleaseDecision({
+              threadId: auditing.releaseThreadId,
+              verdict: "approve",
+              summary: "Approved.",
+            });
+            yield* scheduler.drain;
+            const pauseId = (yield* getItem(first.itemId)).attention?.reviewerEditPause?.id;
+            assert.ok(pauseId, (yield* getItem(first.itemId)).attention?.message);
+            if (missingMember) yield* store.deleteItem(second.itemId);
+            yield* boards.decideReviewerEdit({ itemId: first.itemId, pauseId, decision: "cancel" });
+            const shipping = Option.getOrThrow(yield* store.getRelease(releaseId));
+            assert.deepEqual(shipping.itemIds, [first.itemId, second.itemId]);
+            assert.deepEqual(shipping.itemTitles, ["First release item", "Second release item"]);
+            if (missingMember) {
+              assert.strictEqual(shipping.status, "cancelled");
+              assert.deepEqual(shipping.memberOutcomes, [
+                { itemId: first.itemId, status: "cancelled" },
+                { itemId: second.itemId, status: "removed" },
+              ]);
+              return;
+            }
+            assert.strictEqual(shipping.status, "shipping");
+            assert.deepEqual(shipping.memberOutcomes, [
+              { itemId: first.itemId, status: "cancelled" },
+            ]);
+
+            const secondAudit = yield* getItem(second.itemId);
+            assert.ok(secondAudit.releaseThreadId);
+            yield* boards.submitReleaseDecision({
+              threadId: secondAudit.releaseThreadId,
+              verdict: "approve",
+              summary: "Approved.",
+            });
+            yield* scheduler.drain;
+            const landed = yield* getItem(second.itemId);
+            assert.ok(landed.mergedCommit);
+            const shipped = Option.getOrThrow(yield* store.getRelease(releaseId));
+            assert.strictEqual(shipped.status, "shipped");
+            assert.deepEqual(shipped.landedCommits, [landed.mergedCommit]);
+            assert.strictEqual(
+              gitOutput(world.workspaceRoot, "show", "main:second.txt"),
+              "second item",
+            );
+            assert.strictEqual(
+              runGit(world.workspaceRoot, ["show", "main:first.txt"]).exitCode,
+              128,
+            );
+          }),
+        ),
+    );
 });
 
 describe("VibeScheduler in a git project", () => {

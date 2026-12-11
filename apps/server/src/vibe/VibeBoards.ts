@@ -17,6 +17,7 @@ import {
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
   VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
   VIBE_INTAKE_THREAD_ID_PREFIX,
+  VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
   VIBE_ITEM_TITLE_MAX_LENGTH,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
@@ -35,8 +36,11 @@ import {
   VibeOperationError,
   VibeReleaseId,
   VibeReviewId,
+  VibeReviewerEditStaleError,
   type ChatImageAttachment,
   type ModelSelection,
+  type OrchestrationThreadShell,
+  type TurnId,
   type ProjectId,
   type UploadChatImageAttachment,
   type VibeAutoIntakeInput,
@@ -67,12 +71,16 @@ import {
   type VibeReleaseHistoryEntry,
   type VibeReleaseHistoryInput,
   type VibeReleaseHistoryPage,
+  type VibeReleaseMemberOutcome,
+  type VibeReviewerEditRef,
+  type VibeReviewerEditDiff,
   type VibeReleasePreviewItem,
   type VibeReleasePreviewResult,
   type VibeReleaseRejectInput,
   type VibeReleaseShipInput,
   type VibeReleaseShipResult,
   type VibeReview,
+  type VibeReviewerEditDecisionInput,
   type VibeTag,
   type VibeTagRenameInput,
   type VibeTagStyle,
@@ -86,8 +94,11 @@ import {
   lowestVibeGrade,
   resolveVibeReleaseLegacyFallbackScope,
   normalizeVibeDeployWorkflowFiles,
+  vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
+  vibeItemHasBlockedCheckoutCommit,
+  vibeItemReservesAgentCapacity,
 } from "@t3tools/shared/vibe";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import * as Clock from "effect/Clock";
@@ -116,6 +127,7 @@ import {
   VIBE_PAUSE_COMMAND_PREFIX,
   type VibeActiveDeploySummary,
   type VibeItemRecord,
+  type VibeCheckoutSnapshot,
   type VibeLatestDeployedRelease,
   type VibeReleaseRecord,
   type VibeReviewRecord,
@@ -126,9 +138,12 @@ import {
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
   commitVibeWorktreeLeftovers,
+  checkoutFingerprint,
   inspectVibeItemChanges,
+  inspectReviewerEdit,
   isValidVibeBranchName,
   listLocalBranches,
+  snapshotVibeCheckout,
   resetVibeWorktreeToCommit,
   type VibeGitRunner,
   type VibeWorkspaceDetection,
@@ -273,6 +288,17 @@ export interface VibeBoardsShape {
   readonly updateItem: (input: VibeItemUpdateInput) => Effect.Effect<VibeItem, VibeError>;
   readonly moveItem: (input: VibeItemMoveInput) => Effect.Effect<VibeItem, VibeError>;
   readonly deleteItem: (itemId: VibeItemId) => Effect.Effect<void, VibeError>;
+  readonly inspectReviewerEdit: (
+    input: VibeReviewerEditRef,
+  ) => Effect.Effect<VibeReviewerEditDiff, VibeError>;
+  readonly recordReleaseMember: (
+    item: VibeItemRecord,
+    outcome: VibeReleaseMemberOutcome,
+    now: string,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly decideReviewerEdit: (
+    input: VibeReviewerEditDecisionInput,
+  ) => Effect.Effect<VibeItem, VibeError>;
   readonly retryItem: (
     itemId: VibeItemId,
     placement: "front" | "end",
@@ -381,8 +407,22 @@ export const storeFailure =
   (error: ProjectionRepositoryError): VibeOperationError =>
     new VibeOperationError({ operation, detail: error.message });
 
+/** Older pauses identify the interrupted attempt by their original attention timestamp. */
+function reviewerEditPause(item: VibeItemRecord) {
+  if (!vibeItemAwaitsReviewerEditDecision(item) || item.attention === null) return null;
+  return (
+    item.attention.reviewerEditPause ?? {
+      id: item.attention.at,
+      cancelling: false,
+
+      source: item.releaseDecision === "approved" ? ("release" as const) : ("review" as const),
+    }
+  );
+}
+
 /** The client-facing item, without the loop's bookkeeping. */
 export function toVibeItem(record: VibeItemRecord): VibeItem {
+  const pause = reviewerEditPause(record);
   return {
     itemId: record.itemId,
     projectId: record.projectId,
@@ -400,7 +440,10 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
     reviewRound: record.reviewRound,
     reviewRoundLimit: record.reviewRoundLimit,
     submittedSummary: record.submittedSummary,
-    attention: record.attention,
+    attention:
+      record.attention && pause
+        ? { ...record.attention, reviewerEditPause: pause }
+        : record.attention,
     mergedCommit: record.mergedCommit,
     releaseApprovedAt: record.releaseApprovedAt ?? null,
     releaseThreadId: record.releaseThreadId ?? null,
@@ -408,6 +451,9 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
     releaseSummary: record.releaseSummary ?? null,
     releaseVersion: record.releaseVersion ?? null,
     mergePriority: record.mergePriority ?? false,
+    ...(record.reviewAcknowledgment != null || record.releaseAudit?.acknowledgedCheckout != null
+      ? { pendingCheckoutHandoff: true }
+      : {}),
     ...(record.deployRecovery ? { deployRecovery: record.deployRecovery } : {}),
     itemType: record.itemType ?? null,
     priority: record.priority ?? null,
@@ -437,6 +483,14 @@ export function toVibeReview(record: VibeReviewRecord): VibeReview {
 }
 
 /** The client-facing release history entry, without Deploy Agent scheduler bookkeeping. */
+export const vibeThreadHasActiveTurn = (shell: OrchestrationThreadShell): boolean =>
+  shell.archivedAt === null &&
+  (shell.session?.status === "running" ||
+    shell.session?.status === "starting" ||
+    (shell.session?.activeTurnId ?? null) !== null ||
+    shell.latestTurn?.state === "running" ||
+    (shell.pendingWork ?? null) !== null);
+
 export function toVibeReleaseHistoryEntry(
   record: VibeReleaseRecord,
   options?: {
@@ -456,6 +510,7 @@ export function toVibeReleaseHistoryEntry(
     itemTitles: record.itemTitles,
     workspaceRoot: record.workspaceRoot ?? null,
     landedCommits: record.landedCommits,
+    memberOutcomes: record.memberOutcomes ?? [],
     createdAt: record.createdAt,
     shippedAt: record.shippedAt,
     deployStatus: record.deployStatus === "approval-required" ? null : record.deployStatus,
@@ -571,6 +626,48 @@ export function positionBefore(
   if (before.position - previous.position < MIN_POSITION_GAP) return null;
   return (previous.position + before.position) / 2;
 }
+
+/** Shared field-reset bundles to keep state transitions consistent across board actions. */
+const CLEARED_PROMPT_FIELDS = {
+  promptText: null,
+  promptMessageId: null,
+  promptDispatchedAt: null,
+  promptAttempts: 0,
+} as const satisfies Partial<VibeItemRecord>;
+
+const CLEARED_ADVISOR_FIELDS = {
+  advisorThreadId: null,
+  advisorPromptMessageId: null,
+  advisorPromptDispatchedAt: null,
+  advisorPromptAttempts: 0,
+  advisorReason: null,
+} as const satisfies Partial<VibeItemRecord>;
+
+const CLEARED_REVIEW_FIELDS = {
+  activeReviewId: null,
+  reviewAcknowledgment: null,
+  submittedAt: null,
+} as const satisfies Partial<VibeItemRecord>;
+
+const CLEARED_RELEASE_AUDIT_FIELDS = {
+  releaseThreadId: null,
+  releaseDecision: null,
+  releasePromptMessageId: null,
+  releasePromptDispatchedAt: null,
+  releasePromptAttempts: 0,
+  releaseWorkspaceFingerprint: null,
+  releaseAudit: null,
+  releaseNudgedAt: null,
+  releaseConflictFiles: [] as ReadonlyArray<string>,
+} as const satisfies Partial<VibeItemRecord>;
+
+const CLEARED_RELEASE_STATE = {
+  ...CLEARED_RELEASE_AUDIT_FIELDS,
+  mergePriority: false,
+  releaseApprovedAt: null,
+  releaseSummary: null,
+  releaseVersion: null,
+} as const satisfies Partial<VibeItemRecord>;
 
 export const make = Effect.gen(function* () {
   const store = yield* VibeStore;
@@ -1637,6 +1734,7 @@ export const make = Effect.gen(function* () {
               releasePromptDispatchedAt: null,
               releasePromptAttempts: 0,
               releaseWorkspaceFingerprint: null,
+              releaseAudit: null,
               releaseNudgedAt: null,
               releaseConflictFiles: [],
               updatedAt: now,
@@ -1700,6 +1798,7 @@ export const make = Effect.gen(function* () {
                   releasePromptDispatchedAt: null,
                   releasePromptAttempts: 0,
                   releaseWorkspaceFingerprint: null,
+                  releaseAudit: null,
                   releaseNudgedAt: null,
                   updatedAt: now,
                 }
@@ -2035,22 +2134,53 @@ export const make = Effect.gen(function* () {
       Effect.map(toVibeItem),
     );
 
+  const dispatchThreadInterrupt = (
+    threadId: ThreadId,
+    request?: { readonly pauseId: string; readonly turnId: TurnId | undefined | null },
+  ) =>
+    Effect.gen(function* () {
+      if (Option.isNone(engine)) {
+        return yield* new VibeInvalidRequestError({
+          detail: "The release turn cannot be interrupted here.",
+        });
+      }
+      yield* engine.value.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: CommandId.make(
+          request
+            ? `vibe-cancel-release:${request.pauseId}:${request.turnId ?? "pending"}`
+            : `vibe-interrupt:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
+        ),
+        threadId,
+        ...(request?.turnId ? { turnId: request.turnId } : {}),
+        createdAt: yield* nowIso,
+      });
+    });
+
   const interruptThreadIfRunning = (threadId: ThreadId) =>
-    Option.isNone(engine)
-      ? Effect.void
-      : nowIso.pipe(
-          Effect.flatMap((createdAt) =>
-            engine.value.dispatch({
-              type: "thread.turn.interrupt",
-              commandId: CommandId.make(
-                `vibe-interrupt:${threadId}:${NodeCrypto.randomBytes(4).toString("hex")}`,
-              ),
-              threadId,
-              createdAt,
-            }),
-          ),
-          Effect.ignoreCause({ log: true }),
-        );
+    dispatchThreadInterrupt(threadId).pipe(Effect.ignoreCause({ log: true }));
+
+  const abandonActiveReview = Effect.fn("VibeBoards.abandonActiveReview")(function* (
+    item: VibeItemRecord,
+    now: string,
+  ) {
+    if (item.activeReviewId === null) {
+      return { invalidated: false, reviewerThreadId: null as ThreadId | null };
+    }
+    const review = yield* store.getReview(VibeReviewId.make(item.activeReviewId));
+    if (
+      Option.isSome(review) &&
+      review.value.itemId === item.itemId &&
+      (review.value.status === "running" || review.value.status === "paused")
+    ) {
+      yield* store.saveReview({ ...review.value, status: "invalid", completedAt: now });
+      return {
+        invalidated: true,
+        reviewerThreadId: review.value.status === "running" ? review.value.reviewerThreadId : null,
+      };
+    }
+    return { invalidated: false, reviewerThreadId: null as ThreadId | null };
+  });
 
   const newInterruptCommandId = () =>
     CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}${NodeCrypto.randomUUID()}`);
@@ -2131,93 +2261,87 @@ export const make = Effect.gen(function* () {
         }
         let queue = allQueued.filter((entry) => entry.itemId !== item.itemId);
         const now = yield* nowIso;
+        const initialBeforeIndex =
+          input.beforeItemId === null
+            ? -1
+            : queue.findIndex((entry) => entry.itemId === input.beforeItemId);
+        if (input.beforeItemId !== null && initialBeforeIndex < 0) {
+          return yield* new VibeInvalidRequestError({
+            detail: "The item to move before is not queued on this board.",
+          });
+        }
 
         const threadsToInterrupt: Array<ThreadId> = [];
-        let bumpedReviewRoundLimit = item.reviewRoundLimit;
         if (returningToQueue) {
           if (item.advisorThreadId !== null) threadsToInterrupt.push(item.advisorThreadId);
           if (item.workerThreadId !== null) threadsToInterrupt.push(item.workerThreadId);
-          if (item.status === "reviewing" && item.activeReviewId !== null) {
-            const activeReview = yield* store
-              .getReview(VibeReviewId.make(item.activeReviewId))
-              .pipe(Effect.orElseSucceed(() => Option.none()));
-            if (Option.isSome(activeReview) && activeReview.value.status === "running") {
-              threadsToInterrupt.push(activeReview.value.reviewerThreadId);
-              yield* store
-                .saveReview({
-                  ...activeReview.value,
-                  status: "invalid",
-                  completedAt: now,
-                })
-                .pipe(Effect.mapError(storeFailure("cancelling the active review")));
-              bumpedReviewRoundLimit = item.reviewRoundLimit + 1;
-            }
-          }
         }
 
-        const placeAt = (position: number): VibeItemRecord =>
-          returningToQueue
-            ? {
-                ...item,
-                status: "queued",
-                position,
-                activeReviewId: null,
-                attention: null,
-                promptText: null,
-                promptMessageId: null,
-                promptDispatchedAt: null,
-                promptAttempts: 0,
-                submittedAt: null,
-                advisorThreadId: null,
-                advisorPromptMessageId: null,
-                advisorPromptDispatchedAt: null,
-                advisorPromptAttempts: 0,
-                advisorReason: null,
-                reviewRoundLimit: bumpedReviewRoundLimit,
-                resumeNote:
-                  item.status === "reviewing"
-                    ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
-                    : "Returned to the queue while in progress. Pick up right where you left off.",
-                updatedAt: now,
+        const { next, placedAtFront } = yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              let bumpedReviewRoundLimit = item.reviewRoundLimit;
+              if (returningToQueue && item.status === "reviewing" && item.activeReviewId !== null) {
+                const abandoned = yield* abandonActiveReview(item, now);
+                if (abandoned.reviewerThreadId !== null) {
+                  threadsToInterrupt.push(abandoned.reviewerThreadId);
+                }
+                if (abandoned.invalidated) {
+                  bumpedReviewRoundLimit = item.reviewRoundLimit + 1;
+                }
               }
-            : { ...item, position, updatedAt: now };
 
-        let position: number;
-        let placedAtFront = false;
-        if (input.beforeItemId === null) {
-          const last = queue.at(-1);
-          position = (last?.position ?? 0) + 1;
-          placedAtFront = queue.length === 0;
-        } else {
-          let beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
-          if (beforeIndex < 0) {
-            return yield* new VibeInvalidRequestError({
-              detail: "The item to move before is not queued on this board.",
-            });
-          }
-          placedAtFront = beforeIndex === 0;
-          const candidate = positionBefore(queue, beforeIndex);
-          if (candidate === null) {
-            // Positions ran out of room after many moves into one gap; renumber.
-            queue = queue.map((entry, index) => ({
-              ...entry,
-              position: index + 1,
-              updatedAt: now,
-            }));
-            for (const entry of queue) {
-              yield* store
-                .saveItem(entry)
-                .pipe(Effect.mapError(storeFailure("renumbering the queue")));
-            }
-            beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
-            position = positionBefore(queue, beforeIndex) ?? beforeIndex + 0.5;
-          } else {
-            position = candidate;
-          }
-        }
+              let position: number;
+              let placedAtFront = false;
+              if (input.beforeItemId === null) {
+                const last = queue.at(-1);
+                position = (last?.position ?? 0) + 1;
+                placedAtFront = queue.length === 0;
+              } else {
+                let beforeIndex = initialBeforeIndex;
+                placedAtFront = beforeIndex === 0;
+                const candidate = positionBefore(queue, beforeIndex);
+                if (candidate === null) {
+                  // Positions ran out of room after many moves into one gap; renumber.
+                  queue = queue.map((entry, index) => ({
+                    ...entry,
+                    position: index + 1,
+                    updatedAt: now,
+                  }));
+                  for (const entry of queue) {
+                    yield* store.saveItem(entry);
+                  }
+                  beforeIndex = queue.findIndex((entry) => entry.itemId === input.beforeItemId);
+                  position = positionBefore(queue, beforeIndex) ?? beforeIndex + 0.5;
+                } else {
+                  position = candidate;
+                }
+              }
 
-        const next = placeAt(position);
-        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("moving the item")));
+              const next: VibeItemRecord = returningToQueue
+                ? {
+                    ...item,
+                    ...CLEARED_REVIEW_FIELDS,
+                    ...CLEARED_PROMPT_FIELDS,
+                    ...CLEARED_ADVISOR_FIELDS,
+                    ...CLEARED_RELEASE_AUDIT_FIELDS,
+                    status: "queued",
+                    position,
+                    attention: null,
+                    reviewRoundLimit: bumpedReviewRoundLimit,
+                    resumeNote:
+                      item.status === "reviewing"
+                        ? "Returned from review to the queue. Verify your changes once more and call vibe_submit_work when ready for review."
+                        : "Returned to the queue while in progress. Pick up right where you left off.",
+                    updatedAt: now,
+                  }
+                : { ...item, position, updatedAt: now };
+
+              yield* store.saveItem(next);
+              return { next, placedAtFront };
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("moving the item")));
 
         if (returningToQueue) {
           for (const threadId of threadsToInterrupt) {
@@ -2259,24 +2383,502 @@ export const make = Effect.gen(function* () {
       Effect.map(({ next }) => toVibeItem(next)),
     );
 
+  const recordReleaseMember: VibeBoardsShape["recordReleaseMember"] = (item, outcome, now) =>
+    Effect.gen(function* () {
+      const releases = (yield* store.listShippingReleases(item.projectId)).filter(
+        (release) =>
+          release.itemIds.includes(item.itemId) &&
+          !release.memberOutcomes?.some((member) => member.itemId === item.itemId),
+      );
+      if (releases.length === 0) return false;
+      const items = new Map(
+        (yield* store.listItems(item.projectId)).map((entry) => [entry.itemId, entry]),
+      );
+      let autoDeployQueued = false;
+      for (const release of releases) {
+        const outcomes = new Map(release.memberOutcomes?.map((member) => [member.itemId, member]));
+        outcomes.set(item.itemId, outcome);
+        for (const id of release.itemIds) {
+          if (outcomes.has(id)) continue;
+          const entry = items.get(id);
+          if (!entry) outcomes.set(id, { itemId: id, status: "removed" });
+          else if (entry.status === "done" && entry.mergedCommit) {
+            outcomes.set(id, { itemId: id, status: "landed", commit: entry.mergedCommit });
+          }
+        }
+        const memberOutcomes = [...outcomes.values()];
+        const landedCommits = [
+          ...new Set([
+            ...release.landedCommits,
+            ...memberOutcomes.flatMap((member) =>
+              member.status === "landed" ? [member.commit] : [],
+            ),
+          ]),
+        ];
+        const status = !release.itemIds.every((id) => outcomes.has(id))
+          ? "shipping"
+          : landedCommits.length > 0
+            ? "shipped"
+            : "cancelled";
+        const nextDeployStatus =
+          status === "shipped" && release.deployExecution && release.deployStatus === null
+            ? ("queued" as const)
+            : release.deployStatus;
+        if (nextDeployStatus === "queued" && release.deployStatus !== "queued") {
+          autoDeployQueued = true;
+        }
+        yield* store.saveRelease({
+          ...release,
+          memberOutcomes,
+          landedCommits,
+          releaseVersion:
+            release.releaseVersion ?? (outcome.status === "landed" ? item.releaseVersion : null),
+          status,
+          shippedAt: status === "shipped" ? now : null,
+          deployStatus: nextDeployStatus,
+        });
+      }
+      return autoDeployQueued;
+    });
+
+  const requireReviewerEdit = (item: VibeItemRecord, pauseId: string) => {
+    const pause = reviewerEditPause(item);
+    return pause?.id === pauseId
+      ? Effect.succeed(pause)
+      : Effect.fail(
+          new VibeInvalidRequestError({
+            detail: "This pause has changed. Open the item again.",
+          }),
+        );
+  };
+
+  const reviewerEditCheckout = (item: VibeItemRecord) =>
+    item.worktreePath !== null
+      ? Effect.succeed(item.worktreePath)
+      : projections.getProjectShellById(item.projectId).pipe(
+          Effect.mapError(storeFailure("finding the project checkout")),
+          Effect.flatMap((project) =>
+            Option.isSome(project)
+              ? Effect.succeed(project.value.workspaceRoot)
+              : Effect.fail(
+                  new VibeNotFoundError({ detail: "The project checkout is unavailable." }),
+                ),
+          ),
+        );
+
+  const inspectPausedEdit: VibeBoardsShape["inspectReviewerEdit"] = (input) =>
+    Effect.gen(function* () {
+      const item = yield* requireItem(input.itemId);
+      const pause = yield* requireReviewerEdit(item, input.pauseId);
+      const checkout = yield* reviewerEditCheckout(item);
+      const linked =
+        pause.source === "review" && item.activeReviewId !== null
+          ? yield* store
+              .getReview(VibeReviewId.make(item.activeReviewId))
+              .pipe(Effect.mapError(storeFailure("reading the paused review")))
+          : Option.none<VibeReviewRecord>();
+      const baseline =
+        pause.source === "release"
+          ? item.releaseWorkspaceFingerprint
+          : (Option.getOrNull(linked)?.workspaceFingerprint ?? null);
+      const diff = yield* inspectReviewerEdit(git, checkout, baseline).pipe(
+        Effect.mapError(
+          (error) =>
+            new VibeOperationError({
+              operation: "Reading checkout changes",
+              detail: error.detail,
+            }),
+        ),
+      );
+      yield* requireReviewerEdit(yield* requireItem(item.itemId), pause.id);
+      return diff;
+    });
+
+  const activeReleaseTurn = (item: VibeItemRecord) =>
+    Effect.gen(function* () {
+      if (item.releaseThreadId === null) return null;
+      const threadId = item.releaseThreadId;
+      const shell = Option.getOrNull(
+        yield* projections
+          .getThreadShellById(threadId)
+          .pipe(Effect.mapError(storeFailure("checking the release turn"))),
+      );
+      if (shell === null || !vibeThreadHasActiveTurn(shell)) return null;
+      const owner = Option.getOrNull(
+        yield* store
+          .getItemByReleaseThread(threadId)
+          .pipe(Effect.mapError(storeFailure("checking the release chat owner"))),
+      );
+      if (owner?.status === "merging" && owner.itemId !== item.itemId) return null;
+      const turnId =
+        shell.session?.activeTurnId ??
+        (shell.latestTurn?.state === "running" ? shell.latestTurn.turnId : undefined);
+      return { threadId, turnId };
+    });
+
+  const persistReviewerEdit = (
+    input: VibeReviewerEditDecisionInput,
+    worktreePath: string | null,
+    acknowledgment: { checkout: VibeCheckoutSnapshot; legacyTarget: string | null } | null,
+  ) =>
+    withLock(
+      Effect.gen(function* () {
+        const item = yield* requireItem(input.itemId);
+        const pause = yield* requireReviewerEdit(item, input.pauseId);
+        if (
+          item.worktreePath !== worktreePath ||
+          (input.decision === "resume" && pause.cancelling)
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "This pause has changed. Open the item again.",
+          });
+        }
+
+        const activeTurn = pause.source === "release" ? yield* activeReleaseTurn(item) : null;
+        if (activeTurn !== null) {
+          if (input.decision === "resume") {
+            return yield* new VibeInvalidRequestError({
+              detail: "Wait for the release turn to finish before resuming.",
+            });
+          }
+          if (pause.cancelling) return { next: item, interrupt: activeTurn, notify: false };
+          const next = {
+            ...item,
+            attention: { ...item.attention!, reviewerEditPause: { ...pause, cancelling: true } },
+          };
+          yield* store
+            .saveItem(next)
+            .pipe(Effect.mapError(storeFailure("requesting cancellation")));
+          return { next, interrupt: activeTurn, notify: true };
+        }
+
+        const legacyTarget = acknowledgment?.legacyTarget ?? null;
+        const releaseAudit =
+          item.releaseAudit ??
+          (legacyTarget === null ? null : { targetBranch: legacyTarget, targetCommit: null });
+        if (
+          acknowledgment !== null &&
+          pause.source === "release" &&
+          item.releaseDecision !== "changes-requested" &&
+          releaseAudit === null
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "The release target is unavailable.",
+          });
+        }
+        const now = yield* nowIso;
+        const next = yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              const updated = { ...item, attention: null, updatedAt: now };
+              if (acknowledgment === null) {
+                yield* abandonActiveReview(item, now);
+                yield* recordReleaseMember(item, { itemId: item.itemId, status: "cancelled" }, now);
+                const cancelled: VibeItemRecord = {
+                  ...updated,
+                  ...CLEARED_REVIEW_FIELDS,
+                  ...CLEARED_RELEASE_STATE,
+                  reviewRoundLimit: Math.max(item.reviewRoundLimit, item.reviewRound + 1),
+                  attention: {
+                    kind: "reviewer-edit-cancelled",
+                    message: `You cancelled the paused ${pause.source}. Choose Retry now to start a fresh attempt in the same checkout.`,
+                    at: now,
+                  },
+                };
+                yield* store.saveItem(cancelled);
+                return cancelled;
+              }
+
+              if (pause.source === "release") {
+                if (item.releaseDecision === "approved" && releaseAudit !== null) {
+                  const resumed: VibeItemRecord = {
+                    ...updated,
+                    status: "merging",
+                    releaseAudit: {
+                      ...releaseAudit,
+                      acknowledgedCheckout: acknowledgment.checkout,
+                    },
+                  };
+                  yield* store.saveItem(resumed);
+                  return resumed;
+                }
+                if (item.releaseDecision === "changes-requested") {
+                  const resumed: VibeItemRecord = {
+                    ...updated,
+                    ...CLEARED_REVIEW_FIELDS,
+                    ...CLEARED_PROMPT_FIELDS,
+                    status: "working",
+                    releaseThreadId: null,
+                    releaseDecision: "changes-requested",
+                    promptText: item.promptText,
+                    reviewAcknowledgment: acknowledgment.checkout,
+                  };
+                  yield* store.saveItem(resumed);
+                  return resumed;
+                }
+                if (releaseAudit !== null) {
+                  const resumed: VibeItemRecord = {
+                    ...updated,
+                    status: "merging",
+                    releaseThreadId: null,
+                    releaseAudit: {
+                      ...releaseAudit,
+                      acknowledgedCheckout: acknowledgment.checkout,
+                    },
+                    releasePromptMessageId: null,
+                    releasePromptDispatchedAt: null,
+                    releasePromptAttempts: 0,
+                    releaseNudgedAt: null,
+                  };
+                  yield* store.saveItem(resumed);
+                  return resumed;
+                }
+              }
+
+              const linked =
+                item.activeReviewId === null
+                  ? Option.none<VibeReviewRecord>()
+                  : yield* store.getReview(VibeReviewId.make(item.activeReviewId));
+              const review = Option.getOrNull(linked);
+              if (review?.itemId === item.itemId && review.round === item.reviewRound) {
+                if (review.grades.length > 0) {
+                  // Keep the review paused until VibeScheduler commits the checkout and updates reviewedCommit.
+                  yield* store.saveReview({
+                    ...review,
+                    status: "paused",
+                    completedAt: null,
+                  });
+                  const resumed: VibeItemRecord = {
+                    ...updated,
+                    status: "reviewing",
+                    reviewAcknowledgment: acknowledgment.checkout,
+                  };
+                  yield* store.saveItem(resumed);
+                  return resumed;
+                }
+                yield* store.saveReview({
+                  ...review,
+                  status: "invalid",
+                  completedAt: now,
+                });
+              }
+              const resumed: VibeItemRecord = {
+                ...updated,
+                status: "working",
+                activeReviewId:
+                  review?.itemId === item.itemId && review.round === item.reviewRound
+                    ? item.activeReviewId
+                    : null,
+                reviewAcknowledgment: acknowledgment.checkout,
+                reviewRoundLimit: Math.max(item.reviewRoundLimit, item.reviewRound + 1),
+                submittedAt: null,
+                promptText: null,
+                promptMessageId: null,
+                promptDispatchedAt: null,
+                promptAttempts: 0,
+                resumeNote:
+                  "The user accepted the changes made during review. Inspect the edits, verify the work again, and submit a fresh review.",
+              };
+              yield* store.saveItem(resumed);
+              return resumed;
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("saving the reviewer edit decision")));
+        yield* addNote({
+          item: next,
+          kind: "system",
+          text:
+            input.decision === "resume"
+              ? `The user accepted the worktree changes and resumed the ${pause.source}.`
+              : `The user cancelled the paused ${pause.source}.`,
+        }).pipe(Effect.ignoreCause({ log: true }));
+        return { next, interrupt: null, notify: true };
+      }),
+    );
+
+  const decideReviewerEdit: VibeBoardsShape["decideReviewerEdit"] = (input) =>
+    Effect.gen(function* () {
+      const initial = yield* requireItem(input.itemId);
+      const initialPause = yield* requireReviewerEdit(initial, input.pauseId);
+      let acknowledgment: { checkout: VibeCheckoutSnapshot; legacyTarget: string | null } | null =
+        null;
+      if (input.decision === "resume") {
+        let legacyTarget: string | null = null;
+        if (initialPause.cancelling) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Cancellation is already in progress.",
+          });
+        }
+        if (initialPause.source === "release" && initial.worktreePath === null) {
+          return yield* new VibeInvalidRequestError({
+            detail: "The release worktree is unavailable.",
+          });
+        }
+        if (
+          initialPause.source === "release" &&
+          initial.releaseDecision !== "changes-requested" &&
+          !initial.releaseAudit
+        ) {
+          const board = Option.getOrNull(
+            yield* store
+              .getBoard(initial.projectId)
+              .pipe(Effect.mapError(storeFailure("reading the release target"))),
+          );
+          legacyTarget = board?.targetBranch ?? initial.baseBranch;
+          if (legacyTarget === null) {
+            const context = yield* requireProject(initial.projectId);
+            if (context.detection.kind !== "worktree") {
+              return yield* new VibeInvalidRequestError({
+                detail: "The release target branch is unavailable.",
+              });
+            }
+            legacyTarget = context.detection.baseBranch;
+          }
+        }
+        const checkout = yield* reviewerEditCheckout(initial);
+        const snapshot = yield* snapshotVibeCheckout(git, checkout).pipe(
+          Effect.mapError(
+            (error) =>
+              new VibeOperationError({
+                operation: "Reading the checkout",
+                detail: error.detail,
+              }),
+          ),
+        );
+        if (checkoutFingerprint(snapshot) !== input.checkoutToken) {
+          return yield* new VibeReviewerEditStaleError({
+            detail:
+              "The checkout changed since it was inspected. Refresh the changes before resuming.",
+          });
+        }
+        acknowledgment = { checkout: snapshot, legacyTarget };
+      }
+
+      const { next, interrupt, notify } = yield* persistReviewerEdit(
+        input,
+        initial.worktreePath,
+        acknowledgment,
+      );
+      if (interrupt !== null) {
+        yield* dispatchThreadInterrupt(interrupt.threadId, {
+          pauseId: initialPause.id,
+          turnId: interrupt.turnId,
+        }).pipe(
+          Effect.catch((error) =>
+            withLock(
+              Effect.gen(function* () {
+                const current = yield* requireItem(input.itemId);
+                const pause = reviewerEditPause(current);
+                if (pause?.id === input.pauseId && pause.cancelling) {
+                  yield* store
+                    .saveItem({
+                      ...current,
+                      attention: {
+                        ...current.attention!,
+                        reviewerEditPause: { ...pause, cancelling: false },
+                      },
+                    })
+                    .pipe(Effect.mapError(storeFailure("restoring the pause")));
+                  yield* changed(current.projectId);
+                }
+                return yield* new VibeOperationError({
+                  operation: "Stopping the release turn",
+                  detail: String(error),
+                });
+              }),
+            ),
+          ),
+        );
+      }
+      if (notify) yield* finishChange(next.projectId);
+      return toVibeItem(next);
+    });
+
   const deleteItem: VibeBoardsShape["deleteItem"] = (itemId) =>
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(itemId);
-        if (vibeItemHoldsAgentSlot(item.status)) {
+        if (
+          vibeItemHoldsAgentSlot(item.status) ||
+          (reviewerEditPause(item)?.source === "release" &&
+            (yield* activeReleaseTurn(item)) !== null)
+        ) {
           return yield* new VibeInvalidRequestError({
             detail: "An agent is working on this item. Stop it in its chat first.",
           });
         }
-        yield* store.deleteItem(itemId).pipe(Effect.mapError(storeFailure("deleting the item")));
+        yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              if (vibeItemAwaitsReviewerEditDecision(item)) {
+                yield* abandonActiveReview(item, yield* nowIso);
+              }
+              yield* store.deleteItem(itemId);
+              yield* recordReleaseMember(item, { itemId, status: "removed" }, yield* nowIso);
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("deleting the item")));
         return item;
       }),
-    ).pipe(Effect.flatMap((item) => changed(item.projectId)));
+    ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
+
+  // Called while holding the board lock so direct transitions and queue pickup
+  // share the same capacity check.
+  const requirePickupCapacity = (
+    item: VibeItemRecord,
+    board: VibeBoard,
+    usesWorktrees: boolean,
+    options?: { readonly ignoreMergePriority?: boolean },
+  ) =>
+    Effect.gen(function* () {
+      const capacity = usesWorktrees ? Math.max(1, board.maxConcurrentAgents) : 1;
+      const reserved = yield* store.listCapacityItems().pipe(
+        Effect.map((items) => items.filter((entry) => entry.itemId !== item.itemId)),
+        Effect.mapError(storeFailure("reading agent capacity")),
+      );
+      const boardItems = reserved.filter(
+        (entry) => entry.projectId === item.projectId && vibeItemReservesAgentCapacity(entry),
+      );
+      if (!options?.ignoreMergePriority && boardItems.some((entry) => entry.mergePriority)) {
+        return yield* new VibeInvalidRequestError({
+          detail: "Resolve the priority merge item before starting more work on this board.",
+        });
+      }
+      const activeOnBoard = boardItems.length;
+      if (activeOnBoard >= capacity) {
+        return yield* new VibeInvalidRequestError({
+          detail: usesWorktrees
+            ? `All ${capacity} agent ${capacity === 1 ? "slot is" : "slots are"} currently busy on this board.`
+            : "This folder runs one active item at a time. Wait for the active item to finish or move it back to Queue.",
+        });
+      }
+      const capacityByProject = new Map<ProjectId, number>();
+      for (const entry of reserved) {
+        capacityByProject.set(entry.projectId, (capacityByProject.get(entry.projectId) ?? 0) + 1);
+      }
+      let occupied = 0;
+      for (const [projectId, count] of capacityByProject) {
+        const project = yield* projections
+          .getProjectShellById(projectId)
+          .pipe(Effect.mapError(storeFailure("checking board capacity")));
+        if (Option.isSome(project)) occupied += count;
+      }
+      if (occupied >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
+        return yield* new VibeInvalidRequestError({
+          detail: "All agent slots on this host are currently reserved.",
+        });
+      }
+    });
 
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement) =>
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(itemId);
+        if (vibeItemAwaitsReviewerEditDecision(item)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Choose Resume anyway or Cancel on the paused item first.",
+          });
+        }
         if (item.status !== "needs-you" || item.attention === null) {
           return yield* new VibeInvalidRequestError({
             detail: "Only items that need you can be retried.",
@@ -2296,44 +2898,49 @@ export const make = Effect.gen(function* () {
         }
         const board = yield* ensureBoard(item.projectId);
         const now = yield* nowIso;
+        const retryCommitBlocked = vibeItemHasBlockedCheckoutCommit(item) && placement !== "end";
+        const retryReview = item.attention.kind === "review-commit-blocked" && placement !== "end";
         const isReleaseAttention =
           item.attention.kind === "merge-blocked" ||
+          (item.attention.kind === "release-commit-blocked" && placement !== "end") ||
           (item.releaseApprovedAt !== null &&
             item.attention.kind !== "reviewer-edited" &&
+            item.attention.kind !== "release-commit-blocked" &&
+            item.attention.kind !== "review-commit-blocked" &&
+            item.attention.kind !== "reviewer-edit-cancelled" &&
             (item.releaseThreadId !== null ||
               item.attention.message.startsWith("Release ") ||
               item.attention.message.startsWith(
                 "There is no model configured for the Release Agent",
               )));
-        if (isReleaseAttention) {
-          yield* requireActivation(item.projectId, itemId);
-          // The work already passed review; only the merge / Release Agent audit is retried.
-          const keepApprovedDecision = item.releaseDecision === "approved";
+        if (retryReview || isReleaseAttention) {
+          if (!retryCommitBlocked) {
+            yield* requireActivation(item.projectId, itemId);
+          }
+          yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree", {
+            ignoreMergePriority: retryCommitBlocked,
+          });
+          // Keep the existing verdict when retrying a failed Git commit or approved merge.
+          const keepApprovedDecision = retryCommitBlocked || item.releaseDecision === "approved";
           const next: VibeItemRecord = {
             ...item,
-            status: "merging",
+            status: retryReview ? "reviewing" : "merging",
             attention: null,
-            ...(keepApprovedDecision
-              ? {}
-              : {
-                  releaseThreadId: null,
-                  releaseDecision: null,
-                  releasePromptMessageId: null,
-                  releasePromptDispatchedAt: null,
-                  releasePromptAttempts: 0,
-                  releaseWorkspaceFingerprint: null,
-                  releaseNudgedAt: null,
-                  releaseConflictFiles: [],
-                }),
+            ...(keepApprovedDecision ? {} : CLEARED_RELEASE_AUDIT_FIELDS),
             updatedAt: now,
           };
           yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("retrying the item")));
           yield* addNote({
             item,
             kind: "system",
-            text: keepApprovedDecision
-              ? "Retrying the merge."
-              : "Retrying the release audit and merge.",
+            text: retryReview
+              ? "Retrying the acknowledged review commit."
+              : keepApprovedDecision
+                ? item.attention.kind === "release-commit-blocked" &&
+                  item.releaseDecision !== "approved"
+                  ? "Retrying the acknowledged release checkout commit."
+                  : "Retrying the merge."
+                : "Retrying the release audit and merge.",
           });
           return next;
         }
@@ -2341,14 +2948,29 @@ export const make = Effect.gen(function* () {
           .queuePositionBounds(item.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
         const position = placement === "front" ? (bounds.min ?? 1) - 1 : (bounds.max ?? 0) + 1;
-        const reviewerFault =
-          item.attention.kind === "review-not-submitted" ||
-          item.attention.kind === "reviewer-edited";
+        const wasCommitBlocked = vibeItemHasBlockedCheckoutCommit(item);
+        const wasReleaseCommitBlocked = item.attention.kind === "release-commit-blocked";
+        const resumeNote =
+          item.attention.kind === "reviewer-edit-cancelled"
+            ? "A previous attempt on this checkout was cancelled after checkout changes. Inspect the current checkout and verify the work before submitting."
+            : item.attention.kind === "review-not-submitted"
+              ? `The last review could not be used: ${item.attention.message} If the work is complete, verify it once more and submit it again.`
+              : `It stopped because: ${item.attention.message}`;
         const next: VibeItemRecord = {
           ...item,
+          ...CLEARED_PROMPT_FIELDS,
+          ...CLEARED_ADVISOR_FIELDS,
           status: "queued",
           position,
           attention: null,
+          ...(wasCommitBlocked
+            ? CLEARED_REVIEW_FIELDS
+            : {
+                activeReviewId: item.reviewAcknowledgment ? null : item.activeReviewId,
+                reviewAcknowledgment: null,
+              }),
+          ...(wasReleaseCommitBlocked ? CLEARED_RELEASE_STATE : {}),
+          ...(wasCommitBlocked || placement === "end" ? { mergePriority: false } : {}),
           ...(item.deployRecovery
             ? { deployRecovery: { ...item.deployRecovery, manual: false } }
             : {}),
@@ -2360,26 +2982,28 @@ export const make = Effect.gen(function* () {
             (item.attention.kind === "setup-failed" && item.promptSeq === 0)
               ? null
               : item.workerThreadId,
-          // The next prompt is built fresh from the resume note when the item is picked up.
-          promptText: null,
-          promptMessageId: null,
-          promptDispatchedAt: null,
-          promptAttempts: 0,
-          advisorThreadId: null,
-          advisorPromptMessageId: null,
-          advisorPromptDispatchedAt: null,
-          advisorPromptAttempts: 0,
-          advisorReason: null,
           reviewRoundLimit:
             item.attention.kind === "review-cap"
               ? item.reviewRound + Math.max(1, board.maxReviewRounds)
-              : item.reviewRoundLimit,
-          resumeNote: reviewerFault
-            ? `The last review could not be used: ${item.attention.message} If the work is complete, verify it once more and submit it again.`
-            : `It stopped because: ${item.attention.message}`,
+              : wasCommitBlocked
+                ? Math.max(item.reviewRoundLimit, item.reviewRound + 1)
+                : item.reviewRoundLimit,
+          resumeNote,
           updatedAt: now,
         };
-        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("retrying the item")));
+        yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              if (wasCommitBlocked) {
+                yield* abandonActiveReview(item, now);
+              }
+              yield* store.saveItem(next);
+              if (wasReleaseCommitBlocked) {
+                yield* recordReleaseMember(next, { itemId: item.itemId, status: "cancelled" }, now);
+              }
+            }),
+          )
+          .pipe(Effect.mapError(storeFailure("retrying the item")));
         yield* addNote({
           item,
           kind: "system",
@@ -2396,48 +3020,43 @@ export const make = Effect.gen(function* () {
     );
 
   const startItem: VibeBoardsShape["startItem"] = (itemId) =>
-    withLock(
-      Effect.gen(function* () {
-        const item = yield* requireItem(itemId);
-        if (item.status !== "queued") {
-          return yield* new VibeInvalidRequestError({
-            detail: "Only queued items can be started manually.",
+    Effect.gen(function* () {
+      const initial = yield* requireItem(itemId);
+      const context = yield* requireProject(initial.projectId);
+      return yield* withLock(
+        Effect.gen(function* () {
+          const item = yield* requireItem(itemId);
+          if (item.status !== "queued") {
+            return yield* new VibeInvalidRequestError({
+              detail: "Only queued items can be started manually.",
+            });
+          }
+          const board = yield* ensureBoard(item.projectId);
+          if (board.status !== "running") {
+            return yield* new VibeInvalidRequestError({
+              detail: "Resume the board before starting queued items.",
+            });
+          }
+          yield* requireActivation(item.projectId, itemId);
+          yield* requirePickupCapacity(item, board, context.detection.kind === "worktree");
+          const now = yield* nowIso;
+          const started: VibeItemRecord = {
+            ...item,
+            status: "working",
+            startedAt: item.startedAt ?? now,
+            promptMessageId: null,
+            updatedAt: now,
+          };
+          yield* store.saveItem(started).pipe(Effect.mapError(storeFailure("starting the item")));
+          yield* addNote({
+            item: started,
+            kind: "system",
+            text: "Started manually from the queue.",
           });
-        }
-        const context = yield* requireProject(item.projectId);
-        const board = yield* ensureBoard(item.projectId);
-        if (board.status !== "running") {
-          return yield* new VibeInvalidRequestError({
-            detail: "Resume the board before starting queued items.",
-          });
-        }
-        const capacity =
-          context.detection.kind === "worktree" ? Math.max(1, board.maxConcurrentAgents) : 1;
-        yield* requireActivation(item.projectId, itemId);
-        const activeOnBoard = yield* store
-          .countActiveItems(item.projectId)
-          .pipe(Effect.mapError(storeFailure("counting active items")));
-        if (activeOnBoard >= capacity) {
-          return yield* new VibeInvalidRequestError({
-            detail:
-              context.detection.kind === "worktree"
-                ? `All ${capacity} agent ${capacity === 1 ? "slot is" : "slots are"} currently busy on this board.`
-                : "This folder runs one active item at a time. Wait for the active item to finish or move it back to Queue.",
-          });
-        }
-        const now = yield* nowIso;
-        const started: VibeItemRecord = {
-          ...item,
-          status: "working",
-          startedAt: item.startedAt ?? now,
-          promptMessageId: null,
-          updatedAt: now,
-        };
-        yield* store.saveItem(started).pipe(Effect.mapError(storeFailure("starting the item")));
-        yield* addNote({ item: started, kind: "system", text: "Started manually from the queue." });
-        return started;
-      }),
-    ).pipe(
+          return started;
+        }),
+      );
+    }).pipe(
       Effect.tap((item) => finishChange(item.projectId)),
       Effect.map(toVibeItem),
     );
@@ -2446,6 +3065,22 @@ export const make = Effect.gen(function* () {
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
+        if (vibeItemAwaitsReviewerEditDecision(item)) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Choose Resume anyway or Cancel on the paused item first.",
+          });
+        }
+        if (
+          item.attention?.kind === "reviewer-edit-cancelled" ||
+          vibeItemHasBlockedCheckoutCommit(item)
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail:
+              item.attention?.kind === "release-commit-blocked"
+                ? "Use Retry merge to continue from this state."
+                : "Use Retry now to continue from this state.",
+          });
+        }
         if (item.status === "done" || item.status === "merging") {
           return yield* new VibeInvalidRequestError({
             detail:
@@ -2477,20 +3112,11 @@ export const make = Effect.gen(function* () {
         // Interrupt any active Builder, Advisor, or Reviewer chats cleanly.
         if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
         if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
-        if (item.activeReviewId !== null) {
-          const activeReview = yield* store
-            .getReview(VibeReviewId.make(item.activeReviewId))
-            .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
-          if (Option.isSome(activeReview) && activeReview.value.status === "running") {
-            yield* interruptThreadIfRunning(activeReview.value.reviewerThreadId);
-            yield* store
-              .saveReview({
-                ...activeReview.value,
-                status: "invalid",
-                completedAt: now,
-              })
-              .pipe(Effect.mapError(storeFailure("closing the running review")));
-          }
+        const abandonedReview = yield* abandonActiveReview(item, now).pipe(
+          Effect.mapError(storeFailure("closing the active review")),
+        );
+        if (abandonedReview.reviewerThreadId !== null) {
+          yield* interruptThreadIfRunning(abandonedReview.reviewerThreadId);
         }
 
         // Resolve the target graded review (explicit reviewId, or latest graded review).
@@ -2506,9 +3132,17 @@ export const make = Effect.gen(function* () {
               detail: "That review round no longer exists for this item.",
             });
           }
+          if (targetReview.status === "paused" || targetReview.status === "invalid") {
+            return yield* new VibeInvalidRequestError({
+              detail: "Paused or invalid review rounds cannot be accepted directly.",
+            });
+          }
         } else {
           const graded = itemReviews
-            .filter((entry) => entry.grades.length > 0 && entry.status !== "invalid")
+            .filter(
+              (entry) =>
+                entry.grades.length > 0 && entry.status !== "invalid" && entry.status !== "paused",
+            )
             .toSorted((left, right) => right.round - left.round);
           targetReview = graded[0] ?? null;
         }
@@ -2558,18 +3192,12 @@ export const make = Effect.gen(function* () {
 
         const next: VibeItemRecord = {
           ...item,
+          ...CLEARED_REVIEW_FIELDS,
+          ...CLEARED_PROMPT_FIELDS,
+          ...CLEARED_ADVISOR_FIELDS,
+          ...CLEARED_RELEASE_AUDIT_FIELDS,
           status: nextStatus,
           attention: null,
-          activeReviewId: null,
-          advisorThreadId: null,
-          advisorPromptMessageId: null,
-          advisorPromptDispatchedAt: null,
-          advisorPromptAttempts: 0,
-          advisorReason: null,
-          promptText: null,
-          promptMessageId: null,
-          promptDispatchedAt: null,
-          promptAttempts: 0,
           releaseApprovedAt: shouldMergeNow ? now : null,
           releaseTargetBranch: shouldMergeNow ? releaseTargetBranch : null,
           completedAt: nextStatus === "done" ? now : item.completedAt,
@@ -3319,6 +3947,7 @@ export const make = Effect.gen(function* () {
             releasePromptDispatchedAt: null,
             releasePromptAttempts: 0,
             releaseWorkspaceFingerprint: null,
+            releaseAudit: null,
             releaseNudgedAt: null,
             releaseConflictFiles: [],
             updatedAt: now,
@@ -3551,27 +4180,18 @@ export const make = Effect.gen(function* () {
       if (item.workerThreadId !== null) threads.add(item.workerThreadId);
       if (item.advisorThreadId !== null) threads.add(item.advisorThreadId);
       if (item.activeReviewId !== null) {
-        const review = yield* store.getReview(VibeReviewId.make(item.activeReviewId));
-        if (Option.isSome(review) && review.value.status === "running") {
-          threads.add(review.value.reviewerThreadId);
-          yield* store.saveReview({ ...review.value, status: "invalid", completedAt: now });
+        const abandoned = yield* abandonActiveReview(item, now);
+        if (abandoned.reviewerThreadId !== null) {
+          threads.add(abandoned.reviewerThreadId);
         }
       }
       const paused: VibeItemRecord = {
         ...item,
+        ...CLEARED_REVIEW_FIELDS,
+        ...CLEARED_PROMPT_FIELDS,
+        ...CLEARED_ADVISOR_FIELDS,
         status: "queued",
         position: firstPosition + index,
-        activeReviewId: null,
-        promptText: null,
-        promptMessageId: null,
-        promptDispatchedAt: null,
-        promptAttempts: 0,
-        advisorThreadId: null,
-        advisorPromptMessageId: null,
-        advisorPromptDispatchedAt: null,
-        advisorPromptAttempts: 0,
-        advisorReason: null,
-        submittedAt: null,
         resumeNote: options.resumeNote,
         updatedAt: now,
       };
@@ -3678,6 +4298,8 @@ export const make = Effect.gen(function* () {
 
         const kickedBack: VibeItemRecord = {
           ...item,
+          ...CLEARED_REVIEW_FIELDS,
+          ...CLEARED_PROMPT_FIELDS,
           status: "working",
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
@@ -3686,18 +4308,12 @@ export const make = Effect.gen(function* () {
           releaseTargetBranch: targetBranch,
           releaseDecision: "changes-requested",
           releaseSummary: cleanSummary,
-          releaseThreadId: null,
           releasePromptMessageId: null,
           releasePromptDispatchedAt: null,
           releasePromptAttempts: 0,
-          releaseWorkspaceFingerprint: null,
           releaseNudgedAt: null,
-          activeReviewId: null,
+          releaseConflictFiles: [],
           promptText,
-          promptMessageId: null,
-          promptDispatchedAt: null,
-          promptAttempts: 0,
-          submittedAt: null,
           updatedAt: now,
         };
         const paused = yield* store
@@ -4413,6 +5029,9 @@ export const make = Effect.gen(function* () {
     updateItem,
     moveItem,
     deleteItem,
+    decideReviewerEdit,
+    inspectReviewerEdit: inspectPausedEdit,
+    recordReleaseMember,
     retryItem,
     startItem,
     acceptItem,

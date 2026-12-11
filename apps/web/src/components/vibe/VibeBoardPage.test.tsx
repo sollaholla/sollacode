@@ -18,6 +18,7 @@ import {
   type VibeItem,
   type VibeItemId,
   type VibeReleaseHistoryEntry,
+  type VibeReview,
   type VibeTag,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -212,6 +213,7 @@ vi.mock("./VibeItemDetailPanel", () => ({
       {item.title}
     </div>
   ),
+  vibeItemCardFocusId: (itemId: string) => `vibe-item-card-${itemId}`,
 }));
 
 vi.mock("./VibeReleaseDialog", () => ({
@@ -288,6 +290,7 @@ function makeSnapshot(overrides: {
   readonly reuseChats?: boolean;
   readonly updatedAt?: string;
   readonly items?: ReadonlyArray<VibeItem>;
+  readonly reviews?: ReadonlyArray<VibeReview>;
 }): VibeBoardSnapshot {
   return {
     board: {
@@ -314,7 +317,7 @@ function makeSnapshot(overrides: {
       updatedAt: overrides.updatedAt ?? "2026-12-10T10:00:00.000Z",
     },
     items: [...(overrides.items ?? [])],
-    reviews: [],
+    reviews: [...(overrides.reviews ?? [])],
     notes: [],
     recentReleases: [],
     usesWorktrees: overrides.usesWorktrees ?? false,
@@ -2193,6 +2196,79 @@ describe("VibeBoardPage", () => {
           }),
         }),
       });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("hides unconfirmed paused review grades on board cards while showing confirmed grades", async () => {
+    const pausedItemId = "vibe-item-paused" as VibeItemId;
+    const confirmedItemId = "vibe-item-confirmed" as VibeItemId;
+    const pausedItem: VibeItem = {
+      ...makeItem(pausedItemId, "needs-you"),
+      title: "Paused review card",
+      reviewRound: 1,
+      attention: {
+        kind: "reviewer-edited",
+        message: "Files changed during the review.",
+        at: "2026-12-10T11:05:00.000Z",
+        reviewerEditPause: { id: "pause-1", source: "review", verificationFailed: false },
+      },
+    };
+    const confirmedItem: VibeItem = {
+      ...makeItem(confirmedItemId, "ready-to-release"),
+      title: "Confirmed review card",
+      reviewRound: 1,
+    };
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({
+        items: [pausedItem, confirmedItem],
+        reviews: [
+          {
+            reviewId: "review-paused" as VibeReview["reviewId"],
+            itemId: pausedItemId,
+            round: 1,
+            reviewerThreadId: "thread-r1" as ThreadId,
+            status: "paused",
+            targetGrade: "A",
+            grades: [{ discipline: "Programming", grade: "A+", findings: "" }],
+            summary: "Looks great.",
+            reviewedCommit: null,
+            createdAt: "2026-12-10T11:01:00.000Z",
+            completedAt: null,
+          },
+          {
+            reviewId: "review-confirmed" as VibeReview["reviewId"],
+            itemId: confirmedItemId,
+            round: 1,
+            reviewerThreadId: "thread-r2" as ThreadId,
+            status: "passed",
+            targetGrade: "A",
+            grades: [{ discipline: "Programming", grade: "A", findings: "" }],
+            summary: "Passed.",
+            reviewedCommit: null,
+            createdAt: "2026-12-10T11:02:00.000Z",
+            completedAt: "2026-12-10T11:03:00.000Z",
+          },
+        ],
+      }),
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const pausedCard = container
+        .querySelector<HTMLElement>(`#vibe-item-card-${pausedItemId}`)
+        ?.closest("div.group");
+      const confirmedCard = container
+        .querySelector<HTMLElement>(`#vibe-item-card-${confirmedItemId}`)
+        ?.closest("div.group");
+      expect(pausedCard?.textContent).toContain("Paused review card");
+      expect(pausedCard?.textContent).not.toContain("Last A+");
+      expect(confirmedCard?.textContent).toContain("Confirmed review card");
+      expect(confirmedCard?.textContent).toContain("Last A");
     } finally {
       await unmount();
       container.remove();

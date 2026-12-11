@@ -321,11 +321,32 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
   }
 }
 
-/** Whether an item holds one of its board's agent slots. */
+export function vibeItemAwaitsReviewerEditDecision(item: Pick<VibeItem, "status" | "attention">) {
+  return item.status === "needs-you" && item.attention?.kind === "reviewer-edited";
+}
+
+/** The user can retry an acknowledged commit in the current attempt. */
+export function vibeItemHasBlockedCheckoutCommit(item: Pick<VibeItem, "status" | "attention">) {
+  return (
+    item.status === "needs-you" &&
+    (item.attention?.kind === "review-commit-blocked" ||
+      item.attention?.kind === "release-commit-blocked")
+  );
+}
+
+/** Running work and checkout decisions or commit retries retain pickup capacity. */
+export function vibeItemReservesAgentCapacity(item: Pick<VibeItem, "status" | "attention">) {
+  return (
+    vibeItemHoldsAgentSlot(item.status) ||
+    vibeItemAwaitsReviewerEditDecision(item) ||
+    vibeItemHasBlockedCheckoutCommit(item)
+  );
+}
+
 /** Selects the item that owns the board's activation gate. Items arrive in queue order. */
 export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem | undefined {
   return (
-    items.find((item) => item.mergePriority && vibeItemHoldsAgentSlot(item.status)) ??
+    items.find((item) => item.mergePriority && vibeItemReservesAgentCapacity(item)) ??
     items.find((item) => item.mergePriority && item.status === "queued" && item.deployRecovery) ??
     items.find((item) => item.mergePriority && item.status === "needs-you" && item.deployRecovery)
   );
@@ -339,6 +360,7 @@ export function vibeCanActivate(
   return !gate.pendingInterrupts && (gate.blockerId === null || gate.blockerId === itemId);
 }
 
+/** Whether an item is active in the scheduler and board counts. */
 export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
   return status === "working" || status === "reviewing" || status === "merging";
 }
