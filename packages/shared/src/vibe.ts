@@ -1,13 +1,282 @@
 import {
+  VIBE_DEFAULT_TAGS,
   VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH,
   VIBE_GRADES,
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
+  VIBE_MAX_ALLOWED_TAGS,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
+  VIBE_MAX_TAGS_PER_ITEM,
+  VIBE_TAG_MAX_LENGTH,
+  type VibeDefaultTag,
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
   type VibeGrade,
+  type VibeItem,
+  type VibeItemId,
   type VibeItemStatus,
+  type VibeReleaseHistoryEntry,
+  type VibeTag,
   type VibeWorkspaceKind,
 } from "@t3tools/contracts";
+
+export function hasUnacknowledgedDeployFailure(
+  entry: Pick<VibeReleaseHistoryEntry, "deployStatus" | "deployFailureAcknowledgedAt">,
+): boolean {
+  return entry.deployStatus === "failed" && entry.deployFailureAcknowledgedAt == null;
+}
+
+export type VibeReleaseDeployOrderEntry = Pick<
+  VibeReleaseHistoryEntry,
+  "releaseId" | "baseBranch" | "status" | "createdAt" | "shippedAt" | "deployStatus"
+> & {
+  readonly workspaceRoot?: string | null | undefined;
+  readonly hasSucceededDeploy?: boolean | undefined;
+};
+
+export interface VibeReleaseDeployScopeOptions {
+  readonly fallbackBranch?: string | null | undefined;
+  readonly fallbackWorkspaceRoot?: string | null | undefined;
+}
+
+export interface VibeReleaseLegacyFallbackScopeInput {
+  readonly usesWorktrees: boolean;
+  readonly deployWorkspaceRoot: string | null | undefined;
+  readonly repositoryRoot?: string | null | undefined;
+  readonly targetBranch?: string | null | undefined;
+}
+
+function normalizeOptionalTrimmed(
+  value: string | null | undefined,
+  fallback?: string | null,
+): string | null {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (trimmed.length > 0) return trimmed;
+  const fallbackTrimmed = typeof fallback === "string" ? fallback.trim() : "";
+  return fallbackTrimmed.length > 0 ? fallbackTrimmed : null;
+}
+
+/** Normalizes a release's target branch, falling back to the board/repo branch when unset. */
+export function normalizeVibeReleaseBranch(
+  baseBranch: string | null | undefined,
+  fallbackBranch?: string | null,
+): string | null {
+  return normalizeOptionalTrimmed(baseBranch, fallbackBranch);
+}
+
+/** Normalizes a release's workspace root, falling back to the board's deploy workspace when unset. */
+export function normalizeVibeReleaseWorkspaceRoot(
+  workspaceRoot: string | null | undefined,
+  fallbackWorkspaceRoot?: string | null,
+): string | null {
+  return normalizeOptionalTrimmed(workspaceRoot, fallbackWorkspaceRoot);
+}
+
+/**
+ * Resolves the fallback `(workspaceRoot, baseBranch)` scope for legacy releases whose
+ * `workspaceRoot` was not persisted. When `repositoryRoot` is omitted (pre-multi-repo servers),
+ * worktree boards are assumed to deploy from their repository root.
+ */
+export function resolveVibeReleaseLegacyFallbackScope(
+  input: VibeReleaseLegacyFallbackScopeInput,
+): VibeReleaseDeployScopeOptions {
+  const fallbackWorkspaceRoot = normalizeVibeReleaseWorkspaceRoot(input.deployWorkspaceRoot);
+  const normalizedRepositoryRoot = normalizeVibeReleaseWorkspaceRoot(input.repositoryRoot);
+  const deployMatchesRepository =
+    input.repositoryRoot === undefined
+      ? true
+      : fallbackWorkspaceRoot !== null && fallbackWorkspaceRoot === normalizedRepositoryRoot;
+  const fallbackBranch =
+    input.usesWorktrees && deployMatchesRepository
+      ? normalizeVibeReleaseBranch(input.targetBranch)
+      : null;
+  return {
+    fallbackWorkspaceRoot,
+    fallbackBranch,
+  };
+}
+
+/**
+ * Computes the canonical `(workspaceRoot, baseBranch)` scope key for deploy superseding.
+ * Applies `fallbackWorkspaceRoot` and `fallbackBranch` only when `entry.workspaceRoot` is unset
+ * (pre-multi-repo legacy rows), so explicit-workspace standalone deploys with `baseBranch: null`
+ * never inherit a Git branch.
+ */
+export function vibeReleaseDeployScopeKey(
+  entry: Pick<VibeReleaseHistoryEntry, "baseBranch"> & {
+    readonly workspaceRoot?: string | null | undefined;
+  },
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): string {
+  const fallbackBranch = typeof scope === "string" || scope == null ? scope : scope.fallbackBranch;
+  const fallbackWorkspaceRoot =
+    typeof scope === "object" && scope !== null ? scope.fallbackWorkspaceRoot : undefined;
+  const explicitWorkspace = normalizeVibeReleaseWorkspaceRoot(entry.workspaceRoot);
+  if (explicitWorkspace !== null) {
+    const branch = normalizeVibeReleaseBranch(entry.baseBranch);
+    return `${explicitWorkspace}\0${branch ?? ""}`;
+  }
+  const workspace = normalizeVibeReleaseWorkspaceRoot(fallbackWorkspaceRoot);
+  const branch = normalizeVibeReleaseBranch(entry.baseBranch, fallbackBranch);
+  return `${workspace ?? ""}\0${branch ?? ""}`;
+}
+
+/** True when a shipped release is currently deployed or has a prior succeeded deploy attempt. */
+export function hasVibeReleaseEverDeployed(
+  entry: Pick<VibeReleaseDeployOrderEntry, "status" | "deployStatus" | "hasSucceededDeploy">,
+): boolean {
+  return (
+    entry.status === "shipped" &&
+    (entry.deployStatus === "succeeded" || entry.hasSucceededDeploy === true)
+  );
+}
+
+function compareIsoTimestamps(a: string, b: string): number {
+  const aMs = Date.parse(a);
+  const bMs = Date.parse(b);
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return aMs < bMs ? -1 : 1;
+    return 0;
+  }
+  return a === b ? 0 : a < b ? -1 : 1;
+}
+
+/**
+ * Orders two releases chronologically by effective ship time (`shippedAt ?? createdAt`),
+ * breaking ties by `createdAt` and then `releaseId`.
+ * Returns `< 0` when `a` is older than `b`, `0` when equal, and `> 0` when `a` is newer.
+ */
+export function compareVibeReleaseOrder(
+  a: Pick<VibeReleaseHistoryEntry, "releaseId" | "createdAt" | "shippedAt">,
+  b: Pick<VibeReleaseHistoryEntry, "releaseId" | "createdAt" | "shippedAt">,
+): number {
+  const effectiveCompare = compareIsoTimestamps(
+    a.shippedAt ?? a.createdAt,
+    b.shippedAt ?? b.createdAt,
+  );
+  if (effectiveCompare !== 0) return effectiveCompare;
+  const createdCompare = compareIsoTimestamps(a.createdAt, b.createdAt);
+  if (createdCompare !== 0) return createdCompare;
+  return a.releaseId === b.releaseId ? 0 : a.releaseId < b.releaseId ? -1 : 1;
+}
+
+/** Precomputes the newest ever-deployed release per `(workspaceRoot, baseBranch)` scope in O(N). */
+export function buildLatestDeployedByScope<T extends VibeReleaseDeployOrderEntry>(
+  releases: ReadonlyArray<T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): ReadonlyMap<string, T> {
+  const latestByScope = new Map<string, T>();
+  for (const candidate of releases) {
+    if (!hasVibeReleaseEverDeployed(candidate)) continue;
+    const key = vibeReleaseDeployScopeKey(candidate, scope);
+    const existing = latestByScope.get(key);
+    if (existing === undefined || compareVibeReleaseOrder(candidate, existing) > 0) {
+      latestByScope.set(key, candidate);
+    }
+  }
+  return latestByScope;
+}
+
+/** O(1) lookup against a precomputed per-scope latest-deployed map. */
+export function findSupersedingDeployedReleaseFromMap<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  latestByScope: ReadonlyMap<string, T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): T | null {
+  if (target.status !== undefined && target.status !== "shipped") return null;
+  const key = vibeReleaseDeployScopeKey(target, scope);
+  const latest = latestByScope.get(key);
+  if (latest === undefined || latest.releaseId === target.releaseId) return null;
+  return compareVibeReleaseOrder(target, latest) < 0 ? latest : null;
+}
+
+/**
+ * Returns the newest successfully deployed release in the same `(workspaceRoot, baseBranch)` scope
+ * that is strictly newer than `target`, or `null` when `target` is the latest deployed release,
+ * newer than it, or no release has deployed in that scope yet.
+ */
+export function findSupersedingDeployedRelease<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  releases: ReadonlyArray<T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): T | null {
+  return findSupersedingDeployedReleaseFromMap(
+    target,
+    buildLatestDeployedByScope(releases, scope),
+    scope,
+  );
+}
+
+/** True when a strictly newer release in the same `(workspaceRoot, baseBranch)` scope has deployed. */
+export function isVibeReleaseSupersededByDeploy(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  releases: ReadonlyArray<VibeReleaseDeployOrderEntry>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): boolean {
+  return findSupersedingDeployedRelease(target, releases, scope) !== null;
+}
+
+/** Precomputes the newest queued or running shipped release per `(workspaceRoot, baseBranch)` scope in O(N). */
+export function buildLatestActiveDeployByScope<T extends VibeReleaseDeployOrderEntry>(
+  releases: ReadonlyArray<T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): ReadonlyMap<string, T> {
+  const latestByScope = new Map<string, T>();
+  for (const candidate of releases) {
+    if (candidate.status !== "shipped") continue;
+    if (candidate.deployStatus !== "queued" && candidate.deployStatus !== "running") continue;
+    const key = vibeReleaseDeployScopeKey(candidate, scope);
+    const existing = latestByScope.get(key);
+    if (existing === undefined || compareVibeReleaseOrder(candidate, existing) > 0) {
+      latestByScope.set(key, candidate);
+    }
+  }
+  return latestByScope;
+}
+
+/** O(1) lookup against a precomputed per-scope latest-active-deploy map. */
+export function findNewerActiveDeployFromMap<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  latestActiveByScope: ReadonlyMap<string, T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): T | null {
+  if (target.status !== undefined && target.status !== "shipped") return null;
+  const key = vibeReleaseDeployScopeKey(target, scope);
+  const latest = latestActiveByScope.get(key);
+  if (latest === undefined || latest.releaseId === target.releaseId) return null;
+  return compareVibeReleaseOrder(target, latest) < 0 ? latest : null;
+}
+
+/**
+ * Returns the newest queued or running release in the same `(workspaceRoot, baseBranch)` scope
+ * that is strictly newer than `target`, or `null` when no strictly newer deploy is currently active.
+ */
+export function findNewerActiveDeploy<T extends VibeReleaseDeployOrderEntry>(
+  target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
+    readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
+  },
+  releases: ReadonlyArray<T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): T | null {
+  return findNewerActiveDeployFromMap(
+    target,
+    buildLatestActiveDeployByScope(releases, scope),
+    scope,
+  );
+}
 
 /** Rank of a grade: 0 is the best (`A+`). */
 export function vibeGradeRank(grade: VibeGrade): number {
@@ -61,15 +330,57 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
   }
 }
 
-/** Worktree items move to the shipped archive after landing. */
+/** Worktree items or items with a landed merge commit move to the shipped archive after landing. */
 export function isVibeItemInShippedArchive(item: {
   readonly status: VibeItemStatus;
   readonly workspaceKind: VibeWorkspaceKind | null;
+  readonly mergedCommit?: string | null | undefined;
 }): boolean {
-  return item.status === "done" && item.workspaceKind === "worktree";
+  return (
+    item.status === "done" && (item.workspaceKind === "worktree" || Boolean(item.mergedCommit))
+  );
 }
 
-/** Whether an item holds one of its board's agent slots. */
+export function vibeItemAwaitsReviewerEditDecision(item: Pick<VibeItem, "status" | "attention">) {
+  return item.status === "needs-you" && item.attention?.kind === "reviewer-edited";
+}
+
+/** The user can retry an acknowledged commit in the current attempt. */
+export function vibeItemHasBlockedCheckoutCommit(item: Pick<VibeItem, "status" | "attention">) {
+  return (
+    item.status === "needs-you" &&
+    (item.attention?.kind === "review-commit-blocked" ||
+      item.attention?.kind === "release-commit-blocked")
+  );
+}
+
+/** Running work and checkout decisions or commit retries retain pickup capacity. */
+export function vibeItemReservesAgentCapacity(item: Pick<VibeItem, "status" | "attention">) {
+  return (
+    vibeItemHoldsAgentSlot(item.status) ||
+    vibeItemAwaitsReviewerEditDecision(item) ||
+    vibeItemHasBlockedCheckoutCommit(item)
+  );
+}
+
+/** Selects the item that owns the board's activation gate. Items arrive in queue order. */
+export function vibeActivationBlocker(items: ReadonlyArray<VibeItem>): VibeItem | undefined {
+  return (
+    items.find((item) => item.mergePriority && vibeItemReservesAgentCapacity(item)) ??
+    items.find((item) => item.mergePriority && item.status === "queued" && item.deployRecovery) ??
+    items.find((item) => item.mergePriority && item.status === "needs-you" && item.deployRecovery)
+  );
+}
+
+/** Starting work is exclusive to the current blocker, after pending interrupts clear. */
+export function vibeCanActivate(
+  gate: { readonly blockerId: VibeItemId | null; readonly pendingInterrupts: boolean },
+  itemId?: VibeItemId,
+): boolean {
+  return !gate.pendingInterrupts && (gate.blockerId === null || gate.blockerId === itemId);
+}
+
+/** Whether an item is active in the scheduler and board counts. */
 export function vibeItemHoldsAgentSlot(status: VibeItemStatus): boolean {
   return status === "working" || status === "reviewing" || status === "merging";
 }
@@ -167,4 +478,274 @@ export function normalizeVibeDeployWorkflowFiles(
     }
   }
   return { ok: true, files: normalized };
+}
+
+/** Structured itemType and priority labels that must not be duplicated as board tags. */
+export const VIBE_RESERVED_TAG_NAMES: ReadonlySet<string> = new Set<string>([
+  ...VIBE_ITEM_TYPES,
+  ...VIBE_ITEM_PRIORITIES,
+]);
+
+/** Labels that duplicate structured `itemType` or `priority` fields when agents pass them as tags. */
+const VIBE_REDUNDANT_METADATA_TAG_NAMES: ReadonlySet<string> = new Set<string>([
+  ...VIBE_RESERVED_TAG_NAMES,
+  "performance",
+  "documentation",
+  "refactoring",
+  "bugfix",
+  "defect",
+  "enhancement",
+  "critical",
+  "urgent",
+  "p0",
+  "p1",
+  "p2",
+  "p3",
+]);
+
+/** Unambiguous aliases mapped onto default canonical tags when the target tag is enabled on the board. */
+export const VIBE_DEFAULT_TAG_ALIASES: Readonly<Record<string, VibeDefaultTag>> = {
+  frontend: "ui",
+  "front-end": "ui",
+  css: "ui",
+  layout: "ui",
+  a11y: "ux",
+  accessibility: "ux",
+  design: "ux",
+  usability: "ux",
+  ios: "mobile",
+  android: "mobile",
+  "react-native": "mobile",
+  server: "backend",
+  "back-end": "backend",
+  rpc: "api",
+  rest: "api",
+  graphql: "api",
+  mcp: "api",
+  websocket: "api",
+  ws: "api",
+  authentication: "auth",
+  authorization: "auth",
+  oauth: "auth",
+  login: "auth",
+  sso: "auth",
+  db: "data",
+  database: "data",
+  sql: "data",
+  sqlite: "data",
+  persistence: "data",
+  storage: "data",
+  devops: "infra",
+  infrastructure: "infra",
+  ci: "infra",
+  cd: "infra",
+  deploy: "infra",
+  deployment: "infra",
+  build: "infra",
+  packaging: "infra",
+  qa: "testing",
+  test: "testing",
+  tests: "testing",
+  e2e: "testing",
+  unit: "testing",
+  sec: "security",
+  privacy: "security",
+  permissions: "security",
+};
+
+/** Returns the board's effective curated tag list, falling back to `VIBE_DEFAULT_TAGS`. */
+export function resolveVibeAllowedTags(
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<VibeTag> {
+  if (!allowedTags || allowedTags.length === 0) {
+    return VIBE_DEFAULT_TAGS;
+  }
+  const seen = new Set<string>();
+  const resolved: Array<VibeTag> = [];
+  for (const raw of allowedTags) {
+    const cleaned = raw.trim().toLowerCase();
+    if (!cleaned || cleaned.length > VIBE_TAG_MAX_LENGTH || containsControlChar(cleaned)) continue;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    resolved.push(cleaned as VibeTag);
+    if (resolved.length >= VIBE_MAX_ALLOWED_TAGS) break;
+  }
+  return resolved.length > 0 ? resolved : VIBE_DEFAULT_TAGS;
+}
+
+/** True when `tag` matches one of the board's effective curated tags (case-insensitive). */
+export function isVibeTagAllowed(
+  tag: string,
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): boolean {
+  const key = tag.trim().toLowerCase();
+  if (!key) return false;
+  return resolveVibeAllowedTags(allowedTags).some((entry) => entry.toLowerCase() === key);
+}
+
+/** True when any tag in `tags` is outside the board's effective curated tag list. */
+export function vibeItemHasLegacyTags(
+  tags: ReadonlyArray<string> | null | undefined,
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): boolean {
+  if (!tags || tags.length === 0) return false;
+  const allowedSet = new Set(
+    resolveVibeAllowedTags(allowedTags).map((entry) => entry.toLowerCase()),
+  );
+  return tags.some((tag) => {
+    const key = tag.trim().toLowerCase();
+    return key.length > 0 && !allowedSet.has(key);
+  });
+}
+
+/** Validates, lowercases, deduplicates, and bounds a board-level curated `allowedTags` list. */
+export function normalizeVibeAllowedTags(
+  tags: ReadonlyArray<string>,
+):
+  | { readonly ok: true; readonly tags: ReadonlyArray<VibeTag> }
+  | { readonly ok: false; readonly detail: string } {
+  const seen = new Set<string>();
+  const normalized: Array<VibeTag> = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, detail: "Allowed tags cannot contain empty values." };
+    }
+    if (containsControlChar(trimmed)) {
+      return { ok: false, detail: `Tag "${trimmed}" cannot contain control characters.` };
+    }
+    if (trimmed.length > VIBE_TAG_MAX_LENGTH) {
+      return {
+        ok: false,
+        detail: `Tag "${trimmed.slice(0, 32)}…" exceeds the ${VIBE_TAG_MAX_LENGTH}-character limit.`,
+      };
+    }
+    const lower = trimmed.toLowerCase();
+    if (VIBE_RESERVED_TAG_NAMES.has(lower)) {
+      return {
+        ok: false,
+        detail: `Tag "${lower}" duplicates an itemType or priority label and cannot be added as a tag.`,
+      };
+    }
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    normalized.push(lower as VibeTag);
+    if (normalized.length > VIBE_MAX_ALLOWED_TAGS) {
+      return {
+        ok: false,
+        detail: `At most ${VIBE_MAX_ALLOWED_TAGS} allowed tags can be configured per board.`,
+      };
+    }
+  }
+  if (normalized.length === 0) {
+    return {
+      ok: false,
+      detail: "At least one allowed tag is required (or pass null to reset to defaults).",
+    };
+  }
+  return { ok: true, tags: normalized };
+}
+
+/**
+ * Validates and normalizes agent-supplied tags against the board's effective allowed tag list.
+ * Case-insensitive matches and safe aliases (when their canonical target is allowed) map cleanly;
+ * unknown tags or itemType/priority duplicates are rejected with an actionable error listing the allowed tags.
+ */
+export function validateVibeAgentTags(
+  tags: ReadonlyArray<string> | undefined,
+  boardAllowedTags: ReadonlyArray<string> | null | undefined,
+):
+  | { readonly ok: true; readonly tags: ReadonlyArray<VibeTag> }
+  | {
+      readonly ok: false;
+      readonly invalidTags: ReadonlyArray<string>;
+      readonly redundantTags: ReadonlyArray<string>;
+      readonly allowedTags: ReadonlyArray<VibeTag>;
+      readonly detail: string;
+    } {
+  const effectiveAllowed = resolveVibeAllowedTags(boardAllowedTags);
+  if (!tags || tags.length === 0) {
+    return { ok: true, tags: [] };
+  }
+  const allowedByLower = new Map<string, VibeTag>(
+    effectiveAllowed.map((entry) => [entry.toLowerCase(), entry]),
+  );
+  const seenAccepted = new Set<string>();
+  const accepted: Array<VibeTag> = [];
+  const seenInvalid = new Set<string>();
+  const invalidTags: Array<string> = [];
+  const redundantTags: Array<string> = [];
+
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    const direct = allowedByLower.get(key);
+    const aliasTarget =
+      direct === undefined && Object.hasOwn(VIBE_DEFAULT_TAG_ALIASES, key)
+        ? VIBE_DEFAULT_TAG_ALIASES[key]
+        : undefined;
+    const resolved = direct ?? (aliasTarget ? allowedByLower.get(aliasTarget) : undefined);
+
+    if (resolved) {
+      const resolvedKey = resolved.toLowerCase();
+      if (!seenAccepted.has(resolvedKey) && accepted.length < VIBE_MAX_TAGS_PER_ITEM) {
+        seenAccepted.add(resolvedKey);
+        accepted.push(resolved);
+      }
+      continue;
+    }
+
+    if (!seenInvalid.has(key)) {
+      seenInvalid.add(key);
+      invalidTags.push(trimmed);
+      if (VIBE_REDUNDANT_METADATA_TAG_NAMES.has(key)) {
+        redundantTags.push(trimmed);
+      }
+    }
+  }
+
+  if (invalidTags.length > 0) {
+    const invalidList = invalidTags.map((tag) => `"${tag}"`).join(", ");
+    const allowedList = effectiveAllowed.join(", ");
+    const redundantHint =
+      redundantTags.length > 0
+        ? ` Use the structured itemType or priority fields instead of duplicating them as tags (${redundantTags.map((tag) => `"${tag}"`).join(", ")}).`
+        : "";
+    return {
+      ok: false,
+      invalidTags,
+      redundantTags,
+      allowedTags: effectiveAllowed,
+      detail: `Disallowed tag(s): ${invalidList}. Allowed tags for this board: ${allowedList}.${redundantHint}`,
+    };
+  }
+
+  return { ok: true, tags: accepted };
+}
+
+/**
+ * Normalizes human-edited item tags: trims, deduplicates case-insensitively, canonicalizes
+ * casing when a tag matches the board's curated list, and preserves legacy tags without error.
+ */
+export function normalizeVibeHumanTags(
+  tags: ReadonlyArray<string> | undefined,
+  boardAllowedTags?: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<VibeTag> {
+  if (!tags || tags.length === 0) return [];
+  const allowedByLower = new Map<string, VibeTag>(
+    resolveVibeAllowedTags(boardAllowedTags).map((entry) => [entry.toLowerCase(), entry]),
+  );
+  const seen = new Set<string>();
+  const result: Array<VibeTag> = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push((allowedByLower.get(key) ?? trimmed) as VibeTag);
+    if (result.length >= VIBE_MAX_TAGS_PER_ITEM) break;
+  }
+  return result;
 }

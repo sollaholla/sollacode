@@ -1,3 +1,5 @@
+import { ProviderAccountRecoveryButton } from "../chat/ProviderAccountActionDialog";
+import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
 import {
   CommandId,
   type EnvironmentId,
@@ -87,7 +89,6 @@ import {
   previewDownloadApprovalSource,
 } from "../preview/PreviewDownloadApprovalPrompt";
 import { ServerUpdateAction } from "../ServerUpdateAction";
-import { Button } from "../ui/button";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import {
   EMPTY_PENDING_FILE_SURFACE_IDS,
@@ -153,7 +154,7 @@ export interface UseChatViewEnvironmentAndBannerStateOptions {
     draftId: DraftId,
     input: Parameters<ComposerDraftStoreState["setLogicalProjectDraftThreadId"]>[3],
   ) => void;
-  readonly requestProviderAccountSwitchRef: RefObject<(instanceId: ProviderInstanceId) => void>;
+  readonly requestProviderAccountSwitchRef: RefObject<RequestProviderAccountAction>;
   readonly retryEnvironment: AtomCommandRunner<typeof environmentCatalog.retryNow>;
   readonly navigate: ReturnType<typeof useNavigate>;
 }
@@ -567,11 +568,14 @@ export function useChatViewEnvironmentAndBannerState(
     selectedProvider: selectedProviderByThreadId,
     threadProvider,
   });
-  // Once a thread selects an environment, never substitute the primary
+  // Once a thread or draft selects an environment, never substitute the primary
   // environment's config while the selected environment is still loading.
-  const serverConfig = activeThread
-    ? (activeEnvironment?.serverConfig ?? null)
-    : (primaryEnvironment?.serverConfig ?? null);
+  const serverConfig =
+    activeThread ||
+    (activeEnvironment !== null &&
+      activeEnvironment.environmentId !== primaryEnvironment?.environmentId)
+      ? (activeEnvironment?.serverConfig ?? null)
+      : (primaryEnvironment?.serverConfig ?? null);
   const versionMismatch = resolveServerConfigVersionMismatch(serverConfig);
   const versionMismatchDismissKey =
     versionMismatch && activeThread
@@ -593,6 +597,7 @@ export function useChatViewEnvironmentAndBannerState(
   const versionMismatchEnvironmentId =
     versionMismatch && activeThread ? activeThread.environmentId : null;
   const versionMismatchSelfUpdate = resolveServerSelfUpdateCapability(serverConfig);
+  const providerStatuses = serverConfig?.providers ?? EMPTY_PROVIDERS;
   const systemComposerBannerItems = useMemo<ComposerBannerStackItem[]>(() => {
     const items: ComposerBannerStackItem[] = [];
     if (activeProviderAuthenticationPaused) {
@@ -608,15 +613,11 @@ export function useChatViewEnvironmentAndBannerState(
         description:
           "This chat is paused because its provider login expired. It will continue automatically after sign-in.",
         actions: (
-          <Button
-            size="xs"
-            disabled={instanceId === null}
-            onClick={() => {
-              if (instanceId !== null) requestProviderAccountSwitchRef.current(instanceId);
-            }}
-          >
-            Sign in
-          </Button>
+          <ProviderAccountRecoveryButton
+            instanceId={instanceId}
+            providers={providerStatuses}
+            onRequest={(id, intent) => requestProviderAccountSwitchRef.current(id, intent)}
+          />
         ),
       });
     }
@@ -683,6 +684,7 @@ export function useChatViewEnvironmentAndBannerState(
     activeThread?.modelSelection.instanceId,
     activeThread?.session?.providerInstanceId,
     pendingPreviewDownloadApprovals,
+    providerStatuses,
     requestProviderAccountSwitchRef,
     setDismissedVersionMismatchKey,
     showVersionMismatchBanner,
@@ -692,7 +694,6 @@ export function useChatViewEnvironmentAndBannerState(
     versionMismatchSelfUpdate,
     versionMismatchServerLabel,
   ]);
-  const providerStatuses = serverConfig?.providers ?? EMPTY_PROVIDERS;
   const activeSessionProviderDriver = deriveActiveSessionProviderDriver({
     thread: activeThread,
     providers: providerStatuses,

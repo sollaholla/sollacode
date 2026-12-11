@@ -1,12 +1,15 @@
 # Switching provider accounts
 
-The account control beside the chat composer shows the account reported by the active Codex,
-Claude, or Antigravity provider. Choose **Switch user** to replace that provider's signed-in account. A confirmation
-dialog always appears before signing out, including when your phone is connected directly to its
-primary host. Choose **Cancel** to keep the current account or **Sign out and continue** to proceed.
+Use the account control by the chat composer or the usage chips above a Vibe board to switch
+accounts on the environment that owns the chat or board. **Switch account** opens the Claude
+login list or the Deep Code saved-key dialog. For providers with one login, **Switch user** asks
+for confirmation before signing out (choose **Cancel** to keep the current login or **Sign out
+and continue** to replace it). When a host reports a credential file that needs repair, **Repair
+sign-in** opens a confirmation (**Repair and sign in**) to replace the saved credential and start
+a fresh sign-in.
 
-Solla Code signs the provider out in the background, starts its native browser login, and shows the
-login status over the chat pane. The provider CLI opens the browser itself, so Solla Code does not
+When you confirm a sign-out, Solla Code signs out in the background, starts the provider's browser
+login, and shows its status in the app. The provider CLI opens the browser itself, so Solla Code does not
 open a duplicate browser window. If the window is missing or was closed, choose **Don't see the
 browser? Open sign-in link** to reopen it. The project and thread sidebar remains available.
 
@@ -14,7 +17,7 @@ Claude Code and Antigravity may ask you to copy an authentication code from the 
 overlay shows a paste field and sends the code directly to the waiting provider process. The
 code is not saved in account-switch state. You can cancel while authentication is pending.
 If that login has already ended or the host restarted, the stale panel clears without requiring a
-page refresh. **Close** hides the panel while sign-in continues on the host; it does not cancel login.
+page refresh. **Hide** hides the panel while sign-in continues on the host; **Cancel sign-in** cancels the login.
 
 On a phone or another computer, a login that asks for a code (Claude Code, or Antigravity on an SSH
 host) finishes
@@ -29,15 +32,20 @@ Remote control opens above the login panel, so you can complete browser sign-in 
 your phone when remote control is available and authorized. Closing remote control returns you to
 the login panel.
 
-A sign-in keeps running on the host when you reload or reconnect, and the panel comes back. If you
-closed it, the login's row reads **Finish signing in**; choose it to reopen the panel.
+A sign-in keeps running on the host when you reload or reconnect. Opening **Settings → Providers**
+automatically rediscovers active Claude sign-ins on the primary host; for other providers, reopen
+that provider's configuration card. If you hid the panel, select **Finish signing in** on that
+provider's card in Settings, or open the account chooser and select **Finish signing in**.
 
 An active turn is not interrupted. After the provider confirms the new login, Solla Code refreshes
 the account status and quota information automatically. The current conversation remains selected,
 and subsequent provider work uses the newly authenticated account.
 
-Solla Code does not store provider passwords. **Switch user** replaces the account in the selected
-provider instance's own credential directory.
+Solla Code does not store provider passwords. Claude keeps a separate credential directory when
+created with **Add account** or configured with a custom account folder (`CLAUDE_CONFIG_DIR`)
+(otherwise sharing the default host login), Codex isolates logins when `CODEX_HOME` is configured
+per instance (otherwise sharing the default host login), and single-login providers such as
+Antigravity and Muse share one host-level credential store across instances on that machine.
 
 When a provider reaches its usage or credit limit, an amber pause icon marks the affected
 thread and the agent whose chat is paused. Open the chat to see the reset time when the
@@ -47,17 +55,33 @@ provider reports one, switch models or accounts, or resume.
 
 Claude can keep several subscription logins side by side. The account control beside the composer
 lists every Claude login with its plan, its email (blurred until you click it), and its own usage:
-the session, weekly and Fable limits Claude reports for that login. The login this chat uses has a
-gold check. The usage strip above the composer shows only that login, so it never repeats Claude.
+the session, weekly and Fable limits Claude reports for that login. The login this chat uses is marked **Selected**. The usage strip above the composer shows only that login, so it never repeats Claude.
 
-- **Use another login for this chat:** choose its row. The choice applies when you send or apply it,
-  and the chat continues with its full history on the other login.
-- **Add a login:** choose **Add account** and finish the browser login. The new login appears as
-  **Claude 2** (then **Claude 3**, and so on) and this chat switches to it. Cancelling that first
-  sign-in removes it again; if the sign-in fails, it stays in the list with **Sign in** so you can retry.
-- **A login that is not signed in** shows **Sign in**, and an added one can be removed with ×.
-- **Sign in to the current login with a different account** with the link under **Add account**.
-- **Rename or remove** logins under **Manage** (Settings → Providers).
+- **Use account** selects a signed-in login for the chat. Apply the choice or send a message
+  to continue with the same history.
+- **Add account** creates another login on the current host. After you sign in, the chat or
+  board stages the new login for the model you were configuring. Cancelling the first sign-in
+  in the view where you added the login asks the host to remove the entry. If the host cannot
+  remove it, or you reload or leave that view before cancelling, use **Remove** in the
+  chooser after reconnecting. If sign-in fails, choose **Try again** or use **Sign in** from the chooser.
+- **Sign in** appears for signed-out logins, including the selected login. It starts a
+  login with no permission to sign out an existing account.
+- **Sign in to <name> with a different login** opens a confirmation that names the provider
+  instance and host before you can replace its current login.
+- **Manage** opens Settings → Providers on the primary environment. On a connected environment,
+  use the chooser to add, select, sign in to, or remove secondary logins there.
+
+On a Vibe board, the header chooser targets the board role using Claude (or Builder when no role
+uses Claude) and names that role and the board's host before you act. A role's own chooser names
+that role; select **Apply** on the role card to save the draft, while **Auto-route** and
+**Release / Deploy** inside the Release dialog save directly for the project. A Deep Code key
+selection applies to new work on the provider instance and host named in its dialog. In
+**Settings → Providers**, the Claude card opens the same login list. Select **Open account
+settings** on another signed-in login to open its provider card.
+
+Connected hosts must support account management to start sign-in, replace a login, or edit
+provider instances. If Solla Code asks you to update the host, update it before retrying. Older
+clients connected to an updated host must update before replacing a signed-in account or editing provider instances.
 
 If two logins turn out to be the same Claude account, the second one is marked "same as" the first.
 
@@ -68,8 +92,7 @@ state. Conversations, settings, skills, and plugins are shared with your main Cl
 continues with its full history on the other login. The prompt cache does not carry over, so the
 first message after a switch costs more. Sonnet and Haiku 5.5 sign their thinking per account, so a
 chat with that history may need to compact or restart on the new login. MCP servers you added at
-Claude's user scope stay with the main login. Removing a login leaves its folder on disk, so adding it
-back with the same name is still signed in.
+Claude's user scope stay with the main login. Removing a login leaves its folder on disk. A newly added login gets its own credential folder.
 
 Phones can pick any login from the model picker and use the same account control in the browser.
 

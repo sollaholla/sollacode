@@ -2,8 +2,8 @@ import {
   classifyThreadPause,
   describeThreadPause,
 } from "@t3tools/client-runtime/state/thread-activity";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import type { ThreadPauseDraftView } from "@t3tools/client-runtime/state/thread-pause-choices";
-import { useNavigation } from "@react-navigation/native";
 import { useEffect, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
@@ -118,7 +118,6 @@ export function ThreadPausedCard(props: {
   readonly otherPausedCount: number;
   readonly onResume: () => void;
 }) {
-  const navigation = useNavigation();
   const [openField, setOpenField] = useState<Field | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
@@ -216,18 +215,11 @@ export function ThreadPausedCard(props: {
                   onPress={() => pick(() => props.onStageProvider(provider.instanceId))}
                 />
               ))}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Sign in to another account"
-                disabled={props.disabled}
-                onPress={() => {
-                  setOpenField(null);
-                  navigation.navigate("SettingsSheet", { screen: "Settings" });
-                }}
-                className="min-h-11 justify-center px-1 active:opacity-70"
-              >
-                <Text className="text-sm text-foreground-muted">Sign in to another account…</Text>
-              </Pressable>
+              <View className="px-1 py-2">
+                <Text className="text-xs text-foreground-muted">
+                  To sign in to another account, switch logins from Solla Code on the host computer.
+                </Text>
+              </View>
             </>
           ) : null}
           {openField === "model"
@@ -302,7 +294,9 @@ export function ThreadPausedCard(props: {
       {detailsOpen ? (
         <View className="gap-2 rounded-lg border border-border/70 bg-screen p-2.5">
           <Text selectable className="text-xs leading-relaxed text-foreground-muted">
-            {props.lastError || "No provider error details were reported."}
+            {props.lastError
+              ? notificationDisplayText(props.lastError)
+              : "No provider error details were reported."}
           </Text>
           {props.onResetSession ? (
             <Pressable

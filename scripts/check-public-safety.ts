@@ -63,6 +63,7 @@ const LOCAL_WORDS_IGNORED = new Set([
 ]);
 
 const ATTRIBUTION_TRAILER = /^(?:co-authored-by|signed-off-by|reviewed-by|reported-by):/iu;
+const LOCKFILE_DEPRECATION_LINE = /^\s+deprecated:\s/u;
 const TAILNET_ADDRESS = /\.tail[0-9a-f]{6}\.ts\.net/iu;
 const EMAIL_ADDRESS = /[a-z0-9._%+-]+@([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})/giu;
 const CREDENTIALS: ReadonlyArray<readonly [string, RegExp]> = [
@@ -140,14 +141,20 @@ function looksLikeRealEmail(match: RegExpMatchArray, line: string): boolean {
 }
 
 /** Why a line must not be published, or null. Never includes the line itself. */
-export function findProblem(line: string, rules: SafetyRules): string | null {
+export function findProblem(line: string, rules: SafetyRules, file?: string): string | null {
   if (TAILNET_ADDRESS.test(line)) return "a real tailnet address";
   if (rules.checkNewTextPatterns) {
     for (const [name, pattern] of CREDENTIALS) {
       if (pattern.test(line)) return name;
     }
-    for (const match of line.matchAll(EMAIL_ADDRESS)) {
-      if (looksLikeRealEmail(match, line)) return "a real email address";
+    const isLockfileDeprecation =
+      file !== undefined &&
+      NodePath.basename(file) === "pnpm-lock.yaml" &&
+      LOCKFILE_DEPRECATION_LINE.test(line);
+    if (!isLockfileDeprecation) {
+      for (const match of line.matchAll(EMAIL_ADDRESS)) {
+        if (looksLikeRealEmail(match, line)) return "a real email address";
+      }
     }
   }
   for (const candidate of termCandidates(line)) {
@@ -253,7 +260,7 @@ function scanCommit(commit: string, rules: SafetyRules, problems: Array<string>)
     commit,
   );
   for (const { file, text } of addedLines(diff)) {
-    const problem = findProblem(text, rules);
+    const problem = findProblem(text, rules, file);
     if (problem !== null) problems.push(`${short} ${file}: ${problem}`);
   }
 }
@@ -317,7 +324,7 @@ function main(): void {
       "--diff-filter=ACMR",
     );
     for (const { file, text } of addedLines(diff)) {
-      const problem = findProblem(text, { ...baseRules, checkNewTextPatterns: true });
+      const problem = findProblem(text, { ...baseRules, checkNewTextPatterns: true }, file);
       if (problem !== null) problems.push(`${file}: ${problem}`);
     }
   } else if (mode === "--pre-push") {

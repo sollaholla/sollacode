@@ -259,8 +259,8 @@ export function useChatViewActions(
 
   const {
     updateEnvironmentSettings,
+    addingClaudeAccount,
     addedClaudeAccountId,
-    setAddedClaudeAccountId,
     addClaudeAccount,
     removeClaudeAccount,
     manageProviderAccounts,
@@ -397,8 +397,8 @@ export function useChatViewActions(
     onImplementPlanInNewThread,
     onImplementTimelinePlan,
     updateEnvironmentSettings,
+    addingClaudeAccount,
     addedClaudeAccountId,
-    setAddedClaudeAccountId,
     addClaudeAccount,
     removeClaudeAccount,
     manageProviderAccounts,

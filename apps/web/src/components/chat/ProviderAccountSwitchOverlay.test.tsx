@@ -4,9 +4,8 @@ import {
   ProviderInstanceId,
   type ProviderAccountSwitchState,
 } from "@t3tools/contracts";
-import { act } from "react";
+import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { ProviderAccountSwitchOverlay } from "./ProviderAccountSwitchOverlay";
@@ -25,12 +24,27 @@ const baseState: ProviderAccountSwitchState = {
   message: "Complete sign-in in your browser.",
 };
 
+async function renderOverlayMarkup(element: ReactElement): Promise<string> {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(element));
+    return document.body.innerHTML;
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+}
+
 describe("ProviderAccountSwitchOverlay", () => {
   it.each([
     ["https://accounts.google.com/v3/signin/continue?plt=fixture", "Verify your Google account"],
     [undefined, "Check Antigravity account eligibility"],
-  ] as const)("offers recovery after an eligibility failure", (verificationUrl, label) => {
-    const markup = renderToStaticMarkup(
+  ] as const)("offers recovery after an eligibility failure", async (verificationUrl, label) => {
+    const markup = await renderOverlayMarkup(
       <ProviderAccountSwitchOverlay
         state={{
           ...baseState,
@@ -53,8 +67,9 @@ describe("ProviderAccountSwitchOverlay", () => {
     expect(markup).toContain(verificationUrl ?? "https://antigravity.google/docs/faq");
     expect(markup).not.toContain("Open sign-in link");
   });
-  it("shows a polling spinner and cancel action while login is active", () => {
-    const markup = renderToStaticMarkup(
+
+  it("shows a polling spinner and cancel action while login is active", async () => {
+    const markup = await renderOverlayMarkup(
       <ProviderAccountSwitchOverlay
         state={baseState}
         provider={null}
@@ -72,20 +87,21 @@ describe("ProviderAccountSwitchOverlay", () => {
     expect(markup).toContain("Waiting for authentication");
     expect(markup).toContain("animate-spin");
     expect(markup).toContain('data-provider-login-spinner="true"');
-    expect(markup).toContain(">Cancel</button>");
+    expect(markup).toContain(">Cancel sign-in</button>");
+    expect(markup).toContain(">Hide</button>");
     expect(markup).toContain("Don’t see the browser? Open sign-in link");
   });
 
   it.each(["claudeAgent", "antigravity"])(
     "shows a paste field when %s requests an authentication code",
-    (driver) => {
+    async (driver) => {
       const waitingForCode = {
         ...baseState,
         driver: ProviderDriverKind.make(driver),
         status: "waiting_for_code",
         message: "Paste the authentication code shown in your browser.",
       } satisfies ProviderAccountSwitchState;
-      const markup = renderToStaticMarkup(
+      const markup = await renderOverlayMarkup(
         <ProviderAccountSwitchOverlay
           state={waitingForCode}
           provider={null}
@@ -108,14 +124,14 @@ describe("ProviderAccountSwitchOverlay", () => {
     },
   );
 
-  it("shows success without leaving an active cancel action", () => {
+  it("shows success without leaving an active cancel action or leaking raw email", async () => {
     const succeeded = {
       ...baseState,
       status: "succeeded",
       currentAccountLabel: "new@example.com",
       message: "Signed in as new@example.com.",
     } satisfies ProviderAccountSwitchState;
-    const markup = renderToStaticMarkup(
+    const markup = await renderOverlayMarkup(
       <ProviderAccountSwitchOverlay
         state={succeeded}
         provider={null}
@@ -131,14 +147,13 @@ describe("ProviderAccountSwitchOverlay", () => {
 
     expect(isProviderAccountSwitchActive(succeeded)).toBe(false);
     expect(markup).toContain("Account switched");
-    expect(markup).toContain("Signed in as");
-    expect(markup).toContain("blur-[2px]");
+    expect(markup).toContain("Signed in successfully.");
     expect(markup).not.toContain("new@example.com");
-    expect(markup).not.toContain(">Cancel</button>");
+    expect(markup).not.toContain(">Cancel sign-in</button>");
   });
 });
 
-it("allows closing the panel even while cancellation is waiting on the host", async () => {
+it("allows hiding the panel even while cancellation is waiting on the host", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
@@ -161,11 +176,11 @@ it("allows closing the panel even while cancellation is waiting on the host", as
         />,
       ),
     );
-    const buttons = Array.from(container.querySelectorAll("button"));
+    const buttons = Array.from(document.body.querySelectorAll("button"));
     expect(buttons.find((button) => button.textContent === "Cancelling…")?.disabled).toBe(true);
-    const close = buttons.find((button) => button.textContent === "Close")!;
-    expect(close.disabled).toBe(false);
-    await act(async () => close.click());
+    const hide = buttons.find((button) => button.textContent === "Hide")!;
+    expect(hide.disabled).toBe(false);
+    await act(async () => hide.click());
     expect(dismiss).toHaveBeenCalledTimes(1);
     expect(cancel).not.toHaveBeenCalled();
   } finally {
@@ -175,7 +190,7 @@ it("allows closing the panel even while cancellation is waiting on the host", as
   }
 });
 
-it("finishes a pasted-code login on a device that is not the host", () => {
+it("finishes a pasted-code login on a device that is not the host", async () => {
   const waitingForCode = {
     ...baseState,
     instanceId: ProviderInstanceId.make("claude_account_2"),
@@ -184,7 +199,7 @@ it("finishes a pasted-code login on a device that is not the host", () => {
     authUrl: "https://claude.com/cai/oauth/authorize?code=true",
   } satisfies ProviderAccountSwitchState;
   const render = (onOpenAuthLinkHere?: () => void) =>
-    renderToStaticMarkup(
+    renderOverlayMarkup(
       <ProviderAccountSwitchOverlay
         state={waitingForCode}
         provider={null}
@@ -199,19 +214,19 @@ it("finishes a pasted-code login on a device that is not the host", () => {
       />,
     );
 
-  const remote = render(vi.fn());
+  const remote = await render(vi.fn());
   expect(remote).toContain("Open sign-in page");
   expect(remote).toContain("Open on the host instead");
   // The page is opened before the code is pasted.
-  expect(remote.indexOf("Open sign-in page<")).toBeLessThan(remote.indexOf("authenticationCode"));
+  expect(remote.indexOf("Open sign-in page")).toBeLessThan(remote.indexOf("authenticationCode"));
   expect(remote).not.toContain("autofocus");
 
-  const host = render(undefined);
+  const host = await render(undefined);
   expect(host).not.toContain("Open on the host instead");
   expect(host).toContain("Don’t see the browser? Open sign-in link");
 
   // A login without a code to paste (a localhost callback) finishes on the host.
-  const noCode = renderToStaticMarkup(
+  const noCode = await renderOverlayMarkup(
     <ProviderAccountSwitchOverlay
       state={{ ...waitingForCode, status: "waiting_for_authentication" }}
       provider={null}

@@ -46,11 +46,13 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverConsumeProviderUsageReset]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverStartProviderAccountSwitch]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverGetProviderAccountSwitch]: AuthOrchestrationReadScope,
-  [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverSubmitProviderAccountSwitchCode]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverCancelProviderAccountSwitch]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverStartProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverLegacyStartProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverCreateClaudeAccount]: AuthTerminalOperateScope,
+  [WS_METHODS.serverGetProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: AuthTerminalOperateScope,
+  [WS_METHODS.serverSubmitProviderAccountSwitchCode]: AuthTerminalOperateScope,
+  [WS_METHODS.serverCancelProviderAccountSwitch]: AuthTerminalOperateScope,
   [WS_METHODS.serverUpdateProvider]: AuthTerminalOperateScope,
   [WS_METHODS.serverUpdateServer]: AuthAccessWriteScope,
   [WS_METHODS.serverUpsertKeybinding]: AuthOrchestrationOperateScope,
@@ -277,6 +279,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeOverviewSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeBoardSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeItemImages]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeRepositorySuggestions]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeReleasePreview]: AuthOrchestrationReadScope,
   // Board changes start, stop and steer agent chats in the project, the same
   // reach as dispatching orchestration commands.
@@ -285,6 +288,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeItemUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemMove]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemDelete]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReviewerEditDiff]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeReviewerEditDecision]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemRetry]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemRequeue]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeItemAccept]: AuthOrchestrationOperateScope,
@@ -293,8 +298,12 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeAutoTag]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeTagRename]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeReleaseShip]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseAcknowledgeDeployFailure]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeReleaseReject]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeReleaseHistorySubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeReleaseDeployAttempts]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeReleaseDeploy]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeClearInterruptHold]: AuthOrchestrationOperateScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 
 const PRIVILEGED_PROVIDER_PATCH_KEYS = new Set<string>([
@@ -326,6 +335,7 @@ const PRIVILEGED_ORCHESTRATOR_PATCH_KEYS = new Set<string>([
 export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPatch): boolean {
   if (
     patch.providerInstances !== undefined ||
+    patch.providerInstanceChanges !== undefined ||
     patch.providerApiKeyAccountAction !== undefined ||
     patch.threadModelPolicies !== undefined ||
     patch.archivedThreadAutoDelete !== undefined ||

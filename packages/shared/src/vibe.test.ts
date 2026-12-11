@@ -1,14 +1,38 @@
+import {
+  VIBE_DEFAULT_TAGS,
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
+  VIBE_MAX_ALLOWED_TAGS,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildLatestActiveDeployByScope,
+  buildLatestDeployedByScope,
+  compareVibeReleaseOrder,
+  findNewerActiveDeploy,
+  findNewerActiveDeployFromMap,
+  findSupersedingDeployedRelease,
+  findSupersedingDeployedReleaseFromMap,
   hasVibeDeployConfig,
+  hasVibeReleaseEverDeployed,
   isVibeItemInShippedArchive,
+  isVibeReleaseSupersededByDeploy,
+  isVibeTagAllowed,
   lowestVibeGrade,
+  normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
+  normalizeVibeHumanTags,
+  normalizeVibeReleaseBranch,
+  resolveVibeAllowedTags,
+  resolveVibeReleaseLegacyFallbackScope,
+  validateVibeAgentTags,
   validateVibeDeployWorkflowPath,
   vibeColumnForStatus,
   vibeGradeMeetsTarget,
+  vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
+  vibeReleaseDeployScopeKey,
   vibeReviewPasses,
 } from "./vibe.ts";
 
@@ -48,13 +72,26 @@ describe("vibe columns", () => {
     expect(vibeColumnForStatus("queued")).toBe("queue");
   });
 
-  it("archives only done worktree items as shipped", () => {
+  it("archives done worktree or merged-commit items as shipped", () => {
     expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: "worktree" })).toBe(true);
-    expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: "folder" })).toBe(false);
+    expect(
+      isVibeItemInShippedArchive({
+        status: "done",
+        workspaceKind: "folder",
+        mergedCommit: "abc1234",
+      }),
+    ).toBe(true);
+    expect(
+      isVibeItemInShippedArchive({ status: "done", workspaceKind: "folder", mergedCommit: null }),
+    ).toBe(false);
     expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: null })).toBe(false);
-    expect(isVibeItemInShippedArchive({ status: "merging", workspaceKind: "worktree" })).toBe(
-      false,
-    );
+    expect(
+      isVibeItemInShippedArchive({
+        status: "merging",
+        workspaceKind: "worktree",
+        mergedCommit: "abc1234",
+      }),
+    ).toBe(false);
     expect(
       isVibeItemInShippedArchive({ status: "ready-to-release", workspaceKind: "worktree" }),
     ).toBe(false);
@@ -104,5 +141,336 @@ describe("vibe deploy helpers", () => {
     });
     const tooMany = Array.from({ length: 17 }, (_, i) => `scripts/step-${i}.sh`);
     expect(normalizeVibeDeployWorkflowFiles(tooMany)).toMatchObject({ ok: false });
+  });
+
+  it("identifies releases superseded by a newer deployed release on the same branch", () => {
+    const olderUnshippedDeploy = {
+      releaseId: "rel-1" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:15:00.000Z",
+      shippedAt: "2026-12-10T14:18:00.000Z",
+      deployStatus: null,
+    };
+    const olderSucceeded = {
+      releaseId: "rel-2" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:30:00.000Z",
+      shippedAt: "2026-12-10T14:35:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const latestDeployed = {
+      releaseId: "rel-3" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:05:00.000Z",
+      shippedAt: "2026-12-10T15:08:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const newerUndeployed = {
+      releaseId: "rel-4" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:02:00.000Z",
+      deployStatus: null,
+    };
+    const newerFailed = {
+      releaseId: "rel-5" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:10:00.000Z",
+      shippedAt: "2026-12-10T16:12:00.000Z",
+      deployStatus: "failed" as const,
+    };
+    const otherBranchOlder = {
+      releaseId: "rel-6" as never,
+      baseBranch: "staging",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T13:00:00.000Z",
+      shippedAt: "2026-12-10T13:05:00.000Z",
+      deployStatus: null,
+    };
+    const all = [
+      newerFailed,
+      newerUndeployed,
+      latestDeployed,
+      olderSucceeded,
+      olderUnshippedDeploy,
+      otherBranchOlder,
+    ];
+
+    expect(compareVibeReleaseOrder(olderUnshippedDeploy, latestDeployed)).toBeLessThan(0);
+    expect(compareVibeReleaseOrder(latestDeployed, latestDeployed)).toBe(0);
+    expect(compareVibeReleaseOrder(newerUndeployed, latestDeployed)).toBeGreaterThan(0);
+
+    expect(findSupersedingDeployedRelease(olderUnshippedDeploy, all)?.releaseId).toBe("rel-3");
+    expect(isVibeReleaseSupersededByDeploy(olderUnshippedDeploy, all)).toBe(true);
+    expect(isVibeReleaseSupersededByDeploy(olderSucceeded, all)).toBe(true);
+    expect(isVibeReleaseSupersededByDeploy(latestDeployed, all)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(newerUndeployed, all)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(newerFailed, all)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(otherBranchOlder, all)).toBe(false);
+  });
+
+  it("handles branch fallback, ever-deployed redeploys, timestamp precision, shippedAt null, tie-breakers, and newer active deploys", () => {
+    expect(normalizeVibeReleaseBranch("", "main")).toBe("main");
+    expect(normalizeVibeReleaseBranch("  ", "main")).toBe("main");
+    expect(normalizeVibeReleaseBranch(null, "main")).toBe("main");
+    expect(normalizeVibeReleaseBranch("staging", "main")).toBe("staging");
+
+    const redeploying = {
+      releaseId: "rel-2" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:00:00Z",
+      shippedAt: "2026-12-10T15:00:00.500Z",
+      deployStatus: "running" as const,
+      hasSucceededDeploy: true,
+    };
+    const olderNullBranch = {
+      releaseId: "rel-1" as never,
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:00:00Z",
+      shippedAt: null,
+      deployStatus: null,
+    };
+    const tieLowerId = {
+      releaseId: "rel-a" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:00:00.500Z",
+      shippedAt: "2026-12-10T15:00:00.500Z",
+      deployStatus: null,
+    };
+    const tieHigherId = {
+      releaseId: "rel-b" as never,
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T15:00:00.500Z",
+      shippedAt: "2026-12-10T15:00:00.500Z",
+      deployStatus: "succeeded" as const,
+    };
+
+    expect(hasVibeReleaseEverDeployed(redeploying)).toBe(true);
+    expect(compareVibeReleaseOrder(olderNullBranch, redeploying)).toBeLessThan(0);
+    expect(compareVibeReleaseOrder(tieLowerId, tieHigherId)).toBeLessThan(0);
+
+    const map = buildLatestDeployedByScope([redeploying], "main");
+    expect(findSupersedingDeployedReleaseFromMap(olderNullBranch, map, "main")?.releaseId).toBe(
+      "rel-2",
+    );
+    expect(findSupersedingDeployedReleaseFromMap(redeploying, map, "main")).toBeNull();
+    const activeMap = buildLatestActiveDeployByScope([redeploying], "main");
+    expect(findNewerActiveDeployFromMap(olderNullBranch, activeMap, "main")?.releaseId).toBe(
+      "rel-2",
+    );
+    expect(findNewerActiveDeploy(olderNullBranch, [redeploying], "main")?.releaseId).toBe("rel-2");
+    expect(findNewerActiveDeploy(redeploying, [redeploying], "main")).toBeNull();
+  });
+
+  it("isolates superseding across repositories and standalone workspaces", () => {
+    const repoADeployed = {
+      releaseId: "rel-repo-a-new" as never,
+      workspaceRoot: "/Users/me/repo-a",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:05:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const repoBOlder = {
+      releaseId: "rel-repo-b-old" as never,
+      workspaceRoot: "/Users/me/repo-b",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    const standaloneADeployed = {
+      releaseId: "rel-site-a-new" as never,
+      workspaceRoot: "/Users/me/site-a",
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:05:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const standaloneBOlder = {
+      releaseId: "rel-site-b-old" as never,
+      workspaceRoot: "/Users/me/site-b",
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    const scope = { fallbackWorkspaceRoot: "/Users/me/repo-a", fallbackBranch: "main" };
+    const all = [repoADeployed, repoBOlder, standaloneADeployed, standaloneBOlder];
+
+    // Repo A main must not supersede Repo B main, and standalone workspace A must not supersede B.
+    expect(isVibeReleaseSupersededByDeploy(repoBOlder, all, scope)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(standaloneBOlder, all, scope)).toBe(false);
+
+    // Explicit-workspace standalone deploy on the project root (baseBranch: null) must NOT inherit fallbackBranch.
+    const explicitRootStandalone = {
+      releaseId: "rel-root-standalone" as never,
+      workspaceRoot: "/Users/me/repo-a",
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    const legacyNullWorkspace = {
+      releaseId: "rel-legacy-null" as never,
+      workspaceRoot: null,
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    expect(vibeReleaseDeployScopeKey(explicitRootStandalone, scope)).toBe("/Users/me/repo-a\0");
+    expect(vibeReleaseDeployScopeKey(legacyNullWorkspace, scope)).toBe("/Users/me/repo-a\0main");
+    expect(isVibeReleaseSupersededByDeploy(explicitRootStandalone, all, scope)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(legacyNullWorkspace, all, scope)).toBe(true);
+  });
+
+  it("resolves legacy fallback scope consistently across pre-multi-repo and multi-repo servers", () => {
+    // Pre-multi-repo server (repositoryRoot omitted): worktree board keeps fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "/Users/me/acme",
+        repositoryRoot: undefined,
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/acme",
+      fallbackBranch: "main",
+    });
+
+    // Multi-repo server where deploy workspace matches repository root: keeps fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "/Users/me/acme",
+        repositoryRoot: "/Users/me/acme",
+        targetBranch: "release",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/acme",
+      fallbackBranch: "release",
+    });
+
+    // Multi-repo server with separate standalone deploy workspace: suppresses fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "/Users/me/site",
+        repositoryRoot: "/Users/me/acme",
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/site",
+      fallbackBranch: null,
+    });
+
+    // Non-worktree board: suppresses fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: false,
+        deployWorkspaceRoot: "/Users/me/site",
+        repositoryRoot: undefined,
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "/Users/me/site",
+      fallbackBranch: null,
+    });
+  });
+});
+
+describe("vibe curated tags", () => {
+  it("defines default canonical tags without overlapping itemType or priority labels", () => {
+    const metadataLabels = new Set<string>([...VIBE_ITEM_TYPES, ...VIBE_ITEM_PRIORITIES]);
+    expect(VIBE_DEFAULT_TAGS.length).toBeGreaterThanOrEqual(8);
+    expect(VIBE_DEFAULT_TAGS.length).toBeLessThanOrEqual(12);
+    for (const tag of VIBE_DEFAULT_TAGS) {
+      expect(metadataLabels.has(tag)).toBe(false);
+    }
+    expect(resolveVibeAllowedTags(null)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveVibeAllowedTags(undefined)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveVibeAllowedTags([])).toEqual(VIBE_DEFAULT_TAGS);
+  });
+
+  it("validates and normalizes board-level curated allowedTags", () => {
+    expect(normalizeVibeAllowedTags([" Rendering ", "SHADERS", "rendering"])).toEqual({
+      ok: true,
+      tags: ["rendering", "shaders"],
+    });
+    expect(normalizeVibeAllowedTags([])).toMatchObject({ ok: false });
+    expect(normalizeVibeAllowedTags(["  "])).toMatchObject({ ok: false });
+    expect(normalizeVibeAllowedTags(["perf"])).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("itemType or priority"),
+    });
+    expect(normalizeVibeAllowedTags(["high"])).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("itemType or priority"),
+    });
+    expect(
+      normalizeVibeAllowedTags(
+        Array.from({ length: VIBE_MAX_ALLOWED_TAGS + 1 }, (_, i) => `t${i}`),
+      ),
+    ).toMatchObject({ ok: false });
+  });
+
+  it("maps case and safe aliases for agent tags while rejecting arbitrary or redundant tags", () => {
+    expect(validateVibeAgentTags(["UI", "qa", "testing", "frontend"], null)).toEqual({
+      ok: true,
+      tags: ["ui", "testing"],
+    });
+
+    const rejectedRedundant = validateVibeAgentTags(["ui", "performance", "high"], null);
+    expect(rejectedRedundant.ok).toBe(false);
+    if (!rejectedRedundant.ok) {
+      expect(rejectedRedundant.invalidTags).toEqual(["performance", "high"]);
+      expect(rejectedRedundant.redundantTags).toEqual(["performance", "high"]);
+      expect(rejectedRedundant.detail).toContain("itemType or priority");
+      expect(rejectedRedundant.detail).toContain("ui, ux, mobile");
+    }
+
+    const rejectedArbitrary = validateVibeAgentTags(["collision", "hygiene", "constructor"], null);
+    expect(rejectedArbitrary.ok).toBe(false);
+    if (!rejectedArbitrary.ok) {
+      expect(rejectedArbitrary.invalidTags).toEqual(["collision", "hygiene", "constructor"]);
+      expect(rejectedArbitrary.redundantTags).toEqual([]);
+    }
+
+    // Custom board vocabulary only allows its own tags and does not alias to disabled default tags.
+    expect(validateVibeAgentTags(["Rendering", "SHADERS"], ["rendering", "shaders"])).toEqual({
+      ok: true,
+      tags: ["rendering", "shaders"],
+    });
+    expect(validateVibeAgentTags(["qa"], ["rendering", "shaders"]).ok).toBe(false);
+    // Explicit custom tag matching an alias key keeps its own identity.
+    expect(validateVibeAgentTags(["qa"], ["qa", "rendering"])).toEqual({
+      ok: true,
+      tags: ["qa"],
+    });
+  });
+
+  it("preserves legacy tags for human edits and accurately flags legacy tags", () => {
+    expect(normalizeVibeHumanTags(["UI", "rendering", "ui"], null)).toEqual(["ui", "rendering"]);
+    expect(isVibeTagAllowed("UI", null)).toBe(true);
+    expect(isVibeTagAllowed("rendering", null)).toBe(false);
+    expect(isVibeTagAllowed("rendering", ["rendering", "shaders"])).toBe(true);
+    expect(vibeItemHasLegacyTags(["ui", "mobile"], null)).toBe(false);
+    expect(vibeItemHasLegacyTags(["ui", "collision"], null)).toBe(true);
   });
 });

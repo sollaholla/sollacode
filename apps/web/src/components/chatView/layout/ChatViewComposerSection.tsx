@@ -205,6 +205,7 @@ export function ChatViewComposerSection({
     undoPausedStaged,
     onInterrupt,
     onImplementPlanInNewThread,
+    addingClaudeAccount,
     addClaudeAccount,
     removeClaudeAccount,
     manageProviderAccounts,
@@ -319,6 +320,8 @@ export function ChatViewComposerSection({
                 onSwitchUser={requestProviderAccountSwitch}
                 onUseReset={redeemProviderUsageReset}
                 renderAccounts={renderUsageClaudeAccounts}
+                activeSwitch={providerAccountSwitch}
+                onShowAccountSwitch={showProviderAccountSwitch}
               />
             ) : null
           }
@@ -557,6 +560,7 @@ export function ChatViewComposerSection({
                     activeProviderAccountSwitch={providerAccountSwitch}
                     onSwitchProviderAccount={requestProviderAccountSwitch}
                     onSignInProviderAccount={beginProviderAccountSwitch}
+                    addingProviderAccount={addingClaudeAccount}
                     onAddProviderAccount={addClaudeAccount}
                     onRemoveProviderAccount={removeClaudeAccount}
                     onShowProviderAccountSwitch={showProviderAccountSwitch}

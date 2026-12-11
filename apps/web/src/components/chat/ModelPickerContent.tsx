@@ -1,4 +1,7 @@
+import { useEnvironment } from "../../state/environments";
+import type { RequestProviderAccountAction } from "./providerAccountActions";
 import {
+  type EnvironmentId,
   type ProviderInstanceId,
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
@@ -28,12 +31,14 @@ import {
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
+import { providerNeedsAccountRepair } from "./providerAccountActions";
 import { describeProviderModelAccess } from "./providerModelAccess";
 import {
   accountMeterWindows,
   deriveProviderUsageSummaries,
   ProviderUsageAccountMeters,
 } from "./ProviderUsageBar";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { useProviderUsageStore } from "../../providerUsageStore";
 
 type ModelPickerItem = {
@@ -148,8 +153,10 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   onRequestClose?: () => void;
   getModelDisabledReason?: (instanceId: ProviderInstanceId, model: string) => string | null;
   onInstanceModelChange: (instanceId: ProviderInstanceId, model: string) => void;
+  /** Where the usage readings shown above each account's models were recorded. */
+  environmentId?: EnvironmentId;
   /** Opens the provider's account screen. Absent where there is nowhere to send them. */
-  onSwitchProviderAccount?: (instanceId: ProviderInstanceId) => void;
+  onSwitchProviderAccount?: RequestProviderAccountAction;
   /** Opens the thread's model restrictions. Renders the footer link when set. */
   onManageModelRestrictions?: () => void;
 }) {
@@ -541,15 +548,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   // Why this provider's pane is empty, when the reason is something the person
   // can act on. Only for a single provider's pane: across "Favorites" or a
   // search there is no one provider to explain.
+  const accountEnvironment = useEnvironment(props.environmentId ?? null);
   const emptyPaneNotice = useMemo(() => {
-    if (filteredModelKeys.length > 0 || isSearching || selectedInstanceId === "favorites") {
+    if (isSearching || selectedInstanceId === "favorites") {
       return null;
     }
     const entry = instanceEntries.find((item) => item.instanceId === selectedInstanceId);
+    if (filteredModelKeys.length > 0 && !providerNeedsAccountRepair(entry?.snapshot)) return null;
     return describeProviderModelAccess(entry?.snapshot, {
+      ...(accountEnvironment ? { environmentLabel: accountEnvironment.label } : {}),
       canSwitchAccount: props.onSwitchProviderAccount !== undefined,
     });
   }, [
+    accountEnvironment,
     filteredModelKeys.length,
     isSearching,
     selectedInstanceId,
@@ -645,14 +656,19 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     selectedInstanceId === "favorites" || isSearching
       ? undefined
       : entryByInstanceId.get(selectedInstanceId);
-  const selectedUsage =
-    selectedUsageEntry === undefined
-      ? undefined
-      : deriveProviderUsageSummaries(
-          [selectedUsageEntry.snapshot],
-          [],
-          persistedUsageByAccountKey,
-        ).find((summary) => accountMeterWindows(summary).length > 0);
+  const selectedUsage = useMemo(
+    () =>
+      selectedUsageEntry === undefined
+        ? undefined
+        : deriveProviderUsageSummaries(
+            [selectedUsageEntry.snapshot],
+            [],
+            persistedUsageByAccountKey,
+            Date.now(),
+            props.environmentId,
+          ).find((summary) => accountMeterWindows(summary).length > 0),
+    [persistedUsageByAccountKey, props.environmentId, selectedUsageEntry],
+  );
 
   return (
     <TooltipProvider delay={0}>
@@ -714,7 +730,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                       props.onRequestClose?.();
                       return;
                     }
-                    if (e.key === "Enter" && highlightedModelKeyRef.current) {
+                    if (e.key === "Enter" && !emptyPaneNotice && highlightedModelKeyRef.current) {
                       (
                         e as typeof e & { preventBaseUIHandler?: () => void }
                       ).preventBaseUIHandler?.();
@@ -773,17 +789,18 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               >
                 <p className="font-medium text-foreground text-sm">{emptyPaneNotice.title}</p>
                 <p className="mx-auto mt-1 max-w-64 text-balance text-muted-foreground text-xs leading-relaxed">
-                  {emptyPaneNotice.detail}
+                  <RedactedInlineText text={emptyPaneNotice.detail} />
                 </p>
                 {emptyPaneNotice.action?.kind === "link" ? (
                   <a
                     href={emptyPaneNotice.action.href}
                     target="_blank"
-                    rel="noreferrer"
-                    className="mt-3 inline-flex items-center gap-1 font-medium text-primary text-xs hover:underline"
+                    rel="noopener noreferrer"
+                    className="mt-3 inline-flex items-center gap-1 rounded-sm font-medium text-primary text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {emptyPaneNotice.action.label}
-                    <ExternalLinkIcon className="size-3" />
+                    <span className="sr-only"> (opens in a new tab)</span>
+                    <ExternalLinkIcon className="size-3" aria-hidden="true" />
                   </a>
                 ) : null}
                 {emptyPaneNotice.action?.kind === "switch-account" &&
@@ -791,10 +808,12 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 selectedInstanceId !== "favorites" ? (
                   <button
                     type="button"
-                    className="mt-3 inline-flex items-center font-medium text-primary text-xs hover:underline"
+                    className="mt-3 inline-flex items-center rounded-sm font-medium text-primary text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => {
                       props.onRequestClose?.();
-                      props.onSwitchProviderAccount?.(selectedInstanceId);
+                      const action = emptyPaneNotice.action;
+                      if (action?.kind === "switch-account")
+                        props.onSwitchProviderAccount?.(selectedInstanceId, action.intent);
                     }}
                   >
                     {emptyPaneNotice.action.label}
@@ -807,7 +826,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             >
               <LegendList<string>
                 ref={modelListRef}
-                data={filteredModelKeys}
+                data={emptyPaneNotice ? [] : filteredModelKeys}
                 extraData={listRenderInputs}
                 keyExtractor={(modelKey) => modelKey}
                 renderItem={({ item: modelKey, index }) => {
@@ -851,11 +870,13 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 )}
               />
             </ComboboxListVirtualized>
-            <ComboboxEmpty className="pointer-events-none absolute inset-x-0 top-0 not-empty:px-6 not-empty:pt-8 empty:h-0 text-muted-foreground leading-snug">
-              {selectedInstanceId === "favorites" && !isSearching
-                ? "No favorites yet. Star a model to keep it here."
-                : "No models found"}
-            </ComboboxEmpty>
+            {!emptyPaneNotice ? (
+              <ComboboxEmpty className="pointer-events-none absolute inset-x-0 top-0 not-empty:px-6 not-empty:pt-8 empty:h-0 text-muted-foreground leading-snug">
+                {selectedInstanceId === "favorites" && !isSearching
+                  ? "No favorites yet. Star a model to keep it here."
+                  : "No models found"}
+              </ComboboxEmpty>
+            ) : null}
           </div>
 
           {props.onManageModelRestrictions ? (
@@ -864,7 +885,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             >
               <button
                 type="button"
-                className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-muted-foreground text-xs outline-none transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:bg-foreground/[0.05] focus-visible:text-foreground pointer-coarse:h-11 pointer-coarse:px-3 pointer-coarse:text-sm"
+                className="relative flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-muted-foreground text-xs outline-none transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:bg-foreground/[0.05] focus-visible:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-y-1.5 pointer-coarse:after:inset-x-0"
                 onClick={() => {
                   props.onRequestClose?.();
                   props.onManageModelRestrictions?.();

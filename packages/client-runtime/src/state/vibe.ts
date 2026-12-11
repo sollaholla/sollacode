@@ -39,10 +39,16 @@ export function createVibeEnvironmentAtoms<R, E>(
       staleTimeMs: VIBE_IMAGES_STALE_TIME_MS,
       idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
     }),
+    repositorySuggestions: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:vibe:repository-suggestions",
+      tag: WS_METHODS.vibeRepositorySuggestions,
+      staleTimeMs: 60_000,
+      idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
+    }),
     releasePreview: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:vibe:release-preview",
       tag: WS_METHODS.vibeReleasePreview,
-      staleTimeMs: VIBE_IMAGES_STALE_TIME_MS,
+      staleTimeMs: 0,
       idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
     }),
     updateBoard: createEnvironmentRpcCommand(runtime, {
@@ -68,6 +74,15 @@ export function createVibeEnvironmentAtoms<R, E>(
     deleteItem: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:item-delete",
       tag: WS_METHODS.vibeItemDelete,
+      scheduler: mutationScheduler,
+    }),
+    inspectReviewerEdit: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:reviewer-edit-diff",
+      tag: WS_METHODS.vibeReviewerEditDiff,
+    }),
+    decideReviewerEdit: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:reviewer-edit-decision",
+      tag: WS_METHODS.vibeReviewerEditDecision,
       scheduler: mutationScheduler,
     }),
     retryItem: createEnvironmentRpcCommand(runtime, {
@@ -115,9 +130,31 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeReleaseReject,
       scheduler: mutationScheduler,
     }),
+    releaseHistory: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:vibe:release-history",
+      tag: WS_METHODS.vibeReleaseHistorySubscribe,
+      idleTtlMs: 0,
+      transform: resubscribeVmStreamOnApplicationActive,
+    }),
+    deployAttempts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:vibe:deploy-attempts",
+      tag: WS_METHODS.vibeReleaseDeployAttempts,
+      staleTimeMs: 0,
+      idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
+    }),
+    acknowledgeDeployFailure: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:release-acknowledge-deploy-failure",
+      tag: WS_METHODS.vibeReleaseAcknowledgeDeployFailure,
+      scheduler: mutationScheduler,
+    }),
     deployRelease: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:release-deploy",
       tag: WS_METHODS.vibeReleaseDeploy,
+      scheduler: mutationScheduler,
+    }),
+    clearInterruptHold: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:interrupts-clear",
+      tag: WS_METHODS.vibeClearInterruptHold,
       scheduler: mutationScheduler,
     }),
   };

@@ -1,13 +1,20 @@
 import type { VibeDisciplineGrade, VibeGrade } from "@t3tools/contracts";
-import {
-  PERFECT_REVIEW_DISCIPLINES_GUIDANCE,
-  PERFECT_REVIEWER_PERSONA,
-} from "@t3tools/shared/perfect";
+import { PERFECT_REVIEW_DISCIPLINES_GUIDANCE } from "@t3tools/shared/perfect";
+import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
 
 /**
- * Prompts the Vibe loop sends. Each one stands on its own: the worker may be a
- * fresh chat after a restart, and the reviewer must never learn anything about
- * earlier rounds.
+ * Calibrated Vibe reviewer persona: demanding staff-level specialist who hunts
+ * real correctness, security, architecture, performance, accessibility, and UX
+ * defects without adversarial nitpicking or moving goalposts.
+ */
+export const VIBE_REVIEWER_PERSONA =
+  "a pragmatic staff-level expert with 10+ years of industry experience. They hold a high bar for correctness, maintainability, security, performance, accessibility, and UX polish, distinguish blocking defects from minor polish, and judge the work fairly against the item's acceptance criteria and codebase conventions.";
+
+/**
+ * Prompts the Vibe loop sends. Worker and fresh-reviewer prompts stand on their
+ * own (the worker may be a fresh chat after a restart, and fresh reviewers start
+ * unbiased); warm reused reviewer follow-up prompts lock Round 1 disciplines and
+ * scope re-review to the revision delta.
  */
 
 export interface VibeWorkspaceBrief {
@@ -66,6 +73,15 @@ export function vibeWorkerStartPrompt(
     ...advisorGuidanceBlock(advisorGuidance),
     `Finish the item to the highest standard. An independent expert reviewer grades it and it only counts as done at grade ${item.targetGrade} or better in every discipline the work touches.`,
     "Visually verify everything that can be visually verified, and prove behavior with tests.",
+    "For UI work: keep compact buttons, chips, pills, badges, and inline controls visually proportional on mobile and desktop—never inflate visible surfaces to 44px (`min-h-11`/`h-11`/`min-w-11`/`size-11`) to satisfy touch-target heuristics; use non-bloating hit-area techniques when needed.",
+    "",
+    "Pre-submit self-audit (complete before calling `vibe_submit_work`):",
+    "- Confirm every acceptance criterion and obvious edge case (empty/null states, error paths, concurrency/locks, and cross-surface parity across contracts/server/web/mobile/docs where applicable).",
+    "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an empty diff or unverified fix.",
+    "- For UI changes, check light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics.",
+    item.workspace.kind === "worktree" && item.workspace.baseBranch
+      ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` critically once for regressions or missed cleanup before handing in.`
+      : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
     "",
     ...TOOLS_FOR_WORKER,
     "",
@@ -86,13 +102,24 @@ export function vibeWorkerRevisionPrompt(input: {
   readonly grades: ReadonlyArray<VibeDisciplineGrade>;
   readonly summary: string | null;
   readonly advisorGuidance?: string | null;
+  readonly stalled?: {
+    readonly round: number;
+    readonly previousGrade: VibeGrade;
+    readonly latestGrade: VibeGrade;
+  } | null;
 }): string {
   return [
-    `An independent reviewer graded "${input.item.title}" below the target of ${input.item.targetGrade}. Fix every finding, not just the ones that cost the most.`,
+    `An independent reviewer graded "${input.item.title}" below the target of ${input.item.targetGrade}. Fix every [Blocker] and [Major] finding cleanly (and any easy [Nit] wins that do not add churn).`,
     "",
     ...findingsBlock(input.grades),
     ...(input.summary && input.summary.trim().length > 0
       ? ["Reviewer's summary:", input.summary.trim(), ""]
+      : []),
+    ...(input.stalled
+      ? [
+          `Stall warning (round ${input.stalled.round}): your lowest grade did not improve (${input.stalled.previousGrade} -> ${input.stalled.latestGrade}). Stop piling on narrow patches — step back, inspect your full diff against ${input.item.workspace.baseBranch ? `\`${input.item.workspace.baseBranch}\`` : "the base"}, identify the underlying root cause, and fix it cleanly without regressing disciplines that already passed.`,
+          "",
+        ]
       : []),
     ...advisorGuidanceBlock(input.advisorGuidance),
     "Where you believe a finding is wrong, prove it with a screenshot or a test rather than arguing it.",
@@ -196,8 +223,9 @@ export function vibeAdvisorStuckPrompt(input: {
 }
 
 /**
- * The independent reviewer's prompt. It names the item and the worker's own
- * account, never earlier grades or rounds, so each review starts unbiased.
+ * The initial (or fresh-mode) independent reviewer prompt. It names the item
+ * and the worker's own account without earlier grades or rounds so each fresh
+ * review starts unbiased.
  */
 export function vibeReviewerPrompt(input: {
   readonly item: VibeItemBrief;
@@ -213,10 +241,16 @@ export function vibeReviewerPrompt(input: {
       ? ["", "The agent who did the work says:", input.workerSummary.trim()]
       : []),
     "",
-    `Choose the disciplines to grade yourself. ${PERFECT_REVIEW_DISCIPLINES_GUIDANCE}`,
-    `Review each discipline as ${PERFECT_REVIEWER_PERSONA}`,
+    `Choose the disciplines to grade yourself (typically 2–4 core disciplines). ${PERFECT_REVIEW_DISCIPLINES_GUIDANCE}`,
+    `Review each discipline as ${VIBE_REVIEWER_PERSONA}`,
     "",
-    "Grade every discipline from A+ down to F. Visually verify everything that can be visually verified and inspect or run the tests. You need no proof to raise a flaw, but name exactly where it is.",
+    `Target grade: ${input.item.targetGrade} or better across every graded discipline.`,
+    "Severity rubric — tag each concrete finding as `[Blocker]`, `[Major]`, or `[Nit]`:",
+    "- `[Blocker]` / `[Major]`: broken acceptance criteria, logic/runtime bugs, security or data-loss flaws, race conditions, regressions, failing tests, broken responsive layouts, or inaccessible core flows. Any unresolved `[Blocker]` or `[Major]` MUST keep that discipline below the target grade.",
+    `- \`[Nit]\`: minor wording preferences, stylistic alternatives, optional extra abstractions, or speculative edge cases when acceptance criteria and verification are solid. Pure \`[Nit]\` items MUST NOT fail a discipline below ${input.item.targetGrade} — note them briefly as optional polish and still award ${input.item.targetGrade} or better.`,
+    "",
+    "Grade every discipline from A+ down to F. Visually verify everything that can be visually verified and inspect or run the tests. Name the exact file, line, and reproduction or code path for every finding.",
+    "For UI reviews: flag visually bloated 44px chrome on compact buttons, chips, pills, or inline controls as a UI/UX defect, and never ask builders to inflate visible compact surfaces to 44px to satisfy touch-target heuristics.",
     "",
     "Read only. Do not edit, create, delete or commit any file in the project; building and running tests is fine. A review that changes the project's files is thrown away.",
     "",
@@ -224,12 +258,36 @@ export function vibeReviewerPrompt(input: {
   ].join("\n");
 }
 
-/** Follow-up prompt for a reused Reviewer side chat on round 2+, keeping prompt cache warm. */
+const SAFE_GIT_COMMIT_SHA = /^[0-9a-f]{7,64}$/iu;
+
+const sanitizeCommitRef = (ref: string | null | undefined): string | null => {
+  const trimmed = ref?.trim() ?? "";
+  return SAFE_GIT_COMMIT_SHA.test(trimmed) ? trimmed : null;
+};
+
+const sanitizeDisciplineLabel = (label: string): string =>
+  label
+    .replace(/[\r\n\t`]+/gu, " ")
+    .replace(/\p{Cc}/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .slice(0, 80);
+
+/** Follow-up prompt for a reused Reviewer side chat on round 2+, keeping prompt cache warm and scope locked. */
 export function vibeReviewerFollowUpPrompt(input: {
   readonly item: VibeItemBrief;
   readonly round: number;
   readonly workerSummary: string | null;
+  readonly lockedDisciplines?: ReadonlyArray<string>;
+  readonly previousReviewedCommit?: string | null;
+  readonly priorPassedCommit?: string | null;
 }): string {
+  const locked = (input.lockedDisciplines ?? [])
+    .map(sanitizeDisciplineLabel)
+    .filter((entry) => entry.length > 0);
+  const safePriorPassed = sanitizeCommitRef(input.priorPassedCommit);
+  const safePreviousReviewed = sanitizeCommitRef(input.previousReviewedCommit);
+  const diffRef = safePriorPassed ?? safePreviousReviewed;
   return [
     `Round ${input.round} re-review for "${input.item.title}" (target grade: ${input.item.targetGrade}).`,
     "",
@@ -238,7 +296,21 @@ export function vibeReviewerFollowUpPrompt(input: {
       ? ["", "The Builder says:", input.workerSummary.trim()]
       : []),
     "",
-    "Re-inspect the updated diff, re-run verification/tests and visual checks where applicable, and verify both your prior findings and any new regressions.",
+    ...(safePriorPassed
+      ? [
+          `This item already passed an earlier review at commit \`${safePriorPassed}\` and returned only for merge-conflict or release fixes. Focus your audit on \`git diff ${safePriorPassed}..HEAD\` and verify the merge/release fix cleanly without re-opening unrelated already-passing code.`,
+        ]
+      : [
+          diffRef
+            ? `Inspect the revision delta (\`git diff ${diffRef}..HEAD\`), re-run targeted verification/tests and visual checks where applicable, and verify ONLY: (1) whether each prior \`[Blocker]\`/\`[Major]\` finding is genuinely fixed, and (2) whether this revision introduced any new \`[Blocker]\`/\`[Major]\` regression.`
+            : "Inspect the revision delta, re-run targeted verification/tests and visual checks where applicable, and verify ONLY: (1) whether each prior `[Blocker]`/`[Major]` finding is genuinely fixed, and (2) whether this revision introduced any new `[Blocker]`/`[Major]` regression.",
+        ]),
+    "Do not move goalposts, invent speculative new requirements, or fail a discipline over `[Nit]`-only polish once all `[Blocker]` and `[Major]` issues are resolved.",
+    ...(locked.length > 0
+      ? [
+          `Keep the locked discipline list from Round 1 (${locked.map((entry) => JSON.stringify(entry)).join(", ")}). Do not add brand-new disciplines unless the revision introduced a completely new subsystem.`,
+        ]
+      : []),
     "Read only. Do not edit, create, delete, or commit any file in the project.",
     "",
     "When done, call the t3-code MCP tool `vibe_submit_review` exactly once with updated grades and concrete findings for every discipline you reviewed, plus a short summary. Then end with AGENT_STOP on its own line.",
@@ -340,19 +412,24 @@ export function vibeDeployAgentPrompt(input: {
   readonly workflowFiles: ReadonlyArray<string>;
   readonly customPrompt: string | null;
 }): string {
-  const releaseLabel = input.releaseVersion
-    ? `${input.releaseVersion} (${input.releaseId})`
+  const trimmedReleaseVersion = input.releaseVersion?.trim() ?? "";
+  const formattedReleaseVersion =
+    trimmedReleaseVersion.length > 0 ? JSON.stringify(trimmedReleaseVersion) : null;
+  const releaseLabel = formattedReleaseVersion
+    ? `${formattedReleaseVersion} (${input.releaseId})`
     : input.releaseId;
   const trimmedPrompt = input.customPrompt?.trim() ?? "";
 
   return [
     `You are the Deploy Agent for project "${input.projectTitle}".`,
-    `A Vibe release has finished merging and is ready to deploy: ${releaseLabel}.`,
+    input.itemTitles.length > 0
+      ? `A Vibe release has finished merging and is ready to deploy: ${releaseLabel}.`
+      : `A workspace deployment has been requested: ${releaseLabel}.`,
     "",
     "Release context:",
     `- Workspace: ${input.workspaceRoot}`,
     `- Release ID: ${input.releaseId}`,
-    ...(input.releaseVersion ? [`- Release version: ${input.releaseVersion}`] : []),
+    ...(formattedReleaseVersion ? [`- Release version: ${formattedReleaseVersion}`] : []),
     ...(input.targetBranch ? [`- Target branch: \`${input.targetBranch}\``] : []),
     ...(input.landedCommits.length > 0
       ? [`- Landed commits: ${input.landedCommits.map((sha) => `\`${sha}\``).join(", ")}`]
@@ -364,7 +441,12 @@ export function vibeDeployAgentPrompt(input: {
     "Important execution notes:",
     input.targetBranch
       ? `- Target branch awareness: Vibe may have fast-forwarded \`${input.targetBranch}\` via \`git update-ref\` without checking it out in ${input.workspaceRoot}. Before running deploy steps, verify the active branch/ref in ${input.workspaceRoot} matches \`${input.targetBranch}\`${input.landedCommits.length > 0 ? ` (including ${input.landedCommits.at(-1)?.slice(0, 12)})` : ""} so you never deploy stale HEAD.`
-      : `- Verify the repository state in ${input.workspaceRoot} before running deploy steps.`,
+      : `- Verify the workspace in ${input.workspaceRoot} before running deploy steps.`,
+    ...(formattedReleaseVersion
+      ? [
+          `- Release version label: ${formattedReleaseVersion} is the Vibe release-history label recorded for this deployment. Because release-history labels may be assigned without modifying repository version manifests (such as \`package.json\`, \`Cargo.toml\`, or \`pyproject.toml\`), do not treat this label as an expected manifest version unless the landed commits or custom deploy instructions explicitly bumped or pinned repository manifests to it.`,
+        ]
+      : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
     ...(input.workflowFiles.length > 0
       ? [
@@ -379,7 +461,7 @@ export function vibeDeployAgentPrompt(input: {
     "",
     "When finished, verify the deployment outcome and call the t3-code MCP tool `vibe_submit_deploy_result` exactly once:",
     '- On success: `status: "succeeded"` with a concise `summary` of what was deployed and how it was verified.',
-    '- On failure: `status: "failed"` with a concise `summary` and actionable `error` explaining what failed.',
+    '- On failure: `status: "failed"` with a `failureCategory`, a concise `summary`, and an actionable `error` explaining what failed.',
     "Then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
@@ -388,7 +470,7 @@ export function vibeDeployAgentPrompt(input: {
 export function vibeDeployAgentNudgePrompt(): string {
   return [
     "Your deploy result has not been submitted yet.",
-    'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary` and `error`), then end with AGENT_STOP on its own line.',
+    'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary`, `error`, and `failureCategory`), then end with AGENT_STOP on its own line.',
   ].join("\n");
 }
 
@@ -425,13 +507,20 @@ export function vibeWorkerReleaseKickbackPrompt(input: {
   ].join("\n");
 }
 
+const formatAllowedTagsList = (allowedTags?: ReadonlyArray<string> | null): string =>
+  resolveVibeAllowedTags(allowedTags)
+    .map((tag) => `\`${tag.replace(/[`\r\n]/gu, "")}\``)
+    .join(", ");
+
 /** Prompt for a Vibe Auto intake thread that triages a raw request + media onto the board or active chat. */
 export function vibeAutoIntakePrompt(input: {
   readonly projectTitle: string;
   readonly prompt: string;
   readonly attachments: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly allowedTags?: ReadonlyArray<string> | null;
 }): string {
   const trimmed = input.prompt.trim();
+  const allowedTagsFormatted = formatAllowedTagsList(input.allowedTags);
   return [
     `You are handling a Vibe Auto intake request for project "${input.projectTitle}".`,
     "",
@@ -453,7 +542,8 @@ export function vibeAutoIntakePrompt(input: {
     '3. Otherwise, if no existing item or thread fits, create a new Vibe item via `vibe_board` (`action: "create_item"`) with:',
     "   - A crisp, specific `title`.",
     "   - A self-contained Markdown `description` (clear goal, observed issue/context, and concrete acceptance criteria).",
-    "   - The right `itemType` (`bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`), `priority` (`blocker`, `high`, `medium`, or `low`), and 1–4 concise `tags`.",
+    "   - The right `itemType` (`bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`) and `priority` (`blocker`, `high`, `medium`, or `low`).",
+    `   - 1–3 \`tags\` chosen STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}. Do NOT invent new tags or repeat \`itemType\`/\`priority\` values (such as \`perf\`/\`performance\`, \`bug\`, \`feature\`, \`high\`) as tags — \`vibe_board\` rejects disallowed tags.`,
     "   - `attachmentIds` for any attached media above.",
     "   - For urgent blockers, optionally move it to the front of the queue with `move_item`.",
     "",
@@ -464,6 +554,7 @@ export function vibeAutoIntakePrompt(input: {
 /** Prompt for an AI pass that assigns missing type, priority, and concise tags on Vibe items. */
 export function vibeAutoTagPrompt(input: {
   readonly projectTitle: string;
+  readonly allowedTags?: ReadonlyArray<string> | null;
   readonly items: ReadonlyArray<{
     readonly itemId: string;
     readonly title: string;
@@ -473,13 +564,17 @@ export function vibeAutoTagPrompt(input: {
     readonly tags: ReadonlyArray<string>;
   }>;
 }): string {
+  const effectiveAllowed = resolveVibeAllowedTags(input.allowedTags);
+  const allowedSet = new Set(effectiveAllowed.map((tag) => tag.toLowerCase()));
+  const allowedTagsFormatted = formatAllowedTagsList(effectiveAllowed);
   const itemLines = input.items.flatMap((entry, index) => {
     const snippet = entry.description.trim().slice(0, 600);
+    const legacyTags = entry.tags.filter((tag) => !allowedSet.has(tag.trim().toLowerCase()));
     return [
       `${index + 1}. itemId: \`${entry.itemId}\``,
       `   Title: ${entry.title}`,
       ...(snippet.length > 0 ? [`   Brief: ${snippet.replace(/\s+/gu, " ")}`] : []),
-      `   Current: itemType=${entry.itemType ?? "(unset)"}, priority=${entry.priority ?? "(unset)"}, tags=${entry.tags.length > 0 ? entry.tags.join(", ") : "(none)"}`,
+      `   Current: itemType=${entry.itemType ?? "(unset)"}, priority=${entry.priority ?? "(unset)"}, tags=${entry.tags.length > 0 ? entry.tags.join(", ") : "(none)"}${legacyTags.length > 0 ? ` (legacy tags to replace: ${legacyTags.join(", ")})` : ""}`,
     ];
   });
   return [
@@ -489,10 +584,10 @@ export function vibeAutoTagPrompt(input: {
     "",
     "Instructions:",
     '- For each item above, call the `vibe_board` MCP tool with `action: "update_item"` and `itemId` set to that item\'s exact `itemId`.',
-    "- Only fill in missing fields (keep any `itemType`, `priority`, or existing `tags` that are already set).",
+    "- Keep any `itemType` or `priority` that is already set; only fill in missing fields (and update `tags` when missing or when an item has legacy tags outside the allowed list).",
     "- `itemType`: choose the best fit from `bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`.",
     "- `priority`: choose from `blocker`, `high`, `medium`, or `low` based on user impact and urgency.",
-    "- `tags`: provide 1–3 concise lowercase domain tags (e.g. `ui`, `mobile`, `auth`, `shader`, `git`, `perf`).",
+    `- \`tags\`: choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}. Keep existing tags that are already in this list, and replace any legacy tags outside this list with the closest allowed tags. Do NOT invent new tags or repeat \`itemType\`/\`priority\` labels (such as \`perf\`/\`performance\`, \`bug\`, \`feature\`, \`high\`) as tags — \`vibe_board\` rejects disallowed tags.`,
     "- Do NOT edit code, create files, or run commands — only call `vibe_board` `update_item`.",
     "- Once all items are updated, reply with a one-line summary and end with AGENT_STOP on its own line.",
   ].join("\n");

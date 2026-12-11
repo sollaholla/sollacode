@@ -347,6 +347,22 @@ describe("museAuthFilePath", () => {
       museAuthFilePath({ HOME: "/home/dev", XDG_CONFIG_HOME: "/cfg" } as NodeJS.ProcessEnv),
     ).toBe("/cfg/muse/auth.json");
   });
+
+  it("honours MUSE_AUTH_PATH, prefers USERPROFILE on win32, and returns null when unset", () => {
+    expect(
+      museAuthFilePath({
+        MUSE_AUTH_PATH: "/custom/muse-auth.json",
+        XDG_CONFIG_HOME: "/cfg",
+      } as NodeJS.ProcessEnv),
+    ).toBe("/custom/muse-auth.json");
+    expect(
+      museAuthFilePath(
+        { HOME: "/posix/home", USERPROFILE: "C:\\Users\\dev" } as NodeJS.ProcessEnv,
+        "win32",
+      ),
+    ).toBe("C:\\Users\\dev/.config/muse/auth.json");
+    expect(museAuthFilePath({} as NodeJS.ProcessEnv)).toBeNull();
+  });
 });
 
 describe("parseMuseVersion", () => {

@@ -10,6 +10,7 @@
  *
  * @module ServerSettings
  */
+import * as NodeCrypto from "node:crypto";
 import {
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
@@ -152,14 +153,19 @@ function restoreRedactedProviderInstancePasswords(
     const incomingPassword =
       typeof restConfig.serverPassword === "string" ? restConfig.serverPassword.trim() : "";
     if (serverPasswordRedacted === true && incomingPassword.length === 0) {
-      const previousConfig = current.providerInstances[ProviderInstanceId.make(instanceId)]?.config;
+      const previousConfig = Object.hasOwn(current.providerInstances, instanceId)
+        ? current.providerInstances[ProviderInstanceId.make(instanceId)]?.config
+        : undefined;
       const previousPassword =
         previousConfig !== null &&
         typeof previousConfig === "object" &&
         !Array.isArray(previousConfig) &&
         typeof (previousConfig as Record<string, unknown>).serverPassword === "string"
           ? ((previousConfig as Record<string, unknown>).serverPassword as string)
-          : "";
+          : instanceId === "opencode" &&
+              typeof current.providers.opencode.serverPassword === "string"
+            ? current.providers.opencode.serverPassword
+            : "";
       if (previousPassword.length > 0) {
         restConfig.serverPassword = previousPassword;
       } else {
@@ -210,6 +216,28 @@ export function redactServerSettingsForClient(settings: ServerSettings): ServerS
   };
 }
 
+function allocateClaudeAccount(settings: ServerSettings) {
+  const accountNames = new Set(
+    Object.values(settings.providerInstances)
+      .filter((instance) => instance.driver === "claudeAgent")
+      .map((instance) => instance.displayName?.trim().toLowerCase()),
+  );
+  let number = 2;
+  while (accountNames.has(`claude ${number}`)) number++;
+  let instanceId: ProviderInstanceId;
+  do {
+    instanceId = ProviderInstanceId.make(`claude_account_${NodeCrypto.randomUUID()}`);
+  } while (Object.hasOwn(settings.providerInstances, instanceId));
+  return {
+    instanceId,
+    instance: {
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: `Claude ${number}`,
+      config: { shadowHomePath: `~/.claude-accounts/${instanceId}` },
+    } satisfies ProviderInstanceConfig,
+  };
+}
+
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
   {
@@ -230,6 +258,11 @@ export class ServerSettingsService extends Context.Service<
     readonly updateSettings: (
       patch: ServerSettingsPatch,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    readonly createClaudeAccount: Effect.Effect<
+      { readonly instanceId: ProviderInstanceId },
+      ServerSettingsError
+    >;
 
     /** Stream of settings change events. */
     readonly streamChanges: Stream.Stream<ServerSettings>;
@@ -279,6 +312,17 @@ const makeTest = (overrides: DeepPartial<ServerSettings> = {}) =>
           Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
           Effect.map(resolveTextGenerationProvider),
         ),
+      createClaudeAccount: Effect.gen(function* () {
+        const current = yield* Ref.get(currentSettingsRef);
+        const { instanceId, instance } = allocateClaudeAccount(current);
+        const nextSettings = yield* normalizeServerSettings(
+          applyServerSettingsPatch(current, {
+            providerInstanceChanges: { [instanceId]: instance },
+          }),
+        );
+        yield* Ref.set(currentSettingsRef, nextSettings);
+        return { instanceId };
+      }),
       streamChanges: Stream.empty,
       subscribeChanges: Effect.succeed(Stream.empty),
     } satisfies ServerSettingsService["Service"];
@@ -687,11 +731,12 @@ const make = Effect.gen(function* () {
 
           nextSecretKeys.add(secretName);
           // Match the provider environment's last-value-wins behavior for duplicate names.
-          const previous = variable.valueRedacted
-            ? current.providerInstances[ProviderInstanceId.make(instanceId)]?.environment?.findLast(
-                (entry) => entry.name === variable.name,
-              )
-            : undefined;
+          const previous =
+            variable.valueRedacted && Object.hasOwn(current.providerInstances, instanceId)
+              ? current.providerInstances[
+                  ProviderInstanceId.make(instanceId)
+                ]?.environment?.findLast((entry) => entry.name === variable.name)
+              : undefined;
           const inlineValue =
             previous?.sensitive && !previous.valueRedacted && previous.value.length > 0
               ? previous.value
@@ -865,6 +910,40 @@ const make = Effect.gen(function* () {
     yield* Deferred.succeed(startedDeferred, undefined).pipe(Effect.orDie);
   });
 
+  const persistSettingsPatch = Effect.fn("ServerSettings.persistSettingsPatch")(function* (
+    current: ServerSettings,
+    patch: ServerSettingsPatch,
+  ) {
+    const removedInstanceIds = patch.providerInstanceChanges
+      ? Object.entries(patch.providerInstanceChanges)
+          .filter(([, value]) => value === null)
+          .map(([id]) => id)
+      : [];
+    const basePatched = restoreRedactedProviderInstancePasswords(
+      current,
+      applyServerSettingsPatch(current, patch),
+    );
+    const removedApiKeys = providerApiKeys.prepareInstanceRemovals(basePatched, removedInstanceIds);
+    const nextPersisted = yield* persistProviderEnvironmentSecrets(
+      current,
+      removedApiKeys.settings,
+    );
+    const withOrchestratorSecret = yield* persistOrchestratorApiKeys(current, nextPersisted, patch);
+    const prepared = yield* providerApiKeys.prepare(
+      withOrchestratorSecret,
+      patch.providerApiKeyAccountAction,
+    );
+    const next = yield* normalizeServerSettings(prepared.settings).pipe(
+      Effect.tapError(() => prepared.rollback),
+    );
+    yield* writeSettingsAtomically(next).pipe(Effect.tapError(() => prepared.rollback));
+    yield* Cache.set(settingsCache, cacheKey, next);
+    yield* prepared.commit;
+    yield* removedApiKeys.commit;
+    yield* emitChange(next);
+    return next;
+  });
+
   return {
     start,
     ready: Deferred.await(startedDeferred),
@@ -881,33 +960,23 @@ const make = Effect.gen(function* () {
     ),
     updateSettings: (patch) =>
       writeSemaphore.withPermits(1)(
-        Effect.gen(function* () {
-          const current = yield* getSettingsFromCache;
-          const patched = restoreRedactedProviderInstancePasswords(
-            current,
-            applyServerSettingsPatch(current, patch),
-          );
-          const nextPersisted = yield* persistProviderEnvironmentSecrets(current, patched);
-          const withOrchestratorSecret = yield* persistOrchestratorApiKeys(
-            current,
-            nextPersisted,
-            patch,
-          );
-          const prepared = yield* providerApiKeys.prepare(
-            withOrchestratorSecret,
-            patch.providerApiKeyAccountAction,
-          );
-          const next = yield* normalizeServerSettings(prepared.settings).pipe(
-            Effect.tapError(() => prepared.rollback),
-          );
-          yield* writeSettingsAtomically(next).pipe(Effect.tapError(() => prepared.rollback));
-          yield* Cache.set(settingsCache, cacheKey, next);
-          yield* prepared.commit;
-          yield* emitChange(next);
-          const materialized = yield* materializeProviderEnvironmentSecrets(next);
-          return yield* overlayOrchestratorKeyPresence(resolveTextGenerationProvider(materialized));
-        }),
+        getSettingsFromCache.pipe(
+          Effect.flatMap((current) => persistSettingsPatch(current, patch)),
+          Effect.flatMap(materializeProviderEnvironmentSecrets),
+          Effect.map(resolveTextGenerationProvider),
+          Effect.flatMap(overlayOrchestratorKeyPresence),
+        ),
       ),
+    createClaudeAccount: writeSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* getSettingsFromCache;
+        const { instanceId, instance } = allocateClaudeAccount(current);
+        yield* persistSettingsPatch(current, {
+          providerInstanceChanges: { [instanceId]: instance },
+        });
+        return { instanceId };
+      }),
+    ),
     get streamChanges() {
       return materializeChanges(Stream.fromPubSub(changesPubSub));
     },

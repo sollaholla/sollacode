@@ -77,7 +77,7 @@ export const deriveProviderInstanceConfigMap = (
 
   for (const driver of BUILT_IN_DRIVERS) {
     const instanceId = defaultInstanceIdForDriver(driver.driverKind);
-    if (instanceId in merged) {
+    if (Object.hasOwn(merged, instanceId)) {
       // Explicit `providerInstances` entry for this slot — user-authored
       // config always wins over the legacy mirror.
       continue;
@@ -130,6 +130,18 @@ const SettingsWatcherLive = Layer.effectDiscard(
       ),
       Effect.forkScoped,
     );
+    // Reconcile once after subscribing so any mutation between initial getSettings
+    // and stream subscription is never missed.
+    const latest = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
+    if (latest !== undefined) {
+      yield* mutator
+        .reconcile(deriveProviderInstanceConfigMap(latest))
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError("ProviderInstanceRegistry post-subscribe reconcile failed", cause),
+          ),
+        );
+    }
   }),
 );
 

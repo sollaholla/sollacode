@@ -1,15 +1,20 @@
 "use client";
 
+import { defaultInstanceIdForDriver } from "@t3tools/shared/providerDriver";
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { CheckIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import {
   ProviderInstanceId,
   ProviderDriverKind,
   type ProviderInstanceConfig,
 } from "@t3tools/contracts";
 
-import { usePrimarySettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
+import { usePrimarySettings } from "../../hooks/useSettings";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { usePrimaryEnvironment } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { Button } from "../ui/button";
@@ -28,6 +33,7 @@ import { RadioGroup } from "../ui/radio-group";
 import { toastManager } from "../ui/toast";
 import { DRIVER_OPTION_BY_VALUE, DRIVER_OPTIONS } from "./providerDriverMeta";
 import { ProviderSettingsForm, deriveProviderSettingsFields } from "./ProviderSettingsForm";
+import { RedactedInlineText } from "./RedactedSensitiveText";
 import { AnimatedHeight } from "../AnimatedHeight";
 import {
   ADD_PROVIDER_WIZARD_STEPS,
@@ -104,11 +110,20 @@ const COMING_SOON_DRIVER_OPTIONS: readonly ComingSoonDriverOption[] = [
  * `ProviderInstanceId` (see `packages/contracts/src/providerInstance.ts`).
  * Returns a user-facing error string, or `null` if valid.
  */
+const RESERVED_INSTANCE_IDS = new Set<string>([
+  ...Object.getOwnPropertyNames(Object.prototype),
+  "__proto__",
+  "prototype",
+]);
+
 function validateInstanceId(id: string, existing: ReadonlySet<string>): string | null {
   if (id.length === 0) return "Instance ID is required.";
   if (id.length > 64) return "Instance ID must be 64 characters or fewer.";
   if (!INSTANCE_ID_PATTERN.test(id)) {
     return "Instance ID must start with a letter and use only letters, digits, '-', or '_'.";
+  }
+  if (RESERVED_INSTANCE_IDS.has(id)) {
+    return `'${id}' is a reserved name and cannot be used as an instance ID.`;
   }
   if (existing.has(id)) return `An instance named '${id}' already exists.`;
   return null;
@@ -121,7 +136,11 @@ interface AddProviderInstanceDialogProps {
 
 export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderInstanceDialogProps) {
   const settings = usePrimarySettings();
-  const updateSettings = useUpdatePrimarySettings();
+  const environment = usePrimaryEnvironment();
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [wizardStep, setWizardStep] = useState(0);
   const [driver, setDriver] = useState<ProviderDriverKind>(DEFAULT_DRIVER_KIND);
@@ -135,8 +154,14 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
   // they update live so fixing the problem clears the message in place.
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
 
+  const driverLabelId = useId();
+  const instanceIdErrorId = useId();
   const existingIds = useMemo(
-    () => new Set(Object.keys(settings.providerInstances ?? {})),
+    () =>
+      new Set<string>([
+        ...Object.keys(settings.providerInstances ?? {}),
+        ...DRIVER_OPTIONS.map((option) => defaultInstanceIdForDriver(option.value)),
+      ]),
     [settings.providerInstances],
   );
 
@@ -179,9 +204,13 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
     );
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     setHasAttemptedSubmit(true);
-    if (instanceIdError !== null) return;
+    if (instanceIdError !== null || savingRef.current) return;
+    if (!environment) {
+      setSaveError("Connect to the host before adding a provider instance.");
+      return;
+    }
 
     const config = configByDriver[driver] ?? {};
     const hasConfig = Object.keys(config).length > 0;
@@ -199,29 +228,40 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
     // keeps the type boundary honest and guards against any future drift in
     // the slug rules.
     const brandedId = ProviderInstanceId.make(instanceId);
-    const nextMap = {
-      ...settings.providerInstances,
-      [brandedId]: nextInstance,
-    };
+    setSaving(true);
+    savingRef.current = true;
+    setSaveError(null);
     try {
-      updateSettings({ providerInstances: nextMap });
+      const result = await updateSettings({
+        environmentId: environment.environmentId,
+        input: { patch: { providerInstanceChanges: { [brandedId]: nextInstance } } },
+      });
+      if (result._tag === "Failure") {
+        const error = squashAtomCommandFailure(result);
+        setSaveError(
+          error instanceof Error ? error.message : "Check the host connection and try again.",
+        );
+        return;
+      }
       toastManager.add({
         type: "success",
         title: "Provider instance added",
         description: `${driverOption.label} instance '${instanceId}' was added.`,
       });
       onOpenChange(false);
-    } catch (error) {
-      toastManager.add({
-        type: "error",
-        title: "Could not add provider instance",
-        description: error instanceof Error ? error.message : "Update failed.",
-      });
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!savingRef.current) onOpenChange(next);
+      }}
+    >
       <DialogPopup className="max-w-xl overflow-hidden">
         <div className="flex min-h-0 flex-col overflow-hidden">
           <DialogHeader>
@@ -244,13 +284,13 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
           >
             <AnimatedHeight>
               <div className={cn("grid gap-2", wizardStep !== 0 && "hidden")}>
-                <div id="add-instance-driver-label" className="text-sm font-medium text-foreground">
+                <div id={driverLabelId} className="text-sm font-medium text-foreground">
                   Driver
                 </div>
                 <RadioGroup
                   value={driver}
                   onValueChange={(value) => setDriver(ProviderDriverKind.make(value))}
-                  aria-labelledby="add-instance-driver-label"
+                  aria-labelledby={driverLabelId}
                   className="grid grid-cols-1 gap-2 sm:grid-cols-2"
                 >
                   {DRIVER_OPTIONS.map((option) => {
@@ -329,9 +369,16 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                     setInstanceIdOverride(event.target.value);
                   }}
                   aria-invalid={showInstanceIdError}
+                  aria-describedby={showInstanceIdError ? instanceIdErrorId : undefined}
                 />
                 {showInstanceIdError ? (
-                  <span className="text-[11px] text-destructive">{instanceIdError}</span>
+                  <span
+                    id={instanceIdErrorId}
+                    role="alert"
+                    className="text-[11px] text-destructive"
+                  >
+                    {instanceIdError}
+                  </span>
                 ) : (
                   <span className="text-[11px] text-muted-foreground">
                     Routing key used by threads and sessions. Letters, digits, '-', or '_'.
@@ -349,7 +396,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                     aria-label="Provider instance accent color"
                     className="h-8 w-10 cursor-pointer rounded-xl border border-input bg-background p-0.5"
                   />
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-1.5 pointer-coarse:gap-3">
                     {PROVIDER_ACCENT_SWATCHES.map((swatch) => {
                       const selected = accentColor.toLowerCase() === swatch;
                       return (
@@ -357,13 +404,14 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                           key={swatch}
                           type="button"
                           className={cn(
-                            "size-6 cursor-pointer rounded-full border transition",
+                            "relative size-6 cursor-pointer rounded-full border transition pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
                             selected
                               ? "scale-110 border-foreground ring-2 ring-ring ring-offset-1 ring-offset-background"
                               : "border-black/10 hover:scale-105 dark:border-white/20",
                           )}
                           style={{ backgroundColor: swatch }}
                           onClick={() => setAccentColor(swatch)}
+                          aria-pressed={selected}
                           aria-label={`Use ${swatch} accent`}
                         />
                       );
@@ -406,10 +454,16 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
             </AnimatedHeight>
           </div>
 
+          {saveError ? (
+            <p role="alert" className="px-6 pt-3 text-sm text-destructive">
+              <RedactedInlineText text={saveError} />
+            </p>
+          ) : null}
           <DialogFooter variant="bare">
             <Button
               variant="outline"
               size="sm"
+              disabled={saving}
               onClick={() => {
                 if (wizardStep === 0) {
                   onOpenChange(false);
@@ -425,8 +479,8 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                 Next
               </Button>
             ) : (
-              <Button size="sm" onClick={handleSave}>
-                Add instance
+              <Button size="sm" disabled={saving} onClick={() => void handleSave()}>
+                {saving ? "Adding instance…" : "Add instance"}
               </Button>
             )}
           </DialogFooter>

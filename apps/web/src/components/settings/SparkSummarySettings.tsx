@@ -24,6 +24,7 @@ import {
   sortProviderInstanceEntries,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { primaryServerProvidersAtom } from "../../state/server";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { Switch } from "../ui/switch";
@@ -96,6 +97,7 @@ function normalizeSummaryModelSelection(
 export function SparkSummarySettingsSection() {
   const settings = usePrimarySettings();
   const updateSettings = useUpdatePrimarySettings();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const serverProviders = useAtomValue(primaryServerProvidersAtom);
   const summaryProviders = serverProviders.filter(
     (provider) =>
@@ -234,6 +236,7 @@ export function SparkSummarySettingsSection() {
           <div className="flex flex-wrap items-center justify-end gap-2">
             {chosen !== null && chosenDisplayModel !== null ? (
               <ProviderModelPicker
+                environmentId={primaryEnvironmentId ?? undefined}
                 activeInstanceId={chosen.instanceId}
                 model={chosenDisplayModel}
                 lockedProvider={null}

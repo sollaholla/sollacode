@@ -1,3 +1,6 @@
+import { Radio } from "@base-ui/react/radio";
+import { RadioGroup } from "@base-ui/react/radio-group";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   DndContext,
@@ -14,6 +17,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
@@ -24,11 +28,13 @@ import {
 import {
   isVibeTagThreadId,
   ProviderDriverKind,
+  VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_GRADES,
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_MAX_REVIEW_ROUNDS_LIMIT,
   VIBE_MAX_TAGS_PER_ITEM,
   type EnvironmentId,
   type ModelSelection,
@@ -37,6 +43,7 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
   type UploadChatImageAttachment,
+  type VibeBoard,
   type VibeGrade,
   type VibeItem,
   type VibeItemId,
@@ -44,15 +51,23 @@ import {
   type VibeItemType,
   type VibeNote,
   type VibeReview,
+  type VibeReleaseId,
   type VibeTag,
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import {
+  hasUnacknowledgedDeployFailure,
   isVibeItemInShippedArchive,
   lowestVibeGrade,
+  resolveVibeAllowedTags,
+  vibeActivationBlocker,
+  vibeCanActivate,
   vibeColumnForStatus,
+  vibeItemAwaitsReviewerEditDecision,
+  vibeItemHasBlockedCheckoutCommit,
+  vibeItemHoldsAgentSlot,
 } from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -68,6 +83,7 @@ import {
   CheckIcon,
   CloudUploadIcon,
   CompassIcon,
+  ExternalLinkIcon,
   FolderIcon,
   GitBranchIcon,
   GripVerticalIcon,
@@ -91,6 +107,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -99,9 +116,10 @@ import {
   type HTMLAttributes,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 
-import { useIsMobile } from "../../hooks/useMediaQuery";
+import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -124,9 +142,14 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useVibeNavigationStore } from "../../vibeStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
-import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
+import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
+import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
+import {
+  providerNeedsAccountRepair,
+  type RequestProviderAccountAction,
+} from "../chat/providerAccountActions";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
-import { ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
+import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { PROVIDER_ICON_BY_PROVIDER } from "../chat/providerIconUtils";
 import { deriveProviderUsageReports, ProviderUsageBar } from "../chat/ProviderUsageBar";
@@ -135,7 +158,8 @@ import {
   useChatProviderAccountSwitch,
   type PendingClaudeAccountLogin,
 } from "../chat/useChatProviderAccountSwitch";
-import { Button, touchTargetClass } from "../ui/button";
+import { useClaudeAccountManagement } from "../chat/useClaudeAccountManagement";
+import { Button } from "../ui/button";
 import {
   Dialog,
   DialogContent,
@@ -160,7 +184,9 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
-import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
+import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
+import { VibeManageTagsDialog } from "./VibeManageTagsDialog";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
   activeVibeTagFilterCount,
@@ -184,7 +210,12 @@ const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
 
 const PRESET_AGENT_COUNTS = [1, 2, 3, 4] as const;
+const PRESET_REVIEW_ROUND_COUNTS = [2, 3, 4, 6, 8, 10] as const;
 const CUSTOM_AGENTS_VALUE = "__custom__";
+const FRESH_CHAT_TRADEOFF =
+  "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
+const TICKET_CHAT_OPTION_CLASS =
+  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
 const AUTO_INTAKE_MODEL_STORAGE_PREFIX = "solla:vibe:autoIntakeModel:";
 
 function readRememberedAutoIntakeModel(
@@ -254,8 +285,294 @@ function sameNullableSelection(left: ModelSelection | null, right: ModelSelectio
   return selectionSignature(left) === selectionSignature(right);
 }
 
+type VibeClaudeAccountTarget =
+  | "builder"
+  | "advisor"
+  | "reviewer"
+  | "release"
+  | "deploy"
+  | "releaseDialog"
+  | "deployDialog"
+  | "autoIntake";
+
+function roleAccountSelectionContext(role: string, environmentLabel: string | undefined) {
+  const host = environmentLabel ? notificationDisplayText(environmentLabel) : "this environment";
+  return `Choose an account for ${role} on ${host}. Select Apply to save the draft.`;
+}
+
+function TicketChatModeSetting({
+  board,
+  environmentId,
+  projectId,
+  settingsScrollRef,
+}: {
+  readonly board: Pick<VibeBoard, "reuseChats" | "updatedAt">;
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly settingsScrollRef: RefObject<HTMLDivElement | null>;
+}) {
+  const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
+  const showInlineHelp = useMediaQuery("max-sm");
+  const chatModeId = useId();
+  const reuseChatDescriptionId = `${chatModeId}-reuse`;
+  const freshChatDescriptionId = `${chatModeId}-fresh`;
+  const [pending, setPending] = useState<{ readonly reuseChats: boolean } | null>(null);
+  const [receipt, setReceipt] = useState<typeof board | null>(null);
+  const saveTail = useRef(Promise.resolve());
+  const noteRef = useRef<HTMLDivElement>(null);
+  const revealNote = useRef(false);
+
+  // The save response can arrive before the board subscription publishes its next snapshot.
+  const savedMode = receipt && receipt.updatedAt >= board.updatedAt ? receipt : board;
+  const reuseChats = pending?.reuseChats ?? savedMode.reuseChats;
+
+  useLayoutEffect(() => {
+    if (reuseChats || !revealNote.current) return;
+    revealNote.current = false;
+    const note = noteRef.current;
+    const settings = settingsScrollRef.current;
+    if (!note || !settings) return;
+
+    // Reveal the new content before paint without scrolling the board or moving focus.
+    const bottom =
+      settings.getBoundingClientRect().top + settings.clientTop + settings.clientHeight;
+    const clipped = Math.ceil(note.getBoundingClientRect().bottom - bottom);
+    if (clipped > 0) settings.scrollTop += clipped;
+  }, [reuseChats, settingsScrollRef]);
+
+  function saveMode(reuseChats: boolean) {
+    const choice = { reuseChats };
+    revealNote.current = !reuseChats;
+    setPending(choice);
+    // Keep writes in input order when the user moves through the group during a save.
+    saveTail.current = saveTail.current.then(async () => {
+      const result = await updateBoard({ environmentId, input: { projectId, reuseChats } });
+      if (result._tag === "Success") {
+        const { reuseChats, updatedAt } = result.value.board;
+        setReceipt({ reuseChats, updatedAt });
+      } else {
+        toastManager.add({ type: "error", title: "Could not change ticket chat mode" });
+      }
+      setPending((current) => (current === choice ? null : current));
+    });
+  }
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-semibold text-foreground">Ticket chat mode</span>
+            <span
+              className={cn(
+                "rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
+                reuseChats
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+              )}
+            >
+              {reuseChats ? "Cache-friendly" : "Higher usage"}
+            </span>
+          </div>
+          <p className="text-[11px] leading-snug text-muted-foreground">
+            {reuseChats
+              ? "1 Builder chat + 2 reusable side chats (Reviewer & Advisor) per ticket, with a single automatic settle when marked Done."
+              : "Spawns separate top-level threads per review/advisor round and settles each one as it finishes."}
+          </p>
+        </div>
+        <RadioGroup
+          aria-label="Ticket chat reuse mode"
+          value={reuseChats ? "reuse" : "fresh"}
+          onValueChange={(value) => saveMode(value === "reuse")}
+          className="inline-flex max-w-full flex-wrap items-center self-start rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:self-center"
+        >
+          <Tooltip disabled={showInlineHelp}>
+            <TooltipTrigger
+              render={
+                <Radio.Root
+                  render={<button type="button" />}
+                  nativeButton
+                  value="reuse"
+                  aria-describedby={reuseChatDescriptionId}
+                  className={cn(
+                    TICKET_CHAT_OPTION_CLASS,
+                    reuseChats
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                />
+              }
+            >
+              Reuse chats
+            </TooltipTrigger>
+            <TooltipPopup
+              id={reuseChatDescriptionId}
+              role="tooltip"
+              keepMounted
+              className="max-w-72 leading-snug"
+            >
+              Default: reuses 1 Builder chat + Reviewer &amp; Advisor side chats per ticket so
+              prompt cache stays warm, settling once when Done.
+            </TooltipPopup>
+          </Tooltip>
+          <Tooltip disabled={showInlineHelp}>
+            <TooltipTrigger
+              render={
+                <Radio.Root
+                  render={<button type="button" />}
+                  nativeButton
+                  value="fresh"
+                  aria-describedby={freshChatDescriptionId}
+                  className={cn(
+                    TICKET_CHAT_OPTION_CLASS,
+                    !reuseChats
+                      ? "bg-amber-500/15 text-amber-900 shadow-xs dark:text-amber-200"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                />
+              }
+            >
+              Fresh per round
+            </TooltipTrigger>
+            <TooltipPopup
+              id={freshChatDescriptionId}
+              role="tooltip"
+              keepMounted
+              className="max-w-72 leading-snug"
+            >
+              {FRESH_CHAT_TRADEOFF}
+            </TooltipPopup>
+          </Tooltip>
+        </RadioGroup>
+      </div>
+      {!reuseChats ? (
+        <div
+          ref={noteRef}
+          role="note"
+          className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-950 dark:text-amber-200"
+        >
+          <AlertTriangleIcon
+            aria-hidden="true"
+            className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+          />
+          <p>{FRESH_CHAT_TRADEOFF}</p>
+        </div>
+      ) : (
+        <p className="px-3 text-[11px] leading-snug text-muted-foreground sm:hidden">
+          {FRESH_CHAT_TRADEOFF}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Returns true when a single-line role subtitle is visually clipped by its box
+ * (`scrollWidth > clientWidth`), so a hover/focus tooltip can reveal the full text.
+ */
+export function isRoleSubtitleTruncated(
+  element: { readonly scrollWidth: number; readonly clientWidth: number } | null,
+): boolean {
+  return element !== null && element.scrollWidth > element.clientWidth;
+}
+
+function RoleModelSubtitle({ subtitle }: { readonly subtitle: string }) {
+  const subtitleRef = useRef<HTMLParagraphElement>(null);
+  const [isTruncated, setIsTruncated] = useState(false);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const isTruncatedRef = useRef(false);
+  const tooltipOpenRef = useRef(false);
+
+  const syncTruncation = useCallback(() => {
+    const truncated = isRoleSubtitleTruncated(subtitleRef.current);
+    if (truncated !== isTruncatedRef.current) {
+      isTruncatedRef.current = truncated;
+      setIsTruncated(truncated);
+    }
+    if (!truncated && tooltipOpenRef.current) {
+      tooltipOpenRef.current = false;
+      setTooltipOpen(false);
+    }
+    return truncated;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncTruncation();
+    const element = subtitleRef.current;
+    if (!element) return;
+
+    let cancelled = false;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        if (!cancelled) syncTruncation();
+      });
+      observer.observe(element);
+    }
+
+    const handleResize = () => {
+      if (!cancelled) syncTruncation();
+    };
+    window.addEventListener("resize", handleResize);
+
+    if (typeof document !== "undefined" && "fonts" in document && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) syncTruncation();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [subtitle, syncTruncation]);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      const nextVisible = nextOpen && syncTruncation();
+      if (nextVisible !== tooltipOpenRef.current) {
+        tooltipOpenRef.current = nextVisible;
+        setTooltipOpen(nextVisible);
+      }
+    },
+    [syncTruncation],
+  );
+
+  return (
+    <Tooltip open={tooltipOpen} onOpenChange={handleOpenChange}>
+      <TooltipTrigger
+        render={
+          <p
+            ref={subtitleRef}
+            data-slot="vibe-role-model-subtitle"
+            tabIndex={isTruncated ? 0 : undefined}
+            className={cn(
+              "max-md:wrap-anywhere md:truncate text-[11px] leading-tight text-muted-foreground",
+              isTruncated &&
+                "rounded-xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+            )}
+          />
+        }
+      >
+        {subtitle}
+      </TooltipTrigger>
+      <TooltipPopup
+        role="tooltip"
+        align="start"
+        side="top"
+        sideOffset={4}
+        className="max-w-72 whitespace-normal leading-snug"
+      >
+        {subtitle}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function RoleModelCard({
   environmentId,
+  environmentLabel,
   role,
   subtitle,
   icon,
@@ -277,10 +594,14 @@ function RoleModelCard({
   onRevert,
   onSwitchProviderAccount,
   onSignInAccount,
+  addingAccount,
+  onAddAccount,
+  onRemoveAccount,
   onManageAccounts,
   onShowAccountSwitch,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string | undefined;
   readonly role: string;
   readonly subtitle: string;
   readonly icon: ReactNode;
@@ -300,9 +621,12 @@ function RoleModelCard({
   readonly onChangeDraft: (next: ModelSelection | null) => void;
   readonly onApply: () => void;
   readonly onRevert: () => void;
-  readonly onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onSwitchProviderAccount: RequestProviderAccountAction;
   readonly onSignInAccount: (instanceId: ProviderInstanceId) => void;
-  readonly onManageAccounts: () => void;
+  readonly addingAccount?: boolean;
+  readonly onAddAccount: (preferredModel: string) => Promise<boolean>;
+  readonly onRemoveAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onManageAccounts: (() => void) | undefined;
   readonly onShowAccountSwitch: () => void;
 }) {
   const currentSelection = draftSelection !== undefined ? draftSelection : savedSelection;
@@ -336,15 +660,19 @@ function RoleModelCard({
   const showPlaceholder = !isCustom && Boolean(placeholderLabel);
   const providerProblem =
     !showPlaceholder && activeProvider
-      ? activeProvider.auth.status === "unauthenticated"
-        ? "Sign in required"
-        : activeProvider.status === "error"
-          ? "Provider error"
-          : null
+      ? providerNeedsAccountRepair(activeProvider)
+        ? "Sign-in needs repair"
+        : activeProvider.auth.status === "unauthenticated"
+          ? "Sign in required"
+          : activeProvider.status === "error"
+            ? "Provider error"
+            : null
       : null;
 
   return (
     <div
+      data-slot="vibe-role-model-card"
+      data-role={role.toLowerCase()}
       className={cn(
         "flex min-w-0 flex-col gap-2 rounded-xl border px-3 py-2.5 shadow-2xs transition-colors",
         isDirty
@@ -355,7 +683,7 @@ function RoleModelCard({
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-[1_1_8rem] items-center gap-2">
           <span
             className={cn(
               "inline-flex size-6 shrink-0 items-center justify-center rounded-md border",
@@ -364,7 +692,7 @@ function RoleModelCard({
           >
             {icon}
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-semibold text-foreground">{role}</span>
               {!isCustom ? (
@@ -379,65 +707,66 @@ function RoleModelCard({
                 </span>
               ) : null}
             </div>
-            <p className="wrap-anywhere text-[11px] leading-tight text-muted-foreground">
-              {subtitle}
-            </p>
+            <RoleModelSubtitle subtitle={subtitle} />
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {isDirty ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={applying}
-                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11"
-                onClick={onRevert}
-              >
-                <Undo2Icon className="size-3" />
-                Revert
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                disabled={applying}
-                className="h-6 px-2 text-[11px] max-md:min-h-11 pointer-coarse:min-h-11"
-                onClick={onApply}
-              >
-                <CheckIcon className="size-3" />
-                Apply
-              </Button>
-            </>
-          ) : isCustom ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={resetLabel}
-                    className="shrink-0 text-muted-foreground hover:text-foreground max-md:size-11 pointer-coarse:size-11"
-                    onClick={() => onChangeDraft(null)}
-                  />
-                }
-              >
-                {resetIcon === "off" ? (
-                  <XIcon className="size-3.5" />
-                ) : (
-                  <RotateCcwIcon className="size-3" />
-                )}
-              </TooltipTrigger>
-              <TooltipPopup>{resetLabel}</TooltipPopup>
-            </Tooltip>
-          ) : null}
-        </div>
+        {isDirty || isCustom ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {isDirty ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={applying}
+                  className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  onClick={onRevert}
+                >
+                  <Undo2Icon className="size-3" />
+                  Revert
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={applying}
+                  className="h-6 px-2 text-[11px]"
+                  onClick={onApply}
+                >
+                  <CheckIcon className="size-3" />
+                  Apply
+                </Button>
+              </>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={resetLabel}
+                      className="shrink-0 text-muted-foreground hover:text-foreground"
+                      onClick={() => onChangeDraft(null)}
+                    />
+                  }
+                >
+                  {resetIcon === "off" ? (
+                    <XIcon className="size-3.5" />
+                  ) : (
+                    <RotateCcwIcon className="size-3" />
+                  )}
+                </TooltipTrigger>
+                <TooltipPopup>{resetLabel}</TooltipPopup>
+              </Tooltip>
+            )}
+          </div>
+        ) : null}
       </div>
 
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <ProviderModelPicker
+          environmentId={environmentId}
           activeInstanceId={effectiveSelection.instanceId}
           model={effectiveSelection.model}
           lockedProvider={null}
@@ -445,7 +774,7 @@ function RoleModelCard({
           modelOptionsByInstance={modelOptionsByInstance}
           {...(showPlaceholder && placeholderLabel ? { placeholderLabel } : {})}
           triggerVariant="outline"
-          triggerClassName="h-8 max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+          triggerClassName="h-8 max-md:min-h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
           triggerAriaLabel={`${role} model`}
           onSwitchProviderAccount={onSwitchProviderAccount}
           onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
@@ -468,7 +797,7 @@ function RoleModelCard({
               modelOptions={effectiveSelection.options}
               allowPromptInjectedEffort={false}
               triggerVariant="outline"
-              triggerClassName="h-8 max-md:min-h-11 pointer-coarse:min-h-11 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+              triggerClassName="h-8 max-md:min-h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
               onModelOptionsChange={(nextOptions) => {
                 onChangeDraft(
                   createModelSelection(
@@ -480,12 +809,13 @@ function RoleModelCard({
               }}
             />
             <ProviderAccountSwitcher
-              triggerClassName={touchTargetClass}
               providers={envProviders}
               activeInstanceId={effectiveSelection.instanceId}
+              triggerLabel={`${role} provider account`}
               activeSwitch={activeAccountSwitch}
               activeModel={effectiveSelection.model}
               environmentId={environmentId}
+              side="bottom"
               onSwitchUser={onSwitchProviderAccount}
               onUseAccount={(instanceId, model) => {
                 const nextSelection = selectAppModelWithHighEffort(
@@ -496,6 +826,10 @@ function RoleModelCard({
                 onChangeDraft(nextSelection);
               }}
               onSignInAccount={onSignInAccount}
+              addingAccount={addingAccount === true}
+              onAddAccount={() => onAddAccount(effectiveSelection.model)}
+              selectionContext={roleAccountSelectionContext(role, environmentLabel)}
+              onRemoveAccount={onRemoveAccount}
               onManageAccounts={onManageAccounts}
               onShowAccountSwitch={onShowAccountSwitch}
             />
@@ -545,6 +879,7 @@ function VibeItemCard({
   selected,
   onSelect,
   onStart,
+  startDisabled,
   dragHandleProps,
   dragHandleLabel,
   mobileActions,
@@ -556,11 +891,19 @@ function VibeItemCard({
   readonly selected: boolean;
   readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly onStart?: (() => void) | undefined;
+  readonly startDisabled?: boolean | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
-  const lowest = latestReview ? lowestVibeGrade(latestReview.grades) : null;
+  const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
+  const lowest =
+    latestReview &&
+    latestReview.status !== "invalid" &&
+    latestReview.status !== "paused" &&
+    !cancelled
+      ? lowestVibeGrade(latestReview.grades)
+      : null;
   const isConsultingAdvisor = item.status === "working" && (item.advisorThreadId ?? null) !== null;
   const tags = item.tags ?? [];
   const attachmentsCount = item.attachments?.length ?? 0;
@@ -582,7 +925,7 @@ function VibeItemCard({
           aria-label={dragHandleLabel ?? `Drag ${item.title}`}
           className={cn(
             "mt-0.5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing",
-            hasMobileActions ? "hidden md:flex" : "flex max-md:size-11",
+            hasMobileActions ? "hidden md:flex" : "flex max-md:size-9",
           )}
           {...dragHandleProps}
         >
@@ -593,7 +936,7 @@ function VibeItemCard({
         <Menu>
           <MenuTrigger
             aria-label={`Reorder or move ${item.title}`}
-            className="mt-0.5 flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
+            className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
             onClick={(event) => event.stopPropagation()}
           >
             <GripVerticalIcon className="size-4" />
@@ -617,15 +960,20 @@ function VibeItemCard({
         </Menu>
       ) : null}
       <button
+        id={vibeItemCardFocusId(item.itemId)}
         type="button"
         onClick={onSelect}
-        className="flex min-h-11 min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
       >
         <div className="flex w-full flex-wrap items-start justify-between gap-x-2 gap-y-1">
           <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-[13px] font-medium leading-snug text-foreground">
             {item.title}
           </span>
-          {item.mergePriority && item.status !== "done" ? (
+          {cancelled ? (
+            <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              Cancelled
+            </span>
+          ) : item.mergePriority && item.status !== "done" ? (
             <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
               <AlertTriangleIcon className="size-2.5" />
               Merge priority
@@ -711,8 +1059,15 @@ function VibeItemCard({
         ) : null}
 
         {item.attention ? (
-          <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
-            <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+          <div
+            className={cn(
+              "flex items-start gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed",
+              cancelled
+                ? "border-border bg-muted/40 text-muted-foreground"
+                : "border-amber-500/25 bg-amber-500/10 text-amber-800 dark:text-amber-300",
+            )}
+          >
+            {cancelled ? null : <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />}
             <span className="line-clamp-2 min-w-0 wrap-anywhere">{item.attention.message}</span>
           </div>
         ) : latestNote ? (
@@ -758,7 +1113,8 @@ function VibeItemCard({
           size="xs"
           variant="outline"
           aria-label={`Start ${item.title}`}
-          className="h-6 max-md:min-h-11 pointer-coarse:min-h-11 shrink-0 self-start border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+          disabled={startDisabled}
+          className="h-6 shrink-0 self-start border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
           onClick={(event) => {
             event.stopPropagation();
             onStart();
@@ -780,6 +1136,7 @@ function SortableQueuedCard({
   selected,
   onSelect,
   onStart,
+  startDisabled,
   mobileActions,
 }: {
   readonly item: VibeItem;
@@ -789,6 +1146,7 @@ function SortableQueuedCard({
   readonly selected: boolean;
   readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly onStart?: (() => void) | undefined;
+  readonly startDisabled?: boolean | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -809,11 +1167,31 @@ function SortableQueuedCard({
         selected={selected}
         onSelect={onSelect}
         onStart={onStart}
+        startDisabled={startDisabled}
         dragHandleProps={{ ...attributes, ...listeners }}
         dragHandleLabel={`Reorder ${item.title}`}
         mobileActions={mobileActions}
       />
     </div>
+  );
+}
+
+export function selectVibeAttentionItem(items: readonly VibeItem[]): VibeItem | null {
+  return (
+    items.find(vibeItemAwaitsReviewerEditDecision) ??
+    items.find(
+      (item) => item.attention !== null && item.attention.kind !== "reviewer-edit-cancelled",
+    ) ??
+    null
+  );
+}
+
+function canAcceptNeedsYouItem(item: VibeItem) {
+  return (
+    item.status === "needs-you" &&
+    !vibeItemAwaitsReviewerEditDecision(item) &&
+    item.attention?.kind !== "reviewer-edit-cancelled" &&
+    !vibeItemHasBlockedCheckoutCommit(item)
   );
 }
 
@@ -835,7 +1213,7 @@ function DraggableActiveCard({
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const canDrag =
-    item.status === "working" || item.status === "reviewing" || item.status === "needs-you";
+    item.status === "working" || item.status === "reviewing" || canAcceptNeedsYouItem(item);
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: item.itemId,
     disabled: !canDrag,
@@ -858,7 +1236,7 @@ function DraggableActiveCard({
         onSelect={onSelect}
         dragHandleProps={canDrag ? { ...attributes, ...listeners } : undefined}
         dragHandleLabel={`Drag ${item.title} to Queue or Done`}
-        mobileActions={canDrag ? mobileActions : undefined}
+        mobileActions={mobileActions}
       />
     </div>
   );
@@ -877,7 +1255,10 @@ function InProgressDropColumn({
   readonly header: ReactNode;
   readonly children: ReactNode;
 }) {
-  const { isOver, setNodeRef } = useDroppable({ id: IN_PROGRESS_DROPPABLE_ID });
+  const { isOver, setNodeRef } = useDroppable({
+    id: IN_PROGRESS_DROPPABLE_ID,
+    disabled: !draggingQueuedItem,
+  });
   return (
     <div
       ref={setNodeRef}
@@ -1078,6 +1459,10 @@ export function VibeBoardPage({
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
+  const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
+    reportFailure: false,
+  });
+  const [clearingInterruptHold, setClearingInterruptHold] = useState(false);
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -1087,6 +1472,7 @@ export function VibeBoardPage({
   });
 
   const mobileLayout = useIsMobile();
+  const settingsScrollRef = useRef<HTMLDivElement>(null);
   const columnId = useId();
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -1118,6 +1504,10 @@ export function VibeBoardPage({
       return true;
     });
   };
+  const [releaseHistoryTarget, setReleaseHistoryTarget] = useState<{
+    readonly releaseId?: VibeReleaseId;
+    readonly holdItemId?: VibeItemId;
+  } | null>(null);
   const [releaseInitialTab, setReleaseInitialTab] = useState<"current" | "deploy" | "history">(
     "current",
   );
@@ -1130,6 +1520,7 @@ export function VibeBoardPage({
   const [acceptingDoneDrop, setAcceptingDoneDrop] = useState(false);
   const [tagFilter, setTagFilter] = useState<VibeTagFilterState>(EMPTY_VIBE_TAG_FILTER);
   const [mobileTagFilterOpen, setMobileTagFilterOpen] = useState(false);
+  const [manageTagsOpen, setManageTagsOpen] = useState(false);
   const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
   const [mobileModelsOpen, setMobileModelsOpen] = useState(false);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
@@ -1139,7 +1530,19 @@ export function VibeBoardPage({
   const [draftAdvisor, setDraftAdvisor] = useState<ModelSelection | null | undefined>(undefined);
   const [draftReviewer, setDraftReviewer] = useState<ModelSelection | null | undefined>(undefined);
   const [draftRelease, setDraftRelease] = useState<ModelSelection | null | undefined>(undefined);
-  const [draftDeploy, setDraftDeploy] = useState<ModelSelection | null | undefined>(undefined);
+  const [deployDraft, setDeployDraft] = useState<{
+    root: string;
+    selection: ModelSelection | null;
+  }>();
+  const deployModelRoot = snapshot?.deployWorkspaceRoot ?? snapshot?.workspaceRoot;
+  const draftDeploy = deployDraft?.root === deployModelRoot ? deployDraft?.selection : undefined;
+  const setDraftDeploy = useCallback(
+    (selection: ModelSelection | null | undefined) => {
+      if (selection === undefined) setDeployDraft(undefined);
+      else if (deployModelRoot) setDeployDraft({ root: deployModelRoot, selection });
+    },
+    [deployModelRoot],
+  );
   const [applyingModels, setApplyingModels] = useState(false);
   const [showShippedArchive, setShowShippedArchive] = useState(false);
 
@@ -1168,13 +1571,15 @@ export function VibeBoardPage({
   const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const createAutoTabRef = useRef<HTMLButtonElement | null>(null);
   const createManualTabRef = useRef<HTMLButtonElement | null>(null);
-  const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
+  const newClaudeAccountLoginRef =
+    useRef<PendingClaudeAccountLogin<VibeClaudeAccountTarget> | null>(null);
 
   useEffect(() => {
     setDraftBuilder(undefined);
     setDraftAdvisor(undefined);
     setDraftReviewer(undefined);
     setDraftRelease(undefined);
+    setDeployDraft(undefined);
     setShowShippedArchive(false);
     setRememberedAutoModel(readRememberedAutoIntakeModel(environmentId, projectId));
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
@@ -1227,7 +1632,10 @@ export function VibeBoardPage({
           inReview.push(item);
           break;
         case "done":
-          if (isVibeItemInShippedArchive(item)) {
+          if (
+            item.status === "done" &&
+            (snapshot?.usesWorktrees || isVibeItemInShippedArchive(item))
+          ) {
             shippedArchive.push(item);
           } else {
             done.push(item);
@@ -1243,7 +1651,7 @@ export function VibeBoardPage({
       (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt),
     );
     return { queued, inProgress, inReview, done, shippedArchive, needsYou };
-  }, [filteredItems]);
+  }, [filteredItems, snapshot?.usesWorktrees]);
 
   const selectedItem = useMemo(
     () =>
@@ -1263,7 +1671,8 @@ export function VibeBoardPage({
   const draggingQueuedItem = draggingItem?.status === "queued";
   const draggingActiveItem =
     draggingItem?.status === "working" || draggingItem?.status === "reviewing";
-  const draggingAcceptableItem = draggingActiveItem || draggingItem?.status === "needs-you";
+  const draggingAcceptableItem =
+    draggingActiveItem || (draggingItem !== null && canAcceptNeedsYouItem(draggingItem));
 
   // Active / needs-you cards must only hit Queue or Done when the pointer is
   // actually inside that dropzone — `closestCenter` matched neighboring columns
@@ -1293,8 +1702,7 @@ export function VibeBoardPage({
   const effectiveReviewerSelection =
     (draftReviewer !== undefined ? draftReviewer : board?.reviewerModelSelection) ??
     effectiveBuilderSelection;
-  const effectiveAutoIntakeSelection =
-    rememberedAutoModel ?? board?.advisorModelSelection ?? effectiveBuilderSelection;
+  const effectiveAutoIntakeSelection = rememberedAutoModel ?? effectiveBuilderSelection;
   const autoIntakeModelOptionsByInstance = useMemo(
     () =>
       getCustomModelOptionsByInstance(
@@ -1343,12 +1751,399 @@ export function VibeBoardPage({
   );
   const rolePresets = useMemo(() => buildVibeRolePresets(instanceEntries), [instanceEntries]);
 
+  const boardDiscoveryInstanceIds = useMemo(
+    () =>
+      envProviders
+        .filter((provider) => provider.enabled && provider.supportsAccountSwitch)
+        .map((provider) => provider.instanceId),
+    [envProviders],
+  );
   const accountSwitch = useChatProviderAccountSwitch({
     environmentId,
     providerStatuses: envProviders,
     activeProviderStatus: activeBuilderProvider,
+    discoverInstanceIds: boardDiscoveryInstanceIds,
     newClaudeAccountLoginRef,
   });
+  const [pendingClaudeTarget, setPendingClaudeTarget] =
+    useState<VibeClaudeAccountTarget>("builder");
+  const { requestProviderAccountSwitch } = accountSwitch;
+  const roleSwitchHandlers = useMemo<
+    Record<VibeClaudeAccountTarget, RequestProviderAccountAction>
+  >(() => {
+    const makeHandler =
+      (target: VibeClaudeAccountTarget): RequestProviderAccountAction =>
+      (instanceId, intent) => {
+        setPendingClaudeTarget(target);
+        requestProviderAccountSwitch(instanceId, intent);
+      };
+    return {
+      builder: makeHandler("builder"),
+      advisor: makeHandler("advisor"),
+      reviewer: makeHandler("reviewer"),
+      release: makeHandler("release"),
+      deploy: makeHandler("deploy"),
+      releaseDialog: makeHandler("releaseDialog"),
+      deployDialog: makeHandler("deployDialog"),
+      autoIntake: makeHandler("autoIntake"),
+    };
+  }, [requestProviderAccountSwitch]);
+  const requestRoleProviderAccountSwitch = useCallback(
+    (target: VibeClaudeAccountTarget): RequestProviderAccountAction => roleSwitchHandlers[target],
+    [roleSwitchHandlers],
+  );
+
+  const boardEnvironmentLabel =
+    useEnvironment(environmentId)?.label ?? config?.environment.label ?? null;
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const openProviderSettings = useCallback(() => {
+    void navigate({ to: "/settings/providers" });
+  }, [navigate]);
+  const manageProviderAccounts =
+    primaryEnvironmentId === environmentId ? openProviderSettings : undefined;
+
+  const releasePreviewAtom = useMemo(
+    () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
+    [environmentId, projectId],
+  );
+  const refreshReleasePreview = useAtomRefresh(releasePreviewAtom);
+
+  const applyingModelsCountRef = useRef(0);
+  const applyModelChanges = useCallback(
+    async (
+      patch: {
+        readonly modelSelection?: ModelSelection | null;
+        readonly advisorModelSelection?: ModelSelection | null;
+        readonly reviewerModelSelection?: ModelSelection | null;
+        readonly releaseModelSelection?: ModelSelection | null;
+        readonly deployModelSelection?: ModelSelection | null;
+      },
+      options?: {
+        readonly notifyRole?: "Release Agent" | "Deploy Agent";
+        readonly refreshReleasePreview?: boolean;
+      },
+    ) => {
+      const deployRoot = options?.notifyRole ? deployModelRoot : deployDraft?.root;
+      if (
+        (applyingModelsCountRef.current > 0 && !options?.notifyRole) ||
+        ("deployModelSelection" in patch && (!deployRoot || deployRoot !== deployModelRoot))
+      ) {
+        return;
+      }
+      applyingModelsCountRef.current += 1;
+      setApplyingModels(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: {
+            projectId,
+            ...patch,
+            ...("deployModelSelection" in patch && deployRoot
+              ? { expectedWorkspaceRoot: deployRoot }
+              : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: options?.notifyRole
+              ? `Could not update ${options.notifyRole} model`
+              : "Could not save model changes",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
+        } else {
+          if ("modelSelection" in patch) setDraftBuilder(undefined);
+          if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
+          if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
+          if ("releaseModelSelection" in patch) setDraftRelease(undefined);
+          if ("deployModelSelection" in patch) {
+            if (options?.notifyRole) {
+              setDeployDraft((current) => (current?.root === deployRoot ? undefined : current));
+            } else {
+              setDeployDraft((current) => (current === deployDraft ? undefined : current));
+            }
+          }
+          if (options?.notifyRole) {
+            toastManager.add({
+              type: "success",
+              title: `Updated ${options.notifyRole} model`,
+            });
+          }
+          if (options?.refreshReleasePreview) {
+            refreshReleasePreview();
+          }
+        }
+      } finally {
+        applyingModelsCountRef.current = Math.max(0, applyingModelsCountRef.current - 1);
+        setApplyingModels(applyingModelsCountRef.current > 0);
+      }
+    },
+    [deployDraft, deployModelRoot, environmentId, projectId, refreshReleasePreview, updateBoard],
+  );
+
+  const handleClaudeAccountAddedAndSignedIn = useCallback(
+    (
+      instanceId: ProviderInstanceId,
+      model: string,
+      target: VibeClaudeAccountTarget | undefined,
+    ) => {
+      const nextSelection = createModelSelection(instanceId, model);
+      switch (target) {
+        case "advisor": {
+          const base =
+            (draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection) ??
+            effectiveBuilderSelection;
+          setDraftAdvisor(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "reviewer": {
+          setDraftReviewer(
+            selectAppModelWithHighEffort(effectiveReviewerSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+        case "release": {
+          const base =
+            (draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+            effectiveReviewerSelection;
+          setDraftRelease(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "releaseDialog": {
+          const base = board?.releaseModelSelection ?? effectiveReviewerSelection;
+          void applyModelChanges(
+            {
+              releaseModelSelection: selectAppModelWithHighEffort(
+                base,
+                nextSelection,
+                envProviders,
+              ),
+            },
+            { notifyRole: "Release Agent" },
+          );
+          break;
+        }
+        case "deploy": {
+          const base =
+            (draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+            board?.releaseModelSelection ??
+            effectiveReviewerSelection;
+          setDraftDeploy(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "deployDialog": {
+          const base =
+            board?.deployModelSelection ??
+            board?.releaseModelSelection ??
+            effectiveReviewerSelection;
+          void applyModelChanges(
+            {
+              deployModelSelection: selectAppModelWithHighEffort(base, nextSelection, envProviders),
+            },
+            { notifyRole: "Deploy Agent", refreshReleasePreview: true },
+          );
+          break;
+        }
+        case "autoIntake": {
+          updateAutoIntakeModel(
+            selectAppModelWithHighEffort(effectiveAutoIntakeSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+        case "builder": {
+          setDraftBuilder(
+            selectAppModelWithHighEffort(effectiveBuilderSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+      }
+    },
+    [
+      applyModelChanges,
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveAutoIntakeSelection,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+      envProviders,
+      updateAutoIntakeModel,
+    ],
+  );
+
+  const claudeAccounts = useClaudeAccountManagement({
+    environmentId,
+    scopeKey: projectId,
+    onAccountAddedAndSignedIn: handleClaudeAccountAddedAndSignedIn,
+    providerStatuses: envProviders,
+    providerAccountSwitch: accountSwitch.providerAccountSwitch,
+    newClaudeAccountLoginRef,
+    beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
+  });
+
+  const { addClaudeAccount } = claudeAccounts;
+  const triggerAddClaudeAccount = useCallback(
+    (target: VibeClaudeAccountTarget, preferredModel: string) =>
+      addClaudeAccount({ preferredModel, target }),
+    [addClaudeAccount],
+  );
+
+  const renderClaudeAccountsForTarget = useCallback(
+    (target: VibeClaudeAccountTarget) => (provider: ServerProvider, close: () => void) => {
+      const selection =
+        target === "advisor"
+          ? ((draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection) ??
+            effectiveBuilderSelection)
+          : target === "reviewer"
+            ? effectiveReviewerSelection
+            : target === "release"
+              ? ((draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+                effectiveReviewerSelection)
+              : target === "releaseDialog"
+                ? (board?.releaseModelSelection ?? effectiveReviewerSelection)
+                : target === "deploy"
+                  ? ((draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+                    board?.releaseModelSelection ??
+                    effectiveReviewerSelection)
+                  : target === "deployDialog"
+                    ? (board?.deployModelSelection ??
+                      board?.releaseModelSelection ??
+                      effectiveReviewerSelection)
+                    : target === "autoIntake"
+                      ? effectiveAutoIntakeSelection
+                      : effectiveBuilderSelection;
+      const roleLabel =
+        target === "advisor"
+          ? "Advisor"
+          : target === "reviewer"
+            ? "Reviewer"
+            : target === "release" || target === "releaseDialog"
+              ? "Release"
+              : target === "deploy" || target === "deployDialog"
+                ? "Deploy"
+                : target === "autoIntake"
+                  ? "Auto-route"
+                  : "Builder";
+      const savesImmediately =
+        target === "autoIntake" || target === "releaseDialog" || target === "deployDialog";
+      return (
+        <ClaudeAccountsPanel
+          providers={envProviders}
+          activeInstanceId={selection.instanceId}
+          activeModel={selection.model}
+          reauthInstanceId={provider.instanceId}
+          activeSwitch={accountSwitch.providerAccountSwitch}
+          environmentId={environmentId}
+          onUseAccount={(instanceId, model) =>
+            handleClaudeAccountAddedAndSignedIn(instanceId, model, target)
+          }
+          onSwitchUser={requestRoleProviderAccountSwitch(target)}
+          onSignInAccount={(instanceId) =>
+            void accountSwitch.beginProviderAccountSwitch(instanceId)
+          }
+          onAddAccount={() => triggerAddClaudeAccount(target, selection.model)}
+          addingAccount={claudeAccounts.addingClaudeAccount}
+          selectionContext={
+            savesImmediately
+              ? `Choose an account for ${roleLabel} on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`
+              : roleAccountSelectionContext(roleLabel, boardEnvironmentLabel ?? undefined)
+          }
+          onRemoveAccount={claudeAccounts.removeClaudeAccount}
+          onManageAccounts={manageProviderAccounts}
+          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+          close={close}
+        />
+      );
+    },
+    [
+      accountSwitch.beginProviderAccountSwitch,
+      accountSwitch.providerAccountSwitch,
+      accountSwitch.showProviderAccountSwitch,
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      claudeAccounts.addingClaudeAccount,
+      claudeAccounts.removeClaudeAccount,
+      boardEnvironmentLabel,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveAutoIntakeSelection,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+      envProviders,
+      environmentId,
+      handleClaudeAccountAddedAndSignedIn,
+      manageProviderAccounts,
+      requestRoleProviderAccountSwitch,
+      triggerAddClaudeAccount,
+    ],
+  );
+  const usageRoleSelections = useMemo<
+    ReadonlyArray<readonly [VibeClaudeAccountTarget, ModelSelection | null | undefined]>
+  >(
+    () => [
+      ["builder", effectiveBuilderSelection],
+      ["advisor", draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection],
+      ["reviewer", effectiveReviewerSelection],
+      ["release", draftRelease !== undefined ? draftRelease : board?.releaseModelSelection],
+      ["deploy", draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection],
+    ],
+    [
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+    ],
+  );
+  const fallbackUsageHeaderTarget = useMemo<{
+    readonly target: VibeClaudeAccountTarget;
+    readonly selection: ModelSelection;
+  }>(() => {
+    const claudeRole = usageRoleSelections.find(([, selection]) => {
+      if (!selection) return false;
+      return (
+        envProviders.find((entry) => entry.instanceId === selection.instanceId)?.driver ===
+        "claudeAgent"
+      );
+    });
+    if (claudeRole && claudeRole[1]) {
+      return { target: claudeRole[0], selection: claudeRole[1] };
+    }
+    return { target: "builder", selection: effectiveBuilderSelection };
+  }, [effectiveBuilderSelection, envProviders, usageRoleSelections]);
+  const handleUsageSwitchUser = useCallback<RequestProviderAccountAction>(
+    (instanceId, intent) => {
+      const matchingRole = usageRoleSelections.find(
+        ([, selection]) => selection?.instanceId === instanceId,
+      );
+      const target = matchingRole ? matchingRole[0] : fallbackUsageHeaderTarget.target;
+      requestRoleProviderAccountSwitch(target)(instanceId, intent);
+    },
+    [fallbackUsageHeaderTarget.target, requestRoleProviderAccountSwitch, usageRoleSelections],
+  );
+  const renderUsageClaudeAccounts = useCallback(
+    (provider: ServerProvider, close: () => void) => {
+      const matchingRole = usageRoleSelections.find(
+        ([, selection]) => selection?.instanceId === provider.instanceId,
+      );
+      const target = matchingRole ? matchingRole[0] : fallbackUsageHeaderTarget.target;
+      return renderClaudeAccountsForTarget(target)(provider, close);
+    },
+    [fallbackUsageHeaderTarget.target, renderClaudeAccountsForTarget, usageRoleSelections],
+  );
+  const renderDialogClaudeAccounts = useMemo(
+    () => renderClaudeAccountsForTarget(pendingClaudeTarget),
+    [pendingClaudeTarget, renderClaudeAccountsForTarget],
+  );
 
   const handleRefreshProvider = useCallback(
     async (provider: ServerProvider) => {
@@ -1418,37 +2213,27 @@ export function VibeBoardPage({
     Number(releaseDirty) +
     Number(deployDirty);
 
-  async function applyModelChanges(patch: {
-    readonly modelSelection?: ModelSelection | null;
-    readonly advisorModelSelection?: ModelSelection | null;
-    readonly reviewerModelSelection?: ModelSelection | null;
-    readonly releaseModelSelection?: ModelSelection | null;
-    readonly deployModelSelection?: ModelSelection | null;
-  }) {
-    if (applyingModels) return;
-    setApplyingModels(true);
-    const result = await updateBoard({
-      environmentId,
-      input: { projectId, ...patch },
-    });
-    setApplyingModels(false);
-    if (result._tag === "Success") {
-      if ("modelSelection" in patch) setDraftBuilder(undefined);
-      if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
-      if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
-      if ("releaseModelSelection" in patch) setDraftRelease(undefined);
-      if ("deployModelSelection" in patch) setDraftDeploy(undefined);
-    }
-  }
+  const effectiveAllowedTags = useMemo(
+    () => resolveVibeAllowedTags(board?.allowedTags),
+    [board?.allowedTags],
+  );
+  const availableManualCuratedTags = useMemo(() => {
+    const selected = new Set(newTags.map((tag) => tag.toLowerCase()));
+    return effectiveAllowedTags.filter((tag) => !selected.has(tag.toLowerCase()));
+  }, [effectiveAllowedTags, newTags]);
 
   function addDraftTag(raw: string) {
     const cleaned = raw.trim();
     if (!cleaned || newTags.length >= VIBE_MAX_TAGS_PER_ITEM) return;
-    if (newTags.some((existing) => existing.toLowerCase() === cleaned.toLowerCase())) {
+    const matchedCanonical = effectiveAllowedTags.find(
+      (tag) => tag.toLowerCase() === cleaned.toLowerCase(),
+    );
+    const nextTag = matchedCanonical ?? (cleaned as VibeTag);
+    if (newTags.some((existing) => existing.toLowerCase() === nextTag.toLowerCase())) {
       setNewTagDraft("");
       return;
     }
-    setNewTags((prev) => [...prev, cleaned as VibeTag]);
+    setNewTags((prev) => [...prev, nextTag]);
     setNewTagDraft("");
   }
 
@@ -1632,7 +2417,7 @@ export function VibeBoardPage({
     const overId = String(over.id);
 
     const activeItem = snapshot?.items.find((item) => item.itemId === activeId);
-    if (!activeItem) return;
+    if (!activeItem || vibeItemAwaitsReviewerEditDecision(activeItem)) return;
 
     // Dropping an in-progress, in-review, or needs-you card onto Done prompts confirmation
     // (warning about discarding in-progress work back to the reviewed commit if applicable).
@@ -1640,7 +2425,7 @@ export function VibeBoardPage({
       overId === DONE_DROPPABLE_ID &&
       (activeItem.status === "working" ||
         activeItem.status === "reviewing" ||
-        activeItem.status === "needs-you")
+        canAcceptNeedsYouItem(activeItem))
     ) {
       setPendingDoneDropItem(activeItem);
       return;
@@ -1720,9 +2505,70 @@ export function VibeBoardPage({
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
-  const reuseChats = board?.reuseChats !== false;
-
+  const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
+  const pendingInterrupts = snapshot?.pendingInterrupts === true;
+  const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
+  const isPriorityMergeBlocker =
+    blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
+  const heldByBlocker = (item: VibeItem) =>
+    !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId);
+  const unconfirmedInterruptThreads = useMemo(() => {
+    const threadIds = snapshot?.unconfirmedInterruptThreadIds ?? [];
+    if (threadIds.length === 0) return [];
+    const items = snapshot?.items ?? [];
+    const reviews = snapshot?.reviews ?? [];
+    return threadIds.map((threadId) => {
+      const workerItem = items.find((item) => item.workerThreadId === threadId);
+      if (workerItem) return { threadId, title: workerItem.title, roleSuffix: "(Builder)" };
+      const advisorItem = items.find((item) => item.advisorThreadId === threadId);
+      if (advisorItem) return { threadId, title: advisorItem.title, roleSuffix: "(Advisor)" };
+      const review = reviews.find((entry) => entry.reviewerThreadId === threadId);
+      if (review) {
+        const reviewItem = items.find((item) => item.itemId === review.itemId);
+        return reviewItem
+          ? { threadId, title: reviewItem.title, roleSuffix: "(Reviewer)" }
+          : { threadId, title: "Reviewer chat", roleSuffix: null };
+      }
+      return { threadId, title: `Chat ${threadId.slice(0, 12)}`, roleSuffix: null };
+    });
+  }, [snapshot?.items, snapshot?.reviews, snapshot?.unconfirmedInterruptThreadIds]);
+  const handleClearInterruptHold = async () => {
+    if (clearingInterruptHold) return;
+    setClearingInterruptHold(true);
+    try {
+      const result = await clearInterruptHold({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not release interrupt hold",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: "Interrupt hold released",
+          description: "The queue can now continue with prioritized work.",
+        });
+      }
+    } finally {
+      setClearingInterruptHold(false);
+    }
+  };
+  const queueHoldMessage = pendingInterrupts
+    ? interruptStopUnconfirmed
+      ? "A provider stop could not be confirmed. Check the interrupted chats below, then confirm stopped to release the hold."
+      : "Waiting for the interrupted chats to stop."
+    : blocker?.status === "needs-you"
+      ? "The blocker needs your input."
+      : blocker?.status === "queued" && !autoDequeue
+        ? "Start the blocker manually to continue."
+        : "Other board work is paused until the blocker is resolved.";
   const handleStartQueuedItem = async (item: VibeItem) => {
+    if (heldByBlocker(item)) return;
     const result = await startItem({
       environmentId,
       input: { itemId: item.itemId },
@@ -1744,6 +2590,13 @@ export function VibeBoardPage({
   };
   const effectiveMobileColumn: MobileColumnKey =
     mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
+  const attentionItems = columns.needsYou.filter(
+    (item) => item.attention?.kind !== "reviewer-edit-cancelled",
+  );
+  const cancelledItems = columns.needsYou.filter(
+    (item) => item.attention?.kind === "reviewer-edit-cancelled",
+  );
+  const activeColumnFocus = useRef<HTMLButtonElement | null>(null);
   const mobileColumnTabs: ReadonlyArray<{
     readonly key: MobileColumnKey;
     readonly label: string;
@@ -1755,9 +2608,9 @@ export function VibeBoardPage({
       ? [
           {
             key: "needs-you" as const,
-            label: "Needs you",
-            count: columns.needsYou.length,
-            warn: true,
+            label: attentionItems.length > 0 ? "Needs you" : "Cancelled",
+            count: attentionItems.length > 0 ? attentionItems.length : cancelledItems.length,
+            warn: attentionItems.length > 0,
           },
         ]
       : []),
@@ -1776,10 +2629,15 @@ export function VibeBoardPage({
         }
       : undefined;
 
-  const leadAttention = columns.needsYou[0] ?? null;
+  const leadAttention = selectVibeAttentionItem(attentionItems);
   const readyToReleaseItems = useMemo(
-    () => (snapshot?.items ?? []).filter((item) => item.status === "ready-to-release"),
-    [snapshot?.items],
+    () =>
+      (snapshot?.items ?? []).filter(
+        (item) =>
+          item.status === "ready-to-release" &&
+          Boolean(snapshot?.repositoryRoot && item.repositoryRoot === snapshot.repositoryRoot),
+      ),
+    [snapshot?.items, snapshot?.repositoryRoot],
   );
   const shippingItemsCount = useMemo(
     () =>
@@ -1792,13 +2650,12 @@ export function VibeBoardPage({
     [snapshot?.items],
   );
   const recentReleases = snapshot?.recentReleases ?? [];
-  const failedDeployCount = useMemo(
-    () => recentReleases.filter((entry) => entry.deployStatus === "failed").length,
-    [recentReleases],
-  );
+  const failedDeployCount =
+    snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
     resolveDetailFocus?: () => HTMLButtonElement | null,
+    historyTarget?: NonNullable<typeof releaseHistoryTarget>,
   ) => {
     const resolvedTab =
       preferredTab ??
@@ -1810,11 +2667,12 @@ export function VibeBoardPage({
     releaseFocusCleanupRef.current?.();
     releaseFocusCleanupRef.current = null;
     releaseDetailFocusRef.current = resolveDetailFocus ?? null;
+    setReleaseHistoryTarget(historyTarget ?? null);
     setReleaseInitialTab(resolvedTab);
     setDetailMobileLayoutAtReleaseOpen(mobileLayout);
     setReleaseOpen(true);
   };
-  const releaseApproval = board?.releaseApproval ?? "manual";
+  const releaseApproval = board?.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL;
   const activeTagFilterCount = activeVibeTagFilterCount(tagFilter);
   const hasAnyBoardTags = useMemo(
     () =>
@@ -1879,7 +2737,11 @@ export function VibeBoardPage({
     try {
       const result = await shipRelease({
         environmentId,
-        input: { projectId },
+        input: {
+          projectId,
+          itemIds: readyToReleaseItems.map((item) => item.itemId),
+          ...(snapshot?.repositoryRoot ? { repositoryRoot: snapshot.repositoryRoot } : {}),
+        },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
@@ -1914,11 +2776,11 @@ export function VibeBoardPage({
         >
           <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center">
             <div className="flex min-w-0 items-center gap-1.5 md:gap-2.5">
-              <SidebarTrigger className="size-11 shrink-0 md:hidden" aria-label="Toggle sidebar" />
+              <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
               <Link
                 to={"/vibe" as never}
                 aria-label="Projects"
-                className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:min-h-0 md:min-w-0 md:px-2"
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-md:min-h-8 md:px-2"
               >
                 <ArrowLeftIcon className="size-3.5" />
                 <span className="max-sm:hidden">Projects</span>
@@ -1961,7 +2823,7 @@ export function VibeBoardPage({
                   size="xs"
                   variant={isSchedulerEnabled ? "outline" : "default"}
                   aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                  className="h-11 px-3 text-xs md:hidden"
+                  className="h-8 px-2.5 text-xs md:hidden"
                   onClick={() =>
                     void updateBoard({
                       environmentId,
@@ -1979,7 +2841,7 @@ export function VibeBoardPage({
                 <Button
                   type="button"
                   size="xs"
-                  className="h-11 px-3 text-xs md:hidden"
+                  className="h-8 px-2.5 text-xs md:hidden"
                   onClick={() => setCreateOpen(true)}
                 >
                   <PlusIcon className="size-3.5" />
@@ -1992,41 +2854,39 @@ export function VibeBoardPage({
           {board ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <div className="contents md:hidden">
-                {snapshot?.usesWorktrees ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={
-                      readyToReleaseItems.length > 0 || failedDeployCount > 0
-                        ? "secondary"
-                        : "outline"
-                    }
-                    className={cn(
-                      "h-11 shrink-0 px-2.5 text-xs",
-                      failedDeployCount > 0
-                        ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
-                        : readyToReleaseItems.length > 0 &&
-                            "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
-                    )}
-                    onClick={() => openReleaseDialog()}
-                  >
-                    <RocketIcon className="size-3.5" />
-                    Release
-                    {failedDeployCount > 0 ? (
-                      <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                        Deploy failed
-                      </span>
-                    ) : activeDeployCount > 0 ? (
-                      <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
-                        Deploying
-                      </span>
-                    ) : readyToReleaseItems.length > 0 ? (
-                      <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                        {readyToReleaseItems.length}
-                      </span>
-                    ) : null}
-                  </Button>
-                ) : null}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={
+                    readyToReleaseItems.length > 0 || failedDeployCount > 0
+                      ? "secondary"
+                      : "outline"
+                  }
+                  className={cn(
+                    "h-8 shrink-0 px-2.5 text-xs",
+                    failedDeployCount > 0
+                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
+                      : readyToReleaseItems.length > 0 &&
+                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
+                  )}
+                  onClick={() => openReleaseDialog()}
+                >
+                  <RocketIcon className="size-3.5" />
+                  Release
+                  {failedDeployCount > 0 ? (
+                    <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                      Deploy failed
+                    </span>
+                  ) : activeDeployCount > 0 ? (
+                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                      Deploying
+                    </span>
+                  ) : readyToReleaseItems.length > 0 ? (
+                    <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                      {readyToReleaseItems.length}
+                    </span>
+                  ) : null}
+                </Button>
 
                 {hasAnyBoardTags || activeTagFilterCount > 0 ? (
                   <Button
@@ -2034,7 +2894,7 @@ export function VibeBoardPage({
                     size="xs"
                     variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
                     className={cn(
-                      "h-11 shrink-0 px-2.5 text-xs",
+                      "h-8 shrink-0 px-2.5 text-xs",
                       activeTagFilterCount > 0 && "border-primary/40 bg-primary/12 text-primary",
                     )}
                     onClick={() => setMobileTagFilterOpen(true)}
@@ -2123,6 +2983,46 @@ export function VibeBoardPage({
                     ))}
                   </SelectPopup>
                 </Select>
+
+                <Select
+                  value={String(board.maxReviewRounds)}
+                  onValueChange={(value) => {
+                    const next = Number(value);
+                    if (
+                      Number.isInteger(next) &&
+                      next >= 1 &&
+                      next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT
+                    ) {
+                      void updateBoard({
+                        environmentId,
+                        input: { projectId, maxReviewRounds: next },
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="Max review rounds"
+                    className="h-8 w-28 shrink-0 text-xs"
+                  >
+                    Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
+                      <SelectItem key={count} value={String(count)}>
+                        Max {count} rounds
+                      </SelectItem>
+                    ))}
+                    {!PRESET_REVIEW_ROUND_COUNTS.includes(
+                      board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
+                    ) ? (
+                      <SelectItem value={String(board.maxReviewRounds)}>
+                        Max {board.maxReviewRounds}{" "}
+                        {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                      </SelectItem>
+                    ) : null}
+                  </SelectPopup>
+                </Select>
               </div>
 
               <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
@@ -2137,7 +3037,7 @@ export function VibeBoardPage({
                   type="button"
                   size="xs"
                   variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
-                  className="h-11 shrink-0 px-2.5 text-xs md:hidden"
+                  className="h-8 shrink-0 px-2.5 text-xs md:hidden"
                   aria-label="Models and board settings"
                   aria-expanded={mobileModelsOpen}
                   aria-controls="vibe-board-model-settings"
@@ -2167,7 +3067,7 @@ export function VibeBoardPage({
                               ? "Auto-apply tags is already running"
                               : "Auto-apply tags to untagged items"
                           }
-                          className="size-11 shrink-0 text-primary md:size-8 pointer-coarse:size-11"
+                          className="h-8 w-8 shrink-0 text-primary"
                           onClick={() => void handleAutoTagBoard()}
                         />
                       }
@@ -2183,49 +3083,45 @@ export function VibeBoardPage({
                 ) : null}
               </div>
 
-              {snapshot?.usesWorktrees ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={
-                    readyToReleaseItems.length > 0 || failedDeployCount > 0
-                      ? "secondary"
-                      : "outline"
-                  }
-                  className={cn(
-                    "max-md:hidden",
-                    failedDeployCount > 0
-                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
-                      : readyToReleaseItems.length > 0 &&
-                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
-                  )}
-                  onClick={() => openReleaseDialog()}
-                >
-                  <RocketIcon className="size-3.5" />
-                  Release
-                  {failedDeployCount > 0 ? (
-                    <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
-                      Deploy failed
-                    </span>
-                  ) : activeDeployCount > 0 ? (
-                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
-                      Deploying
-                    </span>
-                  ) : readyToReleaseItems.length > 0 ? (
-                    <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                      {readyToReleaseItems.length}
-                    </span>
-                  ) : shippingItemsCount > 0 ? (
-                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
-                      {shippingItemsCount}
-                    </span>
-                  ) : releaseApproval === "auto" ? (
-                    <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
-                      Auto
-                    </span>
-                  ) : null}
-                </Button>
-              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant={
+                  readyToReleaseItems.length > 0 || failedDeployCount > 0 ? "secondary" : "outline"
+                }
+                className={cn(
+                  "max-md:hidden",
+                  failedDeployCount > 0
+                    ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
+                    : readyToReleaseItems.length > 0 &&
+                        "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
+                )}
+                onClick={() => openReleaseDialog()}
+              >
+                <RocketIcon className="size-3.5" />
+                Release
+                {failedDeployCount > 0 ? (
+                  <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
+                    Deploy failed
+                  </span>
+                ) : activeDeployCount > 0 ? (
+                  <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                    Deploying
+                  </span>
+                ) : readyToReleaseItems.length > 0 ? (
+                  <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                    {readyToReleaseItems.length}
+                  </span>
+                ) : shippingItemsCount > 0 ? (
+                  <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                    {shippingItemsCount}
+                  </span>
+                ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
+                  <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
+                    Auto
+                  </span>
+                ) : null}
+              </Button>
 
               <Button
                 type="button"
@@ -2261,10 +3157,129 @@ export function VibeBoardPage({
           ) : null}
         </header>
 
+        {blocker || pendingInterrupts ? (
+          <div
+            data-testid="vibe-queue-hold-banner"
+            className={cn(
+              "flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-3 py-2 text-xs md:px-5",
+              isPriorityMergeBlocker
+                ? "border-rose-500/35 bg-rose-500/10 text-rose-950 dark:text-rose-100"
+                : "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100",
+            )}
+          >
+            <div className="flex min-w-0 max-w-full flex-[1_1_12rem] flex-col gap-1.5">
+              <div role="status" aria-label="Queue hold" className="flex min-w-0 items-start gap-2">
+                <AlertTriangleIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "mt-0.5 size-4 shrink-0",
+                    isPriorityMergeBlocker
+                      ? "text-rose-600 dark:text-rose-400"
+                      : "text-amber-600 dark:text-amber-400",
+                  )}
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="line-clamp-2 font-semibold wrap-anywhere">
+                    {blocker
+                      ? isPriorityMergeBlocker
+                        ? `Priority merge blocker · ${blocker.title}`
+                        : `Queue held for ${blocker.title}`
+                      : "Queue held while chats stop"}
+                  </div>
+                  <div
+                    className={cn(
+                      isPriorityMergeBlocker
+                        ? "text-rose-900/80 dark:text-rose-200/85"
+                        : "text-amber-900/80 dark:text-amber-200/85",
+                    )}
+                  >
+                    {queueHoldMessage}
+                  </div>
+                </div>
+              </div>
+              {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
+                <div
+                  role="group"
+                  aria-label="Interrupted chats"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 md:pl-6"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "shrink-0 text-[11px] font-medium",
+                      isPriorityMergeBlocker
+                        ? "text-rose-900/75 dark:text-rose-200/80"
+                        : "text-amber-900/75 dark:text-amber-200/80",
+                    )}
+                  >
+                    Interrupted chats:
+                  </span>
+                  {unconfirmedInterruptThreads.map(({ threadId, title, roleSuffix }) => (
+                    <Link
+                      key={threadId}
+                      to="/$environmentId/$threadId"
+                      params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
+                      className={cn(
+                        "relative inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+                        isPriorityMergeBlocker
+                          ? "border-rose-500/35 bg-rose-500/10 text-rose-950 hover:bg-rose-500/20 dark:border-rose-400/35 dark:bg-rose-400/15 dark:text-rose-100 dark:hover:bg-rose-400/25"
+                          : "border-amber-500/35 bg-amber-500/10 text-amber-950 hover:bg-amber-500/20 dark:border-amber-400/35 dark:bg-amber-400/15 dark:text-amber-100 dark:hover:bg-amber-400/25",
+                      )}
+                    >
+                      <span className="min-w-0 truncate">{title}</span>
+                      {roleSuffix ? (
+                        <span className="shrink-0 opacity-80">{roleSuffix}</span>
+                      ) : null}
+                      <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+            {interruptStopUnconfirmed || blocker ? (
+              <div
+                data-testid="vibe-queue-hold-actions"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
+                {interruptStopUnconfirmed ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={clearingInterruptHold}
+                    className={cn(
+                      "bg-background/80 text-xs",
+                      isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                    )}
+                    onClick={() => void handleClearInterruptHold()}
+                  >
+                    Confirm stopped & release hold
+                  </Button>
+                ) : null}
+                {blocker ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className={cn(
+                      "bg-background/80 text-xs",
+                      isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                    )}
+                    onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
+                  >
+                    Open blocker
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {/* Role model configuration bar + live provider usage strip */}
         {board ? (
           <div
             id="vibe-board-model-settings"
+            ref={settingsScrollRef}
             className={cn(
               "flex min-w-0 flex-col gap-2.5 border-b border-border/70 bg-muted/20 px-3 py-2.5 max-h-[32dvh] shrink-0 overflow-y-auto md:max-h-[min(40dvh,max(12rem,calc(100dvh-30rem)))] md:px-5",
               !mobileModelsOpen && "max-md:hidden",
@@ -2297,7 +3312,7 @@ export function VibeBoardPage({
                 <SelectTrigger
                   size="sm"
                   aria-label="Concurrent agents"
-                  className="min-h-11 w-full min-w-0 text-base sm:min-h-11 sm:text-base"
+                  className="h-9 w-full min-w-0 text-xs"
                 >
                   {board.maxConcurrentAgents} {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
                 </SelectTrigger>
@@ -2330,7 +3345,7 @@ export function VibeBoardPage({
                 <SelectTrigger
                   size="sm"
                   aria-label="Target grade"
-                  className="min-h-11 w-full min-w-0 text-base sm:min-h-11 sm:text-base"
+                  className="h-9 w-full min-w-0 text-xs"
                 >
                   Target {board.targetGrade}
                 </SelectTrigger>
@@ -2340,6 +3355,41 @@ export function VibeBoardPage({
                       Target {grade}
                     </SelectItem>
                   ))}
+                </SelectPopup>
+              </Select>
+
+              <Select
+                value={String(board.maxReviewRounds)}
+                onValueChange={(value) => {
+                  const next = Number(value);
+                  if (Number.isInteger(next) && next >= 1 && next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT) {
+                    void updateBoard({
+                      environmentId,
+                      input: { projectId, maxReviewRounds: next },
+                    });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label="Max review rounds"
+                  className="col-span-2 h-9 w-full min-w-0 text-xs"
+                >
+                  Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                </SelectTrigger>
+                <SelectPopup>
+                  {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
+                    <SelectItem key={count} value={String(count)}>
+                      Max {count} rounds
+                    </SelectItem>
+                  ))}
+                  {!PRESET_REVIEW_ROUND_COUNTS.includes(
+                    board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
+                  ) ? (
+                    <SelectItem value={String(board.maxReviewRounds)}>
+                      Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                    </SelectItem>
+                  ) : null}
                 </SelectPopup>
               </Select>
 
@@ -2353,7 +3403,7 @@ export function VibeBoardPage({
                     input: { projectId, autoDequeue: !autoDequeue },
                   })
                 }
-                className="col-span-2 flex min-h-11 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
+                className="col-span-2 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
               >
                 <span className="font-medium text-foreground">Auto-dequeue queue</span>
                 <span
@@ -2420,7 +3470,6 @@ export function VibeBoardPage({
                                   }}
                                   className={cn(
                                     "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors",
-                                    touchTargetClass,
                                     matches
                                       ? "border-primary/60 bg-primary/12 text-foreground"
                                       : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
@@ -2442,15 +3491,17 @@ export function VibeBoardPage({
 
                   {envProviders.length > 0 ? (
                     <ProviderUsageBar
-                      triggerClassName={touchTargetClass}
                       environmentId={environmentId}
                       providers={envProviders}
                       activities={[]}
-                      selectedModelSelection={effectiveBuilderSelection}
+                      selectedModelSelection={fallbackUsageHeaderTarget.selection}
                       detailsSide="bottom"
                       onRefreshProvider={handleRefreshProvider}
-                      onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+                      onSwitchUser={handleUsageSwitchUser}
                       onUseReset={handleUseProviderReset}
+                      renderAccounts={renderUsageClaudeAccounts}
+                      activeSwitch={accountSwitch.providerAccountSwitch}
+                      onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                     />
                   ) : null}
                 </div>
@@ -2467,7 +3518,6 @@ export function VibeBoardPage({
                       size="xs"
                       variant="ghost"
                       disabled={applyingModels}
-                      touchTarget
                       className="h-6 px-2 text-[11px]"
                       onClick={() => {
                         setDraftBuilder(undefined);
@@ -2484,7 +3534,6 @@ export function VibeBoardPage({
                       type="button"
                       size="xs"
                       disabled={applyingModels}
-                      touchTarget
                       className="h-6 px-2.5 text-[11px]"
                       onClick={() =>
                         void applyModelChanges({
@@ -2506,9 +3555,13 @@ export function VibeBoardPage({
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4">
+            <div
+              data-slot="vibe-role-model-grid"
+              className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4"
+            >
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Builder"
                 subtitle="Writes code and implements each item"
                 icon={<HammerIcon className="size-3.5" />}
@@ -2532,16 +3585,20 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftBuilder(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("builder")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("builder", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Advisor"
                 subtitle="Guides Builder on start & when grades stall"
                 icon={<CompassIcon className="size-3.5" />}
@@ -2568,16 +3625,20 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftAdvisor(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("advisor")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("advisor", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Reviewer"
                 subtitle="Independently grades every submitted round"
                 icon={<ShieldCheckIcon className="size-3.5" />}
@@ -2603,16 +3664,20 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftReviewer(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("reviewer")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("reviewer", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Release"
                 subtitle="Audits final merges, conflicts & version tags"
                 icon={<RocketIcon className="size-3.5" />}
@@ -2638,20 +3703,22 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftRelease(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("release")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("release", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
-            </div>
 
-            {snapshot?.usesWorktrees ? (
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Deploy"
-                subtitle="Runs release deploy workflows & verification"
+                subtitle="Runs workspace and release deployments"
                 icon={<CloudUploadIcon className="size-3.5" />}
                 accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
                 savedSelection={board.deployModelSelection ?? null}
@@ -2675,153 +3742,54 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftDeploy(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("deploy")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
-            ) : null}
+            </div>
+
+            <TicketChatModeSetting
+              key={JSON.stringify([environmentId, projectId])}
+              board={board}
+              environmentId={environmentId}
+              projectId={projectId}
+              settingsScrollRef={settingsScrollRef}
+            />
 
             <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="min-w-0 space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs font-semibold text-foreground">Ticket chat mode</span>
-                  <span
-                    className={cn(
-                      "rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
-                      reuseChats
-                        ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                        : "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300",
-                    )}
-                  >
-                    {reuseChats ? "Cache-friendly" : "Higher usage"}
+                  <span className="text-xs font-semibold text-foreground">Curated agent tags</span>
+                  <span className="rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    {board.allowedTags != null
+                      ? `Custom (${effectiveAllowedTags.length})`
+                      : `Default (${effectiveAllowedTags.length})`}
                   </span>
                 </div>
-                <p className="text-[11px] leading-snug text-muted-foreground">
-                  {reuseChats
-                    ? "1 Builder chat + 2 reusable side chats (Reviewer & Advisor) per ticket, with a single automatic settle when marked Done."
-                    : "Spawns separate top-level threads per review/advisor round and settles each one as it finishes."}
+                <p className="truncate text-[11px] leading-snug text-muted-foreground">
+                  {effectiveAllowedTags.join(", ")}
                 </p>
-              </div>
-              <div
-                role="radiogroup"
-                aria-label="Ticket chat reuse mode"
-                className="inline-flex max-w-full flex-wrap items-center self-start rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:self-center"
-              >
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={reuseChats}
-                        onClick={() => {
-                          if (!reuseChats) {
-                            void updateBoard({
-                              environmentId,
-                              input: { projectId, reuseChats: true },
-                            });
-                          }
-                        }}
-                        className={cn(
-                          "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors max-md:min-h-11 pointer-coarse:min-h-11",
-                          reuseChats
-                            ? "bg-background text-foreground shadow-xs"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      />
-                    }
-                  >
-                    Reuse chats
-                  </TooltipTrigger>
-                  <TooltipPopup>
-                    Default: reuses 1 Builder chat + Reviewer &amp; Advisor side chats per ticket so
-                    prompt cache stays warm, settling once when Done.
-                  </TooltipPopup>
-                </Tooltip>
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={!reuseChats}
-                        onClick={() => {
-                          if (reuseChats) {
-                            void updateBoard({
-                              environmentId,
-                              input: { projectId, reuseChats: false },
-                            });
-                          }
-                        }}
-                        className={cn(
-                          "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors max-md:min-h-11 pointer-coarse:min-h-11",
-                          !reuseChats
-                            ? "bg-amber-500/15 text-amber-900 shadow-xs dark:text-amber-200"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      />
-                    }
-                  >
-                    Fresh per round
-                  </TooltipTrigger>
-                  <TooltipPopup>
-                    Warning: creating fresh threads each round busts prompt cache and uses more
-                    tokens.
-                  </TooltipPopup>
-                </Tooltip>
-              </div>
-            </div>
-            {!reuseChats ? (
-              <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-950 dark:text-amber-200">
-                <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span>
-                  <strong>Prompt cache warning:</strong> Fresh chats per round discard prior
-                  context, bust prompt cache, and consume noticeably more usage than reusing ticket
-                  side chats.
-                </span>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {/* Priority merge blocker alert banner */}
-        {(() => {
-          const priorityBlocker = (snapshot?.items ?? []).find(
-            (item) =>
-              item.mergePriority &&
-              (item.status === "working" ||
-                item.status === "reviewing" ||
-                item.status === "merging"),
-          );
-          if (!priorityBlocker) return null;
-          return (
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-950 dark:text-rose-100 md:px-5">
-              <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-2">
-                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400" />
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="font-medium">
-                    Other board work is paused until the blocker is resolved.
-                  </span>
-                  <span className="truncate" title={priorityBlocker.title}>
-                    Priority merge blocker · {priorityBlocker.title}
-                  </span>
-                </div>
               </div>
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
-                className="border-rose-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
-                onClick={(event) => openItem(priorityBlocker.itemId, event.currentTarget)}
+                aria-label="Manage curated tags"
+                className="self-start shrink-0 text-xs sm:self-center"
+                onClick={() => setManageTagsOpen(true)}
               >
-                Inspect blocker
+                <TagIcon className="size-3" aria-hidden="true" />
+                Manage tags
               </Button>
             </div>
-          );
-        })()}
+          </div>
+        ) : null}
 
         {/* Actionable release bar when passed worktree items await approval */}
         {snapshot?.usesWorktrees && readyToReleaseItems.length > 0 ? (
@@ -2846,7 +3814,7 @@ export function VibeBoardPage({
                 type="button"
                 size="xs"
                 variant="outline"
-                className="border-emerald-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                className="border-emerald-500/40 bg-background/80 text-xs"
                 onClick={() => openReleaseDialog("current")}
               >
                 Review changes
@@ -2854,7 +3822,6 @@ export function VibeBoardPage({
               <Button
                 type="button"
                 size="xs"
-                className="max-md:min-h-11 pointer-coarse:min-h-11"
                 disabled={quickShipping}
                 onClick={() => void handleQuickShipAll()}
               >
@@ -2871,10 +3838,12 @@ export function VibeBoardPage({
             <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-2">
               <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="wrap-anywhere font-medium">{leadAttention.attention.message}</span>
+                <span className="line-clamp-2 wrap-anywhere font-medium leading-snug">
+                  <RedactedInlineText text={leadAttention.attention.message} />
+                </span>
                 <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-                  {columns.needsYou.length > 1 ? (
-                    <span className="shrink-0">{columns.needsYou.length} items need attention</span>
+                  {attentionItems.length > 1 ? (
+                    <span className="shrink-0">{attentionItems.length} items need attention</span>
                   ) : null}
                   <span className="min-w-0 flex-1 truncate" title={leadAttention.title}>
                     {leadAttention.title}
@@ -2887,7 +3856,7 @@ export function VibeBoardPage({
                 type="button"
                 size="xs"
                 variant="outline"
-                className="border-amber-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                className="border-amber-500/40 bg-background/80 text-xs"
                 onClick={(event) => openItem(leadAttention.itemId, event.currentTarget)}
               >
                 Inspect item
@@ -2904,8 +3873,10 @@ export function VibeBoardPage({
             items={snapshot.items}
             filteredCount={filteredItems.length}
             tagStyles={board?.tagStyles}
+            allowedTags={board?.allowedTags}
             filter={tagFilter}
             onChangeFilter={setTagFilter}
+            onOpenManageTags={() => setManageTagsOpen(true)}
             mobilePopupOpen={mobileTagFilterOpen}
             onMobilePopupOpenChange={setMobileTagFilterOpen}
           />
@@ -2946,6 +3917,7 @@ export function VibeBoardPage({
               return (
                 <button
                   key={tab.key}
+                  ref={active ? activeColumnFocus : undefined}
                   type="button"
                   role="tab"
                   id={`${columnId}-tab-${tab.key}`}
@@ -2954,7 +3926,7 @@ export function VibeBoardPage({
                   tabIndex={active ? 0 : -1}
                   onClick={() => setMobileColumn(tab.key)}
                   className={cn(
-                    "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
+                    "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
                     active
                       ? tab.warn
                         ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
@@ -3000,13 +3972,7 @@ export function VibeBoardPage({
                       Solla Code on that machine is updated and connected.
                     </p>
                   </div>
-                  <Button
-                    touchTarget
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => refreshBoard()}
-                  >
+                  <Button type="button" size="sm" variant="outline" onClick={() => refreshBoard()}>
                     <RotateCcwIcon className="size-3.5" />
                     Retry
                   </Button>
@@ -3089,7 +4055,11 @@ export function VibeBoardPage({
                 >
                   {!autoDequeue ? (
                     <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 md:hidden">
-                      <span>Manual dequeue — tap Start on an item</span>
+                      <span>
+                        {blocker || pendingInterrupts
+                          ? "Manual dequeue is on"
+                          : "Manual dequeue — tap Start on an item"}
+                      </span>
                       <button
                         type="button"
                         onClick={() =>
@@ -3098,7 +4068,7 @@ export function VibeBoardPage({
                             input: { projectId, autoDequeue: true },
                           })
                         }
-                        className="min-h-11 min-w-11 shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
+                        className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
                       >
                         Auto
                       </button>
@@ -3176,6 +4146,7 @@ export function VibeBoardPage({
                           label: "Start now",
                           icon: <PlayIcon className="size-4" />,
                           separatorBefore: true,
+                          disabled: heldByBlocker(item),
                           onSelect: () => void handleStartQueuedItem(item),
                         },
                       ];
@@ -3191,6 +4162,7 @@ export function VibeBoardPage({
                           onStart={
                             !autoDequeue ? () => void handleStartQueuedItem(item) : undefined
                           }
+                          startDisabled={heldByBlocker(item)}
                           mobileActions={queuedMobileActions}
                         />
                       );
@@ -3216,28 +4188,54 @@ export function VibeBoardPage({
                   ) : null}
                 </QueueDropColumn>
 
-                {/* Needs you column (only when non-empty) */}
+                {/* Needs you / Cancelled column (only when non-empty) */}
                 {columns.needsYou.length > 0 ? (
                   <div
                     {...columnPanelProps("needs-you")}
                     className={cn(
-                      "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-amber-500/35 md:bg-amber-500/[0.04] md:shadow-2xs",
+                      "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:shadow-2xs",
+                      attentionItems.length > 0
+                        ? "md:border-amber-500/35 md:bg-amber-500/[0.04]"
+                        : "md:border-border/70 md:bg-muted/20",
                       effectiveMobileColumn !== "needs-you" && "max-md:hidden",
                     )}
                   >
-                    <div className="hidden items-center justify-between border-b border-amber-500/25 px-3.5 py-2.5 md:flex">
+                    <div
+                      className={cn(
+                        "hidden items-center justify-between border-b px-3.5 py-2.5 md:flex",
+                        attentionItems.length > 0 ? "border-amber-500/25" : "border-border/70",
+                      )}
+                    >
                       <div className="flex items-center gap-2">
-                        <span className="size-2 rounded-full bg-amber-500" />
-                        <span className="text-xs font-semibold tracking-tight text-amber-800 dark:text-amber-300">
-                          Needs you
+                        {attentionItems.length > 0 ? (
+                          <span className="size-2 rounded-full bg-amber-500" />
+                        ) : null}
+                        <span
+                          className={cn(
+                            "text-xs font-semibold tracking-tight",
+                            attentionItems.length > 0
+                              ? "text-amber-800 dark:text-amber-300"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          {attentionItems.length > 0 ? "Needs you" : "Cancelled"}
                         </span>
-                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-800 dark:text-amber-300">
-                          {columns.needsYou.length}
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
+                            attentionItems.length > 0
+                              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                              : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {attentionItems.length > 0
+                            ? attentionItems.length
+                            : cancelledItems.length}
                         </span>
                       </div>
                     </div>
                     <div className={COLUMN_BODY_CLASS}>
-                      {columns.needsYou.map((item) => (
+                      {attentionItems.map((item) => (
                         <DraggableActiveCard
                           key={item.itemId}
                           item={item}
@@ -3246,16 +4244,40 @@ export function VibeBoardPage({
                           tagStyles={board?.tagStyles}
                           selected={selectedItemId === item.itemId}
                           onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                          mobileActions={[
-                            {
-                              id: "accept-done",
-                              label: "Accept as Done…",
-                              icon: <CheckCircle2Icon className="size-4" />,
-                              onSelect: () => setPendingDoneDropItem(item),
-                            },
-                          ]}
+                          mobileActions={
+                            canAcceptNeedsYouItem(item)
+                              ? [
+                                  {
+                                    id: "accept-done",
+                                    label: "Accept as Done…",
+                                    icon: <CheckCircle2Icon className="size-4" />,
+                                    onSelect: () => setPendingDoneDropItem(item),
+                                  },
+                                ]
+                              : undefined
+                          }
                         />
                       ))}
+                      {cancelledItems.length > 0 ? (
+                        <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
+                          {attentionItems.length > 0 ? (
+                            <h3 className="text-xs font-medium text-muted-foreground">
+                              Cancelled ({cancelledItems.length})
+                            </h3>
+                          ) : null}
+                          {cancelledItems.map((item) => (
+                            <VibeItemCard
+                              key={item.itemId}
+                              item={item}
+                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                              latestReview={undefined}
+                              tagStyles={board?.tagStyles}
+                              selected={selectedItemId === item.itemId}
+                              onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                            />
+                          ))}
+                        </section>
+                      ) : null}
                     </div>
                   </div>
                 ) : null}
@@ -3264,7 +4286,7 @@ export function VibeBoardPage({
                 <InProgressDropColumn
                   hidden={effectiveMobileColumn !== "in-progress"}
                   panelProps={columnPanelProps("in-progress")}
-                  draggingQueuedItem={draggingQueuedItem}
+                  draggingQueuedItem={draggingQueuedItem && !heldByBlocker(draggingItem)}
                   header={
                     <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
                       <div className="flex items-center gap-2">
@@ -3314,11 +4336,13 @@ export function VibeBoardPage({
                       icon={<HammerIcon className="size-4" />}
                       title="No active builders"
                       description={
-                        !isSchedulerEnabled
-                          ? "Board is paused. Resume the board to start queued items automatically."
-                          : autoDequeue
-                            ? "Queued items start automatically while the board is enabled."
-                            : "Manual dequeue is on — click Start on a queued item or drag it here."
+                        blocker || pendingInterrupts
+                          ? queueHoldMessage
+                          : !isSchedulerEnabled
+                            ? "Board is paused. Resume the board to start queued items automatically."
+                            : autoDequeue
+                              ? "Queued items start automatically while the board is enabled."
+                              : "Manual dequeue is on — click Start on a queued item or drag it here."
                       }
                     />
                   ) : null}
@@ -3433,8 +4457,8 @@ export function VibeBoardPage({
                             </TooltipTrigger>
                             <TooltipPopup>
                               {releaseApproval === "auto"
-                                ? "Auto-merge is ON: Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
-                                : "Manual release (default): Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                                ? "Auto-merge (default): Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
+                                : "Manual release: Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
                             </TooltipPopup>
                           </Tooltip>
                           <button
@@ -3445,7 +4469,9 @@ export function VibeBoardPage({
                           >
                             <GitBranchIcon className="size-2.5 shrink-0" />
                             <span className="truncate">
-                              {board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                              <RedactedInlineText
+                                text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                              />
                             </span>
                           </button>
                         </div>
@@ -3484,7 +4510,7 @@ export function VibeBoardPage({
                       <button
                         type="button"
                         onClick={() => setShowShippedArchive((prev) => !prev)}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] max-md:min-h-11 pointer-coarse:min-h-11 font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                       >
                         <span className="inline-flex items-center gap-1.5">
                           <RocketIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
@@ -3522,31 +4548,80 @@ export function VibeBoardPage({
           environmentId={environmentId}
           workspaceRoot={project?.workspaceRoot}
           item={selectedItem}
+          activationHold={heldByBlocker(selectedItem) ? queueHoldMessage : null}
           notes={notesByItem.get(selectedItem.itemId) ?? []}
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
           tagStyles={board?.tagStyles}
+          allowedTags={board?.allowedTags}
           autoTagRunning={autoTagRunning}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
-          returnFocus={() =>
-            detailTriggerRef.current?.isConnected
-              ? detailTriggerRef.current
-              : boardHeaderRef.current
-          }
+          onOpenDeployHistory={(resolveTarget) => {
+            const recovery = selectedItem.deployRecovery;
+            if (!recovery) return;
+            openReleaseDialog(
+              "history",
+              resolveTarget,
+              recovery.capacityHold &&
+                snapshot?.deployHolds?.some((hold) => hold.itemId === selectedItem.itemId)
+                ? { holdItemId: selectedItem.itemId }
+                : { releaseId: recovery.releaseId },
+            );
+          }}
+          fallbackFocus={activeColumnFocus}
+          returnFocus={() => {
+            const candidates = [
+              detailTriggerRef.current,
+              document.getElementById(vibeItemCardFocusId(selectedItem.itemId)),
+              activeColumnFocus.current,
+              boardHeaderRef.current,
+            ];
+            return (
+              candidates.find(
+                (element): element is HTMLElement =>
+                  element instanceof HTMLElement &&
+                  element.isConnected &&
+                  !element.closest("[hidden]") &&
+                  element.getClientRects().length > 0,
+              ) ?? null
+            );
+          }}
           onClose={() => setSelectedItemId(null)}
         />
       ) : null}
 
-      {snapshot?.usesWorktrees ? (
+      {snapshot ? (
+        <VibeManageTagsDialog
+          open={manageTagsOpen}
+          onOpenChange={setManageTagsOpen}
+          environmentId={environmentId}
+          projectId={projectId}
+          allowedTags={board?.allowedTags}
+          tagStyles={board?.tagStyles}
+          items={snapshot.items}
+          autoTagRunning={autoTagRunning}
+        />
+      ) : null}
+
+      {snapshot ? (
         <VibeReleaseDialog
           open={releaseOpen}
           initialTab={releaseInitialTab}
+          initialHistoryReleaseId={releaseHistoryTarget?.releaseId}
+          heldReleaseIds={
+            releaseHistoryTarget?.holdItemId
+              ? snapshot.deployHolds
+                  ?.filter((hold) => hold.itemId === releaseHistoryTarget.holdItemId)
+                  .map((hold) => hold.releaseId)
+              : undefined
+          }
           onOpenChange={setReleaseOpen}
           onCloseComplete={handleReleaseCloseComplete}
           environmentId={environmentId}
           projectId={projectId}
           projectTitle={project?.title ?? "Vibe board"}
           workspaceRoot={project?.workspaceRoot}
+          repositorySnapshot={snapshot}
           releaseApproval={releaseApproval}
           releaseModelSelection={board?.releaseModelSelection ?? null}
           fallbackReleaseSelection={effectiveReviewerSelection}
@@ -3554,8 +4629,22 @@ export function VibeBoardPage({
           deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
           deployPrompt={board?.deployPrompt ?? null}
           deployModelSelection={board?.deployModelSelection ?? null}
+          activeAccountSwitch={accountSwitch.providerAccountSwitch}
+          addingAccount={claudeAccounts.addingClaudeAccount}
+          environmentLabel={boardEnvironmentLabel}
+          onSwitchReleaseProviderAccount={requestRoleProviderAccountSwitch("releaseDialog")}
+          onSwitchDeployProviderAccount={requestRoleProviderAccountSwitch("deployDialog")}
+          onSignInAccount={(instanceId) =>
+            void accountSwitch.beginProviderAccountSwitch(instanceId)
+          }
+          onAddReleaseAccount={(model) => triggerAddClaudeAccount("releaseDialog", model)}
+          onAddDeployAccount={(model) => triggerAddClaudeAccount("deployDialog", model)}
+          onRemoveAccount={claudeAccounts.removeClaudeAccount}
+          onManageAccounts={manageProviderAccounts}
+          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
           recentReleases={snapshot.recentReleases ?? []}
-          activeDeployCount={snapshot.activeDeployCount}
+          failedDeployTotal={snapshot.failedDeployCount}
+          activeDeployTotal={snapshot.activeDeployCount}
           instanceEntries={instanceEntries}
           envProviders={envProviders}
           environmentSettings={environmentSettings}
@@ -3574,12 +4663,17 @@ export function VibeBoardPage({
         open={pendingDoneDropItem !== null}
         onOpenChange={(open) => !open && setPendingDoneDropItem(null)}
       >
-        <DialogContent className="sm:max-w-md" closeButtonTouchTarget>
+        <DialogContent className="sm:max-w-md">
           {(() => {
             const targetItem = pendingDoneDropItem;
             if (!targetItem) return null;
             const graded = (reviewsByItem.get(targetItem.itemId) ?? [])
-              .filter((entry) => entry.grades.length > 0 && entry.status !== "invalid")
+              .filter(
+                (entry) =>
+                  entry.grades.length > 0 &&
+                  entry.status !== "invalid" &&
+                  entry.status !== "paused",
+              )
               .toSorted((left, right) => right.round - left.round)[0];
             const lowest = graded ? lowestVibeGrade(graded.grades) : null;
             const hasInProgressWork =
@@ -3609,7 +4703,6 @@ export function VibeBoardPage({
                 </DialogHeader>
                 <DialogFooter>
                   <Button
-                    touchTarget
                     type="button"
                     size="sm"
                     variant="ghost"
@@ -3619,7 +4712,6 @@ export function VibeBoardPage({
                     Cancel
                   </Button>
                   <Button
-                    touchTarget
                     type="button"
                     size="sm"
                     disabled={acceptingDoneDrop}
@@ -3672,7 +4764,7 @@ export function VibeBoardPage({
       </Dialog>
 
       <Dialog open={customAgentsOpen} onOpenChange={setCustomAgentsOpen}>
-        <DialogContent className="sm:max-w-xs" closeButtonTouchTarget>
+        <DialogContent className="sm:max-w-xs">
           <DialogHeader>
             <DialogTitle className="text-base">Custom concurrent agents</DialogTitle>
             <DialogDescription className="text-xs">
@@ -3683,7 +4775,7 @@ export function VibeBoardPage({
           <DialogPanel className="flex flex-col gap-2">
             <Input
               type="number"
-              className="sm:max-md:[&_input]:h-11 sm:max-md:[&_input]:text-base"
+              className="sm:max-md:[&_input]:text-base"
               inputMode="numeric"
               min={1}
               max={VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}
@@ -3720,16 +4812,10 @@ export function VibeBoardPage({
             ) : null}
           </DialogPanel>
           <DialogFooter>
-            <Button
-              touchTarget
-              type="button"
-              variant="ghost"
-              onClick={() => setCustomAgentsOpen(false)}
-            >
+            <Button type="button" variant="ghost" onClick={() => setCustomAgentsOpen(false)}>
               Cancel
             </Button>
             <Button
-              touchTarget
               type="button"
               onClick={() => {
                 const parsed = Number.parseInt(customAgentsInput.trim(), 10);
@@ -3756,23 +4842,18 @@ export function VibeBoardPage({
         </DialogContent>
       </Dialog>
 
-      {/* Provider account switch dialogs */}
-      <ProviderAccountSwitchConfirmation
-        open={accountSwitch.pendingProviderAccountSwitchInstanceId !== null}
-        environmentLabel={config?.environment.label ?? null}
-        authenticationPaused={false}
+      <ProviderAccountActionDialog
+        environmentId={environmentId}
+        environmentLabel={boardEnvironmentLabel}
+        providers={envProviders}
+        pending={accountSwitch.pendingProviderAccountAction}
         onClose={accountSwitch.clearPendingProviderAccountSwitch}
-        onConfirm={() => {
-          const targetId = accountSwitch.pendingProviderAccountSwitchInstanceId;
-          accountSwitch.clearPendingProviderAccountSwitch();
-          if (targetId) {
-            void accountSwitch.beginProviderAccountSwitch(targetId);
-          }
-        }}
+        onConfirm={accountSwitch.confirmProviderAccountSwitch}
+        renderClaudeAccounts={renderDialogClaudeAccounts}
       />
       {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
         <ProviderAccountSwitchOverlay
-          environmentLabel={config?.environment.label}
+          environmentLabel={boardEnvironmentLabel ?? undefined}
           state={accountSwitch.providerAccountSwitch}
           provider={
             envProviders.find(
@@ -3789,13 +4870,7 @@ export function VibeBoardPage({
               ? accountSwitch.openProviderAuthenticationLinkHere
               : undefined
           }
-          onRetry={() => {
-            if (accountSwitch.providerAccountSwitch) {
-              accountSwitch.retryProviderAccountSwitch(
-                accountSwitch.providerAccountSwitch.instanceId,
-              );
-            }
-          }}
+          onRetry={accountSwitch.retryProviderAccountSwitch}
           onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
         />
       ) : null}
@@ -3805,7 +4880,6 @@ export function VibeBoardPage({
         <DialogContent
           focusPopupOnOpen
           className="max-w-lg"
-          closeButtonTouchTarget
           onPaste={handleCreateDialogPaste}
           onDragOver={(event) => {
             if (Array.from(event.dataTransfer.types).includes("Files")) {
@@ -3857,7 +4931,7 @@ export function VibeBoardPage({
                     setCreateError(null);
                   }}
                   className={cn(
-                    "inline-flex min-h-11 items-center gap-1 rounded-md px-2.5 py-1 font-medium md:pointer-fine:min-h-0 transition-colors",
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
                     createMode === "auto"
                       ? "bg-background text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -3879,7 +4953,7 @@ export function VibeBoardPage({
                     setCreateError(null);
                   }}
                   className={cn(
-                    "inline-flex min-h-11 items-center gap-1 rounded-md px-2.5 py-1 font-medium md:pointer-fine:min-h-0 transition-colors",
+                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
                     createMode === "manual"
                       ? "bg-background text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -3898,8 +4972,8 @@ export function VibeBoardPage({
           </DialogHeader>
           <DialogPanel className="flex flex-col gap-4">
             {createError ? (
-              <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                {createError}
+              <div className="rounded-lg border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs leading-snug text-destructive">
+                <VibeCollapsibleText text={createError} expandLabel="Show full error" />
               </div>
             ) : null}
 
@@ -3922,15 +4996,16 @@ export function VibeBoardPage({
                     </div>
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <ProviderModelPicker
+                        environmentId={environmentId}
                         activeInstanceId={effectiveAutoIntakeSelection.instanceId}
                         model={effectiveAutoIntakeSelection.model}
                         lockedProvider={null}
                         instanceEntries={instanceEntries}
                         modelOptionsByInstance={autoIntakeModelOptionsByInstance}
                         triggerVariant="outline"
-                        triggerClassName="h-9 max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                        triggerClassName="h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         triggerAriaLabel="Auto-route model"
-                        onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                        onSwitchProviderAccount={requestRoleProviderAccountSwitch("autoIntake")}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveAutoIntakeSelection,
@@ -3949,7 +5024,7 @@ export function VibeBoardPage({
                         modelOptions={effectiveAutoIntakeSelection.options}
                         allowPromptInjectedEffort={false}
                         triggerVariant="outline"
-                        triggerClassName="h-9 max-md:min-h-11 pointer-coarse:min-h-11 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                        triggerClassName="h-9 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         onModelOptionsChange={(nextOptions) => {
                           updateAutoIntakeModel(
                             createModelSelection(
@@ -3961,13 +5036,13 @@ export function VibeBoardPage({
                         }}
                       />
                       <ProviderAccountSwitcher
-                        triggerClassName={touchTargetClass}
                         providers={envProviders}
                         activeInstanceId={effectiveAutoIntakeSelection.instanceId}
                         activeSwitch={accountSwitch.providerAccountSwitch}
                         activeModel={effectiveAutoIntakeSelection.model}
                         environmentId={environmentId}
-                        onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+                        triggerLabel="Auto-route provider account"
+                        onSwitchUser={requestRoleProviderAccountSwitch("autoIntake")}
                         onUseAccount={(instanceId, model) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveAutoIntakeSelection,
@@ -3979,7 +5054,13 @@ export function VibeBoardPage({
                         onSignInAccount={(instanceId) =>
                           void accountSwitch.beginProviderAccountSwitch(instanceId)
                         }
-                        onManageAccounts={() => void navigate({ to: "/settings" })}
+                        addingAccount={claudeAccounts.addingClaudeAccount}
+                        onAddAccount={() =>
+                          triggerAddClaudeAccount("autoIntake", effectiveAutoIntakeSelection.model)
+                        }
+                        selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                        onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                        onManageAccounts={manageProviderAccounts}
                         onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                       />
                     </div>
@@ -4056,7 +5137,7 @@ export function VibeBoardPage({
                       <SelectTrigger
                         size="sm"
                         aria-label="New item type"
-                        className="w-full min-w-0 text-base sm:text-xs max-md:min-h-11 max-md:text-base pointer-coarse:min-h-11 pointer-coarse:text-base"
+                        className="w-full min-w-0 text-xs"
                       >
                         {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
                       </SelectTrigger>
@@ -4083,7 +5164,7 @@ export function VibeBoardPage({
                       <SelectTrigger
                         size="sm"
                         aria-label="New item priority"
-                        className="w-full min-w-0 text-base sm:text-xs max-md:min-h-11 max-md:text-base pointer-coarse:min-h-11 pointer-coarse:text-base"
+                        className="w-full min-w-0 text-xs"
                       >
                         {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
                       </SelectTrigger>
@@ -4135,7 +5216,7 @@ export function VibeBoardPage({
                         key={tag}
                         className={cn(
                           "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
-                          vibeCustomTagClassName(tag),
+                          vibeCustomTagClassName(tag, board?.tagStyles),
                         )}
                       >
                         <span className="min-w-0 truncate">{tag}</span>
@@ -4145,7 +5226,7 @@ export function VibeBoardPage({
                           onClick={() =>
                             setNewTags((prev) => prev.filter((entry) => entry !== tag))
                           }
-                          className="grid size-11 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100 md:pointer-fine:size-4"
+                          className="grid size-4 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100"
                         >
                           <XIcon className="size-2.5" />
                         </button>
@@ -4168,10 +5249,31 @@ export function VibeBoardPage({
                         }}
                         placeholder="+ Add tag (Enter)"
                         aria-label="Add tag"
-                        className="h-11 min-w-0 max-w-full flex-[1_1_10rem] rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-base md:pointer-fine:h-7 md:pointer-fine:text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                        className="h-8 min-w-0 max-w-full flex-[1_1_10rem] rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-base md:pointer-fine:h-7 md:pointer-fine:text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                       />
                     ) : null}
                   </div>
+                  {availableManualCuratedTags.length > 0 &&
+                  newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
+                    <div
+                      role="group"
+                      aria-label="Curated tags"
+                      className="flex flex-wrap items-center gap-1"
+                    >
+                      {availableManualCuratedTags.map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          aria-label={`Add tag ${tag}`}
+                          onClick={() => addDraftTag(tag)}
+                          className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
+                        >
+                          <PlusIcon className="size-2.5 opacity-70" aria-hidden="true" />
+                          <span>{tag}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             )}
@@ -4196,7 +5298,6 @@ export function VibeBoardPage({
                   }}
                 />
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -4226,7 +5327,7 @@ export function VibeBoardPage({
                         type="button"
                         aria-label={`Remove ${upload.name}`}
                         onClick={() => removeNewAttachment(id)}
-                        className="absolute top-1 right-1 flex size-11 items-center md:pointer-fine:size-5 justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
+                        className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
                       >
                         <XIcon className="size-3" />
                       </button>
@@ -4250,7 +5351,6 @@ export function VibeBoardPage({
             </span>
             <div className="flex flex-col-reverse gap-2 sm:flex-row max-md:in-[[data-keyboard-open=true]]:flex-row max-md:in-[[data-keyboard-open=true]]:justify-end">
               <Button
-                touchTarget
                 type="button"
                 variant="ghost"
                 disabled={creating}
@@ -4260,7 +5360,6 @@ export function VibeBoardPage({
               </Button>
               {createMode === "auto" ? (
                 <Button
-                  touchTarget
                   type="button"
                   disabled={
                     creating || (autoPrompt.trim().length === 0 && newAttachments.length === 0)
@@ -4272,7 +5371,6 @@ export function VibeBoardPage({
                 </Button>
               ) : (
                 <Button
-                  touchTarget
                   type="button"
                   disabled={creating || newTitle.trim().length === 0}
                   onClick={() => void handleCreateItem()}

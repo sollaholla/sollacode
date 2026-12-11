@@ -12,6 +12,7 @@ import { memo, useState, type ReactNode } from "react";
 
 import { cn } from "../../lib/utils";
 import { ExternalProviderIcon } from "../Icons";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
 import {
   Menu,
@@ -328,7 +329,7 @@ export const ThreadPausedCard = memo(function ThreadPausedCard(props: {
         {detailsOpen ? (
           <div className="mt-3 space-y-2 rounded-lg border border-border/60 bg-muted/30 p-2.5 sm:ms-11">
             <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-muted-foreground">
-              {props.detail}
+              <RedactedInlineText text={props.detail} />
             </p>
             <div className="flex flex-wrap items-center gap-1">
               <Button type="button" size="xs" variant="outline" onClick={props.onResetSession}>

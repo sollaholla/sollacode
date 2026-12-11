@@ -11,6 +11,7 @@ import {
   type ServerConfigStreamProviderStatusesEvent,
   type ServerConfigStreamProviderStatusesPatchEvent,
 } from "@t3tools/contracts";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import { HttpClient } from "effect/unstable/http";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
@@ -45,6 +46,8 @@ type ConfigAndProviderServerHandlers = Pick<
   | typeof WS_METHODS.serverRefreshProviders
   | typeof WS_METHODS.serverConsumeProviderUsageReset
   | typeof WS_METHODS.serverStartProviderAccountSwitch
+  | typeof WS_METHODS.serverLegacyStartProviderAccountSwitch
+  | typeof WS_METHODS.serverCreateClaudeAccount
   | typeof WS_METHODS.serverGetProviderAccountSwitch
   | typeof WS_METHODS.serverOpenProviderAccountSwitchAuthLink
   | typeof WS_METHODS.serverSubmitProviderAccountSwitchCode
@@ -129,6 +132,7 @@ export const makeConfigAndProviderServerHandlers = (
         shellResumeCompletionMarker: true,
         shellPendingWorkUpdates: true,
         vibeBoards: true,
+        providerAccountManagement: true,
         threadResumeCompletionMarker: true,
         storageCleanupThreads: true,
         storageCleanupAskChats: true,
@@ -190,8 +194,39 @@ export const makeConfigAndProviderServerHandlers = (
       [WS_METHODS.serverStartProviderAccountSwitch]: (input) =>
         observeRpcEffect(
           WS_METHODS.serverStartProviderAccountSwitch,
-          providerAccountSwitch.start(input.instanceId),
+          providerAccountSwitch.start(input),
           { "rpc.aggregate": "server" },
+        ),
+      [WS_METHODS.serverLegacyStartProviderAccountSwitch]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.serverLegacyStartProviderAccountSwitch,
+          providerAccountSwitch.start({ ...input, intent: "sign-in", legacyClient: true }),
+          { "rpc.aggregate": "server" },
+        ),
+      [WS_METHODS.serverCreateClaudeAccount]: () =>
+        observeRpcEffect(
+          WS_METHODS.serverCreateClaudeAccount,
+          Effect.scoped(
+            Effect.gen(function* () {
+              const changes = yield* providerRegistry.subscribeChanges;
+              const created = yield* serverSettings.createClaudeAccount;
+              const currentProviders = yield* providerRegistry.getProviders;
+              if (currentProviders.some((provider) => provider.instanceId === created.instanceId)) {
+                return created;
+              }
+              yield* changes.pipe(
+                Stream.filter((providers) =>
+                  providers.some((provider) => provider.instanceId === created.instanceId),
+                ),
+                Stream.runHead,
+                Effect.timeoutOption(Duration.seconds(5)),
+              );
+              return created;
+            }),
+          ),
+          {
+            "rpc.aggregate": "server",
+          },
         ),
       [WS_METHODS.serverGetProviderAccountSwitch]: (input) =>
         observeRpcEffect(
@@ -204,7 +239,14 @@ export const makeConfigAndProviderServerHandlers = (
           WS_METHODS.serverOpenProviderAccountSwitchAuthLink,
           Effect.gen(function* () {
             const state = yield* providerAccountSwitch.get(input);
-            if (!state || !state.authUrl) {
+            const isActive =
+              state !== null &&
+              (state.status === "logging_out" ||
+                state.status === "starting_login" ||
+                state.status === "waiting_for_authentication" ||
+                state.status === "waiting_for_code" ||
+                state.status === "refreshing_account");
+            if (!state || !isActive || !state.authUrl) {
               return yield* new ProviderAccountSwitchError({
                 instanceId: input.instanceId,
                 reason: "The provider login link is not available yet.",
@@ -277,10 +319,23 @@ export const makeConfigAndProviderServerHandlers = (
       [WS_METHODS.serverUpdateSettings]: ({ patch }) =>
         observeRpcEffect(
           WS_METHODS.serverUpdateSettings,
-          (serverSettingsPatchRequiresTerminalScope(patch)
-            ? ctx.authorizeEffect(AuthTerminalOperateScope, serverSettings.updateSettings(patch))
-            : serverSettings.updateSettings(patch)
-          ).pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
+          Effect.suspend(() => {
+            const update = Effect.gen(function* () {
+              if (patch.providerInstances !== undefined) {
+                return yield* new ServerSettingsError({
+                  settingsPath: "provider settings",
+                  operation: "normalize",
+                  detail: "Update your Solla Code client to edit provider instances safely.",
+                  cause: "The client sent a complete provider map without a revision.",
+                });
+              }
+              const settings = yield* serverSettings.updateSettings(patch);
+              return ServerSettings.redactServerSettingsForClient(settings);
+            });
+            return serverSettingsPatchRequiresTerminalScope(patch)
+              ? ctx.authorizeEffect(AuthTerminalOperateScope, update)
+              : update;
+          }),
           {
             "rpc.aggregate": "server",
           },

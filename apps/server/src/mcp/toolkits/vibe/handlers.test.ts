@@ -326,6 +326,7 @@ it.effect(
       const projectId = ProjectId.make("project-acme");
       const updates: Array<unknown> = [];
       const shipped: Array<unknown> = [];
+      const deployRequests: Array<unknown> = [];
       const fakeProvider = {
         instanceId: ProviderInstanceId.make("antigravity"),
         driver: "antigravity",
@@ -382,6 +383,39 @@ it.effect(
         Layer.mock(VibeBoards)({
           store: {} as VibeBoardsShape["store"],
           git: {} as VibeBoardsShape["git"],
+          snapshot: () =>
+            Effect.succeed({
+              board: {
+                projectId,
+                status: "running" as const,
+                maxConcurrentAgents: 2,
+                targetGrade: "A" as const,
+                maxReviewRounds: 6,
+                modelSelection: null,
+                advisorModelSelection: null,
+                reviewerModelSelection: null,
+                releaseModelSelection: null,
+                releaseApproval: "auto" as const,
+                targetBranch: null,
+                autoReleaseReview: true,
+                deployMode: "manual" as const,
+                deployWorkflowFiles: [],
+                deployPrompt: null,
+                deployModelSelection: null,
+                autoDequeue: true,
+                reuseChats: true,
+                tagStyles: {},
+                createdAt: "2026-12-10T00:00:00.000Z",
+                updatedAt: "2026-12-10T00:00:00.000Z",
+              },
+              items: [],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            }),
           ensureBoard: () =>
             Effect.succeed({
               projectId,
@@ -393,7 +427,7 @@ it.effect(
               advisorModelSelection: null,
               reviewerModelSelection: null,
               releaseModelSelection: null,
-              releaseApproval: "manual",
+              releaseApproval: "auto",
               targetBranch: null,
               autoReleaseReview: true,
               deployMode: "manual",
@@ -420,8 +454,9 @@ it.effect(
                   advisorModelSelection: input.advisorModelSelection ?? null,
                   reviewerModelSelection: input.reviewerModelSelection ?? null,
                   releaseModelSelection: input.releaseModelSelection ?? null,
-                  releaseApproval: input.releaseApproval ?? "manual",
+                  releaseApproval: input.releaseApproval ?? "auto",
                   targetBranch: input.targetBranch ?? null,
+                  gitRepoPath: input.gitRepoPath ?? null,
                   autoReleaseReview: input.autoReleaseReview ?? true,
                   deployMode: input.deployMode ?? "manual",
                   deployWorkflowFiles: input.deployWorkflowFiles ?? [],
@@ -451,27 +486,76 @@ it.effect(
               };
             }),
           deployRelease: (input) =>
-            Effect.succeed({
-              releaseId: input.releaseId,
-              projectId,
-              baseBranch: "main",
-              releaseVersion: "v1.0.0" as never,
-              status: "shipped" as const,
-              autoApproved: false,
-              itemIds: [],
-              itemTitles: [],
-              landedCommits: [],
-              createdAt: "2026-12-10T00:00:00.000Z",
-              shippedAt: "2026-12-10T00:05:00.000Z",
-              deployStatus: "queued" as const,
-              deployThreadId: null,
-              deploySummary: null,
-              deployError: null,
-              deployStartedAt: null,
-              deployCompletedAt: null,
-            }),
+            "releaseId" in input && input.releaseId === ("rel-superseded" as never)
+              ? Effect.fail(
+                  new VibeInvalidRequestError({
+                    detail:
+                      "Cannot deploy a release older than the latest deployed release (v1.0.2).",
+                  }),
+                )
+              : Effect.sync(() => {
+                  deployRequests.push(input);
+                  return {
+                    releaseId:
+                      "releaseId" in input ? input.releaseId : ("workspace-deploy" as never),
+                    projectId,
+                    workspaceRoot: "workspaceRoot" in input ? input.workspaceRoot : null,
+                    baseBranch: "main",
+                    releaseVersion: "v1.0.0" as never,
+                    status: "shipped" as const,
+                    autoApproved: false,
+                    itemIds: [],
+                    itemTitles: [],
+                    landedCommits: [],
+                    createdAt: "2026-12-10T00:00:00.000Z",
+                    shippedAt: "2026-12-10T00:05:00.000Z",
+                    deployStatus: "queued" as const,
+                    deployThreadId: null,
+                    deploySummary: null,
+                    deployError: null,
+                    deployStartedAt: null,
+                    deployCompletedAt: null,
+                    deployFailureAcknowledgedAt: null,
+                    supersededByDeploy: false,
+                  };
+                }),
+          releaseHistory: (input) => {
+            assert.strictEqual(input.projectId, projectId);
+            assert.strictEqual(input.failuresOnly, true);
+            return Effect.succeed({ releases: [], next: null });
+          },
+          acknowledgeDeployFailure: (input) =>
+            input.projectId !== projectId
+              ? Effect.fail(
+                  new VibeInvalidRequestError({ detail: "Release belongs to another board." }),
+                )
+              : Effect.succeed({
+                  releaseId: input.releaseId,
+                  projectId,
+                  baseBranch: "main",
+                  releaseVersion: "v1.0.0" as never,
+                  status: "shipped" as const,
+                  autoApproved: false,
+                  itemIds: [],
+                  itemTitles: [],
+                  landedCommits: [],
+                  createdAt: "2026-12-10T00:00:00.000Z",
+                  shippedAt: "2026-12-10T00:05:00.000Z",
+                  deployStatus: "failed" as const,
+                  deployThreadId: input.deployThreadId,
+                  deploySummary: null,
+                  deployError: null,
+                  deployStartedAt: null,
+                  deployCompletedAt: input.deployCompletedAt,
+                  deployFailureAcknowledgedAt: "2026-12-10T00:10:00.000Z",
+                }),
         }),
       );
+
+      const loaded = yield* handleVibeBoard({ action: "get_board" }).pipe(Effect.provide(layer));
+      assert.strictEqual(loaded.action, "get_board");
+      assert.strictEqual(loaded.board?.board.releaseApproval, "auto");
+      assert.include(loaded.detail, "releaseApproval=auto");
 
       const usage = yield* handleVibeBoard({ action: "provider_usage" }).pipe(
         Effect.provide(layer),
@@ -479,9 +563,19 @@ it.effect(
       assert.strictEqual(usage.action, "provider_usage");
       assert.strictEqual(usage.providers?.length, 1);
 
+      // Omitting releaseApproval preserves the default "auto" mode in update_board responses.
+      const updatedDefault = yield* handleVibeBoard({
+        action: "update_board",
+        maxConcurrentAgents: 2,
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(updatedDefault.action, "update_board");
+      assert.strictEqual(updatedDefault.board?.board.releaseApproval, "auto");
+      assert.include(updatedDefault.detail, "releaseApproval=auto");
+
       const updated = yield* handleVibeBoard({
         action: "update_board",
         releaseApproval: "manual",
+        gitRepoPath: "./app",
         deployMode: "auto",
         deployWorkflowFiles: [".github/workflows/deploy.yml" as never],
         deployPrompt: "Verify health check.",
@@ -491,14 +585,27 @@ it.effect(
         deployModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "high" },
       }).pipe(Effect.provide(layer));
       assert.strictEqual(updated.action, "update_board");
-      assert.deepStrictEqual((updates[0] as { modelSelection?: unknown }).modelSelection, {
+      assert.include(updated.detail, "releaseApproval=manual");
+      assert.strictEqual(updated.board?.board.gitRepoPath, "./app");
+      assert.include(updates[1] as object, { gitRepoPath: "./app" });
+      const cleared = yield* handleVibeBoard({
+        action: "update_board",
+        gitRepoPath: null,
+        expectedGitRepoPath: "/workspace/app",
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(cleared.board?.board.gitRepoPath, null);
+      assert.include(updates[2] as object, {
+        gitRepoPath: null,
+        expectedGitRepoPath: "/workspace/app",
+      });
+      assert.deepStrictEqual((updates[1] as { modelSelection?: unknown }).modelSelection, {
         instanceId: "antigravity",
         model: "gemini-4-neon",
         options: [{ id: "effort", value: "medium" }],
       });
-      assert.strictEqual((updates[0] as { deployMode?: unknown }).deployMode, "auto");
+      assert.strictEqual((updates[1] as { deployMode?: unknown }).deployMode, "auto");
       assert.deepStrictEqual(
-        (updates[0] as { deployModelSelection?: unknown }).deployModelSelection,
+        (updates[1] as { deployModelSelection?: unknown }).deployModelSelection,
         {
           instanceId: "antigravity",
           model: "gemini-4-neon",
@@ -506,11 +613,13 @@ it.effect(
         },
       );
 
-      const release = yield* handleVibeBoard({ action: "ship_release" }).pipe(
-        Effect.provide(layer),
-      );
+      const release = yield* handleVibeBoard({
+        action: "ship_release",
+        expectedRepositoryRoot: "/workspace/repository",
+      }).pipe(Effect.provide(layer));
       assert.strictEqual(release.action, "ship_release");
       assert.strictEqual(shipped.length, 1);
+      assert.include(shipped[0] as object, { repositoryRoot: "/workspace/repository" });
 
       const deployed = yield* handleVibeBoard({
         action: "deploy_release",
@@ -518,5 +627,270 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.strictEqual(deployed.action, "deploy_release");
       assert.strictEqual(deployed.release?.deployStatus, "queued");
+      const standalone = yield* handleVibeBoard({
+        action: "deploy_release",
+        expectedWorkspaceRoot: "/workspace/deploy",
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(standalone.release?.releaseId, "workspace-deploy");
+      assert.strictEqual(standalone.release?.workspaceRoot, "/workspace/deploy");
+      const canceled = yield* handleVibeBoard({
+        action: "deploy_release",
+        releaseId: "rel-1" as never,
+        cancelPending: true,
+      }).pipe(Effect.provide(layer));
+      assert.include(canceled.detail, "Canceled pending automatic deploy");
+      assert.deepEqual(deployRequests[2], { releaseId: "rel-1", cancelPending: true });
+
+      const supersededErr = yield* Effect.flip(
+        handleVibeBoard({
+          action: "deploy_release",
+          releaseId: "rel-superseded" as never,
+        }).pipe(Effect.provide(layer)),
+      );
+      assert.include(supersededErr.detail, "older than the latest deployed release");
+
+      const history = yield* handleVibeBoard({
+        action: "release_history",
+        failuresOnly: true,
+      }).pipe(Effect.provide(layer));
+      assert.deepStrictEqual(history.releaseHistory, { releases: [], next: null });
+      const mismatch = yield* Effect.flip(
+        handleVibeBoard({
+          action: "acknowledge_deploy_failure",
+          projectId: ProjectId.make("different-project"),
+          releaseId: "rel-1" as never,
+          deployCompletedAt: null,
+        }).pipe(Effect.provide(layer)),
+      );
+      assert.strictEqual(mismatch.detail, "Release belongs to another board.");
+
+      const acknowledged = yield* handleVibeBoard({
+        action: "acknowledge_deploy_failure",
+        releaseId: "rel-1" as never,
+        deployCompletedAt: "2026-12-10T00:09:00.000Z",
+        deployThreadId: ThreadId.make("vibe-deploy:rel-1:attempt"),
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(acknowledged.release?.deployStatus, "failed");
+      assert.strictEqual(acknowledged.release?.deployCompletedAt, "2026-12-10T00:09:00.000Z");
+      assert.strictEqual(acknowledged.release?.deployThreadId, "vibe-deploy:rel-1:attempt");
+      assert.strictEqual(
+        acknowledged.release?.deployFailureAcknowledgedAt,
+        "2026-12-10T00:10:00.000Z",
+      );
+    }),
+);
+
+it.effect(
+  "vibe_board enforces curated allowed tags on create_item, update_item, and rename_tag and surfaces allowedTags on get_board",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("item-1");
+      const calls: Array<{
+        readonly op: string;
+        readonly enforceAllowedTags: boolean | undefined;
+        readonly payload: unknown;
+      }> = [];
+      const baseItem: VibeItem = {
+        itemId,
+        projectId,
+        title: "Polish filter bar",
+        description: "",
+        status: "queued",
+        position: 0,
+        workerThreadId: null,
+        advisorThreadId: null,
+        workspaceKind: null,
+        branch: null,
+        baseBranch: null,
+        worktreePath: null,
+        reviewRound: 0,
+        reviewRoundLimit: 6,
+        submittedSummary: null,
+        attention: null,
+        mergedCommit: null,
+        releaseThreadId: null,
+        releaseDecision: null,
+        releaseSummary: null,
+        releaseVersion: null,
+        mergePriority: false,
+        tags: ["ui"],
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+        startedAt: null,
+        completedAt: null,
+      };
+      const baseBoard = {
+        projectId,
+        status: "running" as const,
+        maxConcurrentAgents: 1,
+        targetGrade: "A" as const,
+        maxReviewRounds: 6,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "auto" as const,
+        targetBranch: null,
+        autoReleaseReview: true,
+        deployMode: "manual" as const,
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        tagStyles: {},
+        allowedTags: ["rendering", "shaders"] as ReadonlyArray<
+          NonNullable<VibeItem["tags"]>[number]
+        >,
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      };
+
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("vibe-intake:project-acme:abc"),
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "history"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          snapshot: () =>
+            Effect.succeed({
+              board: baseBoard,
+              items: [baseItem],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            }),
+          createItem: (input, options) => {
+            calls.push({
+              op: "create_item",
+              enforceAllowedTags: options?.enforceAllowedTags,
+              payload: input,
+            });
+            if (input.tags?.includes("performance" as never)) {
+              return Effect.fail(
+                new VibeInvalidRequestError({
+                  detail:
+                    'Disallowed tag(s): "performance". Allowed tags for this board: rendering, shaders.',
+                }),
+              );
+            }
+            return Effect.succeed({ ...baseItem, tags: input.tags ?? [] });
+          },
+          updateItem: (input, options) => {
+            calls.push({
+              op: "update_item",
+              enforceAllowedTags: options?.enforceAllowedTags,
+              payload: input,
+            });
+            return Effect.succeed({ ...baseItem, tags: input.tags ?? baseItem.tags ?? [] });
+          },
+          renameTag: (input, options) => {
+            calls.push({
+              op: "rename_tag",
+              enforceAllowedTags: options?.enforceAllowedTags,
+              payload: input,
+            });
+            return Effect.succeed({
+              board: baseBoard,
+              items: [baseItem],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            });
+          },
+          autoTag: (input) => {
+            calls.push({ op: "auto_tag", enforceAllowedTags: undefined, payload: input });
+            return Effect.succeed({
+              threadId: ThreadId.make("vibe-tag:project-acme:1"),
+              itemCount: 1 as never,
+            });
+          },
+          updateBoard: (input) => {
+            calls.push({ op: "update_board", enforceAllowedTags: undefined, payload: input });
+            return Effect.succeed({
+              board: { ...baseBoard, allowedTags: input.allowedTags ?? null },
+              items: [baseItem],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            });
+          },
+        }),
+      );
+
+      const boardRes = yield* handleVibeBoard({ action: "get_board" }).pipe(Effect.provide(layer));
+      assert.include(boardRes.detail, "allowedTags=[rendering, shaders]");
+
+      yield* handleVibeBoard({
+        action: "create_item",
+        title: "Fix lighting",
+        tags: ["rendering" as never],
+      }).pipe(Effect.provide(layer));
+
+      const rejected = yield* handleVibeBoard({
+        action: "create_item",
+        title: "Speed up lighting",
+        tags: ["performance" as never],
+      }).pipe(Effect.provide(layer), Effect.flip);
+      assert.strictEqual(rejected._tag, "VibeToolError");
+      assert.include(rejected.message, 'Disallowed tag(s): "performance"');
+
+      yield* handleVibeBoard({
+        action: "update_item",
+        itemId,
+        tags: ["shaders" as never],
+      }).pipe(Effect.provide(layer));
+
+      const renamedRes = yield* handleVibeBoard({
+        action: "rename_tag",
+        fromTag: "legacy-lighting" as never,
+        toTag: "RENDERING" as never,
+      }).pipe(Effect.provide(layer));
+      assert.include(renamedRes.detail, 'Updated tag "legacy-lighting" -> "rendering".');
+
+      yield* handleVibeBoard({
+        action: "auto_tag",
+        retagLegacy: true,
+      }).pipe(Effect.provide(layer));
+
+      const updatedBoardRes = yield* handleVibeBoard({
+        action: "update_board",
+        allowedTags: ["rendering", "shaders", "ui"] as never,
+      }).pipe(Effect.provide(layer));
+      assert.include(updatedBoardRes.detail, "allowedTags=[rendering, shaders, ui]");
+
+      assert.strictEqual(calls[0]?.op, "create_item");
+      assert.strictEqual(calls[0]?.enforceAllowedTags, true);
+      assert.strictEqual(calls[2]?.op, "update_item");
+      assert.strictEqual(calls[2]?.enforceAllowedTags, true);
+      assert.strictEqual(calls[3]?.op, "rename_tag");
+      assert.strictEqual(calls[3]?.enforceAllowedTags, true);
+      assert.deepStrictEqual(calls[4]?.payload, { projectId, retagLegacy: true });
+      assert.deepStrictEqual(calls[5]?.payload, {
+        projectId,
+        allowedTags: ["rendering", "shaders", "ui"],
+      });
     }),
 );

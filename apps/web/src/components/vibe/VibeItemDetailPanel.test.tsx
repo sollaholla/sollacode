@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { VibeReviewerEditStaleError } from "@t3tools/contracts";
 import type {
   AssetResource,
   EnvironmentId,
@@ -16,15 +17,25 @@ import type {
   VibeTagStylesMap,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/unstable/reactivity";
+import * as Cause from "effect/Cause";
 import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const fixture = vi.hoisted(() => ({
   itemImagesAtom: { _tag: "vibe-item-images" },
+  narrow: false,
+  inspectReviewerEdit: vi.fn(),
+  retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   itemImages: [] as ReadonlyArray<VibeItemImage>,
   assetUrls: new Map<string, string>(),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  decideReviewerEdit:
+    vi.fn<
+      (
+        args: unknown,
+      ) => Promise<{ _tag: "Success" } | { _tag: "Failure"; cause: Cause.Cause<unknown> }>
+    >(),
 }));
 
 vi.mock("@effect/atom-react", async (importOriginal) => {
@@ -77,6 +88,8 @@ vi.mock("../../state/vibe", () => ({
     moveItem: { _tag: "moveItem" },
     deleteItem: { _tag: "deleteItem" },
     retryItem: { _tag: "retryItem" },
+    decideReviewerEdit: { _tag: "decideReviewerEdit" },
+    inspectReviewerEdit: { _tag: "inspectReviewerEdit" },
     requeueItem: { _tag: "requeueItem" },
     startItem: { _tag: "startItem" },
     acceptItem: { _tag: "acceptItem" },
@@ -87,11 +100,26 @@ vi.mock("../../state/vibe", () => ({
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => fixture.noopCommand,
+  useAtomCommand: (command: { _tag: string }) =>
+    command._tag === "decideReviewerEdit"
+      ? fixture.decideReviewerEdit
+      : command._tag === "inspectReviewerEdit"
+        ? fixture.inspectReviewerEdit
+        : command._tag === "retryItem"
+          ? fixture.retryItem
+          : fixture.noopCommand,
 }));
 
+vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../hooks/useMediaQuery")>();
+  return {
+    ...original,
+    useIsMobile: () => fixture.narrow || original.useIsMobile(),
+  };
+});
+
 import { TooltipProvider } from "../ui/tooltip";
-import { stripMarkdownPreview } from "./VibeBoardPage";
+import { selectVibeAttentionItem, stripMarkdownPreview } from "./VibeBoardPage";
 import { VibeItemDetailPanel } from "./VibeItemDetailPanel";
 
 const ENV_ID = "env-1" as EnvironmentId;
@@ -174,15 +202,23 @@ async function renderPanel({
   notes = [],
   reviews = [],
   onClose = () => {},
+  fallbackFocus,
   onOpenRelease,
+  onOpenDeployHistory,
+  activationHold,
   tagStyles,
+  allowedTags,
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly onClose?: () => void;
+  readonly fallbackFocus?: { current: HTMLElement | null };
   readonly onOpenRelease?: ComponentProps<typeof VibeItemDetailPanel>["onOpenRelease"];
+  readonly onOpenDeployHistory?: ComponentProps<typeof VibeItemDetailPanel>["onOpenDeployHistory"];
+  readonly activationHold?: string | null;
   readonly tagStyles?: VibeTagStylesMap;
+  readonly allowedTags?: ReadonlyArray<VibeTag> | null;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -201,9 +237,13 @@ async function renderPanel({
             item={next.item ?? item}
             notes={next.notes ?? notes}
             reviews={next.reviews ?? reviews}
+            {...(fallbackFocus ? { fallbackFocus } : {})}
             onClose={onClose}
             onOpenRelease={onOpenRelease}
+            onOpenDeployHistory={onOpenDeployHistory}
+            activationHold={activationHold ?? null}
             tagStyles={tagStyles}
+            allowedTags={allowedTags}
           />
         </TooltipProvider>,
       );
@@ -232,6 +272,553 @@ function findActivitySection(container: HTMLElement): HTMLElement {
   }
   return section;
 }
+
+describe("VibeItemDetailPanel reviewer edit actions", () => {
+  const checkoutToken = `tree-v1:${"1".repeat(40)}:${"2".repeat(40)}:${"3".repeat(40)}`;
+  const inspection = {
+    diff: "before\n+after",
+    against: "check-start",
+    truncated: false,
+    checkoutToken,
+  };
+  beforeEach(() => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    fixture.narrow = false;
+    fixture.inspectReviewerEdit.mockReset();
+    fixture.inspectReviewerEdit.mockResolvedValue({ _tag: "Success", value: inspection });
+    fixture.decideReviewerEdit.mockReset();
+    fixture.decideReviewerEdit.mockResolvedValue({ _tag: "Success" });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function pausedItem(source: "review" | "release") {
+    return makeItem({
+      status: "needs-you",
+      releaseDecision: source === "release" ? "approved" : null,
+      attention: {
+        kind: "reviewer-edited",
+        message: "Files changed during the check.",
+        at: "2026-12-10T10:05:00.000Z",
+        reviewerEditPause: { id: "pause-1", source },
+      },
+    });
+  }
+
+  function button(container: HTMLElement, label: string) {
+    const control = [...container.querySelectorAll("button")].find(
+      (node) => node.textContent?.trim() === label,
+    );
+    if (!control) throw new Error(`Missing button "${label}".`);
+    return control;
+  }
+
+  it("resumes the exact review pause and disables both decisions while saving", async () => {
+    type DecisionFailure = { _tag: "Failure"; cause: Cause.Cause<unknown> };
+    let resolve!: (value: DecisionFailure) => void;
+    const promise = new Promise<DecisionFailure>((complete) => {
+      resolve = complete;
+    });
+    fixture.decideReviewerEdit.mockReturnValueOnce(promise);
+    const { container, unmount } = await renderPanel({
+      item: pausedItem("review"),
+      reviews: [makeReview()],
+    });
+    try {
+      expect(container.textContent).toContain("Review paused");
+      expect(container.textContent).not.toMatch(/Retry now|Move to end of queue|Accept as-is/iu);
+      const resume = button(container, "Resume anyway");
+      const cancel = button(container, "Cancel");
+      expect(resume.disabled).toBe(true);
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(resume.disabled).toBe(false);
+      await act(async () => resume.click());
+      expect(resume.disabled).toBe(true);
+      expect(cancel.disabled).toBe(true);
+      expect(fixture.decideReviewerEdit).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "resume", checkoutToken },
+      });
+      await act(async () =>
+        resolve({
+          _tag: "Failure",
+          cause: Cause.fail(new Error("This pause has changed.")),
+        }),
+      );
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        "This pause has changed.",
+      );
+      expect(resume.disabled).toBe(false);
+      expect(cancel.disabled).toBe(false);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("cancels the exact release pause and exposes Retry now after the board updates", async () => {
+    const { container, rerender, unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      expect(container.textContent).toContain("Release paused");
+      await act(async () => button(container, "Cancel").click());
+      expect(fixture.decideReviewerEdit).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "cancel" },
+      });
+      await rerender({
+        item: makeItem({
+          status: "needs-you",
+          attention: {
+            kind: "reviewer-edit-cancelled",
+            at: "2026-12-10T10:06:00.000Z",
+            message: "You cancelled the paused release.",
+          },
+        }),
+      });
+      const retry = button(container, "Retry now");
+      expect(retry.disabled).toBe(false);
+      expect(document.activeElement).toBe(retry);
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        "Attempt cancelled",
+      );
+      expect(container.textContent).not.toContain("Resume anyway");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("inspects the exact pause and renders its checkout diff", async () => {
+    const { container, unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(fixture.inspectReviewerEdit).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1" },
+      });
+      expect(
+        container.querySelector('pre[role="region"][aria-label="Checkout diff"]')?.textContent,
+      ).toContain("+after");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("ignores out-of-order inspect responses and exposes disabled Resume guidance", async () => {
+    const tokenA = checkoutToken.replace(/3/gu, "a");
+    const tokenB = checkoutToken.replace(/3/gu, "b");
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    fixture.inspectReviewerEdit
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
+      );
+    const { container, unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      const resume = button(container, "Resume anyway");
+      expect(resume.disabled).toBe(true);
+      const hintId = resume.getAttribute("aria-describedby");
+      expect(hintId).toBeTruthy();
+      expect(container.querySelector(`#${hintId}`)?.textContent).toContain(
+        "Inspect checkout changes",
+      );
+      expect(resume.className).not.toContain("max-md:min-h-11");
+
+      await act(async () => button(container, "Inspect checkout changes").click());
+      await act(async () => button(container, "Hide changes").click());
+      await act(async () => button(container, "Inspect checkout changes").click());
+      await act(async () =>
+        resolveSecond({
+          _tag: "Success",
+          value: { ...inspection, checkoutToken: tokenB, diff: "+newer diff" },
+        }),
+      );
+      expect(container.querySelector('pre[role="region"]')?.textContent).toBe("+newer diff");
+      // Late first response must not overwrite the newer diff or checkoutToken.
+      await act(async () =>
+        resolveFirst({
+          _tag: "Success",
+          value: { ...inspection, checkoutToken: tokenA, diff: "+stale diff" },
+        }),
+      );
+      expect(container.querySelector('pre[role="region"]')?.textContent).toBe("+newer diff");
+      await act(async () => resume.click());
+      expect(fixture.decideReviewerEdit).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "resume", checkoutToken: tokenB },
+      });
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("surfaces server capacity error details when Retry fails", async () => {
+    fixture.retryItem.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("All 1 agent slot is currently busy on this board.")),
+    });
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "review-commit-blocked",
+          at: "2026-12-10T10:06:00.000Z",
+          message: "Could not save the reviewed checkout.",
+        },
+      }),
+    });
+    try {
+      await act(async () => button(container, "Retry now").click());
+      expect(container.textContent).toContain("All 1 agent slot is currently busy on this board.");
+      expect(button(container, "Move to end of queue")).toBeTruthy();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("renders HEAD-only mutation details when working-tree diff is empty and hides collapsed diff panel", async () => {
+    fixture.inspectReviewerEdit.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        diff: "",
+        truncated: false,
+        against: "check-start",
+        checkoutToken,
+        headChanged: true,
+        indexChanged: false,
+        baselineHead: "1".repeat(40),
+        currentHead: "2".repeat(40),
+      },
+    });
+    const { container, unmount } = await renderPanel({ item: pausedItem("review") });
+    try {
+      const diffPanel = container.querySelector<HTMLElement>(`#vibe-diff-panel-${ITEM_ID}`);
+      expect(diffPanel?.hidden).toBe(true);
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(diffPanel?.hidden).toBe(false);
+      expect(diffPanel?.textContent).toContain("HEAD commit changed");
+      expect(diffPanel?.textContent).toContain("without changing working-tree files.");
+      const resume = button(container, "Resume anyway");
+      expect(resume.disabled).toBe(false);
+      expect(resume.getAttribute("aria-describedby")).toBe(`vibe-resume-hint-${ITEM_ID}`);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("announces commit-blocked failure and moves focus to Retry now across intermediate reviewing state", async () => {
+    fixture.inspectReviewerEdit.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
+        diff: "+file edit",
+        truncated: false,
+        against: "check-start",
+        checkoutToken,
+        headChanged: true,
+        indexChanged: false,
+        baselineHead: "1".repeat(40),
+        currentHead: "2".repeat(40),
+      },
+    });
+    const { container, rerender, unmount } = await renderPanel({ item: pausedItem("review") });
+    try {
+      await act(async () => button(container, "Inspect checkout changes").click());
+      const diffPanel = container.querySelector<HTMLElement>(`#vibe-diff-panel-${ITEM_ID}`);
+      expect(diffPanel?.textContent).toContain("HEAD commit changed");
+      expect(diffPanel?.querySelector('pre[role="region"]')?.textContent).toBe("+file edit");
+      await act(async () => button(container, "Resume anyway").click());
+      // Step 1: immediate post-RPC broadcast while scheduler runs commitAcknowledgedVibeCheckout.
+      await rerender({
+        item: makeItem({
+          status: "reviewing",
+          attention: null,
+        }),
+      });
+      expect(
+        [...container.querySelectorAll('[role="status"]')].map((n) => n.textContent),
+      ).toContain("Work resumed with the accepted checkout.");
+      // Step 2: scheduler asynchronously reports commit hook failure.
+      await rerender({
+        item: makeItem({
+          status: "needs-you",
+          attention: {
+            kind: "review-commit-blocked",
+            at: "2026-12-10T10:07:00.000Z",
+            message: "Could not save the reviewed checkout: hook rejected",
+          },
+        }),
+      });
+      expect(
+        [...container.querySelectorAll('[role="status"]')].map((n) => n.textContent),
+      ).toContain(
+        "Could not commit the accepted checkout. Fix the issue and retry, or move the item to the end of the queue.",
+      );
+      expect(document.activeElement).toBe(button(container, "Retry now"));
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("discards a stale diff and requires a fresh confirmation before resuming", async () => {
+    const newToken = checkoutToken.replace(/3/gu, "4");
+    fixture.decideReviewerEdit.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(
+        new VibeReviewerEditStaleError({ detail: "Refresh the changes before resuming." }),
+      ),
+    });
+    const { container, unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(
+        [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent),
+      ).toContain("Checkout diff ready.");
+      await act(async () => button(container, "Hide changes").click());
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(fixture.inspectReviewerEdit).toHaveBeenCalledTimes(1);
+      const resume = button(container, "Resume anyway");
+      await act(async () => resume.click());
+      expect(resume.disabled).toBe(true);
+      expect(container.querySelector("pre")).toBeNull();
+      expect(container.textContent).toContain("The previous diff is out of date.");
+      // Collapsing the diff after a stale error must keep a visible role="alert" explaining why Resume is disabled.
+      await act(async () => button(container, "Hide changes").click());
+      expect(
+        [...container.querySelectorAll('[role="alert"]')].some(
+          (node) => !node.closest("[hidden]") && (node.textContent?.length ?? 0) > 0,
+        ),
+      ).toBe(true);
+      fixture.inspectReviewerEdit.mockResolvedValueOnce({
+        _tag: "Success",
+        value: { ...inspection, checkoutToken: newToken, diff: "+fresh changes" },
+      });
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(container.querySelector("pre")?.textContent).toBe("+fresh changes");
+      await act(async () => resume.click());
+      expect(fixture.decideReviewerEdit).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "resume", checkoutToken: newToken },
+      });
+      // Buttons must stay disabled after decideReviewerEdit resolves until the board snapshot updates.
+      expect(resume.disabled).toBe(true);
+      expect(button(container, "Cancel").disabled).toBe(true);
+      expect(button(container, "Hide changes").disabled).toBe(true);
+      expect(button(container, "Delete item").disabled).toBe(true);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("resets decision and inspection state cleanly when switching items mid-request", async () => {
+    let resolveInspect!: (value: { _tag: "Success"; value: typeof inspection }) => void;
+    fixture.inspectReviewerEdit.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInspect = resolve;
+        }),
+    );
+    const first = pausedItem("review");
+    const second = {
+      ...pausedItem("review"),
+      itemId: "vibe-item-2" as VibeItemId,
+      title: "Second paused item",
+    };
+    const { container, rerender, unmount } = await renderPanel({ item: first });
+    try {
+      await act(async () => button(container, "Inspect checkout changes").click());
+      await rerender({ item: second });
+      await act(async () => {
+        resolveInspect({ _tag: "Success", value: { ...inspection, diff: "+stale first item" } });
+      });
+      // First item's late inspection response must not populate the second item.
+      expect(container.querySelector("pre")).toBeNull();
+      expect(button(container, "Inspect checkout changes").disabled).toBe(false);
+      expect(button(container, "Cancel").disabled).toBe(false);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("shows specific Resume anyway outcome guidance and labels no-decision release-commit-blocked as Retry now", async () => {
+    const baseReview = {
+      reviewId: "review-1" as VibeReview["reviewId"],
+      itemId: ITEM_ID,
+      round: 1,
+      reviewerThreadId: "thread-r1" as ThreadId,
+      status: "paused" as const,
+      targetGrade: "A-" as const,
+      grades: [] as VibeReview["grades"],
+      summary: null,
+      reviewedCommit: null,
+      createdAt: "2026-12-10T11:00:00.000Z",
+      completedAt: null,
+    };
+    const cases: ReadonlyArray<{
+      readonly item: VibeItem;
+      readonly reviews?: ReadonlyArray<VibeReview>;
+      readonly expectedHint: string;
+    }> = [
+      {
+        item: { ...pausedItem("review"), reviewRound: 1 },
+        reviews: [
+          {
+            ...baseReview,
+            grades: [{ discipline: "Programming", grade: "A", findings: "" }],
+          },
+        ],
+        expectedHint: "advances the passing review",
+      },
+      {
+        item: { ...pausedItem("review"), reviewRound: 1 },
+        reviews: [
+          {
+            ...baseReview,
+            grades: [{ discipline: "Programming", grade: "C", findings: "Fix bug." }],
+          },
+        ],
+        expectedHint: "sends the review findings to the Builder",
+      },
+      {
+        item: { ...pausedItem("review"), reviewRound: 1 },
+        reviews: [baseReview],
+        expectedHint: "returns to the Builder to verify the work again before a fresh review",
+      },
+      {
+        item: { ...pausedItem("release"), releaseDecision: "approved" },
+        expectedHint: "finishes merging the approved release",
+      },
+      {
+        item: { ...pausedItem("release"), releaseDecision: "changes-requested" },
+        expectedHint: "sends the release feedback to the Builder",
+      },
+      {
+        item: { ...pausedItem("release"), releaseDecision: null },
+        expectedHint: "restarts the release audit",
+      },
+    ];
+    for (const testCase of cases) {
+      const { container, unmount } = await renderPanel({
+        item: testCase.item,
+        ...(testCase.reviews ? { reviews: testCase.reviews } : {}),
+      });
+      try {
+        expect(container.textContent).toContain(testCase.expectedHint);
+      } finally {
+        await unmount();
+      }
+    }
+
+    // release-commit-blocked without an approved release should say "Retry now", not "Retry merge".
+    const blockedRestart: VibeItem = {
+      ...pausedItem("release"),
+      releaseDecision: null,
+      attention: {
+        kind: "release-commit-blocked",
+        message: "Could not commit the acknowledged worktree changes.",
+        at: "2026-12-10T11:10:00.000Z",
+      },
+    };
+    const { container, rerender, unmount } = await renderPanel({ item: blockedRestart });
+    try {
+      expect(button(container, "Retry now")).toBeTruthy();
+      await rerender({ item: { ...blockedRestart, releaseDecision: "approved" } });
+      expect(button(container, "Retry merge")).toBeTruthy();
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("focuses the narrow modal on open and returns focus to its trigger on close", async () => {
+    fixture.narrow = true;
+    const opener = document.createElement("button");
+    opener.textContent = "Inspect item";
+    document.body.appendChild(opener);
+    opener.focus();
+    const { unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      const dialog = document.querySelector('[role="dialog"][aria-modal="true"]');
+      expect(dialog).not.toBeNull();
+      await vi.waitFor(() => expect(dialog?.contains(document.activeElement)).toBe(true));
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Close");
+    } finally {
+      await unmount();
+      fixture.narrow = false;
+    }
+    try {
+      await vi.waitFor(() => expect(document.activeElement).toBe(opener));
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it("returns focus to the selected column when cancelling removes the last alert opener", async () => {
+    fixture.narrow = true;
+    const opener = document.createElement("button");
+    const hiddenCard = document.createElement("button");
+    const tab = document.createElement("button");
+    opener.textContent = "Inspect item";
+    hiddenCard.id = `vibe-item-card-${ITEM_ID}`;
+    hiddenCard.hidden = true;
+    tab.textContent = "Queue";
+    tab.setAttribute("role", "tab");
+    // Happy DOM does not calculate geometry.
+    vi.spyOn(tab, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    document.body.append(opener, tab, hiddenCard);
+    opener.focus();
+    const { rerender, unmount } = await renderPanel({
+      item: pausedItem("review"),
+      fallbackFocus: { current: tab },
+    });
+    try {
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      await vi.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+      await act(async () => button(dialog, "Cancel").click());
+      opener.remove();
+      await rerender({
+        item: makeItem({
+          status: "needs-you",
+          attention: {
+            kind: "reviewer-edit-cancelled",
+            at: "2026-12-10T10:06:00.000Z",
+            message: "Attempt cancelled.",
+          },
+        }),
+      });
+      expect(document.activeElement).toBe(button(dialog, "Retry now"));
+      await unmount();
+      await vi.waitFor(() => expect(document.activeElement).toBe(tab));
+    } finally {
+      tab.remove();
+      hiddenCard.remove();
+    }
+  });
+
+  it("features pending decisions ahead of other alerts and leaves cancelled items off the alert", () => {
+    const cancelled = makeItem({
+      status: "needs-you",
+      attention: {
+        kind: "reviewer-edit-cancelled",
+        message: "Cancelled",
+        at: "2026-12-10T10:06:00Z",
+      },
+    });
+    const other = makeItem({
+      status: "needs-you",
+      attention: { kind: "usage-limit", message: "Limit", at: "2026-12-10T10:06:00Z" },
+    });
+    const pending = pausedItem("release");
+    expect(selectVibeAttentionItem([cancelled, other, pending])).toBe(pending);
+    expect(selectVibeAttentionItem([cancelled, other])).toBe(other);
+    expect(selectVibeAttentionItem([cancelled])).toBeNull();
+  });
+});
 
 describe("VibeItemDetailPanel Activity Markdown rendering", () => {
   beforeEach(() => {
@@ -277,6 +864,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
       baseBranch,
       itemType: "bug",
       priority: "high",
+      tags: ["road", "props"],
     });
     const { container, unmount } = await renderPanel({
       item,
@@ -296,14 +884,31 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
         ["Item priority", priorityLabel],
       ]) {
         const trigger = container.querySelector(`[aria-label="${name}"]`);
-        expect(trigger?.classList.contains("min-h-11")).toBe(true);
+        expect(trigger?.classList.contains("min-h-11")).toBe(false);
+        expect(trigger?.classList.contains("h-11")).toBe(false);
         expect(trigger?.querySelector(".truncate")?.textContent).toBe(label);
+      }
+      const removeRoadBtn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove tag road"]',
+      );
+      expect(removeRoadBtn).not.toBeNull();
+      expect(removeRoadBtn?.classList.contains("size-4")).toBe(true);
+      expect(removeRoadBtn?.classList.contains("size-11")).toBe(false);
+      for (const label of ["Add image", "Delete item", "Approve & Ship"]) {
+        const btn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find((el) =>
+          el.textContent?.includes(label),
+        );
+        expect(btn).toBeDefined();
+        expect(btn?.className).not.toMatch(
+          /\b(min-h-11|h-11|max-md:min-h-11|pointer-coarse:min-h-11)\b/,
+        );
       }
       const input = container.querySelector<HTMLInputElement>(
         'input[aria-label="Add custom tag"]',
       )!;
       expect(input.classList.contains("text-base")).toBe(true);
-      expect(input.classList.contains("h-11")).toBe(true);
+      expect(input.classList.contains("h-7")).toBe(true);
+      expect(input.classList.contains("h-11")).toBe(false);
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
           input,
@@ -316,7 +921,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
       );
       expect(fixture.noopCommand).toHaveBeenCalledWith({
         environmentId: ENV_ID,
-        input: { itemId: ITEM_ID, tags: ["phone"] },
+        input: { itemId: ITEM_ID, tags: ["road", "props", "phone"] },
       });
     } finally {
       await unmount();
@@ -1442,6 +2047,209 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     } finally {
       addListenerSpy.mockRestore();
       historyBackSpy.mockRestore();
+      await unmount();
+    }
+  });
+});
+
+describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
+  it("shows readable failure reason, routes to Release History without a deploy chat, and disables Accept as-is under a hold", async () => {
+    const onOpenDeployHistory = vi.fn();
+    const reason = "The Deploy Agent prompt state was lost.";
+    const recovery = await renderPanel({
+      item: makeItem({
+        title: "Resolve failed deploy for v1.4.0",
+        description: `${reason}\n\nUse the matching Release History entry to diagnose the failure.`,
+        deployRecovery: {
+          releaseId: "release-v1.4.0" as never,
+          targetBranch: "release/1.4",
+          deployThreadId: null,
+          failedAt: "2026-12-10T10:10:00.000Z",
+          reason,
+          manual: false,
+        },
+      }),
+      onOpenDeployHistory,
+    });
+    try {
+      const recoverySection = recovery.container.querySelector(
+        'section[aria-label="Deploy recovery"]',
+      );
+      expect(recoverySection?.textContent).toContain(reason);
+      expect(recoverySection?.textContent).not.toContain("Open Deploy chat");
+      const historyButton = Array.from(
+        recoverySection?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+      ).find((button) => button.textContent?.includes("Open Release History"));
+      expect(historyButton).toBeDefined();
+      await act(async () => {
+        historyButton!.click();
+      });
+      expect(onOpenDeployHistory).toHaveBeenCalledTimes(1);
+    } finally {
+      await recovery.unmount();
+    }
+
+    const capacity = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        deployRecovery: {
+          releaseId: "release-v1.5.0" as never,
+          targetBranch: "main",
+          deployThreadId: "thread-deploy-1" as ThreadId,
+          failedAt: "2026-12-10T10:15:00.000Z",
+          reason: "The release build failed.",
+          manual: true,
+          capacityHold: true,
+        },
+      }),
+      onOpenDeployHistory,
+    });
+    try {
+      const recoverySection = capacity.container.querySelector(
+        'section[aria-label="Deploy recovery"]',
+      );
+      expect(recoverySection?.textContent).toContain("View unresolved releases");
+      expect(recoverySection?.textContent).not.toContain("Open Deploy chat");
+    } finally {
+      await capacity.unmount();
+    }
+
+    const heldNeedsYou = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "turn-failed",
+          message: "Provider error",
+          at: "2026-12-10T10:20:00.000Z",
+        },
+      }),
+      activationHold: "Resolve the priority blocker before starting other work on this board.",
+    });
+    try {
+      const acceptButton = Array.from(
+        heldNeedsYou.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Accept as Done"));
+      expect(acceptButton).toBeDefined();
+      expect(acceptButton!.disabled).toBe(true);
+      expect(heldNeedsYou.container.textContent).toContain("Resolve the priority blocker");
+      const shortErrorToggle = Array.from(
+        heldNeedsYou.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Show full error"));
+      expect(shortErrorToggle).toBeUndefined();
+    } finally {
+      await heldNeedsYou.unmount();
+    }
+
+    const longAttentionMessage = [
+      "Could not fast-forward main because local changes in the base checkout overlap:",
+      "- apps/server/src/vibe/VibeScheduler.ts",
+      "- apps/server/src/vibe/vibeGit.ts",
+      "- apps/web/src/components/vibe/VibeItemDetailPanel.tsx",
+      "Please commit or stash those edits before retrying.",
+    ].join("\n");
+    const longAttentionPanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "merge-blocked",
+          message: longAttentionMessage,
+          at: "2026-12-10T10:25:00.000Z",
+        },
+      }),
+    });
+    try {
+      const toggleButton = Array.from(
+        longAttentionPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.trim() === "Show full error");
+      expect(toggleButton).toBeDefined();
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
+      const clampedBody = toggleButton?.previousElementSibling;
+      expect(clampedBody?.className).toContain("line-clamp-3");
+      expect(clampedBody?.className).toContain("whitespace-pre-wrap");
+
+      await act(async () => {
+        toggleButton!.click();
+      });
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("true");
+      expect(toggleButton?.textContent?.trim()).toBe("Show less");
+      expect(clampedBody?.className).not.toContain("line-clamp-3");
+      expect(clampedBody?.className).toContain("overflow-y-auto");
+
+      await act(async () => {
+        toggleButton!.click();
+      });
+      expect(toggleButton?.getAttribute("aria-expanded")).toBe("false");
+      expect(toggleButton?.textContent?.trim()).toBe("Show full error");
+      expect(clampedBody?.className).toContain("line-clamp-3");
+    } finally {
+      await longAttentionPanel.unmount();
+    }
+  });
+
+  it("displays curated tag quick-picks, marks legacy tags gracefully, and keeps tag pills compact", async () => {
+    const item = makeItem({
+      itemType: "bug",
+      priority: "high",
+      tags: ["collision", "ui"] as ReadonlyArray<VibeTag>,
+    });
+    const { container, unmount } = await renderPanel({
+      item,
+      allowedTags: ["ui", "backend", "testing"] as ReadonlyArray<VibeTag>,
+    });
+    try {
+      // Legacy tag renders with dashed border and remains removable.
+      const legacyChip = Array.from(container.querySelectorAll("span")).find(
+        (el) =>
+          el.getAttribute("title")?.includes("Legacy tag") && el.textContent?.includes("collision"),
+      );
+      expect(legacyChip).toBeDefined();
+      expect(legacyChip?.classList.contains("border-dashed")).toBe(true);
+      expect(container.querySelector('button[aria-label="Remove tag collision"]')).not.toBeNull();
+
+      // Auto-apply sparkle button stays available when legacy tags are present.
+      expect(container.querySelector('button[aria-label="Auto-apply tags"]')).not.toBeNull();
+
+      // Curated quick-pick strip lists remaining allowed tags (excluding already-applied "ui") without 44px bloat.
+      const curatedGroup = container.querySelector('[role="group"][aria-label="Curated tags"]');
+      expect(curatedGroup).not.toBeNull();
+      const quickButtons = Array.from(curatedGroup!.querySelectorAll<HTMLButtonElement>("button"));
+      expect(quickButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual([
+        "Add tag backend",
+        "Add tag testing",
+      ]);
+      for (const btn of quickButtons) {
+        expect(btn.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      }
+
+      // Clicking a curated quick-pick chip adds it immediately.
+      await act(async () => {
+        quickButtons[0]!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, tags: ["collision", "ui", "backend"] },
+      });
+
+      // Typing uppercase curated tag normalizes to canonical lowercase casing.
+      fixture.noopCommand.mockClear();
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Add custom tag"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          "TESTING",
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, tags: ["collision", "ui", "testing"] },
+      });
+    } finally {
       await unmount();
     }
   });

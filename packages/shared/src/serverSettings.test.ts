@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 import { describe, expect, it } from "vite-plus/test";
+import { deepMerge } from "./Struct.ts";
 import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
 import { createModelSelection } from "./model.ts";
 import {
@@ -98,6 +99,43 @@ describe("serverSettings helpers", () => {
     expect("openAiApiKey" in next.orchestrator).toBe(false);
     expect("xaiApiKey" in next.orchestrator).toBe(false);
     expect(next.orchestrator.enabled).toBe(true);
+  });
+
+  it("applies providerInstanceChanges without leaking the write-only field onto ServerSettings", () => {
+    const sibling = ProviderInstanceId.make("codex");
+    const claude2 = ProviderInstanceId.make("claudeAgent_2");
+    const base = {
+      ...DEFAULT_SERVER_SETTINGS,
+      providerInstances: {
+        [sibling]: {
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "Codex",
+          enabled: true,
+          config: { enabled: true, customModels: [] },
+        },
+      },
+    };
+    const added = applyServerSettingsPatch(base, {
+      providerInstanceChanges: {
+        [claude2]: {
+          driver: ProviderDriverKind.make("claudeAgent"),
+          displayName: "Claude 2",
+          enabled: true,
+          config: { enabled: true, customModels: [], apiKey: "secret-should-not-leak-in-changes" },
+        },
+      },
+    });
+
+    expect(added.providerInstances[claude2]?.displayName).toBe("Claude 2");
+    expect(added.providerInstances[sibling]).toEqual(base.providerInstances[sibling]);
+    expect("providerInstanceChanges" in added).toBe(false);
+
+    const removed = applyServerSettingsPatch(added, {
+      providerInstanceChanges: { [claude2]: null },
+    });
+    expect(removed.providerInstances[claude2]).toBeUndefined();
+    expect(removed.providerInstances[sibling]).toEqual(base.providerInstances[sibling]);
+    expect("providerInstanceChanges" in removed).toBe(false);
   });
 
   it("merges orchestrator settings without dropping untouched fields", () => {
@@ -620,5 +658,17 @@ describe("serverSettings helpers", () => {
     });
 
     expect(resolved.pauseWhenOnBattery).toBe(false);
+  });
+
+  it("guards deepMerge against prototype-pollution keys", () => {
+    const patch = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"safe":"ok"}',
+    ) as Record<string, unknown>;
+    const merged = deepMerge({ safe: "initial" } as Record<string, unknown>, patch);
+    expect(merged["safe"]).toBe("ok");
+    expect(({} as Record<string, unknown>)["polluted"]).toBeUndefined();
+    expect(Object.hasOwn(merged, "__proto__")).toBe(false);
+    expect(Object.hasOwn(merged, "constructor")).toBe(false);
+    expect(Object.hasOwn(merged, "prototype")).toBe(false);
   });
 });

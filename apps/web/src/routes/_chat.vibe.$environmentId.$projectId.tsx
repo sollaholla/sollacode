@@ -11,6 +11,7 @@ function VibeBoardRouteComponent() {
   const { environmentId, projectId } = Route.useParams();
   return (
     <VibeBoardPage
+      key={JSON.stringify([environmentId, projectId])}
       environmentId={EnvironmentId.make(environmentId)}
       projectId={ProjectId.make(projectId)}
     />

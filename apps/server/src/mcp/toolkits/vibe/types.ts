@@ -1,10 +1,14 @@
 import {
+  IsoDateTime,
   ProjectId,
   ThreadId,
+  VIBE_DEFAULT_TAGS,
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
+  VibeDeployFailureCategory,
   VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
   VIBE_ITEM_DESCRIPTION_MAX_LENGTH,
   VIBE_ITEM_TITLE_MAX_LENGTH,
+  VIBE_MAX_ALLOWED_TAGS,
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
   VIBE_MAX_ITEM_ATTACHMENTS,
@@ -14,6 +18,7 @@ import {
   VIBE_NOTE_MAX_LENGTH,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VibeBoardSnapshot,
+  VibeGitRepoPath,
   VibeBoardStatus,
   VibeDeployMode,
   VibeDeployWorkflowFile,
@@ -25,7 +30,9 @@ import {
   VibeItemType,
   VibeOverview,
   VibeReleaseApprovalMode,
+  VibeReleaseHistoryCursor,
   VibeReleaseHistoryEntry,
+  VibeReleaseHistoryPage,
   VibeReleaseId,
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
@@ -101,6 +108,9 @@ export const VibeSubmitDeployResultInput = Schema.Struct({
   summary: NonBlank(VIBE_DEPLOY_SUMMARY_MAX_LENGTH).annotate({
     description: "Concise summary of what was deployed and how it was verified (or what failed).",
   }),
+  failureCategory: Schema.optionalKey(VibeDeployFailureCategory).annotate({
+    description: "When the deploy fails, select the stage that failed for the recovery brief.",
+  }),
   error: Schema.optional(
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_SUMMARY_MAX_LENGTH))),
   ).annotate({
@@ -156,6 +166,8 @@ export const VibeBoardToolAction = Schema.Literals([
   "ship_release",
   "reject_release",
   "deploy_release",
+  "acknowledge_deploy_failure",
+  "release_history",
   "auto_tag",
   "rename_tag",
 ]);
@@ -164,7 +176,7 @@ export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 export const VibeBoardToolInput = Schema.Struct({
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'manual'|'auto', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, maxReviewRounds, autoDequeue, releaseApproval 'auto'|'manual', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -182,7 +194,21 @@ export const VibeBoardToolInput = Schema.Struct({
       "For ship_release: optional subset of staged ready-to-release item ids to ship. Omit to ship all staged items.",
   }),
   releaseId: Schema.optional(Schema.NullOr(VibeReleaseId)).annotate({
-    description: "For deploy_release: target shipped release id to deploy or retry deploying.",
+    description: "Target release id for deploy_release or acknowledge_deploy_failure.",
+  }),
+  before: Schema.optionalKey(VibeReleaseHistoryCursor).annotate({
+    description: "For release_history: pass the next cursor from the previous page.",
+  }),
+  failuresOnly: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "For release_history: return only current, unacknowledged deploy failures.",
+  }),
+  deployCompletedAt: Schema.optional(Schema.NullOr(IsoDateTime)).annotate({
+    description:
+      "For acknowledge_deploy_failure: deployCompletedAt from the failed release in release_history. Pass null if the release has no completion time.",
+  }),
+  deployThreadId: Schema.optional(Schema.NullOr(ThreadId)).annotate({
+    description:
+      "For acknowledge_deploy_failure: deployThreadId from the failed release in release_history, if any.",
   }),
   beforeItemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
@@ -221,8 +247,16 @@ export const VibeBoardToolInput = Schema.Struct({
   tags: Schema.optional(
     Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_TAGS_PER_ITEM))),
   ).annotate({
+    description: `Optional list of curated tags for create_item or update_item. Must be chosen strictly from the board's curated allowedTags list (defaults to: ${VIBE_DEFAULT_TAGS.join(", ")}; call get_board to inspect custom board tags). Do NOT invent free-form tags or repeat itemType/priority labels (such as 'perf'/'performance', 'bug', 'feature', 'high', 'blocker') as tags.`,
+  }),
+  retagLegacy: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
-      "Optional list of short labels/tags for create_item or update_item (e.g. ['ui', 'mobile', 'auth']).",
+      "For board-wide auto_tag (when itemId is omitted): pass true to also include items carrying legacy tags outside the board's curated allowedTags list.",
+  }),
+  allowedTags: Schema.optional(
+    Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_ALLOWED_TAGS))),
+  ).annotate({
+    description: `For update_board: set a board-specific curated list of allowed tags enforced for agent tagging (1-${VIBE_MAX_ALLOWED_TAGS} tags; cannot duplicate itemType or priority labels). Pass null to reset to the default canonical tags (${VIBE_DEFAULT_TAGS.join(", ")}).`,
   }),
   attachmentIds: Schema.optional(
     Schema.NullOr(Schema.Array(NonBlank(128)).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS))),
@@ -234,7 +268,8 @@ export const VibeBoardToolInput = Schema.Struct({
     description: "For rename_tag: existing custom tag name to rename.",
   }),
   toTag: Schema.optional(Schema.NullOr(VibeTag)).annotate({
-    description: "For rename_tag: new custom tag name.",
+    description:
+      "For rename_tag: target tag name, which must be in the board's curated allowedTags list.",
   }),
   color: Schema.optional(Schema.NullOr(VibeTagColor)).annotate({
     description: "For rename_tag: optional badge color (or null to reset to default color).",
@@ -266,11 +301,35 @@ export const VibeBoardToolInput = Schema.Struct({
       ),
     ),
   ).annotate({
-    description: "Legacy optional field; review rounds are now unlimited.",
+    description: `For update_board: maximum review rounds per item before pausing in Needs you (1-${VIBE_MAX_REVIEW_ROUNDS_LIMIT}).`,
   }),
   releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
     description:
-      "For update_board: 'manual' (default; passed worktree items stay in Done on their worktree until Release ships them) or 'auto' (auto-approve and run Release immediately).",
+      "For update_board: 'auto' (default; auto-approve and run Release immediately when worktree items pass) or 'manual' (passed worktree items stay in Done on their worktree until Release ships them).",
+  }),
+  gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "For update_board: select an absolute, project-relative, or ~/ Git directory. Pass null to restore project detection.",
+  }),
+  deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "For update_board: select a deployment directory, which may be outside Git. Pass null to follow the Release repository or project folder.",
+  }),
+  expectedGitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "Previously saved gitRepoPath for update_board, including null for project detection.",
+  }),
+  cancelPending: Schema.optionalKey(Schema.Literal(true)).annotate({
+    description:
+      "For deploy_release with releaseId: cancel the automatic deploy while the release is still shipping.",
+  }),
+  expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "Repository from your latest preview for ship_release or a repository settings update.",
+  }),
+  expectedWorkspaceRoot: Schema.optionalKey(VibeGitRepoPath).annotate({
+    description:
+      "Deploy workspace from your latest preview for deploy_release without releaseId or a deploy settings update.",
   }),
   targetBranch: Schema.optional(Schema.NullOr(NonBlank(120))).annotate({
     description:
@@ -278,7 +337,7 @@ export const VibeBoardToolInput = Schema.Struct({
   }),
   autoReleaseReview: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
-      "For update_board: true (default) to run the Release Agent final audit before landing merges, or false to merge directly.",
+      "For update_board: true (default) to run the Release Agent final audit before landing merges (zero-drift auto-approved fast-forwards that match the exact passed review commit on the same branch land directly without an extra Release Agent pass or inferred version label), or false to always merge directly.",
   }),
   releaseVersion: Schema.optional(Schema.NullOr(NonBlank(64))).annotate({
     description:
@@ -344,6 +403,7 @@ export const VibeBoardToolResult = Schema.Struct({
   providers: Schema.optional(Schema.Array(ProviderUsageSummary)),
   releasePreview: Schema.optional(VibeReleasePreviewResult),
   releaseShip: Schema.optional(VibeReleaseShipResult),
+  releaseHistory: Schema.optionalKey(VibeReleaseHistoryPage),
   release: Schema.optional(VibeReleaseHistoryEntry),
   autoTag: Schema.optional(
     Schema.Struct({

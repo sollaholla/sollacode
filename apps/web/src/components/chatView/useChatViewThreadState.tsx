@@ -1,3 +1,4 @@
+import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
 import {
   ProviderInstanceId,
   type ScopedThreadRef,
@@ -197,9 +198,7 @@ export function useChatViewThreadState(props: ChatViewContentProps) {
   });
   /** An account added from the composer whose first sign-in is still open. */
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
-  const requestProviderAccountSwitchRef = useRef<(instanceId: ProviderInstanceId) => void>(
-    () => undefined,
-  );
+  const requestProviderAccountSwitchRef = useRef<RequestProviderAccountAction>(() => undefined);
   const providerUsageRefreshRpcRef = useRef<(instanceId: ProviderInstanceId) => Promise<void>>(
     async () => undefined,
   );

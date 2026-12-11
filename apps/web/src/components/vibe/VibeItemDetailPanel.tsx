@@ -1,3 +1,4 @@
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -13,16 +14,24 @@ import {
   type VibeItemType,
   type VibeNote,
   type VibeReview,
+  type VibeReviewerEditDiff,
+  VibeReviewerEditStaleError,
   type VibeTag,
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import {
   lowestVibeGrade,
+  resolveVibeAllowedTags,
   vibeGradeMeetsTarget,
+  vibeItemAwaitsReviewerEditDecision,
+  vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
+  vibeItemHasBlockedCheckoutCommit,
+  vibeReviewPasses,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
@@ -51,6 +60,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -88,6 +98,7 @@ import { useModalFocusTrap } from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   readImageFilesToUploads,
@@ -95,6 +106,8 @@ import {
   resolvePriorityPresentation,
   vibeCustomTagClassName,
 } from "./vibeTags";
+
+export const vibeItemCardFocusId = (itemId: VibeItem["itemId"]) => `vibe-item-card-${itemId}`;
 
 function statusMeta(item: VibeItem): { readonly label: string; readonly className: string } {
   if (item.status === "working" && item.advisorThreadId !== null) {
@@ -132,6 +145,9 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
         className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
       };
     case "needs-you":
+      if (item.attention?.kind === "reviewer-edit-cancelled") {
+        return { label: "Cancelled", className: "bg-muted text-muted-foreground" };
+      }
       return item.attention?.kind === "usage-limit"
         ? {
             label: "Usage paused",
@@ -144,10 +160,25 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
   }
 }
 
+function captureOpenerElement(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const active = document.activeElement;
+  if (
+    !(active instanceof HTMLElement) ||
+    active === document.body ||
+    active.closest("[data-vibe-detail-panel]") !== null
+  ) {
+    return null;
+  }
+  return active;
+}
+
 interface VibeLightboxHostHandle {
   readonly open: (preview: ExpandedImagePreview) => void;
   readonly close: () => void;
 }
+
+const isReviewerEditStaleError = Schema.is(VibeReviewerEditStaleError);
 
 /**
  * Isolates lightbox modal state from live Vibe detail panel updates so incoming
@@ -264,7 +295,7 @@ function VibeAttachmentTile({
           disabled={removing}
           aria-label={`Remove ${attachment.name}`}
           onClick={onRemove}
-          className="absolute top-1.5 right-1.5 flex size-11 md:pointer-fine:size-6 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border/70 transition-colors hover:bg-destructive hover:text-destructive-foreground"
+          className="absolute top-1.5 right-1.5 flex size-6 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-sm ring-1 ring-border/70 transition-colors hover:bg-destructive hover:text-destructive-foreground"
         >
           <XIcon className="size-3.5" />
         </button>
@@ -346,7 +377,8 @@ function VibeReviewCard({
     onAcceptReview !== undefined &&
     review.grades.length > 0 &&
     review.status !== "running" &&
-    review.status !== "invalid";
+    review.status !== "invalid" &&
+    review.status !== "paused";
 
   return (
     <div className="flex flex-col rounded-xl border border-border/80 bg-background/70 text-xs">
@@ -354,7 +386,7 @@ function VibeReviewCard({
         <button
           type="button"
           onClick={() => setExpanded((prev) => !prev)}
-          className="flex min-h-11 min-w-0 flex-[1_1_10rem] items-center gap-1.5 text-left md:pointer-fine:min-h-0 font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5 text-left font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           {expanded ? (
             <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -363,6 +395,8 @@ function VibeReviewCard({
           )}
           {review.status === "passed" ? (
             <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" />
+          ) : review.status === "paused" ? (
+            <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" />
           ) : review.status === "failed" || review.status === "invalid" ? (
             <XCircleIcon className="size-3.5 shrink-0 text-destructive" />
           ) : null}
@@ -377,7 +411,7 @@ function VibeReviewCard({
               type="button"
               size="xs"
               variant="outline"
-              className="h-6 max-md:min-h-11 pointer-coarse:min-h-11 border-emerald-500/40 bg-emerald-500/10 px-2 text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+              className="h-6 border-emerald-500/40 bg-emerald-500/10 px-2 text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
               onClick={() => onAcceptReview(review)}
             >
               <CheckCircle2Icon className="size-3" />
@@ -387,7 +421,7 @@ function VibeReviewCard({
           <Link
             to="/$environmentId/$threadId"
             params={buildThreadRouteParams(reviewThreadRef)}
-            className="inline-flex min-h-11 shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline md:pointer-fine:min-h-0"
+            className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
           >
             Review chat
             <ExternalLinkIcon className="size-3" />
@@ -460,9 +494,9 @@ const SCREENSHOT_PAGE_SIZE = 4;
 const ACTIVITY_PAGE_SIZE = 10;
 
 const metadataTriggerClass =
-  "min-h-11 w-auto min-w-0 max-w-full flex-[1_1_8rem] text-base sm:min-h-11 sm:text-base md:pointer-fine:min-h-7 md:pointer-fine:w-28 md:pointer-fine:flex-none md:pointer-fine:text-xs";
+  "w-auto min-w-0 max-w-full flex-[1_1_8rem] text-xs md:pointer-fine:w-28 md:pointer-fine:flex-none";
 const metadataPopupClass = "max-w-[min(20rem,var(--available-width))]";
-const metadataOptionClass = "min-h-11 wrap-anywhere sm:min-h-11 md:pointer-fine:min-h-7";
+const metadataOptionClass = "wrap-anywhere";
 
 function MobileDetailFocusTrap({ panelRef }: { panelRef: RefObject<HTMLElement | null> }) {
   useModalFocusTrap(panelRef);
@@ -473,25 +507,35 @@ export function VibeItemDetailPanel({
   environmentId,
   workspaceRoot,
   item,
+  activationHold,
   notes,
   reviews,
   tagStyles,
+  allowedTags,
   autoTagRunning,
   mobileLayoutOverride,
   onOpenRelease,
+  onOpenDeployHistory,
+  fallbackFocus,
   returnFocus,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
   readonly workspaceRoot?: string | undefined;
   readonly item: VibeItem;
+  readonly activationHold?: string | null;
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
   readonly tagStyles?: VibeTagStylesMap | undefined;
+  readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly autoTagRunning?: boolean | undefined;
   /** Keeps the detail surface in place while Release is above it. */
   readonly mobileLayoutOverride?: boolean | undefined;
+  readonly onOpenDeployHistory?:
+    | ((resolveTarget: () => HTMLButtonElement | null) => void)
+    | undefined;
   readonly onOpenRelease?: ((resolveTarget: () => HTMLButtonElement | null) => void) | undefined;
+  readonly fallbackFocus?: RefObject<HTMLElement | null>;
   readonly returnFocus?: () => HTMLElement | null;
   readonly onClose: () => void;
 }) {
@@ -500,6 +544,97 @@ export function VibeItemDetailPanel({
   const [editingBrief, setEditingBrief] = useState(false);
   const [tagDraft, setTagDraft] = useState("");
   const [saving, setSaving] = useState(false);
+  type PauseDecisionTracker = {
+    readonly itemId: VibeItem["itemId"];
+    readonly pauseId: string;
+    readonly decision: "resume" | "cancel";
+    readonly source: "review" | "release";
+    readonly reviewRound: number;
+  };
+  const [pauseDecision, setPauseDecision] = useState<PauseDecisionTracker | null>(null);
+  const pauseDecisionRef = useRef<(PauseDecisionTracker & { announcedResumed: boolean }) | null>(
+    null,
+  );
+  const prevCancellingRef = useRef<{
+    readonly itemId: VibeItem["itemId"];
+    readonly pauseId: string;
+    readonly cancelling: boolean;
+  } | null>(null);
+  const diffRequestSeq = useRef(0);
+  const [decisionStatus, setDecisionStatus] = useState("");
+  const [expandedDiff, setExpandedDiff] = useState<{
+    readonly itemId: VibeItem["itemId"];
+    readonly pauseId: string;
+  } | null>(null);
+  const [diff, setDiff] = useState<{
+    readonly itemId: VibeItem["itemId"];
+    readonly pauseId: string;
+    readonly result?: VibeReviewerEditDiff;
+    readonly error?: string;
+    readonly stale?: boolean;
+  } | null>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
+  const inspectButton = useRef<HTMLButtonElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const titleFocus = useRef<HTMLHeadingElement>(null);
+  // Capture the triggering element before child Sheet layout effects apply initialFocus,
+  // and update it in useLayoutEffect on item switches without mutating state during render.
+  const [initialOpener] = useState<HTMLElement | null>(() => captureOpenerElement());
+  const openerRef = useRef<{
+    readonly itemId: VibeItem["itemId"];
+    readonly element: HTMLElement | null;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (openerRef.current === null) {
+      openerRef.current = { itemId: item.itemId, element: initialOpener };
+    } else if (openerRef.current.itemId !== item.itemId) {
+      openerRef.current = { itemId: item.itemId, element: captureOpenerElement() };
+    }
+  }, [initialOpener, item.itemId]);
+  const mobileLayout = useIsMobile();
+  const isMobile = mobileLayoutOverride ?? mobileLayout;
+  const resolveFinalFocus = useCallback((): HTMLElement | false => {
+    const openerElement =
+      openerRef.current !== null
+        ? openerRef.current.itemId === item.itemId
+          ? openerRef.current.element
+          : null
+        : initialOpener;
+    const candidates = [
+      returnFocus?.(),
+      openerElement,
+      document.getElementById(vibeItemCardFocusId(item.itemId)),
+      fallbackFocus?.current,
+    ];
+    return (
+      candidates.find(
+        (element): element is HTMLElement =>
+          element instanceof HTMLElement &&
+          element.isConnected &&
+          !element.closest("[hidden]") &&
+          element.getClientRects().length > 0,
+      ) ?? false
+    );
+  }, [fallbackFocus, initialOpener, item.itemId, returnFocus]);
+  const resolveFinalFocusRef = useRef(resolveFinalFocus);
+  resolveFinalFocusRef.current = resolveFinalFocus;
+  useEffect(() => {
+    if (!isMobile) return;
+    return () => {
+      // Fallback only when the panel actually unmounts without Dialog's finalFocus hook,
+      // not when resizing from mobile Dialog to desktop aside while still mounted.
+      queueMicrotask(() => {
+        if (mountedRef.current || document.activeElement !== document.body) return;
+        const target = resolveFinalFocusRef.current();
+        if (target) target.focus();
+      });
+    };
+  }, [isMobile]);
+  const [decisionError, setDecisionError] = useState<{
+    readonly itemId: VibeItem["itemId"];
+    readonly pauseId: string;
+    readonly message: string;
+  } | null>(null);
   const [uploadingAttachments, setUploadingAttachments] = useState(false);
   const uploadingAttachmentsRef = useRef(false);
   const activeItemIdRef = useRef(item.itemId);
@@ -508,11 +643,10 @@ export function VibeItemDetailPanel({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const lightboxRef = useRef<VibeLightboxHostHandle | null>(null);
-  const mobileLayout = useIsMobile();
-  const isMobile = mobileLayoutOverride ?? mobileLayout;
   const panelRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const inspectReleaseButtonRef = useRef<HTMLButtonElement>(null);
+  const deployHistoryButtonRef = useRef<HTMLButtonElement>(null);
   const setPanelRef = useCallback((node: HTMLElement | null) => {
     panelRef.current = node;
   }, []);
@@ -536,8 +670,17 @@ export function VibeItemDetailPanel({
 
   useEffect(() => {
     activeItemIdRef.current = item.itemId;
+    diffRequestSeq.current += 1;
     uploadingAttachmentsRef.current = false;
     setUploadingAttachments(false);
+    setSaving(false);
+    pauseDecisionRef.current = null;
+    setPauseDecision(null);
+    prevCancellingRef.current = null;
+    setDiff(null);
+    setExpandedDiff(null);
+    setDecisionError(null);
+    setDecisionStatus("");
     lightboxRef.current?.close();
   }, [item.itemId]);
 
@@ -555,6 +698,12 @@ export function VibeItemDetailPanel({
   const updateItem = useAtomCommand(vibeEnvironment.updateItem, { reportFailure: false });
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const deleteItem = useAtomCommand(vibeEnvironment.deleteItem, { reportFailure: false });
+  const decideReviewerEdit = useAtomCommand(vibeEnvironment.decideReviewerEdit, {
+    reportFailure: false,
+  });
+  const inspectReviewerEdit = useAtomCommand(vibeEnvironment.inspectReviewerEdit, {
+    reportFailure: false,
+  });
   const retryItem = useAtomCommand(vibeEnvironment.retryItem, { reportFailure: false });
   const requeueItem = useAtomCommand(vibeEnvironment.requeueItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
@@ -585,19 +734,159 @@ export function VibeItemDetailPanel({
   const canEditBrief = item.status === "queued";
   const canStartNow = item.status === "queued";
   const canReturnToQueue = item.status === "working" || item.status === "reviewing";
+  const awaitsReviewerEdit = vibeItemAwaitsReviewerEditDecision(item);
+  const editPause =
+    awaitsReviewerEdit && item.attention
+      ? (item.attention.reviewerEditPause ?? {
+          id: item.attention.at,
+          cancelling: false,
+          verificationFailed: undefined,
+          source: item.releaseDecision === "approved" ? "release" : "review",
+        })
+      : null;
+  const pauseId = editPause?.id;
+  const decisionBusy =
+    pauseDecision !== null &&
+    pauseDecision.itemId === item.itemId &&
+    pauseDecision.pauseId === pauseId;
+  const currentDiff =
+    diff !== null && diff.itemId === item.itemId && diff.pauseId === pauseId ? diff : null;
+  const diffExpanded =
+    editPause !== null &&
+    expandedDiff !== null &&
+    expandedDiff.itemId === item.itemId &&
+    expandedDiff.pauseId === pauseId;
+  const currentDecisionError =
+    decisionError !== null &&
+    decisionError.itemId === item.itemId &&
+    decisionError.pauseId === pauseId
+      ? decisionError
+      : null;
+  const diffPending =
+    currentDiff !== null && !currentDiff.result && !currentDiff.error && !currentDiff.stale;
+  useEffect(() => {
+    if (currentDiff?.stale && !saving && !decisionBusy) refreshButton.current?.focus();
+  }, [currentDiff?.stale, decisionBusy, saving]);
+  const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
+  const commitBlocked = vibeItemHasBlockedCheckoutCommit(item);
+  const mergeBlocked = item.status === "needs-you" && item.attention?.kind === "merge-blocked";
+  useEffect(() => {
+    const prev = prevCancellingRef.current;
+    const cancelling = editPause?.cancelling === true;
+    if (
+      prev !== null &&
+      pauseId !== undefined &&
+      prev.itemId === item.itemId &&
+      prev.pauseId === pauseId &&
+      prev.cancelling &&
+      !cancelling
+    ) {
+      pauseDecisionRef.current = null;
+      setPauseDecision(null);
+    }
+    prevCancellingRef.current =
+      pauseId !== undefined ? { itemId: item.itemId, pauseId, cancelling } : null;
+  }, [editPause?.cancelling, item.itemId, pauseId]);
+  useEffect(() => {
+    const pending = pauseDecisionRef.current;
+    if (pending === null || pending.itemId !== item.itemId || pending.pauseId === pauseId) return;
+    const awaitingResumeOutcome =
+      pending.decision === "resume" &&
+      item.attention === null &&
+      (item.pendingCheckoutHandoff === true ||
+        (item.pendingCheckoutHandoff === undefined &&
+          (pending.source === "release"
+            ? item.status === "merging" && item.releaseDecision === "approved"
+            : item.status === "reviewing" && item.reviewRound === pending.reviewRound)));
+    if (awaitingResumeOutcome) {
+      if (!pending.announcedResumed) {
+        pending.announcedResumed = true;
+        setDecisionStatus("Work resumed with the accepted checkout.");
+        titleFocus.current?.focus();
+      }
+      return;
+    }
+    pauseDecisionRef.current = null;
+    setPauseDecision(null);
+    if (cancelled) {
+      setDecisionStatus("Attempt cancelled. The checkout was kept and the slot is free.");
+      retryButton.current?.focus();
+    } else if (commitBlocked) {
+      setDecisionStatus(
+        "Could not commit the accepted checkout. Fix the issue and retry, or move the item to the end of the queue.",
+      );
+      retryButton.current?.focus();
+    } else if (mergeBlocked) {
+      setDecisionStatus(
+        "The accepted changes were saved, but the merge could not finish. Review the error and choose Retry merge.",
+      );
+      retryButton.current?.focus();
+    } else if (pauseId) {
+      setDecisionStatus("The checkout changed again. Review the new pause before continuing.");
+      (inspectButton.current ?? titleFocus.current)?.focus();
+    } else if (!pending.announcedResumed) {
+      setDecisionStatus("Work resumed with the accepted checkout.");
+      titleFocus.current?.focus();
+    }
+  }, [
+    cancelled,
+    commitBlocked,
+    item.attention,
+    item.itemId,
+    item.pendingCheckoutHandoff,
+    item.releaseDecision,
+    item.reviewRound,
+    item.status,
+    mergeBlocked,
+    pauseId,
+  ]);
+  const pausedReview =
+    editPause?.source === "review"
+      ? (reviews.find((entry) => entry.round === item.reviewRound && entry.status === "paused") ??
+        reviews.find((entry) => entry.round === item.reviewRound))
+      : undefined;
+  const resumeOutcomeHint =
+    editPause === null
+      ? ""
+      : editPause.source === "release"
+        ? item.releaseDecision === "approved"
+          ? "Resume anyway accepts the inspected checkout and finishes merging the approved release."
+          : item.releaseDecision === "changes-requested"
+            ? "Resume anyway accepts the inspected checkout and sends the release feedback to the Builder."
+            : "Resume anyway accepts the inspected checkout and restarts the release audit."
+        : pausedReview && pausedReview.grades.length > 0
+          ? vibeReviewPasses(pausedReview.grades, pausedReview.targetGrade)
+            ? "Resume anyway accepts the inspected checkout and advances the passing review."
+            : "Resume anyway accepts the inspected checkout and sends the review findings to the Builder."
+          : "Resume anyway accepts the inspected checkout and returns to the Builder to verify the work again before a fresh review.";
   const canAcceptAsIs =
-    item.status === "working" || item.status === "reviewing" || item.status === "needs-you";
+    !awaitsReviewerEdit &&
+    !cancelled &&
+    !vibeItemHasBlockedCheckoutCommit(item) &&
+    !item.deployRecovery?.manual &&
+    (item.status === "working" || item.status === "reviewing" || item.status === "needs-you");
+  const acceptHeld =
+    activationHold != null && (item.status === "needs-you" || item.workspaceKind === "worktree");
+  const recoveryReason = item.deployRecovery?.reason;
+  const displayBrief =
+    recoveryReason && item.description.startsWith(recoveryReason + "\n\n")
+      ? item.description.slice(recoveryReason.length + 2)
+      : item.description;
   const canEditAttachments = item.status !== "done";
-  const canDelete = !vibeItemHoldsAgentSlot(item.status);
+  const canDelete = !vibeItemHoldsAgentSlot(item.status) && !editPause?.cancelling;
   const latestGradedReview = useMemo(
     () =>
       reviews
-        .filter((entry) => entry.grades.length > 0 && entry.status !== "invalid")
+        .filter(
+          (entry) =>
+            entry.grades.length > 0 && entry.status !== "invalid" && entry.status !== "paused",
+        )
         .toSorted((left, right) => right.round - left.round)[0] ?? null,
     [reviews],
   );
 
   async function handleStartNow() {
+    if (activationHold) return;
     setSaving(true);
     setError(null);
     try {
@@ -606,8 +895,11 @@ export function VibeItemDetailPanel({
         input: { itemId: item.itemId },
       });
       if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
         setError(
-          "Could not start this item (make sure the board is enabled and an agent slot is free).",
+          failure instanceof Error && failure.message.trim().length > 0
+            ? failure.message
+            : "Could not start this item (make sure the board is enabled and an agent slot is free).",
         );
       } else {
         toastManager.add({
@@ -656,6 +948,19 @@ export function VibeItemDetailPanel({
   const badge = statusMeta(item);
   const itemAttachments = item.attachments ?? [];
   const itemTags = item.tags ?? [];
+  const effectiveAllowedTags = useMemo(() => resolveVibeAllowedTags(allowedTags), [allowedTags]);
+  const allowedTagByLower = useMemo(
+    () => new Map(effectiveAllowedTags.map((tag) => [tag.toLowerCase(), tag])),
+    [effectiveAllowedTags],
+  );
+  const hasLegacyTags = useMemo(
+    () => vibeItemHasLegacyTags(itemTags, effectiveAllowedTags),
+    [effectiveAllowedTags, itemTags],
+  );
+  const availableCuratedTags = useMemo(() => {
+    const present = new Set(itemTags.map((tag) => tag.trim().toLowerCase()));
+    return effectiveAllowedTags.filter((tag) => !present.has(tag.toLowerCase()));
+  }, [effectiveAllowedTags, itemTags]);
   const markdownCwd = item.worktreePath ?? workspaceRoot;
   const activeThreadRef = useMemo(
     () => (item.workerThreadId ? scopeThreadRef(environmentId, item.workerThreadId) : undefined),
@@ -707,12 +1012,13 @@ export function VibeItemDetailPanel({
   async function handleAddTag(raw: string) {
     const cleaned = raw.trim();
     if (!cleaned || itemTags.length >= VIBE_MAX_TAGS_PER_ITEM) return;
-    if (itemTags.some((existing) => existing.toLowerCase() === cleaned.toLowerCase())) {
+    const canonical = allowedTagByLower.get(cleaned.toLowerCase()) ?? (cleaned as VibeTag);
+    if (itemTags.some((existing) => existing.toLowerCase() === canonical.toLowerCase())) {
       setTagDraft("");
       return;
     }
     setTagDraft("");
-    await handleUpdateMetadata({ tags: [...itemTags, cleaned as VibeTag] });
+    await handleUpdateMetadata({ tags: [...itemTags, canonical] });
   }
 
   async function handleAddAttachmentFiles(files: ReadonlyArray<File>) {
@@ -809,13 +1115,131 @@ export function VibeItemDetailPanel({
     }
   }
 
+  async function handleInspectReviewerEdit() {
+    if (!editPause || editPause.cancelling || saving || decisionBusy) return;
+    const targetItemId = item.itemId;
+    const targetPauseId = editPause.id;
+    const requestSeq = ++diffRequestSeq.current;
+    setDecisionError(null);
+    setExpandedDiff({ itemId: targetItemId, pauseId: targetPauseId });
+    setDiff({ itemId: targetItemId, pauseId: targetPauseId });
+    const result = await inspectReviewerEdit({
+      environmentId,
+      input: { itemId: targetItemId, pauseId: targetPauseId },
+    });
+    if (
+      requestSeq !== diffRequestSeq.current ||
+      !mountedRef.current ||
+      activeItemIdRef.current !== targetItemId
+    ) {
+      return;
+    }
+    if (result._tag === "Failure") {
+      const failure = squashAtomCommandFailure(result);
+      setDiff({
+        itemId: targetItemId,
+        pauseId: targetPauseId,
+        error: failure instanceof Error ? failure.message : "Could not read the changes.",
+      });
+    } else {
+      setDiff({ itemId: targetItemId, pauseId: targetPauseId, result: result.value });
+    }
+  }
+
+  async function handleReviewerEditDecision(decision: "resume" | "cancel") {
+    if (
+      editPause === null ||
+      editPause.cancelling ||
+      saving ||
+      (pauseDecisionRef.current?.itemId === item.itemId &&
+        pauseDecisionRef.current.pauseId === editPause.id)
+    ) {
+      return;
+    }
+    const checkoutToken = currentDiff?.result?.checkoutToken;
+    if (decision === "resume" && checkoutToken === undefined) return;
+    const targetPauseId = editPause.id;
+    const targetItemId = item.itemId;
+    const itemRef = { itemId: targetItemId, pauseId: targetPauseId };
+    const tracker: PauseDecisionTracker = {
+      itemId: targetItemId,
+      pauseId: targetPauseId,
+      decision,
+      source: editPause.source,
+      reviewRound: item.reviewRound,
+    };
+    pauseDecisionRef.current = { ...tracker, announcedResumed: false };
+    setPauseDecision(tracker);
+    setDecisionStatus("");
+    setDecisionError(null);
+    try {
+      const result = await decideReviewerEdit({
+        environmentId,
+        input:
+          decision === "resume" && checkoutToken !== undefined
+            ? { ...itemRef, decision, checkoutToken }
+            : { ...itemRef, decision: "cancel" },
+      });
+      if (!mountedRef.current || activeItemIdRef.current !== targetItemId) return;
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        const stale = isReviewerEditStaleError(failure);
+        if (stale) {
+          diffRequestSeq.current += 1;
+          setDiff({ itemId: targetItemId, pauseId: targetPauseId, stale: true });
+          setExpandedDiff({ itemId: targetItemId, pauseId: targetPauseId });
+        }
+        setDecisionError({
+          itemId: targetItemId,
+          pauseId: targetPauseId,
+          message:
+            failure instanceof Error
+              ? failure.message
+              : stale
+                ? "The checkout changed. Refresh the changes before resuming."
+                : "Could not save your decision. Try again.",
+        });
+        pauseDecisionRef.current = null;
+        setPauseDecision(null);
+      } else {
+        const returnedPause = result.value?.attention?.reviewerEditPause;
+        if (returnedPause?.id === targetPauseId) {
+          if (returnedPause.cancelling) {
+            prevCancellingRef.current = {
+              itemId: targetItemId,
+              pauseId: targetPauseId,
+              cancelling: true,
+            };
+          } else {
+            pauseDecisionRef.current = null;
+            setPauseDecision(null);
+          }
+        }
+      }
+    } catch {
+      if (!mountedRef.current || activeItemIdRef.current !== targetItemId) return;
+      setDecisionError({
+        itemId: targetItemId,
+        pauseId: targetPauseId,
+        message: "Could not save your decision. Try again.",
+      });
+      pauseDecisionRef.current = null;
+      setPauseDecision(null);
+    }
+  }
+
   async function handleRetry() {
     setSaving(true);
     setError(null);
     const result = await retryItem({ environmentId, input: { itemId: item.itemId } });
     setSaving(false);
     if (result._tag === "Failure") {
-      setError("Could not retry this item.");
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        failure instanceof Error && failure.message.trim().length > 0
+          ? failure.message
+          : "Could not retry this item.",
+      );
     }
   }
 
@@ -825,7 +1249,12 @@ export function VibeItemDetailPanel({
     const result = await requeueItem({ environmentId, input: { itemId: item.itemId } });
     setSaving(false);
     if (result._tag === "Failure") {
-      setError("Could not move this item to the end of the queue.");
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        failure instanceof Error && failure.message.trim().length > 0
+          ? failure.message
+          : "Could not move this item to the end of the queue.",
+      );
     }
   }
 
@@ -835,7 +1264,12 @@ export function VibeItemDetailPanel({
     const result = await deleteItem({ environmentId, input: { itemId: item.itemId } });
     setSaving(false);
     if (result._tag === "Failure") {
-      setError("Could not delete this item.");
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        failure instanceof Error && failure.message.trim().length > 0
+          ? failure.message
+          : "Could not delete this item.",
+      );
       return;
     }
     onClose();
@@ -881,10 +1315,11 @@ export function VibeItemDetailPanel({
               bottomStickOnMobile: false,
               showCloseButton: false,
               initialFocus: closeButtonRef,
-              finalFocus: () => returnFocus?.() ?? true,
+              finalFocus: () => resolveFinalFocus() || true,
             }
           : {})}
         ref={setPanelRef}
+        data-vibe-detail-panel=""
         aria-label="Item details"
         onPaste={handlePaste}
         onDragOver={(event) => {
@@ -917,16 +1352,20 @@ export function VibeItemDetailPanel({
                 </span>
               ) : null}
             </div>
-            <h2 className="wrap-anywhere text-sm font-semibold leading-snug text-foreground">
+            <h2
+              ref={titleFocus}
+              tabIndex={-1}
+              className="wrap-anywhere text-sm font-semibold leading-snug text-foreground focus:outline-none focus-visible:rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
+            >
               {item.title}
             </h2>
           </div>
           <Button
-            touchTarget
             type="button"
             variant="ghost"
             size="icon-xs"
             aria-label="Close"
+            className="shrink-0 max-md:size-9"
             ref={closeButtonRef}
             onClick={onClose}
           >
@@ -936,8 +1375,15 @@ export function VibeItemDetailPanel({
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-4 [&_.chat-markdown_:not(pre)>code]:box-decoration-slice!">
           {error ? (
-            <div className="wrap-anywhere rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {error}
+            <div
+              role="alert"
+              className="rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <VibeCollapsibleText
+                text={error}
+                expandLabel="Show full error"
+                className="leading-snug"
+              />
             </div>
           ) : null}
 
@@ -958,7 +1404,6 @@ export function VibeItemDetailPanel({
               <div className="flex flex-wrap gap-2">
                 {onOpenRelease ? (
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
                     variant="outline"
@@ -972,7 +1417,6 @@ export function VibeItemDetailPanel({
                   </Button>
                 ) : null}
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   disabled={saving}
@@ -993,7 +1437,6 @@ export function VibeItemDetailPanel({
                   Approve &amp; Ship
                 </Button>
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="ghost"
@@ -1018,37 +1461,249 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
+          <p role="status" className="sr-only">
+            {editPause?.cancelling
+              ? "Stopping the release turn before freeing the slot."
+              : decisionStatus}
+          </p>
           {item.attention ? (
-            <div className="flex flex-col gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs">
-              <div className="flex items-start gap-2 font-medium leading-relaxed text-amber-800 dark:text-amber-300">
-                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
-                <span className="min-w-0 wrap-anywhere">{item.attention.message}</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button
-                  touchTarget
-                  type="button"
-                  size="xs"
-                  disabled={saving}
-                  onClick={() => void handleRetry()}
+            <div
+              className={cn(
+                "flex flex-col gap-2.5 rounded-xl border p-3.5 text-xs",
+                cancelled ? "border-border bg-muted/50" : "border-amber-500/35 bg-amber-500/10",
+              )}
+            >
+              {editPause ? (
+                <div className="space-y-1 leading-relaxed text-amber-800 dark:text-amber-300">
+                  <h3 className="flex items-center gap-2 font-semibold">
+                    <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
+                    {editPause.source === "release" ? "Release paused" : "Review paused"}
+                  </h3>
+                  <p>
+                    {editPause.verificationFailed === false
+                      ? `Files changed during the ${editPause.source === "release" ? "release audit" : "review"}. This item keeps its slot while you decide.`
+                      : editPause.verificationFailed
+                        ? `The checkout could not be verified after the ${editPause.source === "release" ? "release audit" : "review"}. This item keeps its slot while you decide.`
+                        : "The checkout changed or could not be verified. This item keeps its slot while you decide."}
+                  </p>
+                  {editPause.cancelling ? (
+                    <p className="text-foreground">
+                      Stopping the release turn before freeing the slot…
+                    </p>
+                  ) : (
+                    <p id={`vibe-resume-hint-${item.itemId}`} className="text-foreground">
+                      {currentDiff?.result
+                        ? `${resumeOutcomeHint} Cancel keeps the checkout and frees the slot.`
+                        : `Inspect checkout changes first to enable Resume anyway. ${resumeOutcomeHint} Cancel keeps the checkout and frees the slot.`}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div
+                  className={cn(
+                    "flex items-start gap-2 font-medium leading-snug",
+                    cancelled ? "text-muted-foreground" : "text-amber-800 dark:text-amber-300",
+                  )}
                 >
-                  <RotateCcwIcon className="size-3" />
-                  {item.attention.kind === "merge-blocked" ? "Retry merge" : "Retry now"}
-                </Button>
-                {item.attention.kind !== "merge-blocked" ? (
+                  {cancelled ? null : (
+                    <AlertTriangleIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                  )}
+                  <VibeCollapsibleText
+                    text={item.attention.message}
+                    expandLabel="Show full error"
+                    className="min-w-0 flex-1"
+                  />
+                </div>
+              )}
+              {editPause ? (
+                <>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={currentDiff?.result ? "outline" : "default"}
+                      ref={inspectButton}
+                      disabled={saving || decisionBusy || editPause.cancelling}
+                      aria-expanded={diffExpanded}
+                      aria-controls={`vibe-diff-panel-${item.itemId}`}
+                      onClick={() => {
+                        if (diffExpanded) setExpandedDiff(null);
+                        else if (currentDiff?.result)
+                          setExpandedDiff({ itemId: item.itemId, pauseId: editPause.id });
+                        else void handleInspectReviewerEdit();
+                      }}
+                    >
+                      {diffExpanded ? "Hide changes" : "Inspect checkout changes"}
+                    </Button>
+                    {diffExpanded && currentDiff ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        ref={refreshButton}
+                        disabled={diffPending || saving || decisionBusy || editPause.cancelling}
+                        onClick={() => void handleInspectReviewerEdit()}
+                      >
+                        Refresh changes
+                      </Button>
+                    ) : null}
+                  </div>
+                  <div role="status" className="sr-only">
+                    {diffPending
+                      ? "Reading checkout changes."
+                      : currentDiff?.result
+                        ? currentDiff.result.truncated
+                          ? "Checkout diff ready. Only the first part is shown."
+                          : "Checkout diff ready."
+                        : ""}
+                  </div>
+                  <div id={`vibe-diff-panel-${item.itemId}`} hidden={!diffExpanded}>
+                    {diffExpanded ? (
+                      currentDiff?.stale ? (
+                        <p role="alert" className="font-medium text-destructive">
+                          The previous diff is out of date. Refresh changes before resuming.
+                        </p>
+                      ) : currentDiff?.error ? (
+                        <p role="alert" className="text-destructive">
+                          {currentDiff.error}
+                        </p>
+                      ) : currentDiff?.result ? (
+                        <div className="min-w-0 space-y-2">
+                          <p className="leading-relaxed text-muted-foreground">
+                            {currentDiff.result.against === "check-start"
+                              ? `Changes since the ${editPause.source === "release" ? "release audit" : "review"} began.`
+                              : currentDiff.result.against === "check-start-commit"
+                                ? `Changes against the commit at the start of the ${editPause.source === "release" ? "release audit" : "review"}. The original checkout snapshot is unavailable.`
+                                : "Changes against the current Git commit. The original checkout snapshot is unavailable."}
+                          </p>
+                          {currentDiff.result.headChanged || currentDiff.result.indexChanged ? (
+                            <div className="space-y-1 leading-relaxed text-muted-foreground">
+                              {currentDiff.result.headChanged ? (
+                                <p>
+                                  HEAD commit changed (
+                                  <code className="font-mono">
+                                    {currentDiff.result.baselineHead?.slice(0, 8) ?? "previous"}
+                                  </code>{" "}
+                                  →{" "}
+                                  <code className="font-mono">
+                                    {currentDiff.result.currentHead?.slice(0, 8) ?? "current"}
+                                  </code>
+                                  )
+                                  {currentDiff.result.diff
+                                    ? "."
+                                    : " without changing working-tree files."}
+                                </p>
+                              ) : null}
+                              {currentDiff.result.indexChanged ? (
+                                <p>
+                                  Staged index state changed
+                                  {currentDiff.result.diff
+                                    ? "."
+                                    : " without changing working-tree files."}
+                                </p>
+                              ) : null}
+                            </div>
+                          ) : null}
+                          {currentDiff.result.diff ? (
+                            <pre
+                              role="region"
+                              tabIndex={0}
+                              aria-label="Checkout diff"
+                              className="max-h-64 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-[11px] leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              {currentDiff.result.diff}
+                            </pre>
+                          ) : !currentDiff.result.headChanged &&
+                            !currentDiff.result.indexChanged ? (
+                            <p className="leading-relaxed text-muted-foreground">
+                              No file differences in this comparison.
+                            </p>
+                          ) : null}
+                          {currentDiff.result.truncated ? (
+                            <p className="leading-relaxed text-muted-foreground">
+                              Only the first part of the diff is shown. Resume anyway accepts the
+                              entire inspected checkout.
+                            </p>
+                          ) : null}
+                        </div>
+                      ) : (
+                        <p className="leading-relaxed text-muted-foreground">
+                          Reading checkout changes…
+                        </p>
+                      )
+                    ) : null}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={currentDiff?.result ? "default" : "outline"}
+                      aria-describedby={
+                        !editPause.cancelling ? `vibe-resume-hint-${item.itemId}` : undefined
+                      }
+                      disabled={
+                        !currentDiff?.result || saving || decisionBusy || editPause.cancelling
+                      }
+                      onClick={() => void handleReviewerEditDecision("resume")}
+                    >
+                      Resume anyway
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={saving || decisionBusy || editPause.cancelling}
+                      onClick={() => void handleReviewerEditDecision("cancel")}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                  {currentDecisionError && (!currentDiff?.stale || !diffExpanded) ? (
+                    <p role="alert" className="text-destructive">
+                      {currentDecisionError.message}
+                    </p>
+                  ) : null}
+                </>
+              ) : !item.deployRecovery?.capacityHold &&
+                item.deployRecovery?.targetBranch !== null ? (
+                <div className="flex flex-wrap gap-2">
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
-                    variant="outline"
-                    disabled={saving}
-                    onClick={() => void handleRequeue()}
+                    ref={retryButton}
+                    disabled={
+                      saving || (item.attention.kind === "merge-blocked" && Boolean(activationHold))
+                    }
+                    onClick={() => void handleRetry()}
                   >
-                    Move to end of queue
+                    <RotateCcwIcon className="size-3" />
+                    {item.attention.kind === "merge-blocked" ||
+                    (item.attention.kind === "release-commit-blocked" &&
+                      item.releaseDecision === "approved")
+                      ? "Retry merge"
+                      : item.deployRecovery?.manual
+                        ? "Retry recovery"
+                        : "Retry now"}
                   </Button>
-                ) : null}
-              </div>
+                  {item.attention.kind !== "merge-blocked" ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={saving}
+                      onClick={() => void handleRequeue()}
+                    >
+                      Move to end of queue
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
+          ) : null}
+
+          {activationHold &&
+          (canStartNow || canAcceptAsIs || item.attention?.kind === "merge-blocked") ? (
+            <p className="text-xs leading-relaxed text-muted-foreground">{activationHold}</p>
           ) : null}
 
           {/* Workspace / chat links & Start / Return to queue / Accept as-is */}
@@ -1062,11 +1717,10 @@ export function VibeItemDetailPanel({
             <div className="flex flex-wrap items-center gap-2 text-xs">
               {canStartNow ? (
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
-                  disabled={saving}
+                  disabled={saving || Boolean(activationHold)}
                   className="border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                   onClick={() => void handleStartNow()}
                 >
@@ -1076,11 +1730,10 @@ export function VibeItemDetailPanel({
               ) : null}
               {canAcceptAsIs ? (
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
-                  disabled={saving}
+                  disabled={saving || acceptHeld}
                   className="border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
                   onClick={() => setPendingAcceptReview("latest")}
                 >
@@ -1092,7 +1745,6 @@ export function VibeItemDetailPanel({
               ) : null}
               {canReturnToQueue ? (
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -1109,7 +1761,7 @@ export function VibeItemDetailPanel({
                   params={buildThreadRouteParams(
                     scopeThreadRef(environmentId, item.workerThreadId),
                   )}
-                  className="inline-flex min-h-11 md:pointer-fine:min-h-0 items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 py-1.5 font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent"
                 >
                   <HammerIcon className="size-3 text-sky-500" />
                   Builder chat
@@ -1122,7 +1774,7 @@ export function VibeItemDetailPanel({
                   params={buildThreadRouteParams(
                     scopeThreadRef(environmentId, item.advisorThreadId),
                   )}
-                  className="inline-flex min-h-11 md:pointer-fine:min-h-0 items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 font-medium text-violet-700 transition-colors hover:bg-violet-500/15 dark:text-violet-300"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/10 px-2.5 py-1.5 font-medium text-violet-700 transition-colors hover:bg-violet-500/15 dark:text-violet-300"
                 >
                   <CompassIcon className="size-3" />
                   Advisor chat
@@ -1145,6 +1797,44 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
+          {item.deployRecovery ? (
+            <section
+              aria-label="Deploy recovery"
+              className="space-y-2 rounded-xl border border-border/75 p-3"
+            >
+              {recoveryReason && !item.deployRecovery.capacityHold ? (
+                <p className="text-xs leading-relaxed">{recoveryReason}</p>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenDeployHistory ? (
+                  <Button
+                    ref={deployHistoryButtonRef}
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onOpenDeployHistory(() => deployHistoryButtonRef.current)}
+                  >
+                    {item.deployRecovery.capacityHold
+                      ? "View unresolved releases"
+                      : "Open Release History"}
+                  </Button>
+                ) : null}
+                {item.deployRecovery.deployThreadId && !item.deployRecovery.capacityHold ? (
+                  <Link
+                    to="/$environmentId/$threadId"
+                    params={buildThreadRouteParams(
+                      scopeThreadRef(environmentId, item.deployRecovery.deployThreadId),
+                    )}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted"
+                  >
+                    <ExternalLinkIcon className="size-3" aria-hidden="true" />
+                    Open Deploy chat
+                  </Link>
+                ) : null}
+              </div>
+            </section>
+          ) : null}
+
           {/* Tags & priority */}
           <section className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1154,12 +1844,11 @@ export function VibeItemDetailPanel({
                   Tags
                 </h3>
               </div>
-              {!item.itemType || !item.priority || itemTags.length === 0 ? (
+              {!item.itemType || !item.priority || itemTags.length === 0 || hasLegacyTags ? (
                 <Tooltip>
                   <TooltipTrigger
                     render={
                       <Button
-                        touchTarget
                         type="button"
                         size="icon-xs"
                         variant="ghost"
@@ -1197,7 +1886,11 @@ export function VibeItemDetailPanel({
                     <SparklesIcon className="size-3.5" />
                   </TooltipTrigger>
                   <TooltipPopup>
-                    {autoTagRunning ? "Auto-apply is already running…" : "Auto-apply"}
+                    {autoTagRunning
+                      ? "Auto-apply is already running…"
+                      : hasLegacyTags && item.itemType && item.priority
+                        ? "Normalize legacy tags with AI"
+                        : "Auto-apply"}
                   </TooltipPopup>
                 </Tooltip>
               ) : null}
@@ -1283,29 +1976,34 @@ export function VibeItemDetailPanel({
                   {resolveItemTypePresentation(item.itemType, tagStyles).label}
                 </span>
               ) : null}
-              {itemTags.map((tag) => (
-                <span
-                  key={tag}
-                  className={cn(
-                    "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                    vibeCustomTagClassName(tag, tagStyles),
-                  )}
-                >
-                  <span className="min-w-0 truncate">{tag}</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove tag ${tag}`}
-                    onClick={() =>
-                      void handleUpdateMetadata({
-                        tags: itemTags.filter((entry) => entry !== tag),
-                      })
-                    }
-                    className="grid size-11 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100 md:pointer-fine:size-4"
+              {itemTags.map((tag) => {
+                const isLegacy = !allowedTagByLower.has(tag.trim().toLowerCase());
+                return (
+                  <span
+                    key={tag}
+                    title={isLegacy ? "Legacy tag — not in this board's curated list" : undefined}
+                    className={cn(
+                      "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                      vibeCustomTagClassName(tag, tagStyles),
+                      isLegacy && "border-dashed",
+                    )}
                   >
-                    <XIcon className="size-2.5" />
-                  </button>
-                </span>
-              ))}
+                    <span className="min-w-0 truncate">{tag}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove tag ${tag}`}
+                      onClick={() =>
+                        void handleUpdateMetadata({
+                          tags: itemTags.filter((entry) => entry !== tag),
+                        })
+                      }
+                      className="grid size-4 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100"
+                    >
+                      <XIcon className="size-2.5" />
+                    </button>
+                  </span>
+                );
+              })}
               {itemTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
                 <input
                   type="text"
@@ -1322,10 +2020,30 @@ export function VibeItemDetailPanel({
                   }}
                   placeholder="+ Add tag"
                   aria-label="Add custom tag"
-                  className="h-11 w-40 min-w-0 max-w-full rounded-full border border-dashed border-border/80 bg-transparent px-2 text-base md:pointer-fine:h-6 md:pointer-fine:w-24 md:pointer-fine:text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                  className="h-7 w-28 min-w-0 max-w-full rounded-full border border-dashed border-border/80 bg-transparent px-2 text-base md:pointer-fine:h-6 md:pointer-fine:w-24 md:pointer-fine:text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                 />
               ) : null}
             </div>
+            {availableCuratedTags.length > 0 && itemTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
+              <div
+                role="group"
+                aria-label="Curated tags"
+                className="flex flex-wrap items-center gap-1"
+              >
+                {availableCuratedTags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    aria-label={`Add tag ${tag}`}
+                    onClick={() => void handleAddTag(tag)}
+                    className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
+                  >
+                    <PlusIcon className="size-2.5 opacity-70" aria-hidden="true" />
+                    <span>{tag}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </section>
 
           {/* Brief (Markdown rendered) */}
@@ -1336,7 +2054,6 @@ export function VibeItemDetailPanel({
               </h3>
               {canEditBrief ? (
                 <Button
-                  touchTarget
                   type="button"
                   size="xs"
                   variant="ghost"
@@ -1351,7 +2068,7 @@ export function VibeItemDetailPanel({
                 <Input
                   size="sm"
                   value={title}
-                  className="sm:max-md:[&_input]:h-11 sm:max-md:[&_input]:text-base"
+                  className="sm:max-md:[&_input]:text-base"
                   aria-label="Item title"
                   onChange={(event) => setTitle(event.target.value)}
                 />
@@ -1367,7 +2084,6 @@ export function VibeItemDetailPanel({
                 {isDirty ? (
                   <div className="flex justify-end gap-2">
                     <Button
-                      touchTarget
                       type="button"
                       size="xs"
                       variant="ghost"
@@ -1381,7 +2097,6 @@ export function VibeItemDetailPanel({
                       Cancel
                     </Button>
                     <Button
-                      touchTarget
                       type="button"
                       size="xs"
                       disabled={saving || title.trim().length === 0}
@@ -1395,7 +2110,7 @@ export function VibeItemDetailPanel({
             ) : item.description.trim().length > 0 ? (
               <div className="max-h-60 min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
                 <ChatMarkdown
-                  text={item.description}
+                  text={displayBrief}
                   cwd={markdownCwd}
                   environmentId={environmentId}
                   threadRef={activeThreadRef}
@@ -1435,7 +2150,6 @@ export function VibeItemDetailPanel({
                     }}
                   />
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
                     variant="outline"
@@ -1518,7 +2232,6 @@ export function VibeItemDetailPanel({
                 {visibleScreenshotCount < images.length ? (
                   <div className="mt-2 flex justify-center">
                     <Button
-                      touchTarget
                       type="button"
                       size="xs"
                       variant="ghost"
@@ -1582,7 +2295,7 @@ export function VibeItemDetailPanel({
                     params={buildThreadRouteParams(
                       scopeThreadRef(environmentId, item.releaseThreadId),
                     )}
-                    className="inline-flex min-h-11 shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline md:pointer-fine:min-h-0"
+                    className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
                   >
                     Release chat
                     <ExternalLinkIcon className="size-3" />
@@ -1623,7 +2336,7 @@ export function VibeItemDetailPanel({
                     markdownCwd={markdownCwd}
                     review={review}
                     defaultExpanded={index === 0}
-                    canAccept={canAcceptAsIs}
+                    canAccept={canAcceptAsIs && !acceptHeld}
                     onAcceptReview={(selected) => setPendingAcceptReview(selected)}
                   />
                 ))}
@@ -1698,7 +2411,6 @@ export function VibeItemDetailPanel({
                 {visibleNoteCount < orderedNotes.length ? (
                   <li className="flex shrink-0 justify-center py-0.5">
                     <Button
-                      touchTarget
                       type="button"
                       size="xs"
                       variant="ghost"
@@ -1726,21 +2438,19 @@ export function VibeItemDetailPanel({
                 <span className="font-medium text-destructive">Delete this item?</span>
                 <div className="flex gap-2">
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
                     variant="ghost"
-                    disabled={saving}
+                    disabled={saving || decisionBusy}
                     onClick={() => setConfirmDelete(false)}
                   >
                     Cancel
                   </Button>
                   <Button
-                    touchTarget
                     type="button"
                     size="xs"
                     variant="destructive"
-                    disabled={saving}
+                    disabled={saving || decisionBusy}
                     onClick={() => void handleDelete()}
                   >
                     Delete
@@ -1749,10 +2459,10 @@ export function VibeItemDetailPanel({
               </div>
             ) : (
               <Button
-                touchTarget
                 type="button"
                 size="xs"
                 variant="ghost"
+                disabled={saving || decisionBusy}
                 className="text-muted-foreground hover:text-destructive"
                 onClick={() => setConfirmDelete(true)}
               >
@@ -1768,7 +2478,7 @@ export function VibeItemDetailPanel({
         open={pendingAcceptReview !== null}
         onOpenChange={(open) => !open && setPendingAcceptReview(null)}
       >
-        <DialogContent className="sm:max-w-md" closeButtonTouchTarget>
+        <DialogContent className="sm:max-w-md">
           {(() => {
             const target =
               pendingAcceptReview === "latest" ? latestGradedReview : pendingAcceptReview;
@@ -1799,7 +2509,6 @@ export function VibeItemDetailPanel({
                 </DialogHeader>
                 <DialogFooter>
                   <Button
-                    touchTarget
                     type="button"
                     size="sm"
                     variant="ghost"
@@ -1809,10 +2518,9 @@ export function VibeItemDetailPanel({
                     Cancel
                   </Button>
                   <Button
-                    touchTarget
                     type="button"
                     size="sm"
-                    disabled={saving}
+                    disabled={saving || acceptHeld}
                     onClick={() =>
                       pendingAcceptReview !== null && void handleConfirmAccept(pendingAcceptReview)
                     }

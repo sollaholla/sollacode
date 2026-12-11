@@ -10,6 +10,7 @@ import {
   type VibeItemId,
 } from "@t3tools/contracts";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { resolveVibeAllowedTags, validateVibeAgentTags } from "@t3tools/shared/vibe";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -132,6 +133,7 @@ export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployR
       status: input.status,
       summary: input.summary,
       error: input.error ?? undefined,
+      failureCategory: input.failureCategory,
     })
     .pipe(Effect.mapError(toToolError(threadId)));
   yield* boards.wake;
@@ -255,9 +257,10 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     case "get_board": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const board = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
+      const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       return {
         action: input.action,
-        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval ?? "manual"}).`,
+        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
       };
     }
@@ -298,15 +301,18 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         });
       }
       const item = yield* boards
-        .createItem({
-          projectId,
-          title,
-          description: input.description ?? "",
-          ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
-          ...(input.priority !== undefined ? { priority: input.priority } : {}),
-          ...(input.tags != null ? { tags: input.tags } : {}),
-          ...(input.attachmentIds != null ? { attachmentIds: input.attachmentIds } : {}),
-        })
+        .createItem(
+          {
+            projectId,
+            title,
+            description: input.description ?? "",
+            ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+            ...(input.priority !== undefined ? { priority: input.priority } : {}),
+            ...(input.tags != null ? { tags: input.tags } : {}),
+            ...(input.attachmentIds != null ? { attachmentIds: input.attachmentIds } : {}),
+          },
+          { enforceAllowedTags: true },
+        )
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
@@ -318,15 +324,18 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
       const title = input.title?.trim();
       const item = yield* boards
-        .updateItem({
-          itemId,
-          ...(title ? { title } : {}),
-          ...(input.description != null ? { description: input.description } : {}),
-          ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
-          ...(input.priority !== undefined ? { priority: input.priority } : {}),
-          ...(input.tags != null ? { tags: input.tags } : {}),
-          ...(input.attachmentIds != null ? { addAttachmentIds: input.attachmentIds } : {}),
-        })
+        .updateItem(
+          {
+            itemId,
+            ...(title ? { title } : {}),
+            ...(input.description != null ? { description: input.description } : {}),
+            ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+            ...(input.priority !== undefined ? { priority: input.priority } : {}),
+            ...(input.tags != null ? { tags: input.tags } : {}),
+            ...(input.attachmentIds != null ? { addAttachmentIds: input.attachmentIds } : {}),
+          },
+          { enforceAllowedTags: true },
+        )
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
@@ -479,12 +488,26 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ? { autoReleaseReview: input.autoReleaseReview }
             : {}),
           ...(input.deployMode != null ? { deployMode: input.deployMode } : {}),
+          ...(input.gitRepoPath !== undefined ? { gitRepoPath: input.gitRepoPath } : {}),
+          ...(input.deployWorkspacePath !== undefined
+            ? { deployWorkspacePath: input.deployWorkspacePath }
+            : {}),
+          ...(input.expectedWorkspaceRoot !== undefined
+            ? { expectedWorkspaceRoot: input.expectedWorkspaceRoot }
+            : {}),
+          ...(input.expectedGitRepoPath !== undefined
+            ? { expectedGitRepoPath: input.expectedGitRepoPath }
+            : {}),
+          ...(input.expectedRepositoryRoot !== undefined
+            ? { expectedRepositoryRoot: input.expectedRepositoryRoot }
+            : {}),
           ...(input.deployWorkflowFiles != null
             ? { deployWorkflowFiles: input.deployWorkflowFiles }
             : {}),
           ...(input.deployPrompt !== undefined ? { deployPrompt: input.deployPrompt } : {}),
           ...(input.autoDequeue != null ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats != null ? { reuseChats: input.reuseChats } : {}),
+          ...(input.allowedTags !== undefined ? { allowedTags: input.allowedTags } : {}),
           ...(modelSelection !== undefined ? { modelSelection } : {}),
           ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
           ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
@@ -492,9 +515,10 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(deployModelSelection !== undefined ? { deployModelSelection } : {}),
         })
         .pipe(Effect.mapError(mapErr));
+      const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval ?? "manual"}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, maxReviewRounds=${board.board.maxReviewRounds}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
       };
     }
@@ -509,9 +533,18 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "ship_release": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const repositoryRoot =
+        input.expectedRepositoryRoot !== undefined
+          ? input.expectedRepositoryRoot
+          : Option.match(yield* boards.projectContext(projectId), {
+              onNone: () => null,
+              onSome: ({ detection }) =>
+                detection.kind === "worktree" ? detection.repositoryRoot : null,
+            });
       const releaseShip = yield* boards
         .shipRelease({
           projectId,
+          repositoryRoot,
           ...(input.itemIds != null && input.itemIds.length > 0 ? { itemIds: input.itemIds } : {}),
           ...(input.targetBranch != null ? { targetBranch: input.targetBranch } : {}),
           ...(input.releaseVersion != null ? { releaseVersion: input.releaseVersion } : {}),
@@ -538,18 +571,63 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       };
     }
     case "deploy_release": {
-      if (input.releaseId == null) {
+      const target = yield* Effect.gen(function* () {
+        if (input.releaseId != null) {
+          return {
+            releaseId: input.releaseId,
+            ...(input.cancelPending ? { cancelPending: true as const } : {}),
+          };
+        }
+        if (input.cancelPending)
+          return yield* new VibeToolError({
+            threadId,
+            detail: "Canceling a pending deploy requires releaseId.",
+          });
+        const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+        const expected =
+          input.expectedWorkspaceRoot ??
+          Option.getOrUndefined(yield* boards.projectContext(projectId))?.deployWorkspaceRoot;
+        return { projectId, ...(expected ? { workspaceRoot: expected } : {}) };
+      });
+      const release = yield* boards.deployRelease(target).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: input.cancelPending
+          ? "Canceled pending automatic deploy."
+          : `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
+        release,
+      };
+    }
+    case "release_history": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const releaseHistory = yield* boards
+        .releaseHistory({
+          projectId,
+          ...(input.before === undefined ? {} : { before: input.before }),
+          ...(input.failuresOnly === undefined ? {} : { failuresOnly: input.failuresOnly }),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return { action: input.action, detail: "Loaded release history.", releaseHistory };
+    }
+    case "acknowledge_deploy_failure": {
+      if (input.releaseId == null || input.deployCompletedAt === undefined) {
         return yield* new VibeToolError({
           threadId,
-          detail: "releaseId is required for deploy_release.",
+          detail: "releaseId and deployCompletedAt are required for acknowledge_deploy_failure.",
         });
       }
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const release = yield* boards
-        .deployRelease({ releaseId: input.releaseId })
+        .acknowledgeDeployFailure({
+          projectId,
+          releaseId: input.releaseId,
+          deployCompletedAt: input.deployCompletedAt,
+          deployThreadId: input.deployThreadId ?? null,
+        })
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
+        detail: `Acknowledged the deploy failure for release ${release.releaseVersion ?? release.releaseId}.`,
         release,
       };
     }
@@ -559,6 +637,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .autoTag({
           projectId,
           ...(input.itemId != null ? { itemId: input.itemId } : {}),
+          ...(input.retagLegacy != null ? { retagLegacy: input.retagLegacy } : {}),
         })
         .pipe(Effect.mapError(mapErr));
       return {
@@ -581,16 +660,23 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         });
       }
       const board = yield* boards
-        .renameTag({
-          projectId,
-          fromTag: fromTag as NonNullable<VibeBoardToolInput["fromTag"]>,
-          toTag: toTag as NonNullable<VibeBoardToolInput["toTag"]>,
-          ...(input.color !== undefined ? { color: input.color } : {}),
-        })
+        .renameTag(
+          {
+            projectId,
+            fromTag: fromTag as NonNullable<VibeBoardToolInput["fromTag"]>,
+            toTag: toTag as NonNullable<VibeBoardToolInput["toTag"]>,
+            ...(input.color !== undefined ? { color: input.color } : {}),
+          },
+          { enforceAllowedTags: true },
+        )
         .pipe(Effect.mapError(mapErr));
+      const canonicalToTag = (() => {
+        const checked = validateVibeAgentTags([toTag], board.board.allowedTags);
+        return checked.ok && checked.tags[0] ? checked.tags[0] : toTag;
+      })();
       return {
         action: input.action,
-        detail: `Updated tag "${fromTag}" -> "${toTag}".`,
+        detail: `Updated tag "${fromTag}" -> "${canonicalToTag}".`,
         board,
       };
     }

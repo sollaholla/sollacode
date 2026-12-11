@@ -57,6 +57,7 @@ export type ServerProviderAuthStatus = typeof ServerProviderAuthStatus.Type;
 
 export const ServerProviderAuth = Schema.Struct({
   status: ServerProviderAuthStatus,
+  recovery: Schema.optional(Schema.Literal("repair-required")),
   type: Schema.optional(TrimmedNonEmptyString),
   label: Schema.optional(TrimmedNonEmptyString),
   email: Schema.optional(TrimmedNonEmptyString),
@@ -707,6 +708,8 @@ export const ServerConfig = Schema.Struct({
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /** Whether shell subscriptions can emit opt-in `thread-pending-work` items. */
   shellPendingWorkUpdates: Schema.optionalKey(Schema.Boolean),
+  /** Host supports authentication intent, Claude creation, and scoped provider edits. */
+  providerAccountManagement: Schema.optionalKey(Schema.Boolean),
   /** Whether the server runs Vibe boards (`vibe.*` RPCs). */
   vibeBoards: Schema.optionalKey(Schema.Boolean),
   /** Whether thread subscriptions can emit an opt-in catch-up completion marker. */
@@ -930,11 +933,15 @@ export const ProviderAccountSwitchStatus = Schema.Literals([
 ]);
 export type ProviderAccountSwitchStatus = typeof ProviderAccountSwitchStatus.Type;
 
+export const ProviderAccountAuthenticationIntent = Schema.Literals(["sign-in", "reauthenticate"]);
+export type ProviderAccountAuthenticationIntent = typeof ProviderAccountAuthenticationIntent.Type;
+
 export const ProviderAccountSwitchState = Schema.Struct({
   id: TrimmedNonEmptyString,
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
   status: ProviderAccountSwitchStatus,
+  intent: Schema.optionalKey(ProviderAccountAuthenticationIntent),
   startedAt: IsoDateTime,
   updatedAt: IsoDateTime,
   authUrl: Schema.NullOr(Schema.String),

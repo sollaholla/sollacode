@@ -18,6 +18,7 @@ import {
   isRetiredCodexFiveHourWindow,
   museUsageWindows,
 } from "@t3tools/shared/providerUsageWindows";
+import { providerNeedsAccountRepair } from "../providerAccountActions";
 import {
   activeResetCredits,
   mergeProviderUsageEntry,
@@ -581,7 +582,12 @@ export function compactProviderUsageMetric(
   // component's business, not this strip's, so nothing is invented here: a
   // signed-in Muse shows a chip with no number rather than no chip at all.
   if (summary.provider.driver === "muse") {
-    if (summary.provider.auth.status !== "authenticated") return null;
+    if (
+      summary.provider.auth.status !== "authenticated" &&
+      !providerNeedsAccountRepair(summary.provider)
+    ) {
+      return null;
+    }
     const spend = summary.windows.find((window) => window.key === "session-spend");
     return spend ? { label: "Spend", window: spend } : { label: "usage", window: null };
   }

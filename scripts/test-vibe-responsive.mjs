@@ -37,11 +37,21 @@ const browser = await chromium.launch({ executablePath: process.env.VIBE_TEST_CH
 const evidence = NodePath.join(baseDir, "evidence");
 NodeFS.mkdirSync(evidence, { recursive: true });
 
-async function checkBounds(element, { touch = false, editable = false } = {}) {
+async function checkBounds(element, { editable = false, maxHeight } = {}) {
   await element.waitFor({ state: "visible" });
   const bounds = await element.evaluate((el) => {
     const rect = el.getBoundingClientRect();
     const style = getComputedStyle(el);
+    // `Button` uses an invisible `pointer-coarse:after:min-w-9` hit-area pseudo-element
+    // that intentionally extends past compact (<36px) button boxes, inflating `scrollWidth`.
+    // Measure actual child/text content bounds for buttons so real text overflow still fails.
+    let contentOverflows = el.scrollWidth > el.clientWidth + 1;
+    if (contentOverflows && el.tagName === "BUTTON") {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const contentRect = range.getBoundingClientRect();
+      contentOverflows = contentRect.left < rect.left - 1 || contentRect.right > rect.right + 1;
+    }
     return {
       left: rect.left,
       right: rect.right,
@@ -50,8 +60,7 @@ async function checkBounds(element, { touch = false, editable = false } = {}) {
       viewport: document.documentElement.clientWidth,
       font: parseFloat(style.fontSize),
       documentWidth: document.documentElement.scrollWidth,
-      scrollWidth: el.scrollWidth,
-      clientWidth: el.clientWidth,
+      contentOverflows,
     };
   });
   const label = String(element);
@@ -60,14 +69,14 @@ async function checkBounds(element, { touch = false, editable = false } = {}) {
     label + " escaped the viewport",
   );
   NodeAssert.equal(bounds.documentWidth, bounds.viewport, label + " caused document overflow");
-  if (touch)
+  if (maxHeight !== undefined)
     NodeAssert.ok(
-      bounds.height >= 44 && bounds.width >= 44,
-      label + " target is smaller than 44px",
+      bounds.height <= maxHeight,
+      `${label} bloated to ${bounds.height}px (expected <= ${maxHeight}px)`,
     );
   if (editable) NodeAssert.ok(bounds.font >= 16, label + " font is smaller than 16px");
-  else
-    NodeAssert.ok(bounds.scrollWidth <= bounds.clientWidth + 1, label + " has horizontal overflow");
+  else NodeAssert.ok(!bounds.contentOverflows, label + " has horizontal overflow");
+  return bounds;
 }
 
 async function waitForFocus(element) {
@@ -197,7 +206,7 @@ async function checkPhone(width, height) {
     await page.getByRole("button", { name: new RegExp("^" + projectTitle) }).tap();
     if (width === 390) {
       const retry = page.getByRole("button", { name: "Retry", exact: true });
-      await checkBounds(retry, { touch: true });
+      await checkBounds(retry, { maxHeight: 38 });
       await page.screenshot({ path: NodePath.join(evidence, "board-retry-390.png") });
       await retry.tap();
     }
@@ -217,15 +226,15 @@ async function checkPhone(width, height) {
       /^Resume Vibe board$/,
       /^New$/,
     ]) {
-      await checkBounds(header.getByRole("button", { name }), { touch: true });
+      await checkBounds(header.getByRole("button", { name }), { maxHeight: 38 });
     }
 
     const inspect = page.getByRole("button", { name: "Inspect item", exact: true });
     await checkNoticeReason(page, attentionReason);
     await checkNoticeReason(page, pauseReason);
-    await checkBounds(inspect, { touch: true });
-    await checkBounds(page.getByRole("button", { name: "Inspect blocker", exact: true }), {
-      touch: true,
+    await checkBounds(inspect, { maxHeight: 38 });
+    await checkBounds(page.getByRole("button", { name: "Open blocker", exact: true }), {
+      maxHeight: 38,
     });
     if (width === 390)
       await page.screenshot({ path: NodePath.join(evidence, "notice-reasons-390.png") });
@@ -278,15 +287,50 @@ async function checkPhone(width, height) {
       await page.screenshot({ path: NodePath.join(evidence, "shipped-version-390.png") });
 
     await page.getByRole("button", { name: /^Ready to release / }).tap();
-    await checkBounds(detail.getByRole("combobox", { name: "Item type" }), { touch: true });
-    await checkBounds(detail.getByRole("textbox", { name: "Add custom tag" }), {
-      touch: true,
-      editable: true,
+    await checkBounds(detail.getByRole("combobox", { name: "Item type" }), { maxHeight: 38 });
+    const addTagBounds = await checkBounds(
+      detail.getByRole("textbox", { name: "Add custom tag" }),
+      {
+        editable: true,
+        maxHeight: 34,
+      },
+    );
+    const badgePill = detail.locator("span.rounded-full", {
+      hasText: "CustomizedHighPriorityLabelLong",
     });
+    const removeTagButton = detail.getByRole("button", { name: "Remove tag " + customTag });
+    const removableTagPill = removeTagButton.locator("..");
+    const badgeBounds = await checkBounds(badgePill, { maxHeight: 32 });
+    const removableTagBounds = await checkBounds(removableTagPill, { maxHeight: 32 });
+    NodeAssert.ok(
+      Math.abs(removableTagBounds.height - badgeBounds.height) <= 4,
+      `Removable tag pill (${removableTagBounds.height}px) should match badge pill (${badgeBounds.height}px)`,
+    );
+    NodeAssert.ok(
+      addTagBounds.height <= 34,
+      `Add custom tag input (${addTagBounds.height}px) should stay compact`,
+    );
+    await checkBounds(detail.getByRole("button", { name: "Inspect diff in Release" }), {
+      maxHeight: 38,
+    });
+    await checkBounds(detail.getByRole("button", { name: "Add image" }), { maxHeight: 38 });
+    await checkBounds(detail.getByRole("button", { name: "Delete item" }), { maxHeight: 38 });
+    NodeAssert.ok(
+      await detail.evaluate((el) => {
+        const scrollport = el.querySelector(".overflow-y-auto");
+        const deleteBtn = Array.from(el.querySelectorAll("button")).find((btn) =>
+          btn.textContent?.includes("Delete item"),
+        );
+        const footer = deleteBtn?.closest("div.border-t");
+        if (!scrollport || !footer) return false;
+        return scrollport.getBoundingClientRect().bottom <= footer.getBoundingClientRect().top + 1;
+      }),
+      "Detail scrollport must sit above the Delete item footer without overlapping",
+    );
+    if (width === 390)
+      await page.screenshot({ path: NodePath.join(evidence, "detail-compact-390.png") });
     await detail.getByRole("combobox", { name: "Item type" }).tap();
-    await checkBounds(page.getByRole("option", { name: "CustomizedTypeWithLongIdentifier" }), {
-      touch: true,
-    });
+    await checkBounds(page.getByRole("option", { name: "CustomizedTypeWithLongIdentifier" }));
     await page.keyboard.press("Escape");
     await detail.waitFor();
     const inspectDiff = detail.getByRole("button", { name: "Inspect diff in Release" });
@@ -320,7 +364,7 @@ async function checkPhone(width, height) {
         name: "Inspect diff in Release",
       });
       await waitForFocus(landscapeTrigger);
-      await checkBounds(landscapeTrigger, { touch: true });
+      await checkBounds(landscapeTrigger, { maxHeight: 38 });
       NodeAssert.ok(
         await landscapeTrigger.evaluate(
           (el) =>
@@ -355,14 +399,33 @@ async function checkPhone(width, height) {
     const models = header.getByRole("button", { name: "Models and board settings" });
     await models.tap();
     const settings = page.locator("#vibe-board-model-settings");
+    const chatMode = settings.getByRole("radiogroup", { name: "Ticket chat reuse mode" });
+    for (const name of ["Reuse chats", "Fresh per round"]) {
+      await checkBounds(chatMode.getByRole("radio", { name }), { maxHeight: 38 });
+    }
+    await settings.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await chatMode.getByRole("radio", { name: "Fresh per round" }).tap();
+    const chatNote = settings.getByRole("note");
+    NodeAssert.ok(
+      await chatNote.evaluate((el) => {
+        const panel = el.closest("#vibe-board-model-settings");
+        const panelTop = panel.getBoundingClientRect().top + panel.clientTop;
+        const note = el.getBoundingClientRect();
+        return note.top >= panelTop - 1 && note.bottom <= panelTop + panel.clientHeight + 1;
+      }),
+      "Fresh per round note was clipped after selection",
+    );
+    await chatMode.getByRole("radio", { name: "Reuse chats" }).tap();
     const presets = settings
       .getByText("Presets", { exact: true })
       .locator("..")
       .getByRole("button");
-    for (const preset of await presets.all()) await checkBounds(preset, { touch: true });
+    for (const preset of await presets.all()) await checkBounds(preset, { maxHeight: 34 });
     const usage = settings.getByRole("region", { name: "Provider usage" }).getByRole("button");
     NodeAssert.ok((await usage.count()) > 0);
-    for (const badge of await usage.all()) await checkBounds(badge, { touch: true });
+    for (const badge of await usage.all()) await checkBounds(badge, { maxHeight: 34 });
     await usage.first().tap();
     NodeAssert.equal(await usage.first().getAttribute("aria-expanded"), "true");
     await page.keyboard.press("Escape");
@@ -371,9 +434,9 @@ async function checkPhone(width, height) {
       .first()
       .tap();
     const revert = settings.getByRole("button", { name: "Revert", exact: true }).first();
-    await checkBounds(revert, { touch: true });
+    await checkBounds(revert, { maxHeight: 36 });
     await checkBounds(settings.getByRole("button", { name: /^Apply( all)?$/ }).first(), {
-      touch: true,
+      maxHeight: 36,
     });
     if (width === 390) {
       await revert.scrollIntoViewIfNeeded();
@@ -386,11 +449,11 @@ async function checkPhone(width, height) {
     const request = page.getByRole("dialog", { name: "New Vibe request", exact: true });
     await checkBounds(
       request.getByRole("button", { name: "Provider account and switch-user controls" }),
-      { touch: true },
+      { maxHeight: 38 },
     );
     await request.getByRole("tab", { name: "Manual" }).tap();
     const newTag = request.getByRole("textbox", { name: "Add tag" });
-    await checkBounds(newTag, { touch: true, editable: true });
+    await checkBounds(newTag, { editable: true, maxHeight: 38 });
     if (width === 390) {
       await newTag.tap();
       const input = await newTag.elementHandle();
@@ -417,7 +480,6 @@ async function checkPhone(width, height) {
     await toggle(customTag).tap();
     await pencil(customTag).press("Enter");
     await checkBounds(editor.getByRole("textbox", { name: "Name" }), {
-      touch: true,
       editable: true,
     });
     await editor.getByRole("button", { name: "Cancel" }).tap();

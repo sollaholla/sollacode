@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VibeGitError, type VibeGitRunner } from "./vibeGit.ts";
+import { openVibeRefTransaction } from "./vibeRefTransaction.ts";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -19,15 +20,18 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
           operation: `Vibe.git.${args[0] ?? "command"}`,
           cwd,
           args,
+          ...(options?.env ? { env: options.env } : {}),
           allowNonZeroExit: true,
           timeoutMs: options?.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           maxOutputBytes: options?.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
+          ...(options?.allowTruncation === true ? { appendTruncationMarker: true } : {}),
         })
         .pipe(
           Effect.map((result) => ({
             exitCode: Number(result.exitCode),
             stdout: result.stdout,
             stderr: result.stderr,
+            ...(result.stdoutTruncated ? { stdoutTruncated: true } : {}),
           })),
           Effect.mapError(
             (error) =>
@@ -55,5 +59,7 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
             }),
         ),
       ),
+    openRefTransaction: ({ cwd, ref, oldCommit, newCommit }) =>
+      openVibeRefTransaction(cwd, ref, oldCommit, newCommit),
   };
 }

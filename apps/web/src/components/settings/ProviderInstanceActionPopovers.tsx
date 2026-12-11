@@ -42,7 +42,7 @@ export function ProviderInstallPopover({
             type="button"
             size="xs"
             variant="outline"
-            className="h-6 max-md:h-11 pointer-coarse:h-11 gap-1 rounded-sm px-1.5 max-md:px-3 pointer-coarse:px-3 text-[11px] max-md:text-xs pointer-coarse:text-xs"
+            className="h-6 gap-1 rounded-sm px-1.5 text-[11px] pointer-coarse:after:min-h-11"
             aria-label={`Install ${displayName}`}
           >
             {isInstalling ? (
@@ -157,7 +157,7 @@ export function ProviderUpdateAdvisoryPopover({
             size="icon-xs"
             variant="ghost"
             className={cn(
-              "size-6 max-md:size-11 pointer-coarse:size-11 rounded-sm p-0",
+              "size-6 rounded-sm p-0 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11",
               versionAdvisory.emphasis === "strong"
                 ? "text-warning hover:text-warning"
                 : "text-primary hover:text-primary",

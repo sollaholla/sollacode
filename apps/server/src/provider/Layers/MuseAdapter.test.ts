@@ -81,6 +81,11 @@ process.stdin.on('data', (chunk) => {
     record({ method: message.method, params: message.params, hostArgs: process.argv.slice(2), hostPid: process.pid });
     if (message.method === 'initialized') { initialized = true; continue; }
     if (message.method === 'initialize') {
+      if (process.env.MUSE_TEST_FAIL_INIT_ONCE && !fs.existsSync(process.env.MUSE_TEST_FAIL_INIT_ONCE)) {
+        fs.writeFileSync(process.env.MUSE_TEST_FAIL_INIT_ONCE, 'failed-once');
+        send({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'transient init failure' } });
+        continue;
+      }
       if (!/^[a-z0-9_]+$/.test(message.params.clientInfo.name)) {
         send({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'clientInfo.name must be a machine identifier', data: { kind: 'invalidParams' } } });
         continue;
@@ -402,6 +407,7 @@ const setup = Effect.fn("MuseTest.setup")(function* (options?: {
   readonly slowReconcile?: boolean;
   readonly frozenOwner?: boolean;
   readonly storedRepair?: boolean;
+  readonly failInitOnce?: boolean;
 }) {
   const f = yield* Effect.acquireRelease(
     Effect.promise(() => fixture()),
@@ -414,6 +420,9 @@ const setup = Effect.fn("MuseTest.setup")(function* (options?: {
     environment: {
       ...f.environment,
       ...(options?.storedRepair ? { MUSE_TEST_STORED_REPAIR: "1" } : {}),
+      ...(options?.failInitOnce
+        ? { MUSE_TEST_FAIL_INIT_ONCE: NodePath.join(f.dir, "init-failed-once") }
+        : {}),
       ...(options?.frozenOwner ? { MUSE_TEST_FROZEN_OWNER: "1" } : {}),
       ...(options?.subscribeError ? { MUSE_TEST_SUBSCRIBE_ERROR: options.subscribeError } : {}),
       ...(options?.noSessionMcp ? { MUSE_TEST_NO_SESSION_MCP: "1" } : {}),
@@ -1639,6 +1648,138 @@ describe("MuseAdapter", () => {
         state: "running",
         reason: "provider_overloaded:retrying;attempt=1;max=3;delay_ms=1500",
       });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("recycles idle hosts to dormant on recycleWarmSessions and wakes them on sendTurn", () =>
+    Effect.gen(function* () {
+      const f = yield* setup();
+      const { completed } = yield* observe(f.adapter);
+      yield* f.adapter.startSession({ threadId, runtimeMode: "auto" });
+      const initialCalls = yield* Effect.promise(() => readCalls(f.recordPath));
+      const initialPid = initialCalls.find((call) => call.method === "session/start")?.hostPid;
+      expect(typeof initialPid).toBe("number");
+
+      yield* f.adapter.recycleWarmSessions!();
+
+      // Dormant session remains visible and ready for follow-up turns.
+      const dormant = (yield* f.adapter.listSessions()).find((s) => s.threadId === threadId);
+      expect(dormant?.status).toBe("ready");
+
+      yield* f.adapter.sendTurn({ threadId, input: "hello" });
+      yield* Deferred.await(completed);
+
+      const afterCalls = yield* Effect.promise(() => readCalls(f.recordPath));
+      const sendPid = afterCalls.find((call) => call.method === "turn/start")?.hostPid;
+      expect(typeof sendPid).toBe("number");
+      expect(sendPid).not.toBe(initialPid);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("defers recycling an active Muse turn until turn.completed", () =>
+    Effect.gen(function* () {
+      const f = yield* setup();
+      const requestOpened = yield* Deferred.make<void>();
+      const firstDone = yield* Deferred.make<void>();
+      const secondDone = yield* Deferred.make<void>();
+      let completedCount = 0;
+      const events: ProviderRuntimeEvent[] = [];
+      yield* f.adapter.streamEvents.pipe(
+        Stream.runForEach((event) =>
+          Effect.gen(function* () {
+            events.push(event);
+            if (event.type === "request.opened") {
+              yield* Deferred.succeed(requestOpened, undefined);
+            }
+            if (event.type === "turn.completed") {
+              completedCount += 1;
+              if (completedCount === 1) yield* Deferred.succeed(firstDone, undefined);
+              if (completedCount === 2) yield* Deferred.succeed(secondDone, undefined);
+            }
+          }),
+        ),
+        Effect.forkScoped,
+      );
+
+      yield* f.adapter.startSession({ threadId, runtimeMode: "approval-required" });
+      const turn = yield* f.adapter.sendTurn({ threadId, input: "needs approval" });
+      yield* Deferred.await(requestOpened);
+      const beforeRecycleCalls = yield* Effect.promise(() => readCalls(f.recordPath));
+      const activePid = beforeRecycleCalls.find((call) => call.method === "turn/start")?.hostPid;
+      expect(typeof activePid).toBe("number");
+
+      // Recycling during an active turn must not interrupt it.
+      yield* f.adapter.recycleWarmSessions!();
+      expect(events.some((event) => event.type === "turn.completed")).toBe(false);
+      const stillRunning = (yield* f.adapter.listSessions()).find((s) => s.threadId === threadId);
+      expect(stillRunning?.activeTurnId).toBe(turn.turnId);
+
+      // Once the active turn finishes, the deferred recycle takes effect so the
+      // next turn spawns a fresh Muse process.
+      yield* f.adapter.respondToRequest(threadId, ApprovalRequestId.make("appr-1"), "accept");
+      yield* Deferred.await(firstDone);
+      expect(
+        events.some(
+          (event) => event.type === "turn.completed" && event.payload.state === "completed",
+        ),
+      ).toBe(true);
+
+      yield* f.adapter.sendTurn({ threadId, input: "hello" });
+      yield* Deferred.await(secondDone);
+
+      const afterCalls = yield* Effect.promise(() => readCalls(f.recordPath));
+      const turnSends = afterCalls.filter((call) => call.method === "turn/start");
+      expect(turnSends.length).toBeGreaterThanOrEqual(2);
+      expect(turnSends[turnSends.length - 1]?.hostPid).not.toBe(activePid);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("stops a lazily respawned catalog process on stopAll after recycleWarmSessions", () =>
+    Effect.gen(function* () {
+      const f = yield* setup();
+      yield* f.adapter.listModels!();
+      const firstCalls = yield* Effect.promise(() => readCalls(f.recordPath));
+      const firstCatalogPid = firstCalls.find((call) => call.method === "model/list")?.hostPid;
+      expect(typeof firstCatalogPid).toBe("number");
+
+      yield* f.adapter.recycleWarmSessions!();
+      yield* f.adapter.listModels!();
+      const secondCalls = yield* Effect.promise(() => readCalls(f.recordPath));
+      const listCalls = secondCalls.filter((call) => call.method === "model/list");
+      const secondCatalogPid = listCalls[listCalls.length - 1]?.hostPid;
+      expect(typeof secondCatalogPid).toBe("number");
+      expect(secondCatalogPid).not.toBe(firstCatalogPid);
+
+      yield* f.adapter.stopAll();
+      // Poll briefly for the OS to reap the stopped child process.
+      let exited = false;
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        try {
+          process.kill(secondCatalogPid as number, 0);
+        } catch {
+          exited = true;
+          break;
+        }
+        yield* Effect.sleep("25 millis");
+      }
+      expect(exited).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("cleans up connection state when initialize fails so subsequent connect succeeds", () =>
+    Effect.gen(function* () {
+      const f = yield* setup({ failInitOnce: true });
+      const first = yield* f.adapter.listModels!().pipe(Effect.result);
+      expect(first._tag).toBe("Failure");
+
+      // A fresh host must be spawned rather than short-circuiting on the failed connection.
+      const models = yield* f.adapter.listModels!();
+      expect(models.length).toBeGreaterThan(0);
+      const calls = yield* Effect.promise(() => readCalls(f.recordPath));
+      const initPids = new Set(
+        calls.filter((call) => call.method === "initialize").map((call) => call.hostPid),
+      );
+      expect(initPids.size).toBe(2);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

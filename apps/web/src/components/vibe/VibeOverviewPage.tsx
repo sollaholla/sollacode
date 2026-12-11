@@ -32,16 +32,34 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { isElectron } from "../../env";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
 import { useProjects } from "../../state/entities";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useVibeNavigationStore } from "../../vibeStore";
+import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS } from "../../workspaceTitlebar";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
+
+type RefreshAnnouncementPhase = "idle" | "requested" | "refreshing" | "completed";
+const REFRESH_START_FALLBACK_MS = 500;
+const REFRESH_COMPLETE_CLEAR_MS = 4000;
+
+export function getVibeOverviewHeaderClassName(electron: boolean) {
+  return cn(
+    "workspace-topbar border-b border-border/70 transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none",
+    "pr-[var(--vibe-header-pad-right)] [--vibe-header-pad-right:calc(env(safe-area-inset-right)+0.5rem)] sm:[--vibe-header-pad-right:calc(env(safe-area-inset-right)+1.5rem)]",
+    electron
+      ? "drag-region pl-[var(--workspace-controls-left)] md:pl-[calc(env(safe-area-inset-left)+1.5rem)] wco:[--vibe-header-pad-right:var(--workspace-native-controls-inset)]"
+      : "max-md:h-12 max-md:min-h-12 pl-[calc(env(safe-area-inset-left)+0.5rem)] sm:pl-[calc(env(safe-area-inset-left)+1rem)] md:pl-[calc(env(safe-area-inset-left)+1.5rem)]",
+    COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+  );
+}
 
 function MiniTokenSparkline({
   series,
@@ -454,8 +472,69 @@ export function VibeOverviewPage() {
     return entries;
   }, [boardsByEnv, generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
 
+  const hasProjects = totalProjects > 0;
+  const isRefreshingStats = projectOverviews.isLoading;
+  const refreshProjectOverviews = projectOverviews.refresh;
+  const [refreshPhase, setRefreshPhase] = useState<RefreshAnnouncementPhase>("idle");
+  const isRefreshPending = isRefreshingStats || refreshPhase === "requested";
+
+  const handleRefreshStats = useCallback(() => {
+    if (isRefreshPending) return;
+    setRefreshPhase("requested");
+    refreshProjectOverviews();
+  }, [isRefreshPending, refreshProjectOverviews]);
+
+  useEffect(() => {
+    if (!hasProjects) {
+      if (refreshPhase !== "idle") setRefreshPhase("idle");
+      return;
+    }
+    if (refreshPhase === "requested") {
+      if (isRefreshingStats) {
+        setRefreshPhase("refreshing");
+        return;
+      }
+      // If refresh() settles without ever toggling isLoading, disarm the pending
+      // announcement so a later background reload never announces as user-initiated.
+      const timeoutId = window.setTimeout(() => {
+        setRefreshPhase("idle");
+      }, REFRESH_START_FALLBACK_MS);
+      return () => window.clearTimeout(timeoutId);
+    }
+    if (refreshPhase === "refreshing" && !isRefreshingStats) {
+      setRefreshPhase("completed");
+      return;
+    }
+    if (refreshPhase === "completed") {
+      if (isRefreshingStats) {
+        // A later background reload started without a user click; reset to silent idle.
+        setRefreshPhase("idle");
+        return;
+      }
+      // Clear completion text after a brief announcement window so stale status
+      // does not linger in the banner live region during virtual-cursor navigation.
+      const timeoutId = window.setTimeout(() => {
+        setRefreshPhase("idle");
+      }, REFRESH_COMPLETE_CLEAR_MS);
+      return () => window.clearTimeout(timeoutId);
+    }
+  }, [hasProjects, isRefreshingStats, refreshPhase]);
+
+  const refreshStatusMessage =
+    (refreshPhase === "requested" || refreshPhase === "refreshing") && isRefreshingStats
+      ? "Refreshing project stats…"
+      : (refreshPhase === "refreshing" || refreshPhase === "completed") && !isRefreshingStats
+        ? projectOverviews.error
+          ? "Couldn't refresh project stats."
+          : "Project stats updated."
+        : "";
+
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background max-md:pb-safe">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background surface-grain outline-none max-md:pb-safe"
+    >
       {vibeEnvironments.map((env) => (
         <EnvironmentVibeOverviewWatcher
           key={env.environmentId}
@@ -463,51 +542,110 @@ export function VibeOverviewPage() {
           onBoardsChange={handleEnvBoardsChange}
         />
       ))}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
-            <div className="flex min-w-0 items-center gap-3">
-              <SidebarTrigger className="size-11 shrink-0 md:hidden" aria-label="Toggle sidebar" />
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
-                <KanbanSquareIcon className="size-4.5" />
-              </div>
-              <div className="min-w-0">
-                <h1 className="text-lg font-semibold tracking-tight text-foreground">Vibe</h1>
-                <p className="text-xs text-muted-foreground">
-                  Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.
-                </p>
-              </div>
+      <header
+        data-slot="vibe-overview-header"
+        className={getVibeOverviewHeaderClassName(isElectron)}
+      >
+        <div className="flex w-full min-w-0 items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
+            <SidebarTrigger
+              className="size-8 shrink-0 sm:size-8 md:hidden [&_svg]:size-4!"
+              aria-label="Toggle main sidebar"
+            />
+            <div
+              aria-hidden="true"
+              className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary sm:size-8"
+            >
+              <KanbanSquareIcon className="size-3.5 sm:size-4" />
             </div>
-            <div className="flex items-center gap-2">
-              {totalProjects > 0 ? (
-                <div className="hidden items-center gap-3 rounded-xl border border-border/75 bg-card/70 px-3 py-1.5 text-xs sm:flex">
-                  <span className="text-muted-foreground">
-                    <span className="font-semibold tabular-nums text-foreground">
-                      {totalProjects}
-                    </span>{" "}
-                    {totalProjects === 1 ? "project" : "projects"}
-                  </span>
-                  <span className="h-3.5 w-px bg-border/80" />
-                  <span className="text-muted-foreground">
-                    <span className="font-semibold tabular-nums text-foreground">
-                      {formatTokenCount(totalTokens30d)}
-                    </span>{" "}
-                    tokens (30d)
-                  </span>
-                </div>
-              ) : null}
-              <Button
-                touchTarget
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => projectOverviews.refresh()}
-              >
-                <RefreshCwIcon className="size-3.5" />
-                Refresh stats
-              </Button>
+            <div className="flex min-w-0 items-baseline gap-2.5">
+              <h1 className="shrink-0 text-sm font-semibold tracking-tight text-foreground sm:text-base">
+                Vibe
+              </h1>
+              <p className="hidden min-w-0 truncate text-xs text-muted-foreground xl:block">
+                Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.
+              </p>
             </div>
           </div>
+
+          {hasProjects ? (
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              <div
+                data-testid="vibe-overview-summary"
+                className="hidden items-center gap-2.5 text-xs text-muted-foreground sm:flex"
+              >
+                <span>
+                  <span className="font-medium tabular-nums text-foreground">{totalProjects}</span>{" "}
+                  {totalProjects === 1 ? "project" : "projects"}
+                </span>
+                <span aria-hidden="true" className="h-3 w-px bg-border/70" />
+                <span>
+                  <span className="font-medium tabular-nums text-foreground">
+                    {formatTokenCount(totalTokens30d)}
+                  </span>{" "}
+                  tokens (30d)
+                </span>
+                <span aria-hidden="true" className="ml-0.5 h-3.5 w-px bg-border/70" />
+              </div>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-disabled={isRefreshingStats || undefined}
+                      aria-label={isRefreshingStats ? "Refreshing stats" : "Refresh stats"}
+                      aria-busy={isRefreshingStats || undefined}
+                      data-no-press-scale={isRefreshingStats ? "" : undefined}
+                      className="text-xs sm:text-xs text-muted-foreground not-aria-disabled:hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 aria-disabled:[:hover,[data-pressed]]:bg-transparent aria-disabled:active:bg-transparent max-sm:h-8 max-sm:w-8 max-sm:px-0 sm:-mr-2.5 wco:mr-0"
+                      onClick={handleRefreshStats}
+                    />
+                  }
+                >
+                  <RefreshCwIcon
+                    className={cn(
+                      "size-4 text-current sm:size-3.5",
+                      isRefreshingStats && "animate-spin motion-reduce:animate-none",
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="hidden sm:inline">Refresh</span>
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">
+                  {isRefreshingStats ? "Refreshing stats…" : "Refresh stats"}
+                </TooltipPopup>
+              </Tooltip>
+              <span role="status" aria-live="polite" className="sr-only">
+                {refreshStatusMessage}
+              </span>
+            </div>
+          ) : null}
+        </div>
+      </header>
+
+      <div
+        data-slot="vibe-overview-scrollport"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+      >
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 py-4 pl-[calc(env(safe-area-inset-left)+1rem)] pr-[calc(env(safe-area-inset-right)+1rem)] sm:gap-5 sm:py-6 sm:pl-[calc(env(safe-area-inset-left)+1.5rem)] sm:pr-[calc(env(safe-area-inset-right)+1.5rem)]">
+          {hasProjects ? (
+            <div
+              data-testid="vibe-overview-mobile-summary"
+              className="flex items-center justify-between gap-2 text-xs text-muted-foreground sm:hidden"
+            >
+              <span>
+                <span className="font-medium tabular-nums text-foreground">{totalProjects}</span>{" "}
+                {totalProjects === 1 ? "project" : "projects"}
+              </span>
+              <span>
+                <span className="font-medium tabular-nums text-foreground">
+                  {formatTokenCount(totalTokens30d)}
+                </span>{" "}
+                tokens (30d)
+              </span>
+            </div>
+          ) : null}
 
           {vibeEnvironments.length === 0 ? (
             <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
@@ -530,6 +668,6 @@ export function VibeOverviewPage() {
           )}
         </div>
       </div>
-    </div>
+    </main>
   );
 }

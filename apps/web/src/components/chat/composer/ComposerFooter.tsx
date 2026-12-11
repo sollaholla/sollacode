@@ -1,3 +1,5 @@
+import type { RequestProviderAccountAction } from "../providerAccountActions";
+import { usePrimaryEnvironmentId } from "../../../state/environments";
 import type {
   ApprovalRequestId,
   EnvironmentId,
@@ -306,19 +308,21 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   onApplySettings: () => void;
   onRevertSettings: () => void;
   onPromoteQueued: () => void;
-  onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
+  onSwitchProviderAccount: RequestProviderAccountAction;
   activeModel: string;
   onUseProviderAccount: (instanceId: ProviderInstanceId, model: string) => void;
   onSignInProviderAccount: (instanceId: ProviderInstanceId) => void;
-  onAddProviderAccount: () => void;
+  addingProviderAccount?: boolean | undefined;
+  onAddProviderAccount: () => Promise<boolean>;
   onRemoveProviderAccount: (instanceId: ProviderInstanceId) => void;
-  onManageProviderAccounts: () => void;
+  onManageProviderAccounts?: (() => void) | undefined;
   onShowProviderAccountSwitch: () => void;
   environmentId: EnvironmentId;
   onPreviousPendingQuestion: () => void;
   onInterrupt: () => void;
   onImplementPlanInNewThread: () => void;
 }) {
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   return (
     <>
       {props.activeContextWindow ? (
@@ -344,9 +348,12 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         activeModel={props.activeModel}
         onUseAccount={props.onUseProviderAccount}
         onSignInAccount={props.onSignInProviderAccount}
+        addingAccount={props.addingProviderAccount === true}
         onAddAccount={props.onAddProviderAccount}
         onRemoveAccount={props.onRemoveProviderAccount}
-        onManageAccounts={props.onManageProviderAccounts}
+        onManageAccounts={
+          primaryEnvironmentId === props.environmentId ? props.onManageProviderAccounts : undefined
+        }
         onShowAccountSwitch={props.onShowProviderAccountSwitch}
         environmentId={props.environmentId}
       />
@@ -403,7 +410,7 @@ export interface ComposerFooterProps {
   showMobilePendingAnswerActions: boolean;
   canOpenProviderModelPicker: boolean;
   activeThreadProviderDisplayName: string | null;
-  onManageProviderAccounts: () => void;
+  onManageProviderAccounts?: (() => void) | undefined;
   selectedInstanceId: ProviderInstanceId;
   selectedModelForPickerWithCustomFallback: string;
   lockedProvider: ProviderDriverKind | null;
@@ -422,7 +429,7 @@ export interface ComposerFooterProps {
   activeThreadId: ThreadId | null;
   onOpenModelRestrictions: () => void;
   onProviderModelSelect: (instanceId: ProviderInstanceId, model: string) => void;
-  onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
+  onSwitchProviderAccount: RequestProviderAccountAction;
   showPlanSidebarToggle: boolean;
   interactionMode: ProviderInteractionMode;
   planSidebarLabel: string;
@@ -476,7 +483,8 @@ export interface ComposerFooterProps {
   onPromoteQueued: () => void;
   selectedModel: string;
   onSignInProviderAccount: (instanceId: ProviderInstanceId) => void;
-  onAddProviderAccount: () => void;
+  addingProviderAccount?: boolean | undefined;
+  onAddProviderAccount: () => Promise<boolean>;
   onRemoveProviderAccount: (instanceId: ProviderInstanceId) => void;
   onShowProviderAccountSwitch: () => void;
   environmentId: EnvironmentId;
@@ -526,9 +534,10 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
             data-chat-provider-unavailable="true"
             aria-label={
               props.activeThreadProviderDisplayName
-                ? `${props.activeThreadProviderDisplayName} unavailable — open provider settings`
-                : "No provider available — open provider settings"
+                ? `${props.activeThreadProviderDisplayName} unavailable${props.onManageProviderAccounts ? " — open provider settings" : ""}`
+                : `No provider available${props.onManageProviderAccounts ? " — open provider settings" : ""}`
             }
+            disabled={!props.onManageProviderAccounts}
             onClick={props.onManageProviderAccounts}
             className={cn(
               "shrink-0 gap-1.5 text-muted-foreground hover:text-foreground",
@@ -559,6 +568,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
           </Button>
         ) : (
           <ProviderModelPicker
+            environmentId={props.environmentId}
             compact={props.composerFooterLayoutMode !== "full"}
             iconOnly={props.composerFooterLayoutMode !== "full"}
             activeInstanceId={props.selectedInstanceId}
@@ -729,6 +739,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
           activeModel={props.selectedModel}
           onUseProviderAccount={props.onProviderModelSelect}
           onSignInProviderAccount={props.onSignInProviderAccount}
+          addingProviderAccount={props.addingProviderAccount}
           onAddProviderAccount={props.onAddProviderAccount}
           onRemoveProviderAccount={props.onRemoveProviderAccount}
           onManageProviderAccounts={props.onManageProviderAccounts}

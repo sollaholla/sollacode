@@ -1,8 +1,16 @@
 // @vitest-environment happy-dom
 
+import { VIBE_DEFAULT_TAGS, VIBE_TAG_COLORS, type VibeTag } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { extractClipboardImages, readImageFilesToUploads } from "./vibeTags";
+import {
+  collectBoardLegacyTags,
+  defaultColorForCustomTag,
+  extractClipboardImages,
+  readImageFilesToUploads,
+  resolveCustomTagPresentation,
+  VIBE_DEFAULT_TAG_COLORS,
+} from "./vibeTags";
 
 function makeClipboardItem(
   file: File | null,
@@ -136,5 +144,42 @@ describe("readImageFilesToUploads", () => {
     expect(uploads[0]?.mimeType).toBe("image/png");
     expect(uploads[0]?.name).toBe("capture.png");
     expect(uploads[0]?.sizeBytes).toBe(4);
+  });
+});
+
+describe("curated tag helpers", () => {
+  it("assigns deterministic curated colors for default canonical tags", () => {
+    for (const tag of VIBE_DEFAULT_TAGS) {
+      expect(defaultColorForCustomTag(tag)).toBe(VIBE_DEFAULT_TAG_COLORS[tag]);
+      expect(defaultColorForCustomTag(tag.toUpperCase())).toBe(VIBE_DEFAULT_TAG_COLORS[tag]);
+    }
+  });
+
+  it("safely hashes Object.prototype property names like constructor and __proto__ without crashing", () => {
+    for (const protoTag of ["constructor", "__proto__", "toString", "valueOf", "hasOwnProperty"]) {
+      const color = defaultColorForCustomTag(protoTag);
+      expect(VIBE_TAG_COLORS).toContain(color);
+      const presentation = resolveCustomTagPresentation(protoTag);
+      expect(presentation.color).toBe(color);
+      expect(presentation.badgeClassName.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("collects and sorts legacy tags outside the board's curated list", () => {
+    const items = [
+      { tags: ["ui", "collision", "qa"] as ReadonlyArray<VibeTag> },
+      { tags: ["collision", "testing", "hygiene"] as ReadonlyArray<VibeTag> },
+    ];
+    expect(collectBoardLegacyTags(items, null)).toEqual([
+      { lower: "collision", display: "collision", count: 2 },
+      { lower: "hygiene", display: "hygiene", count: 1 },
+      { lower: "qa", display: "qa", count: 1 },
+    ]);
+
+    expect(collectBoardLegacyTags(items, ["collision", "ui"])).toEqual([
+      { lower: "hygiene", display: "hygiene", count: 1 },
+      { lower: "qa", display: "qa", count: 1 },
+      { lower: "testing", display: "testing", count: 1 },
+    ]);
   });
 });

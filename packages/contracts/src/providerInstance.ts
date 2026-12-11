@@ -50,9 +50,19 @@ const PROVIDER_SLUG_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 const ENVIRONMENT_VARIABLE_NAME_MAX_CHARS = 128;
 const ENVIRONMENT_VARIABLE_NAME_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
+const RESERVED_PROVIDER_SLUGS = new Set<string>([
+  ...Object.getOwnPropertyNames(Object.prototype),
+  "__proto__",
+  "prototype",
+]);
+
 const slugSchema = TrimmedNonEmptyString.check(
   Schema.isMaxLength(PROVIDER_SLUG_MAX_CHARS),
   Schema.isPattern(PROVIDER_SLUG_PATTERN),
+  Schema.makeFilter((value) => !RESERVED_PROVIDER_SLUGS.has(value), {
+    title: "SafeProviderSlug",
+    description: "Provider slugs must not shadow Object.prototype keys.",
+  }),
 );
 
 /**

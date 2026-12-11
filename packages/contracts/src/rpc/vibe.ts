@@ -11,9 +11,14 @@ import {
   VibeBoardSnapshot,
   VibeBoardStreamItem,
   VibeBoardUpdateInput,
+  VibeDeployAttemptsInput,
+  VibeDeployAttemptsPage,
   VibeError,
   VibeItem,
   VibeItemAcceptInput,
+  VibeReviewerEditDecisionInput,
+  VibeReviewerEditDiff,
+  VibeReviewerEditRef,
   VibeItemCreateInput,
   VibeItemImagesInput,
   VibeItemImagesResult,
@@ -21,8 +26,12 @@ import {
   VibeItemRef,
   VibeItemUpdateInput,
   VibeOverviewStreamItem,
+  VibeReleaseAcknowledgeDeployFailureInput,
   VibeReleaseDeployInput,
   VibeReleaseHistoryEntry,
+  VibeReleasePreviewInput,
+  VibeReleaseHistoryInput,
+  VibeReleaseHistoryPage,
   VibeReleasePreviewResult,
   VibeReleaseRejectInput,
   VibeReleaseShipInput,
@@ -75,6 +84,18 @@ export const WsVibeItemMoveRpc = Rpc.make(WS_METHODS.vibeItemMove, {
 
 export const WsVibeItemDeleteRpc = Rpc.make(WS_METHODS.vibeItemDelete, {
   payload: VibeItemRef,
+  error: VibeRpcError,
+});
+
+export const WsVibeReviewerEditDiffRpc = Rpc.make(WS_METHODS.vibeReviewerEditDiff, {
+  payload: VibeReviewerEditRef,
+  success: VibeReviewerEditDiff,
+  error: VibeRpcError,
+});
+
+export const WsVibeReviewerEditDecisionRpc = Rpc.make(WS_METHODS.vibeReviewerEditDecision, {
+  payload: VibeReviewerEditDecisionInput,
+  success: VibeItem,
   error: VibeRpcError,
 });
 
@@ -138,9 +159,15 @@ export const WsVibeTagRenameRpc = Rpc.make(WS_METHODS.vibeTagRename, {
   error: VibeRpcError,
 });
 
-/** Inspects staged and shipping worktree changes, conflict status, and recent releases. */
-export const WsVibeReleasePreviewRpc = Rpc.make(WS_METHODS.vibeReleasePreview, {
+export const WsVibeRepositorySuggestionsRpc = Rpc.make(WS_METHODS.vibeRepositorySuggestions, {
   payload: VibeBoardRef,
+  success: Schema.Array(Schema.String),
+  error: VibeRpcError,
+});
+
+/** Inspects staged and shipping worktree changes, repository selection, and recent releases. */
+export const WsVibeReleasePreviewRpc = Rpc.make(WS_METHODS.vibeReleasePreview, {
+  payload: VibeReleasePreviewInput,
   success: VibeReleasePreviewResult,
   error: VibeRpcError,
 });
@@ -159,9 +186,38 @@ export const WsVibeReleaseRejectRpc = Rpc.make(WS_METHODS.vibeReleaseReject, {
   error: VibeRpcError,
 });
 
-/** Manually triggers or retries the Deploy Agent for a shipped release. */
+export const WsVibeReleaseHistorySubscribeRpc = Rpc.make(WS_METHODS.vibeReleaseHistorySubscribe, {
+  payload: VibeReleaseHistoryInput,
+  success: VibeReleaseHistoryPage,
+  error: VibeRpcError,
+  stream: true,
+});
+
+export const WsVibeReleaseDeployAttemptsRpc = Rpc.make(WS_METHODS.vibeReleaseDeployAttempts, {
+  payload: VibeDeployAttemptsInput,
+  success: VibeDeployAttemptsPage,
+  error: VibeRpcError,
+});
+
+/** Starts a workspace deployment or triggers or retries deployment for a shipped release. */
 export const WsVibeReleaseDeployRpc = Rpc.make(WS_METHODS.vibeReleaseDeploy, {
   payload: VibeReleaseDeployInput,
   success: VibeReleaseHistoryEntry,
   error: VibeRpcError,
 });
+
+/** Confirms that unconfirmed interrupted chats have been checked and releases the interrupt hold. */
+export const WsVibeClearInterruptHoldRpc = Rpc.make(WS_METHODS.vibeClearInterruptHold, {
+  payload: VibeBoardRef,
+  success: Schema.Void,
+  error: VibeRpcError,
+});
+
+export const WsVibeReleaseAcknowledgeDeployFailureRpc = Rpc.make(
+  WS_METHODS.vibeReleaseAcknowledgeDeployFailure,
+  {
+    payload: VibeReleaseAcknowledgeDeployFailureInput,
+    success: VibeReleaseHistoryEntry,
+    error: VibeRpcError,
+  },
+);

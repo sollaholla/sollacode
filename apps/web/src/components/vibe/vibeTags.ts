@@ -3,11 +3,15 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   VIBE_MAX_ITEM_ATTACHMENTS,
   type UploadChatImageAttachment,
+  type VibeDefaultTag,
+  type VibeItem,
   type VibeItemPriority,
   type VibeItemType,
+  type VibeTag,
   type VibeTagColor,
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
+import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
 
 import { extractTransferImages } from "../../lib/clipboardFiles";
 
@@ -150,6 +154,19 @@ export const VIBE_PRIORITY_META: Record<
   },
 };
 
+export const VIBE_DEFAULT_TAG_COLORS: Readonly<Record<VibeDefaultTag, VibeTagColor>> = {
+  ui: "indigo",
+  ux: "fuchsia",
+  mobile: "sky",
+  backend: "blue",
+  api: "teal",
+  auth: "amber",
+  data: "emerald",
+  infra: "slate",
+  testing: "violet",
+  security: "rose",
+};
+
 const CUSTOM_TAG_DEFAULT_COLORS: ReadonlyArray<VibeTagColor> = [
   "indigo",
   "fuchsia",
@@ -162,12 +179,48 @@ const CUSTOM_TAG_DEFAULT_COLORS: ReadonlyArray<VibeTagColor> = [
 ];
 
 export function defaultColorForCustomTag(tag: string): VibeTagColor {
-  let hash = 0;
   const normalized = tag.trim().toLowerCase();
+  if (Object.hasOwn(VIBE_DEFAULT_TAG_COLORS, normalized)) {
+    return VIBE_DEFAULT_TAG_COLORS[normalized as VibeDefaultTag];
+  }
+  let hash = 0;
   for (let index = 0; index < normalized.length; index += 1) {
     hash = (hash * 31 + normalized.charCodeAt(index)) >>> 0;
   }
   return CUSTOM_TAG_DEFAULT_COLORS[hash % CUSTOM_TAG_DEFAULT_COLORS.length]!;
+}
+
+export interface VibeLegacyTagEntry {
+  readonly lower: string;
+  readonly display: VibeTag;
+  readonly count: number;
+}
+
+/** Collects tags currently present on board items that fall outside the board's curated allowed list. */
+export function collectBoardLegacyTags(
+  items: ReadonlyArray<Pick<VibeItem, "tags">>,
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<VibeLegacyTagEntry> {
+  const allowedSet = new Set(resolveVibeAllowedTags(allowedTags).map((tag) => tag.toLowerCase()));
+  const counts = new Map<string, { readonly display: VibeTag; count: number }>();
+  for (const item of items) {
+    for (const tag of item.tags ?? []) {
+      const lower = tag.trim().toLowerCase();
+      if (!lower || allowedSet.has(lower)) continue;
+      const existing = counts.get(lower);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(lower, { display: tag, count: 1 });
+      }
+    }
+  }
+  return [...counts.entries()]
+    .toSorted((left, right) => {
+      if (right[1].count !== left[1].count) return right[1].count - left[1].count;
+      return left[0].localeCompare(right[0]);
+    })
+    .map(([lower, entry]) => ({ lower, display: entry.display, count: entry.count }));
 }
 
 export function resolvePriorityPresentation(
@@ -206,7 +259,8 @@ export function resolveCustomTagPresentation(
   tag: string,
   tagStyles?: VibeTagStylesMap | undefined,
 ): { readonly label: string; readonly color: VibeTagColor; readonly badgeClassName: string } {
-  const custom = tagStyles?.[`tag:${tag.trim().toLowerCase()}`];
+  const styleKey = `tag:${tag.trim().toLowerCase()}`;
+  const custom = tagStyles && Object.hasOwn(tagStyles, styleKey) ? tagStyles[styleKey] : undefined;
   const color = custom?.color ?? defaultColorForCustomTag(tag);
   return {
     label: tag,

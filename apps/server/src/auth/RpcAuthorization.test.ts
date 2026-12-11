@@ -108,6 +108,27 @@ describe("RPC authorization scopes", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverStartHostRepair)).toBe(
       AuthTerminalOperateScope,
     );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverCreateClaudeAccount)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverStartProviderAccountSwitch)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverLegacyStartProviderAccountSwitch)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverGetProviderAccountSwitch)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverOpenProviderAccountSwitchAuthLink)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverSubmitProviderAccountSwitchCode)).toBe(
+      AuthTerminalOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.serverCancelProviderAccountSwitch)).toBe(
+      AuthTerminalOperateScope,
+    );
     expect(requiredScopeForRpcMethod(WS_METHODS.serverUpdateServer)).toBe(AuthAccessWriteScope);
   });
 
@@ -129,6 +150,7 @@ describe("RPC authorization scopes", () => {
       }),
     ).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ providerInstances: {} })).toBe(true);
+    expect(serverSettingsPatchRequiresTerminalScope({ providerInstanceChanges: {} })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ remoteElevationApproval: true })).toBe(true);
     expect(serverSettingsPatchRequiresTerminalScope({ passkeyApprovalRequired: false })).toBe(true);
     expect(

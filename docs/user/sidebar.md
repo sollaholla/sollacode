@@ -61,3 +61,7 @@ window does not remove messages you are already reading. Offline, only the saved
 
 After the cache format update, the first open needs a connection to refresh older saved copies.
 Your conversation history on the owning environment is unchanged.
+
+If the desktop app cannot open its local cache, it loads the chat list and conversations from the
+connected environment. Cached views and the durable command queue are unavailable until the local
+database can open again.

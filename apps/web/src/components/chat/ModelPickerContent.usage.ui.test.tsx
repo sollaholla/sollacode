@@ -1,5 +1,10 @@
 // @vitest-environment happy-dom
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -51,7 +56,7 @@ describe("ModelPickerContent usage", () => {
     vi.unstubAllGlobals();
   });
 
-  const render = (provider: ServerProvider) =>
+  const render = (provider: ServerProvider, environmentId?: EnvironmentId) =>
     act(async () => {
       root.render(
         <ModelPickerContent
@@ -61,6 +66,7 @@ describe("ModelPickerContent usage", () => {
           instanceEntries={deriveProviderInstanceEntries([provider])}
           modelOptionsByInstance={new Map([[instanceId, [model]]])}
           terminalOpen={false}
+          {...(environmentId ? { environmentId } : {})}
           onInstanceModelChange={() => undefined}
         />,
       );
@@ -99,5 +105,52 @@ describe("ModelPickerContent usage", () => {
     await render(signedIn);
 
     expect(container.querySelector("[data-model-picker-usage]")).toBeNull();
+  });
+
+  it("scopes persisted usage lookups to the provided environmentId", async () => {
+    const macEnv = EnvironmentId.make("env-mac");
+    const winEnv = EnvironmentId.make("env-win");
+    const macKey = providerUsageAccountKey(signedIn, macEnv)!;
+    const winKey = providerUsageAccountKey(signedIn, winEnv)!;
+    useProviderUsageStore.setState({
+      byAccountKey: {
+        [macKey]: {
+          accountKey: macKey,
+          driver: signedIn.driver,
+          reportedAt: new Date().toISOString(),
+          windows: [
+            {
+              key: "current_session",
+              label: "Session",
+              usedPercent: 18,
+              resetAt: Date.now() + 3_600_000,
+            },
+          ],
+        },
+        [winKey]: {
+          accountKey: winKey,
+          driver: signedIn.driver,
+          reportedAt: new Date().toISOString(),
+          windows: [
+            {
+              key: "current_session",
+              label: "Session",
+              usedPercent: 91,
+              resetAt: Date.now() + 3_600_000,
+            },
+          ],
+        },
+      },
+    });
+
+    await render(signedIn, macEnv);
+    const macUsage = container.querySelector(`[data-model-picker-usage="${instanceId}"]`);
+    expect(macUsage?.textContent).toContain("18%");
+    expect(macUsage?.textContent).not.toContain("91%");
+
+    await render(signedIn, winEnv);
+    const winUsage = container.querySelector(`[data-model-picker-usage="${instanceId}"]`);
+    expect(winUsage?.textContent).toContain("91%");
+    expect(winUsage?.textContent).not.toContain("18%");
   });
 });

@@ -7,6 +7,7 @@
 import * as NodeSqlite from "node:sqlite";
 
 import * as Cache from "effect/Cache";
+import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -14,6 +15,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import { identity } from "effect/Function";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -243,7 +245,7 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
         runStatementValues(statement, params),
       );
 
-    return identity<Connection>({
+    const connection = identity<Connection>({
       execute(sql, params, rowTransform) {
         return rowTransform ? Effect.map(run(sql, params), rowTransform) : run(sql, params);
       },
@@ -268,10 +270,11 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
         return Stream.die(new UnsupportedNodeSqliteOperationError());
       },
     });
+    return { connection, db };
   });
 
   const semaphore = yield* Semaphore.make(1);
-  const connection = yield* makeConnection;
+  const { connection, db } = yield* makeConnection;
 
   const acquirer = semaphore.withPermits(1)(Effect.succeed(connection));
   const transactionAcquirer = Effect.uninterruptibleMask((restore) => {
@@ -283,16 +286,72 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
     );
   });
 
-  return yield* Client.make({
+  const spanAttributes = {
+    ...options.spanAttributes,
+    [ATTR_DB_SYSTEM_NAME]: "sqlite",
+  };
+  const client = yield* Client.make({
     acquirer,
     compiler,
     transactionAcquirer,
-    spanAttributes: [
-      ...(options.spanAttributes ? Object.entries(options.spanAttributes) : []),
-      [ATTR_DB_SYSTEM_NAME, "sqlite"],
-    ],
+    spanAttributes: Object.entries(spanAttributes),
     transformRows,
   });
+
+  const control = (sql: string) =>
+    connection.executeUnprepared(sql, [], undefined).pipe(Effect.asVoid);
+
+  // Keep the connection reserved through cleanup. SQLite can roll back on its
+  // own, or leave the transaction open when COMMIT fails.
+  const withTransaction: Client.SqlClient["withTransaction"] = (body) =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.useSpan("sql.transaction", { kind: "client", attributes: spanAttributes }, (span) =>
+        Effect.gen(function* () {
+          const parent = yield* Effect.serviceOption(client.transactionService);
+          const depth = Option.isSome(parent) ? parent.value[1] + 1 : 0;
+          const savepoint = `effect_sql_${depth}`;
+          const mark = (event: string) =>
+            Effect.map(Clock.currentTimeNanos, (now) => span.event(event, now));
+          const rollback = Effect.suspend(() =>
+            db.isTransaction === false
+              ? Effect.void
+              : depth === 0
+                ? control("ROLLBACK")
+                : control(`ROLLBACK TO SAVEPOINT ${savepoint}`).pipe(
+                    Effect.andThen(control(`RELEASE SAVEPOINT ${savepoint}`)),
+                  ),
+          );
+          const run = Effect.gen(function* () {
+            yield* control(depth === 0 ? "BEGIN" : `SAVEPOINT ${savepoint}`);
+            return yield* restore(body).pipe(
+              Effect.provideService(client.transactionService, [connection, depth]),
+              Effect.withParentSpan(span),
+              Effect.tap(() =>
+                mark(depth === 0 ? "db.transaction.commit" : "db.transaction.savepoint").pipe(
+                  Effect.andThen(
+                    control(depth === 0 ? "COMMIT" : `RELEASE SAVEPOINT ${savepoint}`),
+                  ),
+                ),
+              ),
+              Effect.onExit((exit) =>
+                Exit.isFailure(exit)
+                  ? mark("db.transaction.rollback").pipe(Effect.andThen(rollback))
+                  : Effect.void,
+              ),
+            );
+          });
+          if (depth > 0) return yield* run;
+
+          const scope = yield* Scope.make();
+          return yield* Scope.provide(transactionAcquirer, scope).pipe(
+            Effect.andThen(run),
+            Effect.onExit((exit) => Scope.close(scope, exit)),
+          );
+        }),
+      ),
+    );
+
+  return Object.assign(client, { withTransaction });
 });
 
 const make = (

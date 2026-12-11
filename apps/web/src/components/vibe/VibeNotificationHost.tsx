@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -58,6 +59,7 @@ function EnvironmentVibeNotificationWatcher({
     for (const board of overview.boards) {
       const projectTitle = projectTitles.get(board.projectId) ?? "Vibe board";
       for (const item of board.attentionItems ?? []) {
+        if (item.kind === "reviewer-edit-cancelled") continue;
         allNotices.push({
           key: `${environmentId}:${item.itemId}:${item.at}`,
           environmentId,
@@ -78,7 +80,7 @@ function EnvironmentVibeNotificationWatcher({
           isUsage: false,
           isDeployFailure: true,
           title: failure.releaseVersion ? `Release ${failure.releaseVersion}` : "Release deploy",
-          message: failure.error,
+          message: redactSensitiveTextInline(failure.error),
         });
       }
     }
