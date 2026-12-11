@@ -50,6 +50,15 @@ import Migration0113 from "./Migrations/113_VibeAutoDequeue.ts";
 import Migration0114 from "./Migrations/114_VibeReleasePipeline.ts";
 import Migration0115 from "./Migrations/115_VibeChatReuse.ts";
 import Migration0116 from "./Migrations/116_VibeDeployStage.ts";
+import Migration0117 from "./Migrations/117_VibeDeployFailureAcknowledgment.ts";
+import Migration0118 from "./Migrations/118_VibeDeployAttemptHistory.ts";
+import Migration0119 from "./Migrations/119_VibeDeployRecovery.ts";
+import Migration0120 from "./Migrations/120_VibeRecoveryOutcomes.ts";
+import Migration0121 from "./Migrations/121_VibeRepositorySelection.ts";
+import Migration0122 from "./Migrations/122_VibeWorkspaceSettings.ts";
+import Migration0123 from "./Migrations/123_VibeDeployApproval.ts";
+import Migration0124 from "./Migrations/124_VibeDeploySupersededIndexes.ts";
+import Migration0125 from "./Migrations/125_VibeReleaseApprovalAutoDefault.ts";
 import Migration0097 from "./Migrations/097_RemoteMessages.ts";
 
 // Import all migrations statically
@@ -258,6 +267,15 @@ export const migrationEntries = [
   [114, "VibeReleasePipeline", Migration0114],
   [115, "VibeChatReuse", Migration0115],
   [116, "VibeDeployStage", Migration0116],
+  [117, "VibeDeployFailureAcknowledgment", Migration0117],
+  [118, "VibeDeployAttemptHistory", Migration0118],
+  [119, "VibeDeployRecovery", Migration0119],
+  [120, "VibeRecoveryOutcomes", Migration0120],
+  [121, "VibeRepositorySelection", Migration0121],
+  [122, "VibeWorkspaceSettings", Migration0122],
+  [123, "VibeDeployApproval", Migration0123],
+  [124, "VibeDeploySupersededIndexes", Migration0124],
+  [125, "VibeReleaseApprovalAutoDefault", Migration0125],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

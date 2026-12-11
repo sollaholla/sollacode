@@ -1,4 +1,8 @@
+import { VibeStoreLive } from "../../persistence/Layers/VibeStore.ts";
+import { VIBE_PAUSE_COMMAND_PREFIX, VibeStore } from "../../persistence/Services/VibeStore.ts";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 // @effect-diagnostics nodeBuiltinImport:off
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -57,6 +61,8 @@ import {
   type ProviderAdapterError,
   type ProviderServiceError,
   ProviderUnsupportedError,
+  ProviderValidationError,
+  VIBE_DEPLOY_ADMISSION_OPERATION,
 } from "../../provider/Errors.ts";
 import { CLAUDE_CODE_NOT_INSTALLED_MESSAGE } from "../../provider/providerFailureMessage.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
@@ -164,6 +170,8 @@ describe("ProviderCommandReactor", () => {
     | ThreadWorkScheduler
     | ThreadWorkObligationRepository
     | ActionApprovalBroker.ActionApprovalBroker
+    | VibeStore
+    | SqlClient.SqlClient
     | ServerSettingsService,
     unknown
   > | null = null;
@@ -621,7 +629,10 @@ describe("ProviderCommandReactor", () => {
     readonly startSessionEffect?: (
       session: ProviderSession,
       runtimeSessions: Array<ProviderSession>,
-    ) => Effect.Effect<ProviderSession, ProviderAdapterRequestError | ProviderAdapterProcessError>;
+    ) => Effect.Effect<
+      ProviderSession,
+      ProviderAdapterRequestError | ProviderAdapterProcessError | ProviderValidationError
+    >;
     readonly getCapabilitiesEffect?: (instanceId: ProviderInstanceId) => Effect.Effect<{
       readonly sessionModelSwitch: "unsupported" | "in-session";
       readonly liveSteering?: "native" | "unsupported";
@@ -987,6 +998,7 @@ describe("ProviderCommandReactor", () => {
       Layer.provideMerge(threadWorkPersistenceLayer),
       Layer.provideMerge(RuntimeLeaseRegistryLive),
     );
+    const vibeStoreLayer = VibeStoreLive.pipe(Layer.provideMerge(SqlitePersistenceMemory));
     const providerCommandReactorLayer = makeProviderCommandReactorLive(
       input?.providerSilenceRestartMs === undefined &&
         input?.providerMidTurnSilenceRestartMs === undefined &&
@@ -1006,6 +1018,7 @@ describe("ProviderCommandReactor", () => {
     ).pipe(
       Layer.provideMerge(orchestrationLayer),
       Layer.provideMerge(ActionApprovalBroker.layer),
+      Layer.provideMerge(vibeStoreLayer),
       Layer.provideMerge(projectionSnapshotLayer),
       Layer.provideMerge(Layer.succeed(ProviderService, service)),
       Layer.provideMerge(
@@ -1048,6 +1061,7 @@ describe("ProviderCommandReactor", () => {
     );
     const layer = Layer.mergeAll(
       providerCommandReactorLayer,
+      vibeStoreLayer,
       threadWorkSchedulerLayer,
       threadWorkPersistenceLayer,
       projectionTurnPersistenceLayer,
@@ -1063,6 +1077,8 @@ describe("ProviderCommandReactor", () => {
     const policySettings = await runtime.runPromise(Effect.service(ServerSettingsService));
     const projectionTurns = await runtime.runPromise(Effect.service(ProjectionTurnRepository));
     const threadWorkScheduler = await runtime.runPromise(Effect.service(ThreadWorkScheduler));
+    const vibeStore = await runtime.runPromise(Effect.service(VibeStore));
+    const vibeSql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
     const actionApprovalBroker = await runtime.runPromise(
       Effect.service(ActionApprovalBroker.ActionApprovalBroker),
     );
@@ -1107,6 +1123,8 @@ describe("ProviderCommandReactor", () => {
 
     return {
       engine,
+      vibeStore,
+      vibeSql,
       /** Promise-shaped dispatch, so a test needs no manual runner of its own. */
       dispatch: (command: Parameters<typeof engine.dispatch>[0]) =>
         Effect.runPromise(engine.dispatch(command)),
@@ -1738,6 +1756,133 @@ describe("ProviderCommandReactor", () => {
     expect(thread?.session?.threadId).toBe("thread-1");
     expect(thread?.session?.status).toBe("ready");
     expect(thread?.session?.runtimeMode).toBe("approval-required");
+  });
+
+  it("starts the provider process in a Vibe deployment directory outside the project", async () => {
+    const directory = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "provider-deploy-root-")),
+    );
+    const threadId = ThreadId.make("vibe-deploy:release-test:provider");
+    let startedCwd: string | undefined;
+    try {
+      const harness = await createHarness({
+        startSessionEffect: (session) =>
+          Effect.sync(() => {
+            if (session.threadId === threadId) {
+              startedCwd = NodeChildProcess.execFileSync("/bin/pwd", {
+                cwd: session.cwd,
+                encoding: "utf8",
+              }).trim();
+            }
+            return session;
+          }),
+      });
+      const now = "2026-01-01T00:00:01.000Z";
+      const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+      await harness.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-vibe-deploy"),
+        threadId,
+        projectId: asProjectId("project-1"),
+        title: "Deploy workspace",
+        modelSelection,
+        interactionMode: "agent",
+        runtimeMode: "full-access",
+        branch: null,
+        worktreePath: directory,
+        createdAt: now,
+      });
+      await harness.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.make("start-vibe-deploy"),
+        threadId,
+        message: {
+          messageId: asMessageId("vibe-deploy-message"),
+          role: "user",
+          text: "Check working directory",
+          attachments: [],
+        },
+        interactionMode: "agent",
+        runtimeMode: "full-access",
+        modelSelection,
+        createdAt: now,
+      });
+      await waitFor(() => startedCwd !== undefined && harness.sendTurn.mock.calls.length > 0);
+      expect(startedCwd).toBe(directory);
+    } finally {
+      NodeFS.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels a persisted Deploy turn when provider admission revokes its approval", async () => {
+    const threadId = ThreadId.make("vibe-deploy:release-test:refused");
+    const messageId = MessageId.make("deploy-not-admitted");
+    const detail = "The approved deploy directory has moved.";
+    const harness = await createHarness({
+      startReactor: false,
+      startSessionEffect: () =>
+        Effect.fail(
+          new ProviderValidationError({
+            operation: VIBE_DEPLOY_ADMISSION_OPERATION,
+            issue: detail,
+          }),
+        ),
+    });
+    const now = "2026-01-01T00:00:01.000Z";
+    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" };
+    await harness.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-refused-deploy"),
+      threadId,
+      projectId: asProjectId("project-1"),
+      title: "Deploy workspace",
+      modelSelection,
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      branch: null,
+      worktreePath: "/workspace/approved",
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("request-refused-deploy"),
+      threadId,
+      message: { messageId, role: "user", text: "Deploy the workspace", attachments: [] },
+      interactionMode: "agent",
+      runtimeMode: "full-access",
+      modelSelection,
+      createdAt: now,
+    });
+    const handlers = new Map<string, ThreadWorkHandler>();
+    vi.spyOn(harness.threadWorkScheduler, "registerHandler").mockImplementation((kind, handler) =>
+      Effect.sync(() => {
+        handlers.set(kind, handler);
+      }),
+    );
+    vi.spyOn(harness.threadWorkScheduler, "start").mockReturnValue(Effect.void);
+    await harness.startReactor();
+    const key = {
+      threadId,
+      sourceTurnId: activeTurnWorkSourceId(messageId),
+      kind: "active-turn-recovery" as const,
+    };
+    const obligation = await harness.obligationByKey(key);
+    const claimed = await harness.claimObligation({
+      obligationId: obligation!.obligationId,
+      now,
+      leaseExpiresAt: "2099-01-01T00:00:00.000Z",
+    });
+    const result = await harness.attemptWork(handlers.get(key.kind)!(claimed!));
+    expect(result).toEqual({ state: "cancelled", reason: detail });
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    expect(
+      (await harness.readModel()).threads.find((thread) => thread.id === threadId)?.activities,
+    ).toContainEqual(
+      expect.objectContaining({
+        kind: "provider.turn.start.failed",
+        payload: expect.objectContaining({ messageId, deliveryCancelled: true }),
+      }),
+    );
   });
 
   it("sends a message past the provider input ceiling instead of failing the turn", async () => {
@@ -14859,6 +15004,281 @@ describe("ProviderCommandReactor", () => {
     ).toBe(true);
   });
 
+  it("keeps a Vibe pause interrupt held when provider teardown fails despite local terminalization, and clears once teardown succeeds", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const projectId = asProjectId("project-1");
+    const threadId = ThreadId.make("thread-1");
+    const firstCommandId = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}attempt-1`);
+    const retryCommandId = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}attempt-2`);
+
+    await Effect.runPromise(
+      harness.vibeStore.insertBoardIfMissing({
+        projectId,
+        status: "running",
+        maxConcurrentAgents: 1,
+        targetGrade: "A",
+        maxReviewRounds: 4,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "manual",
+        targetBranch: null,
+        autoReleaseReview: true,
+        deployMode: "manual",
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        tagStyles: {},
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.vibeStore.savePendingInterrupt({
+        projectId,
+        threadId,
+        commandId: firstCommandId,
+        requestedAt: now,
+      }),
+    );
+
+    let failStop = true;
+    harness.stopSession.mockImplementation(((input: { readonly threadId: ThreadId }) => {
+      if (failStop) {
+        return Effect.fail(
+          new ProviderAdapterRequestError({
+            provider: "codex",
+            method: "session.stop",
+            detail: "child process refused SIGTERM",
+          }),
+        );
+      }
+      const index = harness.runtimeSessions.findIndex((entry) => entry.threadId === input.threadId);
+      if (index >= 0) harness.runtimeSessions.splice(index, 1);
+      return Effect.void;
+    }) as unknown as (input: unknown) => Effect.Effect<void>);
+
+    harness.runtimeSessions.push({
+      threadId,
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      runtimeMode: "approval-required",
+      activeTurnId: asTurnId("provider-turn-1"),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-vibe-session-set"),
+      threadId,
+      session: {
+        threadId,
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "approval-required",
+        activeTurnId: asTurnId("turn-1"),
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: firstCommandId,
+      threadId,
+      createdAt: now,
+    });
+
+    await waitFor(() => harness.stopSession.mock.calls.length === 1);
+    await harness.drain();
+
+    // Local thread projection is terminalized to stopped, yet the Vibe hold stays active and escalates.
+    const readModel = await harness.readModel();
+    const thread = readModel.threads.find((entry) => entry.id === threadId);
+    expect(thread?.session).toMatchObject({ status: "stopped", activeTurnId: null });
+    expect(
+      thread?.activities.some((activity) => activity.kind === "provider.turn.interrupt.failed"),
+    ).toBe(true);
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(true);
+    expect(await Effect.runPromise(harness.vibeStore.hasFailedInterrupts(projectId))).toBe(true);
+
+    // A retry that actually tears down the provider session clears both the hold and failure flag.
+    failStop = false;
+    const [pending] = await Effect.runPromise(harness.vibeStore.listPendingInterrupts(projectId));
+    expect(pending).toBeDefined();
+    const claimed = await Effect.runPromise(
+      harness.vibeStore.claimInterruptAttempt({
+        previous: pending!,
+        commandId: retryCommandId,
+        now: "2026-01-01T00:01:00.000Z",
+        nextAttemptAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+    expect(claimed).toBe(true);
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: retryCommandId,
+      threadId,
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    await waitFor(() => harness.stopSession.mock.calls.length === 2);
+    await harness.drain();
+
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);
+    expect(await Effect.runPromise(harness.vibeStore.hasFailedInterrupts(projectId))).toBe(false);
+  });
+
+  it("recovers a Vibe pause hold after a failed stop when the user confirms stopped or after a server restart with a vanished session", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const projectId = asProjectId("project-1");
+    const threadId = ThreadId.make("thread-1");
+    const attempt1 = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}vanish-1`);
+    const attempt2 = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}vanish-2`);
+    const postRestart = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}restart-1`);
+
+    await Effect.runPromise(
+      harness.vibeStore.insertBoardIfMissing({
+        projectId,
+        status: "running",
+        maxConcurrentAgents: 1,
+        targetGrade: "A",
+        maxReviewRounds: 4,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "manual",
+        targetBranch: null,
+        autoReleaseReview: true,
+        deployMode: "manual",
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        tagStyles: {},
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.vibeStore.savePendingInterrupt({
+        projectId,
+        threadId,
+        commandId: attempt1,
+        requestedAt: now,
+      }),
+    );
+
+    harness.stopSession.mockImplementation((() =>
+      Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: "codex",
+          method: "session.stop",
+          detail: "teardown timed out",
+        }),
+      )) as unknown as (input: unknown) => Effect.Effect<void>);
+    harness.runtimeSessions.push({
+      threadId,
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      runtimeMode: "approval-required",
+      activeTurnId: asTurnId("provider-turn-1"),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-vibe-vanish-session"),
+      threadId,
+      session: {
+        threadId,
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "approval-required",
+        activeTurnId: asTurnId("turn-1"),
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: attempt1,
+      threadId,
+      createdAt: now,
+    });
+    await waitFor(() => harness.stopSession.mock.calls.length === 1);
+    await harness.drain();
+
+    // Session vanishes within the same runtime epoch: hold stays escalated with the thread identified,
+    // and explicit user confirmation releases the hold.
+    harness.runtimeSessions.length = 0;
+    const [pending1] = await Effect.runPromise(harness.vibeStore.listPendingInterrupts(projectId));
+    expect(pending1).toBeDefined();
+    expect(
+      await Effect.runPromise(
+        harness.vibeStore.claimInterruptAttempt({
+          previous: pending1!,
+          commandId: attempt2,
+          now: "2026-01-01T00:01:00.000Z",
+          nextAttemptAt: "2026-01-01T00:02:00.000Z",
+        }),
+      ),
+    ).toBe(true);
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: attempt2,
+      threadId,
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    await harness.drain();
+
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(true);
+    expect(
+      await Effect.runPromise(harness.vibeStore.listUnconfirmedInterruptThreads(projectId)),
+    ).toEqual([threadId]);
+
+    expect(await Effect.runPromise(harness.vibeStore.clearPendingInterrupts(projectId))).toBe(1);
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);
+    expect(
+      await Effect.runPromise(harness.vibeStore.listUnconfirmedInterruptThreads(projectId)),
+    ).toEqual([]);
+
+    // After a server restart (persisted failed_epoch from a previous runtime epoch), a retry with no live session clears automatically.
+    await Effect.runPromise(
+      harness.vibeStore.savePendingInterrupt({
+        projectId,
+        threadId,
+        commandId: postRestart,
+        requestedAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.vibeSql`UPDATE vibe_pending_interrupts SET failed = 1, failed_epoch = 'previous-server-epoch' WHERE command_id = ${postRestart}`,
+    );
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: postRestart,
+      threadId,
+      createdAt: "2026-01-01T00:03:00.000Z",
+    });
+    await harness.drain();
+
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);
+    expect(await Effect.runPromise(harness.vibeStore.hasFailedInterrupts(projectId))).toBe(false);
+  });
+
   it.each([
     "stopped",
     "failed",
@@ -16182,16 +16602,14 @@ describe("ProviderCommandReactor", () => {
     );
     expect(harness.respondToUserInput).not.toHaveBeenCalled();
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.user-input.respond",
-        commandId: CommandId.make("cmd-solla-action-approval-respond-duplicate"),
-        threadId: ThreadId.make("thread-1"),
-        requestId,
-        answers: { t3_action_approval: "Approve" },
-        createdAt: now,
-      }),
-    );
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-solla-action-approval-respond-duplicate"),
+      threadId: ThreadId.make("thread-1"),
+      requestId,
+      answers: { t3_action_approval: "Approve" },
+      createdAt: now,
+    });
     await harness.drain();
     expect(harness.respondToUserInput).not.toHaveBeenCalled();
   });

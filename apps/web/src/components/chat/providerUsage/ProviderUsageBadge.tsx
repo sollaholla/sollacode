@@ -308,7 +308,7 @@ export function ProviderUsageBadge({
         closeDelay={150}
         aria-label={`Show ${usageDetailsLabel}; ${compactUsageLabel}: ${compactStatusWithPace}`}
         data-provider-usage-compact-driver={provider.driver}
-        className="relative flex min-h-6 shrink-0 items-center gap-1 rounded-full px-0.5 outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-1"
+        className="relative flex min-h-6 shrink-0 items-center justify-center gap-1 rounded-full px-0.5 outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-1"
       >
         <ProviderInstanceIcon
           driverKind={provider.driver}

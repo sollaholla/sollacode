@@ -13,6 +13,7 @@
 - `vp run build` - Builds the application and package workspaces selected by the root `build` script.
 - `vp run typecheck` - Strict TypeScript checks for all packages.
 - `vp run test` - Runs workspace tests.
+- `vp run --filter @t3tools/web test` - Runs web unit tests and headless Chromium geometry checks. Run `pnpm --filter @t3tools/web exec playwright install chromium --only-shell` once after installing dependencies or updating Playwright. On Linux, add `--with-deps` if the browser's system libraries are missing.
 - `node apps/server/scripts/t3-sqlite-state.ts <query|exec> --base-dir <path> ...` - Inspects or seeds an isolated Solla Code SQLite database; writes create a private backup first.
 - `vp run dist:desktop:artifact -- --platform <mac|linux|win> --target <target> --arch <arch>` - Builds a desktop artifact for a specific platform/target/arch.
 - `node scripts/rerun-unassigned-jobs.ts` - Reruns workflow jobs GitHub cancelled without starting, until a runner takes them. Run by `.github/workflows/rerun-unassigned-jobs.yml`; reads `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `RUN_ID`.
@@ -35,8 +36,14 @@ build that died is taken over automatically: when its process is gone, or after 
 
 - Give concurrent builds different `--output-dir`s. electron-builder writes its own files
   (`builder-debug.yml`, `*-unpacked`) into that folder. The local release flows already do: Mac
-  builds go to `release/mac/` and Windows installers to `release/win/`. Release retention keeps the
-  newest five of each.
+  builds go to `release/mac/` and Windows installers to `release/win/`. When
+  `automaticStorageCleanupEnabled` is not disabled and retention is anchored to a verified Solla
+  Code `release/` root, routine release retention keeps the newest five distinct versions per
+  architecture/format and never deletes artifacts younger than 24 hours; low-disk pre-build recovery
+  can tighten this progressively to `2` or `1`, as described below. Retention scans direct files in
+  `release/` and files under `release/mac/`, `release/win/`, and `release/linux/` plus their 1-level
+  child subdirectories; arbitrary subdirectories directly under `release/` are skipped, and installs
+  from outside a verified `release/` root stay confined to the artifact directory.
 - Source edits saved while a build is in its build phase may or may not ship. Edits saved after it
   logs `Build phase done` never do. Finish editing before you start a build.
 - `--skip-build` reuses whatever is in `apps/*/dist` without rebuilding (the release action does
@@ -67,6 +74,29 @@ the default profile, stops it when finished if the action started it, and retain
 avoid repeating the download. The verified `pty.node` is also cached below `release/.native-cache`.
 `T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD` and
 `T3CODE_DESKTOP_WSL_PREBUILD` can point at already verified native payloads instead.
+
+Before starting a build (after read-only checkout, package-version, and running-app checks pass,
+and again before macOS packaging), the action enforces a 5 GiB free-disk preflight across the
+repository, `os.tmpdir()`, and the install target's parent directory. Whenever a headroom check fails
+and `automaticStorageCleanupEnabled` is not disabled, it runs progressive best-effort release
+retention against `release/` (`5` → `2` → `1` distinct versions per architecture/format, even if
+`release/mac/` does not exist yet), re-probing disk headroom after each pass that frees space and
+stopping as soon as headroom is satisfied or no further eligible artifacts exist, while keeping the
+24-hour age floor, open-file protection, and target artifact intact. Routine post-install cleanup
+continues to retain five distinct versions per architecture/format. Set
+`T3CODE_MIN_RELEASE_DISK_BYTES` to override the threshold in bytes (or `0` to disable). The action
+always verifies internal version alignment across `apps/server/package.json`,
+`apps/desktop/package.json`, `apps/web/package.json`, and `packages/contracts/package.json`.
+Automated deploys can also enable these opt-in preflight guards:
+
+- `T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1`: refuses dirty working trees.
+- `T3CODE_FORBID_VERSION_DOWNGRADE=1`: refuses installing a checkout whose semver is older than
+  the local macOS `/Applications/Solla Code.app`. Same-version reinstalls remain allowed, while
+  missing, unreadable, or invalid `Info.plist` or `package.json` versions fail closed. This guard
+  checks local macOS only, not remote Windows SSH peers.
+- `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (optional leading `v` accepted): requires the checkout
+  manifests to match an explicit package version bump. Avoid passing a Vibe release-history badge
+  when `package.json` was not bumped.
 
 ## Desktop `.dmg` packaging notes
 
@@ -120,6 +150,24 @@ handoff and Azure Trusted Signing are all already wired.
 `dev` and `dev:web` leave `VITE_HTTP_URL` and `VITE_WS_URL` unset so the browser resolves the backend from `window.location.origin`. Vite proxies `/api`, `/ws`, `/oauth`, and `/.well-known` to the server, allowing the same bundle to work from localhost or a tailnet hostname.
 
 Worktrees derive a preferred port offset from their path. The runner shifts both ports together when either is occupied or the web port is blocked by browsers, so treat the `[dev-runner]` output as authoritative.
+
+### Vibe responsive browser regression
+
+Use a fresh directory under `.t3` and a Chromium installation. Start the isolated app once to migrate its database, stop it, then seed the synthetic projects and restart it.
+
+```bash
+mkdir -p .t3/vibe-responsive-local
+pnpm exec vp run dev --home-dir .t3/vibe-responsive-local
+# After the server is ready, stop it with Ctrl+C before seeding.
+node scripts/test-vibe-responsive.mjs .t3/vibe-responsive-local --seed
+pnpm exec vp run dev --home-dir .t3/vibe-responsive-local
+```
+
+In another terminal, substitute the web port reported by the runner. Use `VIBE_TEST_CHROMIUM` to supply the Chromium executable path if Playwright's Chromium is unavailable. The fixture uses the local provider inventory, which needs a model preset and a provider usage badge. Captures are saved to the fixture's `evidence` directory.
+
+```bash
+node scripts/test-vibe-responsive.mjs .t3/vibe-responsive-local http://127.0.0.1:5733
+```
 
 ## Running multiple dev instances
 

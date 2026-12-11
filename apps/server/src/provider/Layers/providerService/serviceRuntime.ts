@@ -40,7 +40,10 @@ import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import * as NodeOS from "node:os";
+
 import { ServerConfig } from "../../../config.ts";
+import { isForbiddenWorkspaceRootPath } from "../../../fileView.ts";
 import { makeKeyedSemaphore } from "../../../keyedSemaphore.ts";
 import * as McpProviderSession from "../../../mcp/McpProviderSession.ts";
 import * as McpSessionRegistry from "../../../mcp/McpSessionRegistry.ts";
@@ -49,9 +52,14 @@ import { AgentMessages } from "../../../messages/AgentMessages.ts";
 import { increment, providerRuntimeEventsTotal } from "../../../observability/Metrics.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
+import { VibeStore } from "../../../persistence/Services/VibeStore.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import { ServerSettingsService } from "../../../serverSettings.ts";
 import * as AnalyticsService from "../../../telemetry/AnalyticsService.ts";
+import {
+  validateVibeDeployExecution,
+  vibeDirectoryIdentity,
+} from "../../../vibe/vibeRepository.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
 import { VM_AGENT_MANAGE_AGENTS_CAPABILITY } from "../../../vm/VmAgentCollaboration.ts";
 import { boundVmAgentClaudeRules, resolveVmAgentRulesPath } from "../../../vm/VmAgentRules.ts";
@@ -59,6 +67,7 @@ import {
   type ProviderAdapterError,
   ProviderAdapterRequestError,
   type ProviderValidationError,
+  VIBE_DEPLOY_ADMISSION_OPERATION,
 } from "../../Errors.ts";
 import { ProjectCheckStore } from "../../projectCheckHook.ts";
 import * as SessionAgentContext from "../../sessionAgentContext.ts";
@@ -99,6 +108,51 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
   const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
   const projectCheckStore = Option.getOrUndefined(yield* Effect.serviceOption(ProjectCheckStore));
   const sollaSkillsStore = Option.getOrUndefined(yield* Effect.serviceOption(SollaSkillsStore));
+  const vibeStore = Option.getOrUndefined(yield* Effect.serviceOption(VibeStore));
+  const validateDeployAdmission = Effect.fn("ProviderService.validateVibeDeploy")(function* (
+    threadId: ThreadId,
+    cwd: string | undefined,
+  ) {
+    if (!isVibeDeployThreadId(threadId)) return;
+    const operation = VIBE_DEPLOY_ADMISSION_OPERATION;
+    const config = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
+    if (!vibeStore) {
+      return yield* toValidationError(operation, "Could not read the deployment approval.");
+    }
+    const binding = yield* vibeStore.getReleaseByDeployThread(threadId).pipe(
+      Effect.map(Option.getOrNull),
+      Effect.mapError(() =>
+        toValidationError(operation, "Could not read the deployment approval."),
+      ),
+    );
+    if (binding?.deployStatus !== "running" || !binding.deployExecution || !binding.workspaceRoot) {
+      return yield* toValidationError(
+        operation,
+        "This deployment requires approval before starting another provider turn.",
+      );
+    }
+    const approvedRoot = binding.workspaceRoot;
+    const detail =
+      cwd !== approvedRoot
+        ? "The requested working directory differs from the approved deployment directory."
+        : yield* validateVibeDeployExecution(approvedRoot, binding.deployExecution, (root) =>
+            vibeDirectoryIdentity(root, (path) =>
+              isForbiddenWorkspaceRootPath(path, {
+                homeDir: NodeOS.homedir(),
+                stateDir: config?.stateDir,
+                baseDir: config?.baseDir,
+              }),
+            ),
+          );
+    if (detail !== null) {
+      // Persist the revocation before returning. An automated retry cannot
+      // use the old approval even if the original path is put back.
+      yield* vibeStore
+        .invalidateDeployExecution(threadId, detail)
+        .pipe(Effect.mapError(() => toValidationError(operation, detail)));
+      return yield* toValidationError(operation, detail);
+    }
+  });
   const contextRecoveryLocks = yield* makeKeyedSemaphore<ThreadId>();
   const liveSteerLocks = yield* makeKeyedSemaphore<string>();
   const sessionLifecycleLocks = yield* makeKeyedSemaphore<ThreadId>();
@@ -749,6 +803,7 @@ export const makeProviderServiceRuntime = Effect.fnUntraced(function* (
     withSessionLifecycleLock,
     removeSessionShellBridge,
     boundAgentRules,
+    validateDeployAdmission,
     prepareMcpSession,
     prepareSessionAgentContext,
     clearMcpSession,

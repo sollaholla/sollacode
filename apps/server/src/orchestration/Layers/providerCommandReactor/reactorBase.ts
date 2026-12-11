@@ -1,3 +1,4 @@
+import { VibeStore } from "../../../persistence/Services/VibeStore.ts";
 import { resolveThreadModelPolicies, modelPolicyError } from "../../modelAccessPolicy.ts";
 import {
   clearMessagesPermissionNotice,
@@ -85,6 +86,7 @@ export const makeProviderCommandReactorBase = () =>
     const orchestrationEngine = yield* OrchestrationEngineService;
     const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
     const providerService = yield* ProviderService;
+    const vibeStore = yield* VibeStore;
     const providerSessionDirectory = yield* ProviderSessionDirectory;
     const actionApprovalBroker = yield* ActionApprovalBroker;
     const providerRegistry = yield* ProviderRegistry;
@@ -745,6 +747,7 @@ export const makeProviderCommandReactorBase = () =>
       orchestrationEngine,
       projectionSnapshotQuery,
       providerService,
+      vibeStore,
       providerSessionDirectory,
       actionApprovalBroker,
       providerRegistry,

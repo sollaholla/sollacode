@@ -132,6 +132,7 @@ export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployR
       status: input.status,
       summary: input.summary,
       error: input.error ?? undefined,
+      failureCategory: input.failureCategory,
     })
     .pipe(Effect.mapError(toToolError(threadId)));
   yield* boards.wake;
@@ -257,7 +258,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const board = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval ?? "manual"}).`,
+        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}).`,
         board,
       };
     }
@@ -479,6 +480,19 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ? { autoReleaseReview: input.autoReleaseReview }
             : {}),
           ...(input.deployMode != null ? { deployMode: input.deployMode } : {}),
+          ...(input.gitRepoPath !== undefined ? { gitRepoPath: input.gitRepoPath } : {}),
+          ...(input.deployWorkspacePath !== undefined
+            ? { deployWorkspacePath: input.deployWorkspacePath }
+            : {}),
+          ...(input.expectedWorkspaceRoot !== undefined
+            ? { expectedWorkspaceRoot: input.expectedWorkspaceRoot }
+            : {}),
+          ...(input.expectedGitRepoPath !== undefined
+            ? { expectedGitRepoPath: input.expectedGitRepoPath }
+            : {}),
+          ...(input.expectedRepositoryRoot !== undefined
+            ? { expectedRepositoryRoot: input.expectedRepositoryRoot }
+            : {}),
           ...(input.deployWorkflowFiles != null
             ? { deployWorkflowFiles: input.deployWorkflowFiles }
             : {}),
@@ -494,7 +508,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval ?? "manual"}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, maxReviewRounds=${board.board.maxReviewRounds}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}).`,
         board,
       };
     }
@@ -509,9 +523,18 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "ship_release": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const repositoryRoot =
+        input.expectedRepositoryRoot !== undefined
+          ? input.expectedRepositoryRoot
+          : Option.match(yield* boards.projectContext(projectId), {
+              onNone: () => null,
+              onSome: ({ detection }) =>
+                detection.kind === "worktree" ? detection.repositoryRoot : null,
+            });
       const releaseShip = yield* boards
         .shipRelease({
           projectId,
+          repositoryRoot,
           ...(input.itemIds != null && input.itemIds.length > 0 ? { itemIds: input.itemIds } : {}),
           ...(input.targetBranch != null ? { targetBranch: input.targetBranch } : {}),
           ...(input.releaseVersion != null ? { releaseVersion: input.releaseVersion } : {}),
@@ -538,18 +561,63 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       };
     }
     case "deploy_release": {
-      if (input.releaseId == null) {
+      const target = yield* Effect.gen(function* () {
+        if (input.releaseId != null) {
+          return {
+            releaseId: input.releaseId,
+            ...(input.cancelPending ? { cancelPending: true as const } : {}),
+          };
+        }
+        if (input.cancelPending)
+          return yield* new VibeToolError({
+            threadId,
+            detail: "Canceling a pending deploy requires releaseId.",
+          });
+        const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+        const expected =
+          input.expectedWorkspaceRoot ??
+          Option.getOrUndefined(yield* boards.projectContext(projectId))?.deployWorkspaceRoot;
+        return { projectId, ...(expected ? { workspaceRoot: expected } : {}) };
+      });
+      const release = yield* boards.deployRelease(target).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: input.cancelPending
+          ? "Canceled pending automatic deploy."
+          : `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
+        release,
+      };
+    }
+    case "release_history": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const releaseHistory = yield* boards
+        .releaseHistory({
+          projectId,
+          ...(input.before === undefined ? {} : { before: input.before }),
+          ...(input.failuresOnly === undefined ? {} : { failuresOnly: input.failuresOnly }),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return { action: input.action, detail: "Loaded release history.", releaseHistory };
+    }
+    case "acknowledge_deploy_failure": {
+      if (input.releaseId == null || input.deployCompletedAt === undefined) {
         return yield* new VibeToolError({
           threadId,
-          detail: "releaseId is required for deploy_release.",
+          detail: "releaseId and deployCompletedAt are required for acknowledge_deploy_failure.",
         });
       }
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const release = yield* boards
-        .deployRelease({ releaseId: input.releaseId })
+        .acknowledgeDeployFailure({
+          projectId,
+          releaseId: input.releaseId,
+          deployCompletedAt: input.deployCompletedAt,
+          deployThreadId: input.deployThreadId ?? null,
+        })
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,
+        detail: `Acknowledged the deploy failure for release ${release.releaseVersion ?? release.releaseId}.`,
         release,
       };
     }

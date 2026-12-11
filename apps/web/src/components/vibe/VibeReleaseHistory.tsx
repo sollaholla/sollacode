@@ -1,0 +1,779 @@
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import type {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  VibeDeployAttemptsInput,
+  VibeItemId,
+  VibeReleaseHistoryCursor,
+  VibeReleaseHistoryEntry,
+  VibeReleaseId,
+} from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
+import {
+  buildLatestActiveDeployByScope,
+  buildLatestDeployedByScope,
+  hasUnacknowledgedDeployFailure,
+  type VibeReleaseDeployScopeOptions,
+} from "@t3tools/shared/vibe";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/unstable/reactivity";
+import {
+  AlertTriangleIcon,
+  CheckCircle2Icon,
+  ClockIcon,
+  CloudUploadIcon,
+  ExternalLinkIcon,
+  GitBranchIcon,
+  RocketIcon,
+  TagIcon,
+} from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+
+import { cn } from "../../lib/utils";
+import { vibeEnvironment } from "../../state/vibe";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
+import { Button } from "../ui/button";
+import { VibeCollapsibleText } from "./VibeCollapsibleText";
+
+function formatShortTimestamp(timestamp: string): string {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime())
+    ? timestamp
+    : date.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+      });
+}
+
+function deployStatusBadge(
+  entry: VibeReleaseHistoryEntry,
+  deployConfigured: boolean,
+  supersededByDeploy: boolean,
+  blockedByNewerDeploy: boolean,
+): {
+  readonly label: string;
+  readonly className: string;
+  readonly icon: "clock" | "upload" | "check" | "alert";
+} | null {
+  if (entry.deployApprovalRequired && !supersededByDeploy && !blockedByNewerDeploy) {
+    return {
+      label: "Deploy approval required",
+      className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+      icon: "alert",
+    };
+  }
+  switch (entry.deployStatus) {
+    case "queued":
+      return {
+        label: "Deploy queued",
+        className: "bg-slate-500/15 text-slate-700 dark:text-slate-300",
+        icon: "clock",
+      };
+    case "running":
+      return {
+        label: "Deploying…",
+        className: "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+        icon: "upload",
+      };
+    case "succeeded":
+      return {
+        label: "Deployed",
+        className: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
+        icon: "check",
+      };
+    case "failed":
+      if (!hasUnacknowledgedDeployFailure(entry)) {
+        return {
+          label: "Failure acknowledged",
+          className: "bg-muted text-muted-foreground",
+          icon: "check",
+        };
+      }
+      return {
+        label: "Deploy failed",
+        className: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
+        icon: "alert",
+      };
+    case null:
+    case undefined:
+      if (entry.pendingAutoDeploy) {
+        return {
+          label: "Auto deploy pending",
+          className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+          icon: "clock",
+        };
+      }
+      if (entry.status === "shipped" && deployConfigured && !supersededByDeploy) {
+        if (blockedByNewerDeploy) {
+          return {
+            label: "Newer deploy in progress",
+            className: "border border-border/70 bg-background/60 text-muted-foreground",
+            icon: "clock",
+          };
+        }
+        return {
+          label: "Awaiting deploy",
+          className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+          icon: "clock",
+        };
+      }
+      return null;
+  }
+}
+
+export function ReleaseHistoryRow({
+  entry,
+  environmentId,
+  deployConfigured,
+  supersededByDeploy = false,
+  blockedByNewerDeploy = false,
+  afterRemovalFocus,
+  busy,
+  onInspectItem,
+  onDeployRelease,
+  onCancelAutoDeploy,
+  onAcknowledgeDeployFailure,
+  onOpenThread,
+  onViewDetails,
+}: {
+  readonly entry: VibeReleaseHistoryEntry;
+  readonly environmentId: EnvironmentId;
+  readonly afterRemovalFocus?: (() => HTMLElement | null) | undefined;
+  readonly deployConfigured: boolean;
+  readonly supersededByDeploy?: boolean | undefined;
+  readonly blockedByNewerDeploy?: boolean | undefined;
+  readonly busy: boolean;
+  readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
+  readonly onAcknowledgeDeployFailure?:
+    | ((entry: VibeReleaseHistoryEntry) => Promise<void>)
+    | undefined;
+  readonly onDeployRelease?: ((releaseId: VibeReleaseId) => void) | undefined;
+  readonly onCancelAutoDeploy?: ((releaseId: VibeReleaseId) => void) | undefined;
+  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly onViewDetails?: (() => void) | undefined;
+}) {
+  const timestamp = entry.shippedAt ?? entry.createdAt;
+  const formattedTime = useMemo(() => formatShortTimestamp(timestamp), [timestamp]);
+  const [pending, setPending] = useState(false);
+  const pendingRef = useRef(false);
+  const statusRef = useRef<HTMLSpanElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const fallbackRef = useRef(afterRemovalFocus);
+  useLayoutEffect(() => {
+    fallbackRef.current = afterRemovalFocus;
+  }, [afterRemovalFocus]);
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    return () => {
+      if (row?.contains(document.activeElement)) {
+        fallbackRef.current?.()?.focus({ preventScroll: true });
+      }
+    };
+  }, []);
+  const releaseLabel = entry.releaseVersion
+    ? `release ${entry.releaseVersion}`
+    : entry.itemTitles[0]
+      ? `release containing ${redactSensitiveTextInline(entry.itemTitles[0])}`
+      : `release from ${formattedTime}`;
+
+  const clearDeployAlert = async () => {
+    if (!onAcknowledgeDeployFailure || pendingRef.current) return;
+    pendingRef.current = true;
+    setPending(true);
+    try {
+      await onAcknowledgeDeployFailure(entry);
+    } finally {
+      pendingRef.current = false;
+      setPending(false);
+    }
+  };
+  const effectiveDeployConfigured = entry.deployConfigured ?? deployConfigured;
+  const isWorkspaceDeploy =
+    entry.baseBranch === null &&
+    entry.releaseVersion === null &&
+    entry.itemIds.length === 0 &&
+    entry.itemTitles.length === 0;
+  const unacknowledgedFailure = hasUnacknowledgedDeployFailure(entry);
+  const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
+  const deployBadge = deployStatusBadge(
+    entry,
+    effectiveDeployConfigured,
+    supersededByDeploy,
+    blockedByNewerDeploy,
+  );
+  const bindAcknowledgeButton = useCallback((button: HTMLButtonElement | null) => {
+    if (!button) return;
+    return () => {
+      if (document.activeElement === button) statusRef.current?.focus({ preventScroll: true });
+    };
+  }, []);
+  const canTriggerDeploy =
+    entry.status === "shipped" &&
+    effectiveDeployConfigured &&
+    !supersededByDeploy &&
+    !blockedByNewerDeploy &&
+    entry.deployStatus !== "queued" &&
+    entry.deployStatus !== "running" &&
+    onDeployRelease !== undefined;
+  const deployButtonLabel = entry.deployApprovalRequired
+    ? "Approve deploy"
+    : entry.deployStatus === "failed"
+      ? "Retry Deploy"
+      : entry.deployStatus === "succeeded"
+        ? "Redeploy"
+        : "Deploy";
+
+  return (
+    <div
+      ref={rowRef}
+      className="flex flex-col gap-2 rounded-xl border border-border/75 bg-card/80 p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {entry.releaseVersion ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+              <TagIcon className="size-2.5" aria-hidden="true" />
+              {entry.releaseVersion}
+            </span>
+          ) : null}
+          <span
+            className={cn(
+              "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
+              entry.status === "shipped"
+                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+            )}
+          >
+            {entry.status === "shipped" ? (
+              <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
+            ) : (
+              <RocketIcon className="size-2.5" aria-hidden="true" />
+            )}
+            {entry.status === "shipped" ? "Shipped" : "Shipping…"}
+          </span>
+          {deployBadge ||
+          (blockedByNewerDeploy &&
+            !supersededByDeploy &&
+            effectiveDeployConfigured &&
+            entry.status === "shipped" &&
+            entry.deployStatus === "failed") ? (
+            <span
+              ref={statusRef}
+              role="status"
+              aria-live="polite"
+              tabIndex={-1}
+              className="inline-flex flex-wrap items-center gap-1.5"
+            >
+              {deployBadge ? (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                    deployBadge.className,
+                  )}
+                >
+                  {deployBadge.icon === "clock" ? (
+                    <ClockIcon className="size-2.5" aria-hidden="true" />
+                  ) : deployBadge.icon === "check" ? (
+                    <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
+                  ) : deployBadge.icon === "alert" ? (
+                    <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
+                  ) : (
+                    <CloudUploadIcon className="size-2.5" aria-hidden="true" />
+                  )}
+                  {unacknowledgedFailure && pending ? "Clearing deploy alert…" : deployBadge.label}
+                </span>
+              ) : null}
+              {blockedByNewerDeploy &&
+              !supersededByDeploy &&
+              effectiveDeployConfigured &&
+              entry.status === "shipped" &&
+              entry.deployStatus === "failed" ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                  <ClockIcon className="size-2.5" aria-hidden="true" />
+                  Newer deploy in progress
+                </span>
+              ) : null}
+            </span>
+          ) : null}
+          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+            {isWorkspaceDeploy
+              ? "Workspace deploy"
+              : entry.autoApproved
+                ? "Auto-merged"
+                : "Released"}
+          </span>
+          {entry.baseBranch ? (
+            <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
+              <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 truncate">
+                <RedactedInlineText text={entry.baseBranch} />
+              </span>
+            </span>
+          ) : null}
+          {entry.workspaceRoot ? (
+            <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
+              <span className="min-w-0 truncate">
+                <RedactedInlineText text={entry.workspaceRoot} />
+              </span>
+            </span>
+          ) : null}
+        </div>
+        <span className="shrink-0 text-[11px] text-muted-foreground">{formattedTime}</span>
+      </div>
+
+      <div className="flex flex-wrap gap-1.5">
+        {entry.itemTitles.map((title, offset) => {
+          const itemId = entry.itemIds[offset];
+          const redactedTitle = redactSensitiveTextInline(title);
+          return itemId && onInspectItem ? (
+            <button
+              key={`${entry.releaseId}:${itemId}`}
+              type="button"
+              onClick={() => onInspectItem(itemId)}
+              className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90 transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {redactedTitle}
+            </button>
+          ) : (
+            <span
+              key={`${entry.releaseId}:${itemId ?? title}`}
+              className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90"
+            >
+              {redactedTitle}
+            </span>
+          );
+        })}
+      </div>
+
+      {entry.landedCommits.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+          <span>Commits:</span>
+          {entry.landedCommits.map((commit) => (
+            <span key={commit} className="rounded bg-muted/70 px-1.5 py-0.5">
+              {commit.slice(0, 8)}
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {entry.pendingAutoDeploy && onCancelAutoDeploy ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">
+            The approved deployment will queue when this release finishes shipping.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={busy}
+            onClick={() => onCancelAutoDeploy(entry.releaseId)}
+          >
+            Cancel auto deploy
+          </Button>
+        </div>
+      ) : null}
+
+      <DeployDetails
+        entry={entry}
+        showAlert={unacknowledgedFailure}
+        hideApprovalDetails={
+          entry.deployApprovalRequired === true &&
+          entry.deployStatus == null &&
+          (supersededByDeploy || blockedByNewerDeploy)
+        }
+      />
+
+      {entry.hasPreviousDeployAttempts ? (
+        <PreviousDeployAttempts
+          environmentId={environmentId}
+          entry={entry}
+          onOpenThread={onOpenThread}
+        />
+      ) : null}
+
+      {canAcknowledgeFailure ||
+      canTriggerDeploy ||
+      (entry.deployThreadId && onOpenThread) ||
+      onViewDetails ? (
+        <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border/50 pt-2">
+          {onViewDetails ? (
+            <Button type="button" size="xs" variant="outline" onClick={onViewDetails}>
+              View release details
+            </Button>
+          ) : null}
+          <DeployChatLink threadId={entry.deployThreadId} onOpenThread={onOpenThread} />
+          {canAcknowledgeFailure ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              ref={bindAcknowledgeButton}
+              aria-label={`Clear deploy alert for ${releaseLabel}`}
+              aria-disabled={pending}
+              onClick={() => void clearDeployAlert()}
+            >
+              {pending ? "Clearing alert…" : "Clear deploy alert"}
+            </Button>
+          ) : null}
+          {canTriggerDeploy ? (
+            <Button
+              type="button"
+              size="xs"
+              variant={entry.deployStatus === "succeeded" ? "outline" : "default"}
+              disabled={busy || pending}
+              onClick={() => onDeployRelease(entry.releaseId)}
+            >
+              <CloudUploadIcon className="size-3" />
+              {deployButtonLabel}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+type DeployDetailsEntry = Pick<
+  VibeReleaseHistoryEntry,
+  "deployStartedAt" | "deployCompletedAt" | "deployStatus" | "deployError" | "deploySummary"
+> & {
+  readonly deployApprovalRequired?: boolean | undefined;
+};
+
+function DeployDetails({
+  entry,
+  showAlert = false,
+  hideApprovalDetails = false,
+}: {
+  readonly entry: DeployDetailsEntry;
+  readonly showAlert?: boolean;
+  readonly hideApprovalDetails?: boolean;
+}) {
+  if (hideApprovalDetails) return null;
+  const started = entry.deployStartedAt ? formatShortTimestamp(entry.deployStartedAt) : null;
+  const completed = entry.deployCompletedAt ? formatShortTimestamp(entry.deployCompletedAt) : null;
+  const completedLabel =
+    entry.deployStatus === "succeeded"
+      ? "Completed"
+      : entry.deployStatus === "failed"
+        ? "Failed"
+        : entry.deployApprovalRequired === true
+          ? "Interrupted"
+          : null;
+  const showCompleted = completed !== null && completedLabel !== null;
+  return (
+    <>
+      {started || showCompleted ? (
+        <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+          {started ? <span>Deploy started {started}</span> : null}
+          {started && showCompleted ? <span aria-hidden="true">·</span> : null}
+          {showCompleted ? (
+            <span>
+              {completedLabel} {completed}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {entry.deployError ? (
+        <div
+          className={cn(
+            "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere",
+            showAlert
+              ? "border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-200"
+              : "border-border/70 bg-muted/35 text-muted-foreground",
+          )}
+        >
+          <VibeCollapsibleText
+            text={entry.deployError}
+            expandLabel="Show full error"
+            maxExpandedHeightClassName="max-h-60"
+          />
+        </div>
+      ) : null}
+      {entry.deploySummary && entry.deploySummary.trim() !== entry.deployError?.trim() ? (
+        <div
+          className={cn(
+            "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere text-foreground/90",
+            entry.deployStatus === "succeeded"
+              ? "border-emerald-500/25 bg-emerald-500/8"
+              : "border-border/70 bg-muted/35",
+          )}
+        >
+          <VibeCollapsibleText
+            text={entry.deploySummary}
+            clampLines={2}
+            expandLabel="Show full summary"
+            maxExpandedHeightClassName="max-h-48"
+          />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function DeployChatLink({
+  threadId,
+  onOpenThread,
+}: {
+  readonly threadId: ThreadId | null;
+  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+}) {
+  return threadId && onOpenThread ? (
+    <Button type="button" size="xs" variant="outline" onClick={() => onOpenThread(threadId)}>
+      <ExternalLinkIcon className="size-3" />
+      Open Deploy chat
+    </Button>
+  ) : null;
+}
+
+function PageNavigation({
+  noun,
+  newer,
+  older,
+}: {
+  readonly noun: "releases" | "attempts";
+  readonly newer?: (() => void) | undefined;
+  readonly older?: (() => void) | undefined;
+}) {
+  return (
+    <nav
+      aria-label={noun === "releases" ? "Release history pages" : "Deploy attempt pages"}
+      className={cn(
+        "flex-wrap justify-end gap-1.5",
+        newer || older ? "flex" : "hidden focus-within:flex",
+      )}
+    >
+      <Button
+        size="xs"
+        variant="outline"
+        className="aria-disabled:cursor-default aria-disabled:opacity-64"
+        aria-disabled={!newer}
+        onClick={newer}
+      >
+        Newer {noun}
+      </Button>
+      <Button
+        size="xs"
+        variant="outline"
+        className="aria-disabled:cursor-default aria-disabled:opacity-64"
+        aria-disabled={!older}
+        onClick={older}
+      >
+        Older {noun}
+      </Button>
+    </nav>
+  );
+}
+
+export function VibeReleaseHistoryPages({
+  environmentId,
+  projectId,
+  failuresOnly,
+  fallbackScope,
+  fallbackReleases,
+  initialReleases,
+  renderRelease,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly failuresOnly?: boolean;
+  readonly fallbackScope?: VibeReleaseDeployScopeOptions | undefined;
+  readonly fallbackReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
+  readonly initialReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
+  readonly renderRelease: (
+    entry: VibeReleaseHistoryEntry,
+    pageFallback?: {
+      readonly latestDeployedByScope?: ReadonlyMap<string, VibeReleaseHistoryEntry>;
+      readonly latestActiveByScope?: ReadonlyMap<string, VibeReleaseHistoryEntry>;
+    },
+  ) => ReactNode;
+}) {
+  const [cursors, setCursors] = useState<ReadonlyArray<VibeReleaseHistoryCursor>>([]);
+  const before = cursors.at(-1);
+  const atom = useMemo(
+    () =>
+      vibeEnvironment.releaseHistory({
+        environmentId,
+        input: {
+          projectId,
+          ...(before ? { before } : {}),
+          ...(failuresOnly ? { failuresOnly } : {}),
+        },
+      }),
+    [before, environmentId, failuresOnly, projectId],
+  );
+  const result = useAtomValue(atom);
+  const refresh = useAtomRefresh(atom);
+  const page = Option.getOrNull(AsyncResult.value(result));
+  const releases = page?.releases ?? (before ? [] : initialReleases);
+  const next = page?.next;
+  const pageFallback = useMemo(() => {
+    const needsSuperseded = releases.some((entry) => entry.supersededByDeploy === undefined);
+    const needsActive = releases.some((entry) => entry.blockedByNewerDeploy === undefined);
+    if (!needsSuperseded && !needsActive) return undefined;
+    const base = fallbackReleases ?? initialReleases;
+    const combined =
+      releases === base
+        ? releases
+        : Array.from(
+            new Map([
+              ...base.map((entry) => [entry.releaseId, entry] as const),
+              ...releases.map((entry) => [entry.releaseId, entry] as const),
+            ]).values(),
+          );
+    const latestDeployedByScope = needsSuperseded
+      ? buildLatestDeployedByScope(combined, fallbackScope)
+      : undefined;
+    const latestActiveByScope = needsActive
+      ? buildLatestActiveDeployByScope(combined, fallbackScope)
+      : undefined;
+    return {
+      ...(latestDeployedByScope ? { latestDeployedByScope } : {}),
+      ...(latestActiveByScope ? { latestActiveByScope } : {}),
+    };
+  }, [fallbackScope, fallbackReleases, initialReleases, releases]);
+  return (
+    <div className="flex flex-col gap-2.5">
+      {releases.map((entry) => renderRelease(entry, pageFallback))}
+      {AsyncResult.isFailure(result) ? (
+        <Button size="xs" variant="outline" onClick={() => refresh()}>
+          Reload {failuresOnly ? "deploy failures" : "release history"}
+        </Button>
+      ) : releases.length === 0 ? (
+        <p role="status" className="py-3 text-center text-xs text-muted-foreground">
+          {!page
+            ? "Loading releases…"
+            : failuresOnly
+              ? "No deploy failures on this page."
+              : "No releases shipped yet."}
+        </p>
+      ) : null}
+      <PageNavigation
+        noun="releases"
+        newer={before ? () => setCursors(cursors.slice(0, -1)) : undefined}
+        older={next ? () => setCursors([...cursors, next]) : undefined}
+      />
+    </div>
+  );
+}
+
+function PreviousDeployAttempts({
+  environmentId,
+  entry,
+  onOpenThread,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly entry: VibeReleaseHistoryEntry;
+  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <div className="flex flex-col gap-2">
+      <Button
+        size="xs"
+        variant="ghost"
+        aria-expanded={expanded}
+        className="self-start"
+        onClick={() => setExpanded(!expanded)}
+      >
+        Previous deploy attempts
+      </Button>
+      {expanded ? (
+        <DeployAttemptPages
+          environmentId={environmentId}
+          entry={entry}
+          onOpenThread={onOpenThread}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function DeployAttemptPages({
+  environmentId,
+  entry,
+  onOpenThread,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly entry: VibeReleaseHistoryEntry;
+  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+}) {
+  const [cursors, setCursors] = useState<
+    ReadonlyArray<NonNullable<VibeDeployAttemptsInput["beforeAttemptId"]>>
+  >([]);
+  const beforeAttemptId = cursors.at(-1);
+  const { projectId, releaseId } = entry;
+  const atom = useMemo(
+    () =>
+      vibeEnvironment.deployAttempts({
+        environmentId,
+        input: {
+          projectId,
+          releaseId,
+          ...(beforeAttemptId === undefined ? {} : { beforeAttemptId }),
+        },
+      }),
+    [beforeAttemptId, environmentId, projectId, releaseId],
+  );
+  const refresh = useAtomRefresh(atom);
+  const result = useAtomValue(atom);
+  const page = Option.getOrNull(AsyncResult.value(result));
+  const next = page?.nextBeforeAttemptId;
+  const archiveRevision = entry.latestArchivedDeployAttemptId ?? entry.deployStatus;
+  const previousRevision = useRef(archiveRevision);
+  useEffect(() => {
+    if (previousRevision.current !== archiveRevision) {
+      previousRevision.current = archiveRevision;
+      refresh();
+    }
+  }, [archiveRevision, refresh]);
+  return (
+    <div className="flex flex-col gap-2">
+      {page?.attempts.map((attempt) => (
+        <div
+          key={attempt.attemptId}
+          className="flex flex-col gap-1.5 rounded-lg border border-border/65 p-2"
+        >
+          <p className="text-xs font-medium">
+            {attempt.deployStatus === "failed"
+              ? attempt.deployFailureAcknowledgedAt
+                ? "Failure acknowledged"
+                : "Deploy failed"
+              : "Deployed"}
+          </p>
+          <DeployDetails entry={attempt} />
+          {attempt.deployThreadId && onOpenThread ? (
+            <div className="self-start">
+              <DeployChatLink threadId={attempt.deployThreadId} onOpenThread={onOpenThread} />
+            </div>
+          ) : null}
+        </div>
+      ))}
+      {AsyncResult.isFailure(result) ? (
+        <Button size="xs" variant="outline" onClick={() => refresh()}>
+          Reload previous attempts
+        </Button>
+      ) : !page ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          Loading previous deploy attempts…
+        </p>
+      ) : null}
+      <PageNavigation
+        noun="attempts"
+        newer={beforeAttemptId === undefined ? undefined : () => setCursors(cursors.slice(0, -1))}
+        older={next == null ? undefined : () => setCursors([...cursors, next])}
+      />
+    </div>
+  );
+}

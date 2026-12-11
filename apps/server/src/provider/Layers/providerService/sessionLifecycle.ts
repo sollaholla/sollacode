@@ -65,6 +65,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
     withSessionLifecycleLock,
     removeSessionShellBridge,
     boundAgentRules,
+    validateDeployAdmission,
     prepareMcpSession,
     prepareSessionAgentContext,
     clearMcpSession,
@@ -130,20 +131,24 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       ) {
         // A failed resume revokes its credential. The fresh fallback is a new
         // process and must receive a new credential before it is spawned.
+        yield* validateDeployAdmission(input.binding.threadId, persistedCwd);
         yield* prepareMcpSession(input.binding.threadId, bindingInstanceId);
         yield* prepareSessionAgentContext(input.binding.threadId);
         yield* boundAgentRules(persistedCwd);
-        return yield* adapter
-          .startSession({
-            threadId: input.binding.threadId,
-            provider: input.binding.provider,
-            providerInstanceId: bindingInstanceId,
-            ...(persistedCwd ? { cwd: persistedCwd } : {}),
-            ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
-            ...(resumeCursor !== undefined && resumeCursor !== null ? { resumeCursor } : {}),
-            runtimeMode: input.binding.runtimeMode ?? "full-access",
-          })
-          .pipe(Effect.onError(() => clearMcpSession(input.binding.threadId)));
+        return yield* validateDeployAdmission(input.binding.threadId, persistedCwd).pipe(
+          Effect.andThen(() =>
+            adapter.startSession({
+              threadId: input.binding.threadId,
+              provider: input.binding.provider,
+              providerInstanceId: bindingInstanceId,
+              ...(persistedCwd ? { cwd: persistedCwd } : {}),
+              ...(persistedModelSelection ? { modelSelection: persistedModelSelection } : {}),
+              ...(resumeCursor !== undefined && resumeCursor !== null ? { resumeCursor } : {}),
+              runtimeMode: input.binding.runtimeMode ?? "full-access",
+            }),
+          ),
+          Effect.onError(() => clearMcpSession(input.binding.threadId)),
+        );
       });
       let startedFreshSession = !hasResumeCursor;
       const resumed = hasResumeCursor
@@ -440,6 +445,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         "provider.cwd.effective": effectiveCwd ?? "",
       });
       const adapter = yield* registry.getByInstance(resolvedInstanceId);
+      yield* validateDeployAdmission(threadId, effectiveCwd);
       // Stop the previous provider first. If both are live, listSessions used
       // to treat that as fatal and every thread's turn start died with it.
       yield* stopStaleSessionsForThread({
@@ -448,8 +454,11 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
       });
       yield* prepareMcpSession(threadId, resolvedInstanceId);
       yield* prepareSessionAgentContext(threadId);
-      yield* boundAgentRules(effectiveCwd);
       const { resumeCursor: _requestedResumeCursor, ...adapterInput } = input;
+      yield* boundAgentRules(effectiveCwd);
+      yield* validateDeployAdmission(threadId, effectiveCwd).pipe(
+        Effect.onError(() => clearMcpSession(threadId)),
+      );
       const session = yield* adapter
         .startSession({
           ...adapterInput,
@@ -750,7 +759,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
   );
 
   const listSessions: ProviderServiceMethod<"listSessions"> = Effect.fn("listSessions")(
-    function* () {
+    function* (options) {
       const currentAdapters = yield* getAdapterEntries;
       const sessionsByProvider = yield* Effect.forEach(currentAdapters, ([instanceId, adapter]) =>
         adapter.listSessions().pipe(
@@ -763,6 +772,7 @@ export function makeProviderSessionLifecycle(runtime: ProviderServiceRuntime) {
         ),
       );
       const activeSessions = sessionsByProvider.flatMap((sessions) => sessions);
+      if (options?.includeStale) return activeSessions;
       const persistedBindings = yield* directory.listThreadIds().pipe(
         Effect.flatMap((threadIds) =>
           Effect.forEach(

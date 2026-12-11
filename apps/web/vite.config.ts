@@ -2,6 +2,7 @@ import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
+import { playwright } from "@vitest/browser-playwright";
 import { defineProject, type TestProjectInlineConfiguration } from "vite-plus/test/config";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
@@ -83,6 +84,24 @@ const unitTestProject = {
     // failed intermittently at exactly 15000ms, one of them only because a
     // dynamic import of Lexical had to queue behind 13 other workers.
     hookTimeout: 60_000,
+    testTimeout: 60_000,
+  },
+} satisfies TestProjectInlineConfiguration;
+
+const vibeGeometryTestProject = {
+  extends: true,
+  test: {
+    name: "vibe-geometry",
+    include: [
+      "src/components/vibe/{VibeBoardPage,VibeOverviewPage}.test.tsx",
+      "src/components/ui/dialogGeometry.browser.tsx",
+    ],
+    browser: {
+      enabled: true,
+      headless: true,
+      provider: playwright(),
+      instances: [{ browser: "chromium" }],
+    },
     testTimeout: 60_000,
   },
 } satisfies TestProjectInlineConfiguration;
@@ -257,7 +276,7 @@ export default defineConfig(() => {
       },
     },
     test: {
-      projects: [defineProject(unitTestProject)],
+      projects: [defineProject(unitTestProject), defineProject(vibeGeometryTestProject)],
     },
   };
 });
