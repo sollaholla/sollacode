@@ -16,7 +16,14 @@ import { ProviderSettingsAuthDialog, ProviderSettingsSignIn } from "./ProviderSe
 const fixture = vi.hoisted(() => ({
   environment: { environmentId: "studio", label: "Studio Mac" },
   providers: [] as ServerProvider[],
-  begin: vi.fn(async (_args: unknown) => ({ _tag: "Success", value: null as unknown })),
+  begin: vi.fn(
+    async (
+      _args: unknown,
+    ): Promise<{ readonly _tag: string; readonly value?: unknown; readonly cause?: unknown }> => ({
+      _tag: "Success",
+      value: null as unknown,
+    }),
+  ),
   get: vi.fn(
     async (
       _args: unknown,
@@ -437,4 +444,43 @@ it("keeps ProviderSettingsAuthDialog sign-in flow under React StrictMode", async
   });
   expect(document.body.textContent).not.toContain("Sign-in did not start.");
   expect(document.body.textContent).toContain("Complete sign-in in the browser.");
+});
+
+it("recovers from a failed start in ProviderSettingsAuthDialog under React StrictMode", async () => {
+  const signedOutCodex = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+    auth: { status: "unauthenticated" },
+  } satisfies ServerProvider;
+  let resolveBegin!: (value: { readonly _tag: string; readonly cause: unknown }) => void;
+  fixture.begin.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        resolveBegin = resolve;
+      }),
+  );
+
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <ProviderSettingsAuthDialog
+          environmentId={EnvironmentId.make("studio")}
+          environmentLabel="Studio Mac"
+          instanceId={signedOutCodex.instanceId}
+          displayName="Codex"
+          provider={signedOutCodex}
+          onClose={vi.fn()}
+        />
+      </StrictMode>,
+    ),
+  );
+  expect(fixture.begin).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    resolveBegin({ _tag: "Failure", cause: new Error("Host unreachable") });
+  });
+  expect(document.body.textContent).toContain("Sign-in did not start.");
+  expect(document.body.textContent).toContain("Try again");
 });

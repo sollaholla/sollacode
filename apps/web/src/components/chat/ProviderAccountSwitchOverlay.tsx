@@ -10,9 +10,10 @@ import {
   LoaderCircleIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { memo, useEffect, useId, useRef } from "react";
+import { memo, useId } from "react";
 
 import { Button } from "../ui/button";
+import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { RedactedInlineText, RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
@@ -81,234 +82,219 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
     props.state.driver;
 
   const codeHintId = useId();
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (props.embedded) return;
-    dialogRef.current?.focus();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        props.onDismiss();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [props.embedded, props.onDismiss]);
+  const statusText = opensHere
+    ? "Open the sign-in page here, sign in, then paste the code it shows."
+    : props.state.status === "succeeded" && props.state.currentAccountLabel
+      ? "Signed in successfully."
+      : (props.state.message ??
+        (active
+          ? `Complete the ${providerName} login in your browser.`
+          : "The account switch has finished."));
 
-  return (
-    <div
-      ref={dialogRef}
-      tabIndex={props.embedded ? undefined : -1}
-      role={props.embedded ? undefined : "dialog"}
-      aria-modal={props.embedded ? undefined : true}
-      aria-label={props.embedded ? undefined : `${providerName} sign-in`}
-      className={
-        props.embedded
-          ? "relative"
-          : "absolute inset-0 z-50 flex items-center justify-center bg-background/92 px-5 pt-safe pb-safe backdrop-blur-sm outline-none"
-      }
-      data-provider-account-switch-overlay
-    >
-      <div
-        className={
-          props.embedded
-            ? "w-full"
-            : "w-full max-w-xl rounded-2xl border border-border/75 bg-popover p-5 shadow-2xl"
-        }
-      >
-        <div className="flex items-start gap-3">
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted">
-              {succeeded ? (
-                <CheckCircle2Icon className="size-6 text-success-foreground" aria-hidden />
-              ) : props.state.status === "failed" ? (
-                <TriangleAlertIcon className="size-6 text-destructive" aria-hidden />
-              ) : (
-                <ProviderInstanceIcon
-                  driverKind={props.state.driver}
-                  displayName={providerName}
-                  accentColor={props.provider?.accentColor}
-                  className="size-5"
-                  iconClassName="size-5"
-                />
-              )}
-            </div>
-            {active ? (
-              <span
-                className="flex size-5 shrink-0 items-center justify-center text-muted-foreground"
-                data-provider-login-spinner
-              >
-                <LoaderCircleIcon className="size-4 animate-spin" aria-hidden />
-              </span>
-            ) : null}
+  const body = (
+    <div className="w-full" data-provider-account-switch-overlay>
+      <div className="flex items-start gap-3">
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-muted">
+            {succeeded ? (
+              <CheckCircle2Icon className="size-6 text-success-foreground" aria-hidden />
+            ) : props.state.status === "failed" ? (
+              <TriangleAlertIcon className="size-6 text-destructive" aria-hidden />
+            ) : (
+              <ProviderInstanceIcon
+                driverKind={props.state.driver}
+                displayName={providerName}
+                accentColor={props.provider?.accentColor}
+                className="size-5"
+                iconClassName="size-5"
+              />
+            )}
           </div>
-          <div
-            className="min-w-0 flex-1"
-            role={active ? "status" : "alert"}
-            aria-live={active ? "polite" : "assertive"}
-          >
-            {/* Several Claude logins share one overlay; name the one signing in. */}
-            <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-              {providerName}
-              {props.environmentLabel
-                ? ` · ${notificationDisplayText(props.environmentLabel)}`
-                : ""}
-            </p>
-            <p className="text-sm font-semibold">{statusTitle(props.state)}</p>
-            <p className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-sm leading-relaxed text-muted-foreground">
-              {opensHere ? (
-                "Open the sign-in page here, sign in, then paste the code it shows."
-              ) : props.state.status === "succeeded" && props.state.currentAccountLabel ? (
-                <>
-                  <span>Signed in as</span>
-                  <RedactedSensitiveText
-                    value={props.state.currentAccountLabel}
-                    ariaLabel={`Toggle ${providerName} account visibility`}
-                    revealTooltip="Click to reveal account"
-                    hideTooltip="Click to hide account"
-                    confirmationMessage={`Reveal the ${providerName} account? Make sure nobody else can see your screen.`}
-                  />
-                </>
-              ) : (
-                <RedactedInlineText
-                  text={
-                    props.state.message ??
-                    (active
-                      ? `Complete the ${providerName} login in your browser.`
-                      : "The account switch has finished.")
-                  }
-                />
-              )}
-            </p>
-          </div>
+          {active ? (
+            <span
+              className="flex size-5 shrink-0 items-center justify-center text-muted-foreground"
+              data-provider-login-spinner
+            >
+              <LoaderCircleIcon className="size-4 animate-spin" aria-hidden />
+            </span>
+          ) : null}
         </div>
-        {/* Full width under the heading, so a phone keeps the steps readable. */}
-        <div>
-          {props.state.status === "waiting_for_authentication" ? (
-            <p className="mt-2 text-xs text-muted-foreground">
-              Solla Code is checking the provider login status automatically.
+        <div className="min-w-0 flex-1">
+          {/* Several Claude logins share one overlay; name the one signing in. */}
+          <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
+            {providerName}
+            {props.environmentLabel ? ` · ${notificationDisplayText(props.environmentLabel)}` : ""}
+          </p>
+          <div role={active ? "status" : "alert"} aria-live={active ? "polite" : "assertive"}>
+            <p className="text-sm font-semibold">{statusTitle(props.state)}</p>
+            {!(props.state.status === "succeeded" && props.state.currentAccountLabel) ? (
+              <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
+                <RedactedInlineText text={statusText} />
+              </p>
+            ) : (
+              <span className="sr-only">{statusText}</span>
+            )}
+          </div>
+          {props.state.status === "succeeded" && props.state.currentAccountLabel ? (
+            <p className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-sm leading-relaxed text-muted-foreground">
+              <span>Signed in as</span>
+              <RedactedSensitiveText
+                inline
+                value={props.state.currentAccountLabel}
+                ariaLabel={`Toggle ${providerName} account visibility`}
+                revealTooltip="Click to reveal account"
+                hideTooltip="Click to hide account"
+                confirmationMessage={`Reveal the ${providerName} account? Make sure nobody else can see your screen.`}
+              />
             </p>
           ) : null}
-          {opensHere ? (
+        </div>
+      </div>
+      {/* Full width under the heading, so a phone keeps the steps readable. */}
+      <div>
+        {props.state.status === "waiting_for_authentication" ? (
+          <p className="mt-2 text-xs text-muted-foreground">
+            Solla Code is checking the provider login status automatically.
+          </p>
+        ) : null}
+        {opensHere ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="mt-4 h-10 w-full gap-2 border-gold-500/40 text-sm sm:h-9"
+            onClick={props.onOpenAuthLinkHere}
+          >
+            <ExternalLinkIcon className="size-4 shrink-0" aria-hidden />
+            Open sign-in page
+          </Button>
+        ) : null}
+        {props.state.status === "waiting_for_code" ? (
+          <form
+            className="mt-3 space-y-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const form = event.currentTarget;
+              const code = new FormData(form).get("authenticationCode");
+              if (typeof code !== "string" || code.trim().length === 0) return;
+              void props.onSubmitAuthCode(code).then((submitted) => {
+                if (submitted) form.reset();
+              });
+            }}
+          >
+            <Input
+              nativeInput
+              name="authenticationCode"
+              aria-label={`${providerName} authentication code`}
+              autoComplete="one-time-code"
+              // A phone keyboard would cover the step that comes first.
+              autoFocus={!opensHere}
+              disabled={props.submittingCode}
+              placeholder="Paste authentication code"
+              aria-describedby={codeHintId}
+              spellCheck={false}
+            />
+            <p id={codeHintId} className="text-xs text-muted-foreground">
+              Paste the code as text. Screenshots cannot be used here.
+            </p>
+            <Button
+              type="submit"
+              className="h-10 w-full text-sm sm:h-9"
+              disabled={props.submittingCode}
+            >
+              {props.submittingCode ? "Submitting…" : "Continue sign-in"}
+            </Button>
+          </form>
+        ) : null}
+        {opensHere ? (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="mt-2 h-auto w-full justify-center px-0 text-xs text-muted-foreground"
+            onClick={props.onOpenAuthLink}
+          >
+            Open on the host instead
+          </Button>
+        ) : eligibilityFailure ? (
+          <a
+            href={hasChallenge ? challenge : "https://antigravity.google/docs/faq"}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-3 inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
+          >
+            {hasChallenge ? "Verify your Google account" : "Check Antigravity account eligibility"}
+            <ExternalLinkIcon className="size-3" aria-hidden />
+          </a>
+        ) : active && props.state.authUrl ? (
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="mt-2 h-auto justify-start px-0 text-xs"
+            onClick={props.onOpenAuthLink}
+          >
+            Don’t see the browser? Open sign-in link
+            <ExternalLinkIcon className="size-3" aria-hidden />
+          </Button>
+        ) : null}
+      </div>
+
+      <div className="mt-5 flex justify-end gap-2">
+        {active ? (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              title="Close this panel while sign-in continues on the host"
+              onClick={props.onDismiss}
+            >
+              Close
+            </Button>
             <Button
               type="button"
               variant="outline"
-              className="mt-4 h-10 w-full gap-2 border-gold-500/40 text-sm sm:h-9"
-              onClick={props.onOpenAuthLinkHere}
+              disabled={props.cancelling}
+              onClick={props.onCancel}
             >
-              <ExternalLinkIcon className="size-4 shrink-0" aria-hidden />
-              Open sign-in page
+              {props.cancelling ? "Cancelling…" : "Cancel"}
             </Button>
-          ) : null}
-          {props.state.status === "waiting_for_code" ? (
-            <form
-              className="mt-3 space-y-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const form = event.currentTarget;
-                const code = new FormData(form).get("authenticationCode");
-                if (typeof code !== "string" || code.trim().length === 0) return;
-                void props.onSubmitAuthCode(code).then((submitted) => {
-                  if (submitted) form.reset();
-                });
-              }}
-            >
-              <Input
-                nativeInput
-                name="authenticationCode"
-                aria-label={`${providerName} authentication code`}
-                autoComplete="one-time-code"
-                // A phone keyboard would cover the step that comes first.
-                autoFocus={!opensHere}
-                disabled={props.submittingCode}
-                placeholder="Paste authentication code"
-                aria-describedby={codeHintId}
-                spellCheck={false}
-              />
-              <p id={codeHintId} className="text-xs text-muted-foreground">
-                Paste the code as text. Screenshots cannot be used here.
-              </p>
-              <Button
-                type="submit"
-                className="h-10 w-full text-sm sm:h-9"
-                disabled={props.submittingCode}
-              >
-                {props.submittingCode ? "Submitting…" : "Continue sign-in"}
-              </Button>
-            </form>
-          ) : null}
-          {opensHere ? (
-            <Button
-              type="button"
-              variant="link"
-              size="sm"
-              className="mt-2 h-auto w-full justify-center px-0 text-xs text-muted-foreground"
-              onClick={props.onOpenAuthLink}
-            >
-              Open on the host instead
+          </>
+        ) : props.state.status === "failed" ? (
+          <>
+            <Button type="button" variant="ghost" onClick={props.onDismiss}>
+              Close
             </Button>
-          ) : eligibilityFailure ? (
-            <a
-              href={hasChallenge ? challenge : "https://antigravity.google/docs/faq"}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="mt-3 inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-4"
-            >
-              {hasChallenge
-                ? "Verify your Google account"
-                : "Check Antigravity account eligibility"}
-              <ExternalLinkIcon className="size-3" aria-hidden />
-            </a>
-          ) : active && props.state.authUrl ? (
-            <Button
-              type="button"
-              variant="link"
-              size="sm"
-              className="mt-2 h-auto justify-start px-0 text-xs"
-              onClick={props.onOpenAuthLink}
-            >
-              Don’t see the browser? Open sign-in link
-              <ExternalLinkIcon className="size-3" aria-hidden />
+            <Button type="button" onClick={props.onRetry}>
+              Try again
             </Button>
-          ) : null}
-        </div>
-
-        <div className="mt-5 flex justify-end gap-2">
-          {active ? (
-            <>
-              <Button
-                type="button"
-                variant="ghost"
-                title="Close this panel while sign-in continues on the host"
-                onClick={props.onDismiss}
-              >
-                Close
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={props.cancelling}
-                onClick={props.onCancel}
-              >
-                {props.cancelling ? "Cancelling…" : "Cancel"}
-              </Button>
-            </>
-          ) : props.state.status === "failed" ? (
-            <>
-              <Button type="button" variant="ghost" onClick={props.onDismiss}>
-                Close
-              </Button>
-              <Button type="button" onClick={props.onRetry}>
-                Try again
-              </Button>
-            </>
-          ) : (
-            <Button type="button" variant="outline" onClick={props.onDismiss}>
-              Done
-            </Button>
-          )}
-        </div>
+          </>
+        ) : (
+          <Button type="button" variant="outline" onClick={props.onDismiss}>
+            Done
+          </Button>
+        )}
       </div>
     </div>
+  );
+
+  if (props.embedded) {
+    return body;
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onDismiss();
+      }}
+    >
+      <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
+        <DialogHeader className="sr-only">
+          <DialogTitle>{providerName} sign-in</DialogTitle>
+          <DialogDescription>Sign in to {providerName}.</DialogDescription>
+        </DialogHeader>
+        <div className="p-5">{body}</div>
+      </DialogPopup>
+    </Dialog>
   );
 });

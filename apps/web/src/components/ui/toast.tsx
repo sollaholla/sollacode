@@ -1,5 +1,6 @@
 "use client";
 
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { Toast } from "@base-ui/react/toast";
 import {
   useEffect,
@@ -210,16 +211,24 @@ function ToastDescriptionAndExpandable({
     "min-w-0 select-text wrap-break-word text-muted-foreground",
     errorDescriptionClampClass(toastType, toastDescription),
   );
+  const redactedStringDescription =
+    typeof toastDescription === "string" ? notificationDisplayText(toastDescription) : undefined;
   const [open, setOpen] = useState(false);
 
   if (!expandableContent) {
-    return <Toast.Description className={descriptionClassName} data-slot="toast-description" />;
+    return (
+      <Toast.Description className={descriptionClassName} data-slot="toast-description">
+        {redactedStringDescription}
+      </Toast.Description>
+    );
   }
 
   if (!descriptionTrigger) {
     return (
       <>
-        <Toast.Description className={descriptionClassName} data-slot="toast-description" />
+        <Toast.Description className={descriptionClassName} data-slot="toast-description">
+          {redactedStringDescription}
+        </Toast.Description>
         <ToastExpandableSection labels={labels}>{expandableContent}</ToastExpandableSection>
       </>
     );
@@ -256,7 +265,9 @@ function ToastDescriptionAndExpandable({
                 "underline-offset-2 decoration-muted-foreground/60 group-hover:underline",
               )}
               data-slot="toast-description"
-            />
+            >
+              {redactedStringDescription}
+            </Toast.Description>
           </span>
           {open ? (
             <ChevronUpIcon

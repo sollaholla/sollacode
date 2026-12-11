@@ -33,6 +33,7 @@ import { useProviderSignInRequestStore } from "../../providerSignInRequestStore"
 import { useListedProjects } from "../../state/entities";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
+import { RedactedInlineText } from "./RedactedSensitiveText";
 import { ClaudeAccountsPanel } from "../chat/ProviderAccountSwitcher";
 import {
   useChatProviderAccountSwitch,
@@ -513,7 +514,7 @@ function ProviderSettingsNativeSignInConnected(
       </p>
       {error ? (
         <p role="alert" className="mt-2 text-xs text-destructive">
-          {error}
+          <RedactedInlineText text={error} />
         </p>
       ) : null}
       <ProviderAccountSwitchConfirmation
@@ -589,8 +590,16 @@ export function ProviderSettingsAuthDialog(props: {
   });
   const [starting, setStarting] = useState(props.provider !== null);
   const startedKeyRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
   const onCloseRef = useLatestRef(props.onClose);
   const { beginProviderAccountSwitch } = accountSwitch;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const key = `${props.environmentId}:${props.instanceId}`;
@@ -601,14 +610,15 @@ export function ProviderSettingsAuthDialog(props: {
     if (startedKeyRef.current === key) return;
     startedKeyRef.current = key;
     setStarting(true);
-    let cancelled = false;
     void (async () => {
-      await beginProviderAccountSwitch(props.instanceId);
-      if (!cancelled) setStarting(false);
+      try {
+        await beginProviderAccountSwitch(props.instanceId);
+      } catch {
+        // Error state is reported by the hook; ensure starting clears below.
+      } finally {
+        if (mountedRef.current) setStarting(false);
+      }
     })();
-    return () => {
-      cancelled = true;
-    };
   }, [beginProviderAccountSwitch, props.environmentId, props.instanceId, props.provider]);
 
   const flow = accountSwitch.providerAccountSwitch;

@@ -146,9 +146,7 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
       const authStatus = yield* readMuseAuthStatus({ environment });
       const authenticated = authStatus.loggedIn;
       const needsCredentialRepair =
-        authStatus.credential === "empty" ||
-        authStatus.credential === "invalid" ||
-        authStatus.credential === "unreadable";
+        authStatus.credential === "invalid" || authStatus.credential === "unreadable";
       const hasNonRegularCredentialPath = authStatus.credential === "non-regular";
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
       // Muse's catalog is served by the signed-in account over MSP, so it is

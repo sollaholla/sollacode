@@ -550,7 +550,9 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
             Creating a login on this host…
           </span>
         ) : null}
-        {reauthTarget && reauthTarget.auth.status !== "unauthenticated" ? (
+        {reauthTarget &&
+        reauthTarget.auth.status !== "unauthenticated" &&
+        !providerNeedsAccountRepair(reauthTarget) ? (
           <button
             type="button"
             className="relative self-center min-h-6 max-md:min-h-8 rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"

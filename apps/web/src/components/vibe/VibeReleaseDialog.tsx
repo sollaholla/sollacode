@@ -1722,7 +1722,7 @@ export function VibeReleaseDialog({
                         instanceEntries={instanceEntries}
                         modelOptionsByInstance={deployModelOptionsByInstance}
                         triggerVariant="outline"
-                        triggerClassName="h-8 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:-inset-y-1.5"
+                        triggerClassName="h-8 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11"
                         triggerAriaLabel="Deploy Agent model"
                         onSwitchProviderAccount={onSwitchDeployProviderAccount}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
@@ -1743,7 +1743,7 @@ export function VibeReleaseDialog({
                         modelOptions={effectiveDeploySelection.options}
                         allowPromptInjectedEffort={false}
                         triggerVariant="outline"
-                        triggerClassName="h-8 shrink-0 bg-background/80 text-xs pointer-coarse:after:-inset-y-1.5"
+                        triggerClassName="h-8 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11"
                         onModelOptionsChange={(nextOptions) => {
                           void handleSaveDeployModel(
                             createModelSelection(
@@ -2216,7 +2216,7 @@ export function VibeReleaseDialog({
                           instanceEntries={instanceEntries}
                           modelOptionsByInstance={releaseModelOptionsByInstance}
                           triggerVariant="outline"
-                          triggerClassName="h-8 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:-inset-y-1.5"
+                          triggerClassName="h-8 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11"
                           triggerAriaLabel="Release Agent model"
                           onSwitchProviderAccount={onSwitchReleaseProviderAccount}
                           onInstanceModelChange={(
@@ -2242,7 +2242,7 @@ export function VibeReleaseDialog({
                           modelOptions={effectiveReleaseSelection.options}
                           allowPromptInjectedEffort={false}
                           triggerVariant="outline"
-                          triggerClassName="h-8 shrink-0 bg-background/80 text-xs pointer-coarse:after:-inset-y-1.5"
+                          triggerClassName="h-8 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11"
                           onModelOptionsChange={(nextOptions) => {
                             void handleSaveReleaseModel(
                               createModelSelection(

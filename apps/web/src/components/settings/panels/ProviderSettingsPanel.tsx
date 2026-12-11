@@ -599,7 +599,7 @@ export function ProviderSettingsPanel() {
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground pointer-coarse:after:-inset-2"
+                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                     // Without an environment the refresh has nothing to ask;
                     // it used to look live and silently do nothing.
                     disabled={isRefreshingProviders || !primaryEnvironment}
@@ -629,7 +629,7 @@ export function ProviderSettingsPanel() {
             <Button
               size="sm"
               variant="outline"
-              className="h-7 gap-1.5 px-2.5 text-xs pointer-coarse:after:-inset-y-2"
+              className="h-7 gap-1.5 px-2.5 text-xs pointer-coarse:after:min-h-11"
               onClick={() => setIsAddInstanceDialogOpen(true)}
               aria-label="Add provider instance"
             >

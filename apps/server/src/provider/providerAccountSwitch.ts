@@ -62,13 +62,13 @@ function credentialLockKey(instance: {
   readonly instanceId: ProviderInstanceId;
   readonly driverKind: ProviderDriverKind;
 }): string {
-  if (
-    instance.driverKind === ProviderDriverKind.make("antigravity") ||
-    instance.driverKind === ProviderDriverKind.make("muse")
-  ) {
-    return `shared:${instance.driverKind}`;
+  // Claude isolates credentials per instance via CLAUDE_CONFIG_DIR; other
+  // drivers share default host credentials across sibling instances unless
+  // configured otherwise, so serialize concurrent switches per driver.
+  if (instance.driverKind === ProviderDriverKind.make("claudeAgent")) {
+    return `instance:${instance.instanceId}`;
   }
-  return `instance:${instance.instanceId}`;
+  return `shared:${instance.driverKind}`;
 }
 
 function hasDisallowedAuthCodeCharacter(code: string): boolean {

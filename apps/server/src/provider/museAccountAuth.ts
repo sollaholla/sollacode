@@ -362,15 +362,17 @@ export function makeMuseAccountAuth(config: {
       }
 
       if (existing.kind === "readable" && !input.allowLogout) {
-        if (input.legacyClient) {
-          return yield* authError(legacyUpgradeMessage);
-        }
         const current = yield* parseMuseCredential(existing.content);
-        return yield* authError(
-          current.loggedIn
-            ? "Muse is already signed in. Confirm an account replacement to use a different login."
-            : credentialRepairMessage,
-        );
+        if (current.credential !== "empty") {
+          if (input.legacyClient) {
+            return yield* authError(legacyUpgradeMessage);
+          }
+          return yield* authError(
+            current.loggedIn
+              ? "Muse is already signed in. Confirm an account replacement to use a different login."
+              : credentialRepairMessage,
+          );
+        }
       }
 
       const configDir = path.dirname(credentialPath);
@@ -513,9 +515,12 @@ export function makeMuseAccountAuth(config: {
                     stagedRead._tag === "Success" ? stagedRead.success.content : "",
                     "utf8",
                   );
-                } finally {
-                  await handle.close();
+                } catch (writeError) {
+                  await handle.close().catch(() => {});
+                  await NodeFSP.unlink(credentialPath).catch(() => {});
+                  throw writeError;
                 }
+                await handle.close();
               },
               catch: () => installFailure,
             }),

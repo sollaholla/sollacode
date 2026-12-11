@@ -1315,13 +1315,29 @@ export function VibeBoardPage({
   });
   const [pendingClaudeTarget, setPendingClaudeTarget] =
     useState<VibeClaudeAccountTarget>("builder");
-  const requestRoleProviderAccountSwitch = useCallback(
-    (target: VibeClaudeAccountTarget): RequestProviderAccountAction =>
+  const roleSwitchHandlers = useMemo<
+    Record<VibeClaudeAccountTarget, RequestProviderAccountAction>
+  >(() => {
+    const makeHandler =
+      (target: VibeClaudeAccountTarget): RequestProviderAccountAction =>
       (instanceId, intent) => {
         setPendingClaudeTarget(target);
         accountSwitch.requestProviderAccountSwitch(instanceId, intent);
-      },
-    [accountSwitch],
+      };
+    return {
+      builder: makeHandler("builder"),
+      advisor: makeHandler("advisor"),
+      reviewer: makeHandler("reviewer"),
+      release: makeHandler("release"),
+      deploy: makeHandler("deploy"),
+      releaseDialog: makeHandler("releaseDialog"),
+      deployDialog: makeHandler("deployDialog"),
+      autoIntake: makeHandler("autoIntake"),
+    };
+  }, [accountSwitch]);
+  const requestRoleProviderAccountSwitch = useCallback(
+    (target: VibeClaudeAccountTarget): RequestProviderAccountAction => roleSwitchHandlers[target],
+    [roleSwitchHandlers],
   );
 
   const boardEnvironmentLabel =
@@ -1339,7 +1355,7 @@ export function VibeBoardPage({
   );
   const refreshReleasePreview = useAtomRefresh(releasePreviewAtom);
 
-  const applyingModelsRef = useRef(false);
+  const applyingModelsCountRef = useRef(0);
   const applyModelChanges = useCallback(
     async (
       patch: {
@@ -1354,8 +1370,8 @@ export function VibeBoardPage({
         readonly refreshReleasePreview?: boolean;
       },
     ) => {
-      if (applyingModelsRef.current && !options?.notifyRole) return;
-      applyingModelsRef.current = true;
+      if (applyingModelsCountRef.current > 0 && !options?.notifyRole) return;
+      applyingModelsCountRef.current += 1;
       setApplyingModels(true);
       try {
         const result = await updateBoard({
@@ -1388,8 +1404,8 @@ export function VibeBoardPage({
           }
         }
       } finally {
-        applyingModelsRef.current = false;
-        setApplyingModels(false);
+        applyingModelsCountRef.current = Math.max(0, applyingModelsCountRef.current - 1);
+        setApplyingModels(applyingModelsCountRef.current > 0);
       }
     },
     [environmentId, projectId, refreshReleasePreview, updateBoard],
@@ -4171,7 +4187,7 @@ export function VibeBoardPage({
                         onAddAccount={() =>
                           triggerAddClaudeAccount("autoIntake", effectiveAutoIntakeSelection.model)
                         }
-                        selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ?? "this environment"}. Your selection is saved for this project.`}
+                        selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`}
                         onRemoveAccount={claudeAccounts.removeClaudeAccount}
                         onManageAccounts={manageProviderAccounts}
                         onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}

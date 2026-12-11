@@ -545,8 +545,12 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
       context.pendingUserInputs.size > 0
     );
   };
-  const closeForRecycle = Effect.fn("MuseAdapter.closeForRecycle")(function* () {
-    recycled = true;
+  const closeForRecycle = Effect.fn("MuseAdapter.closeForRecycle")(function* (options?: {
+    readonly keepStoppable?: boolean;
+  }) {
+    if (!options?.keepStoppable) {
+      recycled = true;
+    }
     const latestSessions = [...sessions.values()].map((context) => context.session);
     sessions.clear();
     threadsBySessionId.clear();
@@ -645,6 +649,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fs = yield* FileSystem.FileSystem;
   const hosts = new Map<ThreadId, MuseScopedHost>();
+  const inFlightSendTurns = new Set<ThreadId>();
   const sessionMutex = yield* Semaphore.make(1);
   const missing = (method: string) =>
     new ProviderAdapterRequestError({
@@ -666,7 +671,13 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
     expected: Extract<MuseScopedHost, { readonly kind: "live" }>,
   ) {
     const current = hosts.get(threadId);
-    if (current !== expected || current.adapter.hasActiveTurn(threadId)) return;
+    if (
+      current !== expected ||
+      inFlightSendTurns.has(threadId) ||
+      current.adapter.hasActiveTurn(threadId)
+    ) {
+      return;
+    }
     const latestSessions = yield* current.adapter.closeForRecycle();
     const latestSession =
       latestSessions.find((session) => session.threadId === threadId) ?? current.session;
@@ -678,10 +689,10 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
     yield* Scope.close(current.scope, Exit.void).pipe(Effect.ignore);
   });
   const recycleWarmSessions = Effect.fn("MuseAdapter.recycleWarmSessions")(function* () {
-    yield* catalog.closeForRecycle().pipe(Effect.ignore);
+    yield* catalog.closeForRecycle({ keepStoppable: true }).pipe(Effect.ignore);
     for (const [threadId, entry] of hosts.entries()) {
       if (entry.kind !== "live") continue;
-      if (entry.adapter.hasActiveTurn(threadId)) {
+      if (inFlightSendTurns.has(threadId) || entry.adapter.hasActiveTurn(threadId)) {
         entry.recycleAfterIdle = true;
       } else {
         yield* recycleLiveHost(threadId, entry);
@@ -757,9 +768,20 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
   const startSession: MuseAdapterShape["startSession"] = (input) =>
     startSessionUnlocked(input).pipe(sessionMutex.withPermit);
   const ensureLiveHost = Effect.fn("MuseAdapter.ensureLiveHost")(function* (threadId: ThreadId) {
-    const existing = hosts.get(threadId);
+    let existing = hosts.get(threadId);
     if (!existing) return null;
-    if (existing.kind === "live") return existing.adapter;
+    if (existing.kind === "live") {
+      if (!existing.recycleAfterIdle || inFlightSendTurns.has(threadId)) {
+        return existing.adapter;
+      }
+      if (existing.adapter.hasActiveTurn(threadId)) {
+        return existing.adapter;
+      }
+      yield* recycleLiveHost(threadId, existing);
+      existing = hosts.get(threadId);
+      if (!existing) return null;
+      if (existing.kind === "live") return existing.adapter;
+    }
     yield* startSessionUnlocked({
       ...existing.startInput,
       resumeCursor: existing.session.resumeCursor,
@@ -848,9 +870,23 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
     startSession,
     sendTurn: (input, options) =>
       Effect.gen(function* () {
-        const host = yield* ensureLiveHost(input.threadId).pipe(sessionMutex.withPermit);
+        const host = yield* Effect.gen(function* () {
+          const live = yield* ensureLiveHost(input.threadId);
+          if (live) inFlightSendTurns.add(input.threadId);
+          return live;
+        }).pipe(sessionMutex.withPermit);
         if (!host) return yield* missing("sendTurn");
-        return yield* host.sendTurn(input, options);
+        return yield* host.sendTurn(input, options).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              inFlightSendTurns.delete(input.threadId);
+              const entry = hosts.get(input.threadId);
+              if (entry?.kind === "live" && entry.recycleAfterIdle) {
+                yield* recycleLiveHost(input.threadId, entry);
+              }
+            }).pipe(sessionMutex.withPermit, Effect.ignore),
+          ),
+        );
       }),
     interruptTurn: (threadId, turnId) => {
       const host = hosts.get(threadId);

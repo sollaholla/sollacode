@@ -82,7 +82,7 @@ export function ProviderAccountRecoveryButton(props: {
 }) {
   const { instanceId } = props;
   const provider = props.providers.find((entry) => entry.instanceId === instanceId);
-  if (provider && !providerCanSwitchAccount(provider)) return null;
+  if (!provider || !providerCanSwitchAccount(provider)) return null;
   return (
     <Button
       size="xs"

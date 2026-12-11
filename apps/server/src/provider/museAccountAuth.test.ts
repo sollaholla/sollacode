@@ -20,6 +20,7 @@ it.effect.each([
   "absent",
   "empty",
   "signed-out file",
+  "invalid",
   "confirmed repair",
 ] as const)(
   "protects the host Muse credential for a stale signed-out snapshot (%s)",
@@ -32,19 +33,22 @@ it.effect.each([
       const hostEnvironment = { XDG_CONFIG_HOME: configDir };
       const hostCredential = museAuthFilePath(hostEnvironment)!;
       const alreadySignedOut = credentialTiming === "signed-out file";
-      const needsRepair =
-        credentialTiming === "empty" || alreadySignedOut || credentialTiming === "confirmed repair";
+      const cleanEmptyFile = credentialTiming === "empty" || alreadySignedOut;
+      const needsRepair = credentialTiming === "invalid" || credentialTiming === "confirmed repair";
       const existingCredential = alreadySignedOut
         ? '{"schema_version":1,"providers":{}}'
-        : needsRepair
+        : credentialTiming === "empty"
           ? ""
-          : oldCredential;
+          : needsRepair
+            ? "{not-json"
+            : oldCredential;
       yield* fs.makeDirectory(museConfigDir(hostEnvironment)!);
-      if (credentialTiming === "before sign-in" || needsRepair) {
+      if (credentialTiming === "before sign-in" || cleanEmptyFile || needsRepair) {
         yield* fs.writeFileString(hostCredential, existingCredential);
       }
       const prior = yield* readMuseAuthStatus({ environment: hostEnvironment, fs });
-      if (needsRepair) expect(prior).toMatchObject({ credential: "empty", loggedIn: false });
+      if (cleanEmptyFile) expect(prior).toMatchObject({ credential: "empty", loggedIn: false });
+      if (needsRepair) expect(prior).toMatchObject({ credential: "invalid", loggedIn: false });
       yield* fs.writeFileString(
         command,
         `#!/bin/sh
@@ -88,7 +92,7 @@ printf '%s\n' '${authUrl}'
         credentialTiming !== "before sign-in" &&
         (!needsRepair || credentialTiming === "confirmed repair");
       const expectedSuccess =
-        credentialTiming === "absent" || credentialTiming === "confirmed repair";
+        credentialTiming === "absent" || cleanEmptyFile || credentialTiming === "confirmed repair";
       expect(yield* fs.exists(marker)).toBe(expectedLaunch);
       expect(yield* fs.readFileString(hostCredential)).toBe(
         expectedSuccess ? newCredential : existingCredential,

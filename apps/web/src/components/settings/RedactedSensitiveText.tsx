@@ -105,14 +105,14 @@ export function RedactedSensitiveText(props: {
             <Button
               size="xs"
               variant="outline"
-              className="pointer-coarse:after:-inset-y-1.5"
+              className="pointer-coarse:after:min-h-11"
               onClick={() => setConfirming(false)}
             >
               Cancel
             </Button>
             <Button
               size="xs"
-              className="pointer-coarse:after:-inset-y-1.5"
+              className="pointer-coarse:after:min-h-11"
               onClick={() => {
                 setConfirming(false);
                 setRevealed(true);

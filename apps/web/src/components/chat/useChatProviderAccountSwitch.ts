@@ -550,20 +550,26 @@ export function useChatProviderAccountSwitch(
   const accountSwitchDiscoveryKey = accountSwitchDiscoveryIds.join("\0");
   const accountSwitchOwnInstanceId = activeProviderStatus?.instanceId ?? null;
 
-  const discoveryForbiddenEnvironmentRef = useRef<EnvironmentId | null>(null);
+  const discoveryBackoffRef = useRef<{
+    readonly environmentId: EnvironmentId;
+    readonly untilMs: number;
+  } | null>(null);
   useEffect(() => {
-    if (
-      providerAccountSwitch ||
-      accountSwitchDiscoveryKey.length === 0 ||
-      discoveryForbiddenEnvironmentRef.current === environmentId
-    ) {
+    if (discoveryBackoffRef.current?.environmentId !== environmentId) {
+      discoveryBackoffRef.current = null;
+    }
+    if (providerAccountSwitch || accountSwitchDiscoveryKey.length === 0) {
       return;
     }
     const instanceIds = accountSwitchDiscoveryKey.split("\0") as ProviderInstanceId[];
     let disposed = false;
     let polling = false;
     const discoverHostAccountSwitch = async () => {
-      if (disposed || polling || discoveryForbiddenEnvironmentRef.current === environmentId) return;
+      if (disposed || polling) return;
+      const backoff = discoveryBackoffRef.current;
+      if (backoff && backoff.environmentId === environmentId && Date.now() < backoff.untilMs) {
+        return;
+      }
       polling = true;
       for (const instanceId of instanceIds) {
         const result = await getProviderAccountSwitch({ environmentId, input: { instanceId } });
@@ -576,11 +582,15 @@ export function useChatProviderAccountSwitch(
             "_tag" in failure &&
             failure._tag === "EnvironmentAuthorizationError"
           ) {
-            discoveryForbiddenEnvironmentRef.current = environmentId;
+            discoveryBackoffRef.current = {
+              environmentId,
+              untilMs: Date.now() + 60_000,
+            };
             break;
           }
           continue;
         }
+        discoveryBackoffRef.current = null;
         if (result.value === null) continue;
         if (result.value.id === dismissedProviderAccountSwitchIdRef.current) continue;
         if (

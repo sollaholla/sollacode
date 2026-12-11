@@ -82,9 +82,11 @@ export function useChatViewProviderAccountActions(
     setPendingServerThreadBranch(undefined);
   }, [canOverrideServerThreadEnvMode, setPendingServerThreadBranch, setPendingServerThreadEnvMode]);
 
-  const manageProviderAccounts = useCallback(() => {
+  const openProviderSettings = useCallback(() => {
     void navigate({ to: "/settings/providers" });
   }, [navigate]);
+  const manageProviderAccounts =
+    primaryEnvironment?.environmentId === environmentId ? openProviderSettings : undefined;
 
   const onProviderModelSelect = useCallback(
     (instanceId: ProviderInstanceId, model: string) => {

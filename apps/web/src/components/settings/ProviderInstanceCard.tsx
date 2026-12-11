@@ -445,7 +445,7 @@ export function ProviderInstanceCard({
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-destructive pointer-coarse:after:-inset-2"
+                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-destructive pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                     onClick={() => setRemoveAccountConfirmOpen(true)}
                     aria-label={`Remove ${displayName} account`}
                   >
@@ -576,7 +576,7 @@ export function ProviderInstanceCard({
                 size="sm"
                 variant="ghost"
                 className={cn(
-                  "h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:-inset-y-2",
+                  "h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11",
                   usageOpen && "bg-surface-hover text-foreground",
                 )}
                 onClick={() =>
@@ -599,7 +599,7 @@ export function ProviderInstanceCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:-inset-y-2"
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11"
               onClick={() => {
                 if (!isExpanded) setUsageOpen(false);
                 onExpandedChange(!isExpanded);

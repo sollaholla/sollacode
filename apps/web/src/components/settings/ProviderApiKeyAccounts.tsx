@@ -176,7 +176,7 @@ export function ProviderApiKeyAccountsView(props: {
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  className="size-7 pointer-coarse:after:-inset-1.5"
+                  className="size-7 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                   disabled={props.pending}
                   aria-label={`Edit ${account.name}`}
                   onClick={() => startEdit(account)}
@@ -186,7 +186,7 @@ export function ProviderApiKeyAccountsView(props: {
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  className="size-7 text-muted-foreground hover:text-destructive pointer-coarse:after:-inset-1.5"
+                  className="size-7 text-muted-foreground hover:text-destructive pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                   disabled={props.pending}
                   aria-label={`Remove ${account.name}`}
                   onClick={() => setRemoveId(account.id)}
