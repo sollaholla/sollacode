@@ -18,7 +18,7 @@ export default Effect.gen(function* () {
   `;
   yield* sql`
     CREATE INDEX IF NOT EXISTS idx_vibe_releases_project_ever_deployed
-    ON vibe_releases (project_id, base_branch, shipped_at, created_at, release_id, release_version, deploy_status)
+    ON vibe_releases (project_id, workspace_root, base_branch, shipped_at, created_at, release_id, release_version, deploy_status)
     WHERE status = 'shipped' AND ever_deployed = 1
   `;
 });

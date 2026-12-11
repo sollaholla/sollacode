@@ -2,10 +2,10 @@
 
 import {
   VIBE_MAX_ITEM_ATTACHMENTS,
+  ProviderInstanceId,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
   type ProjectId,
-  type ProviderInstanceId,
   type ThreadId,
   type VibeBoardSnapshot,
   type VibeItem,
@@ -134,8 +134,23 @@ vi.mock("./VibeItemDetailPanel", () => ({
 }));
 
 vi.mock("./VibeReleaseDialog", () => ({
-  VibeReleaseDialog: ({ open, initialTab }: { open: boolean; initialTab: string }) =>
-    open ? <div data-testid="release-tab">{initialTab}</div> : null,
+  VibeReleaseDialog: ({
+    open,
+    initialTab,
+    onOpenChange,
+  }: {
+    open: boolean;
+    initialTab?: string;
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    open ? (
+      <div role="dialog" aria-label="Release & Deploy">
+        <div data-testid="release-tab">{initialTab}</div>
+        <button type="button" onClick={() => onOpenChange(false)}>
+          Close
+        </button>
+      </div>
+    ) : null,
 }));
 
 import { SidebarProvider } from "../ui/sidebar";
@@ -304,6 +319,32 @@ describe("VibeBoardPage", () => {
     }
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("opens Release from desktop and mobile controls on a folder board and exposes the Deploy model", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const buttons = [...container.querySelectorAll("button")].filter(
+        (button) => button.textContent?.trim() === "Release",
+      );
+      expect(buttons).toHaveLength(2);
+      expect(buttons[0]?.closest(".md\\:hidden")).toBeTruthy();
+      expect(buttons[1]?.className).toContain("max-md:hidden");
+      for (const button of buttons) {
+        await act(async () => button.click());
+        const dialog = container.querySelector('[role="dialog"][aria-label="Release & Deploy"]');
+        expect(dialog).toBeTruthy();
+        await act(async () => dialog?.querySelector("button")?.click());
+      }
+      expect(container.textContent).toContain("Runs workspace and release deployments");
+    } finally {
+      await unmount();
+      container.remove();
+    }
   });
 
   it("names the recovery blocker and disables manual starts for held queue items", async () => {
@@ -495,6 +536,51 @@ describe("VibeBoardPage", () => {
           button.textContent?.includes("Deploying"),
         ),
       ).toHaveLength(2);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("binds a pending Deploy model reset to the directory where the draft was made", async () => {
+    const snapshot = makeSnapshot({});
+    const selection = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
+    const renderDirectory = (path: string) => {
+      fixture.boardResult = AsyncResult.success({
+        ...snapshot,
+        deployWorkspaceRoot: path,
+        board: { ...snapshot.board, deployModelSelection: selection },
+      });
+      return render();
+    };
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const apply = () =>
+      [...container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Apply",
+      );
+    try {
+      await renderDirectory("/workspace/first");
+      const reset = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reset Deploy Agent to match Release model"]',
+      );
+      expect(reset).not.toBeNull();
+      await act(async () => reset?.click());
+      expect(apply()).toBeDefined();
+      await renderDirectory("/workspace/second");
+      expect(apply()).toBeUndefined();
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+      await renderDirectory("/workspace/first");
+      await act(async () => apply()?.click());
+      expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployModelSelection: null,
+          expectedWorkspaceRoot: "/workspace/first",
+        },
+      });
     } finally {
       await unmount();
       container.remove();

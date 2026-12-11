@@ -39,3 +39,46 @@ action takes it from the action that held it.
 ## Agent chats
 
 Agents share one project, so an action an agent saves belongs to that agent's chat alone.
+
+## Choose a Vibe release repository
+
+Open the project’s Vibe board and select **Release**. Under **Git repository / path**,
+choose a suggested repository, browse directories on the project’s environment, or
+enter a path. Relative paths start at the project folder. A path beginning with
+`~/` starts at the environment user’s home directory. You can select a directory
+inside a repository. Vibe shows the repository root and checked-out branch after
+validating the path.
+
+Select **Use project default** to restore detection from the project folder.
+Existing worktrees stay with their original repository. If staged items belong
+to a different repository, select that repository again to review and ship them.
+Each repository remembers its merge target. A repository you link for the first
+time uses its checked-out branch. Switching back restores the target you saved
+there. If the board is set to auto-approve, reconnecting a repository also
+queues its staged items for release.
+
+On **Deploy**, choose the **Deployment directory** or select **Use Release
+default** to follow the linked repository or project folder. You can choose a
+folder outside Git. An explicitly selected deployment directory stays selected
+when you change the Release repository. Workflow files are relative to the
+deployment directory. Each directory
+remembers its own workflow files, instructions, Deploy Agent model, and trigger
+mode.
+
+- **Deploy workspace** starts a standalone job in the selected deployment directory.
+- **Deploy** on a shipped release uses that release’s repository and its deploy
+  settings. **Auto** queues this job when a release ships. To configure it, set
+  the deployment directory to the Release repository.
+
+When you approve a release with **Auto** enabled, its deploy inputs are saved
+while the release is still **Shipping**. Before it ships, select **Cancel auto
+deploy** on the release in **Deploy** or **History**. Switching that directory
+to **Manual**, or clearing all of its deployment instructions, disarms all
+automatic deploys still waiting for releases to ship in that directory.
+Once a deployment is queued, it keeps the directory, instructions, workflow
+paths, and model approved for that job.
+
+After an upgrade, older deployments without saved approvals can show **Deploy
+approval required**. An already-running provider can report its result. If its
+result is unknown, check the previous job and the deployment destination before
+approving a new attempt.

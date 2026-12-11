@@ -349,7 +349,9 @@ export function vibeDeployAgentPrompt(input: {
 
   return [
     `You are the Deploy Agent for project "${input.projectTitle}".`,
-    `A Vibe release has finished merging and is ready to deploy: ${releaseLabel}.`,
+    input.itemTitles.length > 0
+      ? `A Vibe release has finished merging and is ready to deploy: ${releaseLabel}.`
+      : `A workspace deployment has been requested: ${releaseLabel}.`,
     "",
     "Release context:",
     `- Workspace: ${input.workspaceRoot}`,
@@ -366,7 +368,7 @@ export function vibeDeployAgentPrompt(input: {
     "Important execution notes:",
     input.targetBranch
       ? `- Target branch awareness: Vibe may have fast-forwarded \`${input.targetBranch}\` via \`git update-ref\` without checking it out in ${input.workspaceRoot}. Before running deploy steps, verify the active branch/ref in ${input.workspaceRoot} matches \`${input.targetBranch}\`${input.landedCommits.length > 0 ? ` (including ${input.landedCommits.at(-1)?.slice(0, 12)})` : ""} so you never deploy stale HEAD.`
-      : `- Verify the repository state in ${input.workspaceRoot} before running deploy steps.`,
+      : `- Verify the workspace in ${input.workspaceRoot} before running deploy steps.`,
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
     ...(input.workflowFiles.length > 0
       ? [

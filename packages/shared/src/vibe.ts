@@ -21,8 +21,14 @@ export type VibeReleaseDeployOrderEntry = Pick<
   VibeReleaseHistoryEntry,
   "releaseId" | "baseBranch" | "status" | "createdAt" | "shippedAt" | "deployStatus"
 > & {
+  readonly workspaceRoot?: string | null | undefined;
   readonly hasSucceededDeploy?: boolean | undefined;
 };
+
+export interface VibeReleaseDeployScopeOptions {
+  readonly fallbackBranch?: string | null | undefined;
+  readonly fallbackWorkspaceRoot?: string | null | undefined;
+}
 
 /** Normalizes a release's target branch, falling back to the board/repo branch when unset. */
 export function normalizeVibeReleaseBranch(
@@ -33,6 +39,41 @@ export function normalizeVibeReleaseBranch(
   if (trimmed.length > 0) return trimmed;
   const fallback = typeof fallbackBranch === "string" ? fallbackBranch.trim() : "";
   return fallback.length > 0 ? fallback : null;
+}
+
+/** Normalizes a release's workspace root, falling back to the board's deploy workspace when unset. */
+export function normalizeVibeReleaseWorkspaceRoot(
+  workspaceRoot: string | null | undefined,
+  fallbackWorkspaceRoot?: string | null,
+): string | null {
+  const trimmed = typeof workspaceRoot === "string" ? workspaceRoot.trim() : "";
+  if (trimmed.length > 0) return trimmed;
+  const fallback = typeof fallbackWorkspaceRoot === "string" ? fallbackWorkspaceRoot.trim() : "";
+  return fallback.length > 0 ? fallback : null;
+}
+
+/**
+ * Computes the canonical `(workspaceRoot, baseBranch)` scope key for deploy superseding.
+ * Only applies `fallbackBranch` when the entry belongs to the same workspace as `fallbackWorkspaceRoot`
+ * (or when `fallbackWorkspaceRoot` is unset), so Git repo branches never leak onto standalone workspaces.
+ */
+export function vibeReleaseDeployScopeKey(
+  entry: Pick<VibeReleaseHistoryEntry, "baseBranch"> & {
+    readonly workspaceRoot?: string | null | undefined;
+  },
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): string {
+  const fallbackBranch = typeof scope === "string" || scope == null ? scope : scope.fallbackBranch;
+  const fallbackWorkspaceRoot =
+    typeof scope === "object" && scope !== null ? scope.fallbackWorkspaceRoot : undefined;
+  const workspace = normalizeVibeReleaseWorkspaceRoot(entry.workspaceRoot, fallbackWorkspaceRoot);
+  const normalizedFallbackWorkspace = normalizeVibeReleaseWorkspaceRoot(fallbackWorkspaceRoot);
+  const effectiveFallbackBranch =
+    normalizedFallbackWorkspace === null || workspace === normalizedFallbackWorkspace
+      ? fallbackBranch
+      : null;
+  const branch = normalizeVibeReleaseBranch(entry.baseBranch, effectiveFallbackBranch);
+  return `${workspace ?? ""}\0${branch ?? ""}`;
 }
 
 /** True when a shipped release is currently deployed or has a prior succeeded deploy attempt. */
@@ -74,86 +115,90 @@ export function compareVibeReleaseOrder(
   return a.releaseId === b.releaseId ? 0 : a.releaseId < b.releaseId ? -1 : 1;
 }
 
-/** Precomputes the newest ever-deployed release per normalized branch in a single O(N) pass. */
+/** Precomputes the newest ever-deployed release per `(workspaceRoot, baseBranch)` scope in O(N). */
 export function buildLatestDeployedByBranch<T extends VibeReleaseDeployOrderEntry>(
   releases: ReadonlyArray<T>,
-  fallbackBranch?: string | null,
-): ReadonlyMap<string | null, T> {
-  const latestByBranch = new Map<string | null, T>();
+  scope?: string | null | VibeReleaseDeployScopeOptions,
+): ReadonlyMap<string, T> {
+  const latestByScope = new Map<string, T>();
   for (const candidate of releases) {
     if (!hasVibeReleaseEverDeployed(candidate)) continue;
-    const branch = normalizeVibeReleaseBranch(candidate.baseBranch, fallbackBranch);
-    const existing = latestByBranch.get(branch);
+    const key = vibeReleaseDeployScopeKey(candidate, scope);
+    const existing = latestByScope.get(key);
     if (existing === undefined || compareVibeReleaseOrder(candidate, existing) > 0) {
-      latestByBranch.set(branch, candidate);
+      latestByScope.set(key, candidate);
     }
   }
-  return latestByBranch;
+  return latestByScope;
 }
 
-/** O(1) lookup against a precomputed per-branch latest-deployed map. */
+/** O(1) lookup against a precomputed per-scope latest-deployed map. */
 export function findSupersedingDeployedReleaseFromMap<T extends VibeReleaseDeployOrderEntry>(
   target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
     readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
   },
-  latestByBranch: ReadonlyMap<string | null, T>,
-  fallbackBranch?: string | null,
+  latestByScope: ReadonlyMap<string, T>,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
 ): T | null {
   if (target.status !== undefined && target.status !== "shipped") return null;
-  const branch = normalizeVibeReleaseBranch(target.baseBranch, fallbackBranch);
-  const latest = latestByBranch.get(branch);
+  const key = vibeReleaseDeployScopeKey(target, scope);
+  const latest = latestByScope.get(key);
   if (latest === undefined || latest.releaseId === target.releaseId) return null;
   return compareVibeReleaseOrder(target, latest) < 0 ? latest : null;
 }
 
 /**
- * Returns the newest successfully deployed release on the same branch that is strictly newer
- * than `target`, or `null` when `target` is the latest deployed release, newer than it, or no
- * release has deployed on that branch yet.
+ * Returns the newest successfully deployed release in the same `(workspaceRoot, baseBranch)` scope
+ * that is strictly newer than `target`, or `null` when `target` is the latest deployed release,
+ * newer than it, or no release has deployed in that scope yet.
  */
 export function findSupersedingDeployedRelease<T extends VibeReleaseDeployOrderEntry>(
   target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
     readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
   },
   releases: ReadonlyArray<T>,
-  fallbackBranch?: string | null,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
 ): T | null {
   return findSupersedingDeployedReleaseFromMap(
     target,
-    buildLatestDeployedByBranch(releases, fallbackBranch),
-    fallbackBranch,
+    buildLatestDeployedByBranch(releases, scope),
+    scope,
   );
 }
 
-/** True when a strictly newer release on the same branch has already deployed successfully. */
+/** True when a strictly newer release in the same `(workspaceRoot, baseBranch)` scope has deployed. */
 export function isVibeReleaseSupersededByDeploy(
   target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
     readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
   },
   releases: ReadonlyArray<VibeReleaseDeployOrderEntry>,
-  fallbackBranch?: string | null,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
 ): boolean {
-  return findSupersedingDeployedRelease(target, releases, fallbackBranch) !== null;
+  return findSupersedingDeployedRelease(target, releases, scope) !== null;
 }
 
 /**
- * Returns the newest queued or running release on the same branch that is strictly newer
- * than `target`, or `null` when no strictly newer deploy is currently active.
+ * Returns the newest queued or running release in the same `(workspaceRoot, baseBranch)` scope
+ * that is strictly newer than `target`, or `null` when no strictly newer deploy is currently active.
  */
 export function findNewerActiveDeploy<T extends VibeReleaseDeployOrderEntry>(
   target: Pick<VibeReleaseHistoryEntry, "releaseId" | "baseBranch" | "createdAt" | "shippedAt"> & {
+    readonly workspaceRoot?: string | null | undefined;
     readonly status?: VibeReleaseHistoryEntry["status"] | undefined;
   },
   releases: ReadonlyArray<T>,
-  fallbackBranch?: string | null,
+  scope?: string | null | VibeReleaseDeployScopeOptions,
 ): T | null {
   if (target.status !== undefined && target.status !== "shipped") return null;
-  const targetBranch = normalizeVibeReleaseBranch(target.baseBranch, fallbackBranch);
+  const targetKey = vibeReleaseDeployScopeKey(target, scope);
   let latest: T | null = null;
   for (const candidate of releases) {
     if (candidate.status !== "shipped") continue;
     if (candidate.deployStatus !== "queued" && candidate.deployStatus !== "running") continue;
-    if (normalizeVibeReleaseBranch(candidate.baseBranch, fallbackBranch) !== targetBranch) continue;
+    if (vibeReleaseDeployScopeKey(candidate, scope) !== targetKey) continue;
     if (candidate.releaseId === target.releaseId) continue;
     if (compareVibeReleaseOrder(target, candidate) >= 0) continue;
     if (latest === null || compareVibeReleaseOrder(candidate, latest) > 0) {

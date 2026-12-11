@@ -271,6 +271,7 @@ export const WS_METHODS = {
   vibeAutoIntake: "vibe.autoIntake",
   vibeAutoTag: "vibe.autoTag",
   vibeTagRename: "vibe.tag.rename",
+  vibeRepositorySuggestions: "vibe.repository.suggestions",
   vibeReleasePreview: "vibe.release.preview",
   vibeReleaseShip: "vibe.release.ship",
   vibeReleaseReject: "vibe.release.reject",

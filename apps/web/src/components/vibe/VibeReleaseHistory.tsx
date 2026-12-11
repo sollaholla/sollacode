@@ -60,6 +60,13 @@ function deployStatusBadge(
   readonly className: string;
   readonly icon: "clock" | "upload" | "check" | "alert";
 } | null {
+  if (entry.deployApprovalRequired && !supersededByDeploy && !blockedByNewerDeploy) {
+    return {
+      label: "Deploy approval required",
+      className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+      icon: "alert",
+    };
+  }
   switch (entry.deployStatus) {
     case "queued":
       return {
@@ -94,6 +101,13 @@ function deployStatusBadge(
       };
     case null:
     case undefined:
+      if (entry.pendingAutoDeploy) {
+        return {
+          label: "Auto deploy pending",
+          className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+          icon: "clock",
+        };
+      }
       if (
         entry.status === "shipped" &&
         deployConfigured &&
@@ -120,6 +134,7 @@ export function ReleaseHistoryRow({
   busy,
   onInspectItem,
   onDeployRelease,
+  onCancelAutoDeploy,
   onAcknowledgeDeployFailure,
   onOpenThread,
   onViewDetails,
@@ -136,6 +151,7 @@ export function ReleaseHistoryRow({
     | ((entry: VibeReleaseHistoryEntry) => Promise<void>)
     | undefined;
   readonly onDeployRelease?: ((releaseId: VibeReleaseId) => void) | undefined;
+  readonly onCancelAutoDeploy?: ((releaseId: VibeReleaseId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
   readonly onViewDetails?: (() => void) | undefined;
 }) {
@@ -174,11 +190,17 @@ export function ReleaseHistoryRow({
       setPending(false);
     }
   };
+  const effectiveDeployConfigured = entry.deployConfigured ?? deployConfigured;
+  const isWorkspaceDeploy =
+    entry.baseBranch === null &&
+    entry.releaseVersion === null &&
+    entry.itemIds.length === 0 &&
+    entry.itemTitles.length === 0;
   const unacknowledgedFailure = hasUnacknowledgedDeployFailure(entry);
   const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
   const deployBadge = deployStatusBadge(
     entry,
-    deployConfigured,
+    effectiveDeployConfigured,
     supersededByDeploy,
     blockedByNewerDeploy,
   );
@@ -190,14 +212,15 @@ export function ReleaseHistoryRow({
   }, []);
   const canTriggerDeploy =
     entry.status === "shipped" &&
-    deployConfigured &&
+    effectiveDeployConfigured &&
     !supersededByDeploy &&
     !blockedByNewerDeploy &&
     entry.deployStatus !== "queued" &&
     entry.deployStatus !== "running" &&
     onDeployRelease !== undefined;
-  const deployButtonLabel =
-    entry.deployStatus === "failed"
+  const deployButtonLabel = entry.deployApprovalRequired
+    ? "Approve deploy"
+    : entry.deployStatus === "failed"
       ? "Retry Deploy"
       : entry.deployStatus === "succeeded"
         ? "Redeploy"
@@ -255,12 +278,25 @@ export function ReleaseHistoryRow({
             </span>
           ) : null}
           <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-            {entry.autoApproved ? "Auto-merged" : "Released"}
+            {isWorkspaceDeploy
+              ? "Workspace deploy"
+              : entry.autoApproved
+                ? "Auto-merged"
+                : "Released"}
           </span>
           {entry.baseBranch ? (
             <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
               <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 truncate">{entry.baseBranch}</span>
+              <span className="min-w-0 truncate">
+                <RedactedInlineText text={entry.baseBranch} />
+              </span>
+            </span>
+          ) : null}
+          {entry.workspaceRoot ? (
+            <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
+              <span className="min-w-0 truncate">
+                <RedactedInlineText text={entry.workspaceRoot} />
+              </span>
             </span>
           ) : null}
         </div>
@@ -299,6 +335,23 @@ export function ReleaseHistoryRow({
               {commit.slice(0, 8)}
             </span>
           ))}
+        </div>
+      ) : null}
+
+      {entry.pendingAutoDeploy && onCancelAutoDeploy ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-muted-foreground">
+            The approved deployment will queue when this release finishes shipping.
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={busy}
+            onClick={() => onCancelAutoDeploy(entry.releaseId)}
+          >
+            Cancel auto deploy
+          </Button>
         </div>
       ) : null}
 
@@ -481,7 +534,7 @@ export function VibeReleaseHistoryPages({
   readonly renderRelease: (
     entry: VibeReleaseHistoryEntry,
     pageFallback?: {
-      readonly latestDeployedByBranch?: ReadonlyMap<string | null, VibeReleaseHistoryEntry>;
+      readonly latestDeployedByBranch?: ReadonlyMap<string, VibeReleaseHistoryEntry>;
       readonly activeDeploys?: ReadonlyArray<VibeReleaseHistoryEntry>;
     },
   ) => ReactNode;
@@ -528,8 +581,8 @@ export function VibeReleaseHistoryPages({
         )
       : undefined;
     return {
-      ...(latestMap && latestMap.size > 0 ? { latestDeployedByBranch: latestMap } : {}),
-      ...(active && active.length > 0 ? { activeDeploys: active } : {}),
+      ...(latestMap ? { latestDeployedByBranch: latestMap } : {}),
+      ...(active ? { activeDeploys: active } : {}),
     };
   }, [fallbackBranch, fallbackReleases, initialReleases, releases]);
   return (

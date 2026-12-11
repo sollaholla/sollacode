@@ -16,6 +16,7 @@ import {
   VIBE_NOTE_MAX_LENGTH,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VibeBoardSnapshot,
+  VibeGitRepoPath,
   VibeBoardStatus,
   VibeDeployMode,
   VibeDeployWorkflowFile,
@@ -294,6 +295,30 @@ export const VibeBoardToolInput = Schema.Struct({
   releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
     description:
       "For update_board: 'manual' (default; passed worktree items stay in Done on their worktree until Release ships them) or 'auto' (auto-approve and run Release immediately).",
+  }),
+  gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "For update_board: select an absolute, project-relative, or ~/ Git directory. Pass null to restore project detection.",
+  }),
+  deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "For update_board: select a deployment directory, which may be outside Git. Pass null to follow the Release repository or project folder.",
+  }),
+  expectedGitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "Previously saved gitRepoPath for update_board, including null for project detection.",
+  }),
+  cancelPending: Schema.optionalKey(Schema.Literal(true)).annotate({
+    description:
+      "For deploy_release with releaseId: cancel the automatic deploy while the release is still shipping.",
+  }),
+  expectedRepositoryRoot: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "Repository from your latest preview for ship_release or a repository settings update.",
+  }),
+  expectedWorkspaceRoot: Schema.optionalKey(VibeGitRepoPath).annotate({
+    description:
+      "Deploy workspace from your latest preview for deploy_release without releaseId or a deploy settings update.",
   }),
   targetBranch: Schema.optional(Schema.NullOr(NonBlank(120))).annotate({
     description:

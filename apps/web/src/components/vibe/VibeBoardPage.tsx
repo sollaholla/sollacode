@@ -1,5 +1,6 @@
 import { Radio } from "@base-ui/react/radio";
 import { RadioGroup } from "@base-ui/react/radio-group";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   DndContext,
@@ -1334,7 +1335,16 @@ export function VibeBoardPage({
   const [draftAdvisor, setDraftAdvisor] = useState<ModelSelection | null | undefined>(undefined);
   const [draftReviewer, setDraftReviewer] = useState<ModelSelection | null | undefined>(undefined);
   const [draftRelease, setDraftRelease] = useState<ModelSelection | null | undefined>(undefined);
-  const [draftDeploy, setDraftDeploy] = useState<ModelSelection | null | undefined>(undefined);
+  const [deployDraft, setDeployDraft] = useState<{
+    root: string;
+    selection: ModelSelection | null;
+  }>();
+  const deployModelRoot = snapshot?.deployWorkspaceRoot ?? snapshot?.workspaceRoot;
+  const draftDeploy = deployDraft?.root === deployModelRoot ? deployDraft?.selection : undefined;
+  const setDraftDeploy = (selection: ModelSelection | null | undefined) => {
+    if (selection === undefined) setDeployDraft(undefined);
+    else if (deployModelRoot) setDeployDraft({ root: deployModelRoot, selection });
+  };
   const [applyingModels, setApplyingModels] = useState(false);
   const [showShippedArchive, setShowShippedArchive] = useState(false);
 
@@ -1410,7 +1420,6 @@ export function VibeBoardPage({
     const done: VibeItem[] = [];
     const shippedArchive: VibeItem[] = [];
     const needsYou: VibeItem[] = [];
-    const usesWorktrees = snapshot?.usesWorktrees === true;
     for (const item of filteredItems) {
       switch (vibeColumnForStatus(item.status)) {
         case "queue":
@@ -1423,7 +1432,10 @@ export function VibeBoardPage({
           inReview.push(item);
           break;
         case "done":
-          if (usesWorktrees && item.status === "done") {
+          if (
+            item.status === "done" &&
+            (snapshot?.usesWorktrees || item.mergedCommit || item.workspaceKind === "worktree")
+          ) {
             shippedArchive.push(item);
           } else {
             done.push(item);
@@ -1621,11 +1633,22 @@ export function VibeBoardPage({
     readonly releaseModelSelection?: ModelSelection | null;
     readonly deployModelSelection?: ModelSelection | null;
   }) {
-    if (applyingModels) return;
+    const deployRoot = deployDraft?.root;
+    if (
+      applyingModels ||
+      ("deployModelSelection" in patch && (!deployRoot || deployRoot !== deployModelRoot))
+    )
+      return;
     setApplyingModels(true);
     const result = await updateBoard({
       environmentId,
-      input: { projectId, ...patch },
+      input: {
+        projectId,
+        ...patch,
+        ...("deployModelSelection" in patch && deployRoot
+          ? { expectedWorkspaceRoot: deployRoot }
+          : {}),
+      },
     });
     setApplyingModels(false);
     if (result._tag === "Success") {
@@ -1633,7 +1656,9 @@ export function VibeBoardPage({
       if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
       if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
       if ("releaseModelSelection" in patch) setDraftRelease(undefined);
-      if ("deployModelSelection" in patch) setDraftDeploy(undefined);
+      if ("deployModelSelection" in patch) {
+        setDeployDraft((current) => (current === deployDraft ? undefined : current));
+      }
     }
   }
 
@@ -2023,8 +2048,13 @@ export function VibeBoardPage({
 
   const leadAttention = columns.needsYou[0] ?? null;
   const readyToReleaseItems = useMemo(
-    () => (snapshot?.items ?? []).filter((item) => item.status === "ready-to-release"),
-    [snapshot?.items],
+    () =>
+      (snapshot?.items ?? []).filter(
+        (item) =>
+          item.status === "ready-to-release" &&
+          Boolean(snapshot?.repositoryRoot && item.repositoryRoot === snapshot.repositoryRoot),
+      ),
+    [snapshot?.items, snapshot?.repositoryRoot],
   );
   const shippingItemsCount = useMemo(
     () =>
@@ -2132,7 +2162,11 @@ export function VibeBoardPage({
     try {
       const result = await shipRelease({
         environmentId,
-        input: { projectId },
+        input: {
+          projectId,
+          itemIds: readyToReleaseItems.map((item) => item.itemId),
+          ...(snapshot?.repositoryRoot ? { repositoryRoot: snapshot.repositoryRoot } : {}),
+        },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
@@ -2245,41 +2279,39 @@ export function VibeBoardPage({
           {board ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <div className="contents md:hidden">
-                {snapshot?.usesWorktrees ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={
-                      readyToReleaseItems.length > 0 || failedDeployCount > 0
-                        ? "secondary"
-                        : "outline"
-                    }
-                    className={cn(
-                      "h-8 shrink-0 px-2.5 text-xs",
-                      failedDeployCount > 0
-                        ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
-                        : readyToReleaseItems.length > 0 &&
-                            "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
-                    )}
-                    onClick={() => openReleaseDialog()}
-                  >
-                    <RocketIcon className="size-3.5" />
-                    Release
-                    {failedDeployCount > 0 ? (
-                      <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                        Deploy failed
-                      </span>
-                    ) : activeDeployCount > 0 ? (
-                      <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
-                        Deploying
-                      </span>
-                    ) : readyToReleaseItems.length > 0 ? (
-                      <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                        {readyToReleaseItems.length}
-                      </span>
-                    ) : null}
-                  </Button>
-                ) : null}
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={
+                    readyToReleaseItems.length > 0 || failedDeployCount > 0
+                      ? "secondary"
+                      : "outline"
+                  }
+                  className={cn(
+                    "h-8 shrink-0 px-2.5 text-xs",
+                    failedDeployCount > 0
+                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
+                      : readyToReleaseItems.length > 0 &&
+                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
+                  )}
+                  onClick={() => openReleaseDialog()}
+                >
+                  <RocketIcon className="size-3.5" />
+                  Release
+                  {failedDeployCount > 0 ? (
+                    <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                      Deploy failed
+                    </span>
+                  ) : activeDeployCount > 0 ? (
+                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                      Deploying
+                    </span>
+                  ) : readyToReleaseItems.length > 0 ? (
+                    <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                      {readyToReleaseItems.length}
+                    </span>
+                  ) : null}
+                </Button>
 
                 {hasAnyBoardTags || activeTagFilterCount > 0 ? (
                   <Button
@@ -2436,49 +2468,45 @@ export function VibeBoardPage({
                 ) : null}
               </div>
 
-              {snapshot?.usesWorktrees ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={
-                    readyToReleaseItems.length > 0 || failedDeployCount > 0
-                      ? "secondary"
-                      : "outline"
-                  }
-                  className={cn(
-                    "max-md:hidden",
-                    failedDeployCount > 0
-                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
-                      : readyToReleaseItems.length > 0 &&
-                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
-                  )}
-                  onClick={() => openReleaseDialog()}
-                >
-                  <RocketIcon className="size-3.5" />
-                  Release
-                  {failedDeployCount > 0 ? (
-                    <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
-                      Deploy failed
-                    </span>
-                  ) : activeDeployCount > 0 ? (
-                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
-                      Deploying
-                    </span>
-                  ) : readyToReleaseItems.length > 0 ? (
-                    <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                      {readyToReleaseItems.length}
-                    </span>
-                  ) : shippingItemsCount > 0 ? (
-                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
-                      {shippingItemsCount}
-                    </span>
-                  ) : releaseApproval === "auto" ? (
-                    <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
-                      Auto
-                    </span>
-                  ) : null}
-                </Button>
-              ) : null}
+              <Button
+                type="button"
+                size="sm"
+                variant={
+                  readyToReleaseItems.length > 0 || failedDeployCount > 0 ? "secondary" : "outline"
+                }
+                className={cn(
+                  "max-md:hidden",
+                  failedDeployCount > 0
+                    ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
+                    : readyToReleaseItems.length > 0 &&
+                        "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
+                )}
+                onClick={() => openReleaseDialog()}
+              >
+                <RocketIcon className="size-3.5" />
+                Release
+                {failedDeployCount > 0 ? (
+                  <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
+                    Deploy failed
+                  </span>
+                ) : activeDeployCount > 0 ? (
+                  <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                    Deploying
+                  </span>
+                ) : readyToReleaseItems.length > 0 ? (
+                  <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                    {readyToReleaseItems.length}
+                  </span>
+                ) : shippingItemsCount > 0 ? (
+                  <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                    {shippingItemsCount}
+                  </span>
+                ) : releaseApproval === "auto" ? (
+                  <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
+                    Auto
+                  </span>
+                ) : null}
+              </Button>
 
               <Button
                 type="button"
@@ -2947,42 +2975,38 @@ export function VibeBoardPage({
               />
             </div>
 
-            {snapshot?.usesWorktrees ? (
-              <RoleModelCard
-                environmentId={environmentId}
-                role="Deploy"
-                subtitle="Runs release deploy workflows & verification"
-                icon={<CloudUploadIcon className="size-3.5" />}
-                accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
-                savedSelection={board.deployModelSelection ?? null}
-                draftSelection={draftDeploy}
-                fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
-                defaultTag="Same as Release"
-                resetLabel="Reset Deploy Agent to match Release model"
-                resetIcon="reset"
-                applying={applyingModels}
-                instanceEntries={instanceEntries}
-                envProviders={envProviders}
-                environmentSettings={environmentSettings}
-                activeAccountSwitch={accountSwitch.providerAccountSwitch}
-                onChangeDraft={setDraftDeploy}
-                onApply={() =>
-                  void applyModelChanges({
-                    deployModelSelection:
-                      draftDeploy !== undefined
-                        ? draftDeploy
-                        : (board.deployModelSelection ?? null),
-                  })
-                }
-                onRevert={() => setDraftDeploy(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
-                onSignInAccount={(instanceId) =>
-                  void accountSwitch.beginProviderAccountSwitch(instanceId)
-                }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
-                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-              />
-            ) : null}
+            <RoleModelCard
+              environmentId={environmentId}
+              role="Deploy"
+              subtitle="Runs workspace and release deployments"
+              icon={<CloudUploadIcon className="size-3.5" />}
+              accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
+              savedSelection={board.deployModelSelection ?? null}
+              draftSelection={draftDeploy}
+              fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
+              defaultTag="Same as Release"
+              resetLabel="Reset Deploy Agent to match Release model"
+              resetIcon="reset"
+              applying={applyingModels}
+              instanceEntries={instanceEntries}
+              envProviders={envProviders}
+              environmentSettings={environmentSettings}
+              activeAccountSwitch={accountSwitch.providerAccountSwitch}
+              onChangeDraft={setDraftDeploy}
+              onApply={() =>
+                void applyModelChanges({
+                  deployModelSelection:
+                    draftDeploy !== undefined ? draftDeploy : (board.deployModelSelection ?? null),
+                })
+              }
+              onRevert={() => setDraftDeploy(undefined)}
+              onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+              onSignInAccount={(instanceId) =>
+                void accountSwitch.beginProviderAccountSwitch(instanceId)
+              }
+              onManageAccounts={() => void navigate({ to: "/settings" })}
+              onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+            />
 
             <TicketChatModeSetting
               key={JSON.stringify([environmentId, projectId])}
@@ -3653,7 +3677,9 @@ export function VibeBoardPage({
                           >
                             <GitBranchIcon className="size-2.5 shrink-0" />
                             <span className="truncate">
-                              {board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                              <RedactedInlineText
+                                text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                              />
                             </span>
                           </button>
                         </div>
@@ -3676,7 +3702,7 @@ export function VibeBoardPage({
                     <ColumnEmptyState
                       icon={<LayersIcon className="size-4" />}
                       title={
-                        snapshot?.usesWorktrees && columns.shippedArchive.length > 0
+                        columns.shippedArchive.length > 0
                           ? "All Done items shipped"
                           : "Nothing done yet"
                       }
@@ -3687,7 +3713,7 @@ export function VibeBoardPage({
                       }
                     />
                   ) : null}
-                  {snapshot?.usesWorktrees && columns.shippedArchive.length > 0 ? (
+                  {columns.shippedArchive.length > 0 ? (
                     <div className="mt-1 border-t border-border/60 pt-2">
                       <button
                         type="button"
@@ -3758,7 +3784,7 @@ export function VibeBoardPage({
         />
       ) : null}
 
-      {snapshot && (snapshot.usesWorktrees || selectedItem?.deployRecovery) ? (
+      {snapshot ? (
         <VibeReleaseDialog
           open={releaseOpen}
           initialTab={releaseInitialTab}
@@ -3776,6 +3802,7 @@ export function VibeBoardPage({
           projectId={projectId}
           projectTitle={project?.title ?? "Vibe board"}
           workspaceRoot={project?.workspaceRoot}
+          repositorySnapshot={snapshot}
           releaseApproval={releaseApproval}
           releaseModelSelection={board?.releaseModelSelection ?? null}
           fallbackReleaseSelection={effectiveReviewerSelection}

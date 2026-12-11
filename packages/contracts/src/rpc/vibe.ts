@@ -144,7 +144,13 @@ export const WsVibeTagRenameRpc = Rpc.make(WS_METHODS.vibeTagRename, {
   error: VibeRpcError,
 });
 
-/** Inspects staged and shipping worktree changes, conflict status, and recent releases. */
+export const WsVibeRepositorySuggestionsRpc = Rpc.make(WS_METHODS.vibeRepositorySuggestions, {
+  payload: VibeBoardRef,
+  success: Schema.Array(Schema.String),
+  error: VibeRpcError,
+});
+
+/** Inspects staged and shipping worktree changes, repository selection, and recent releases. */
 export const WsVibeReleasePreviewRpc = Rpc.make(WS_METHODS.vibeReleasePreview, {
   payload: VibeReleasePreviewInput,
   success: VibeReleasePreviewResult,
@@ -178,7 +184,7 @@ export const WsVibeReleaseDeployAttemptsRpc = Rpc.make(WS_METHODS.vibeReleaseDep
   error: VibeRpcError,
 });
 
-/** Manually triggers or retries the Deploy Agent for a shipped release. */
+/** Starts a workspace deployment or triggers or retries deployment for a shipped release. */
 export const WsVibeReleaseDeployRpc = Rpc.make(WS_METHODS.vibeReleaseDeploy, {
   payload: VibeReleaseDeployInput,
   success: VibeReleaseHistoryEntry,

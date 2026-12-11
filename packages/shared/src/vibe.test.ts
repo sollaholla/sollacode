@@ -224,4 +224,49 @@ describe("vibe deploy helpers", () => {
     expect(findNewerActiveDeploy(olderNullBranch, [redeploying], "main")?.releaseId).toBe("rel-2");
     expect(findNewerActiveDeploy(redeploying, [redeploying], "main")).toBeNull();
   });
+
+  it("isolates superseding across repositories and standalone workspaces", () => {
+    const repoADeployed = {
+      releaseId: "rel-repo-a-new" as never,
+      workspaceRoot: "/Users/me/repo-a",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:05:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const repoBOlder = {
+      releaseId: "rel-repo-b-old" as never,
+      workspaceRoot: "/Users/me/repo-b",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    const standaloneADeployed = {
+      releaseId: "rel-site-a-new" as never,
+      workspaceRoot: "/Users/me/site-a",
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T16:00:00.000Z",
+      shippedAt: "2026-12-10T16:05:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    const standaloneBOlder = {
+      releaseId: "rel-site-b-old" as never,
+      workspaceRoot: "/Users/me/site-b",
+      baseBranch: null,
+      status: "shipped" as const,
+      createdAt: "2026-12-10T14:00:00.000Z",
+      shippedAt: "2026-12-10T14:05:00.000Z",
+      deployStatus: null,
+    };
+    const scope = { fallbackWorkspaceRoot: "/Users/me/repo-a", fallbackBranch: "main" };
+    const all = [repoADeployed, repoBOlder, standaloneADeployed, standaloneBOlder];
+
+    // Repo A main must not supersede Repo B main, and standalone workspace A must not supersede B.
+    expect(isVibeReleaseSupersededByDeploy(repoBOlder, all, scope)).toBe(false);
+    expect(isVibeReleaseSupersededByDeploy(standaloneBOlder, all, scope)).toBe(false);
+  });
 });
