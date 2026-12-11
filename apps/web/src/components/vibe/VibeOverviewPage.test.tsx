@@ -4,7 +4,7 @@ import type { EnvironmentId, ProjectId, VibeBoardSummary } from "@t3tools/contra
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
 import {
   expectSafeScrollport,
   inBrowser,
@@ -103,6 +103,7 @@ function makeBoardSummary(
 }
 
 describe("VibeOverviewPage", () => {
+  const it = defineTest.skipIf(inBrowser);
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     fixture.navigate.mockReset();
@@ -143,7 +144,7 @@ describe("VibeOverviewPage", () => {
     }
   });
 
-  it.runIf(inBrowser)("browser geometry clips project links during scrolling", async () => {
+  defineTest.runIf(inBrowser)("browser geometry clips project links during scrolling", async () => {
     fixture.projects = Array.from({ length: 24 }, (_, index) => ({
       environmentId: "env-1" as EnvironmentId,
       id: `proj-${index}` as ProjectId,

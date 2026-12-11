@@ -2,8 +2,8 @@ import tailwindcss from "@tailwindcss/vite";
 import react, { reactCompilerPreset } from "@vitejs/plugin-react";
 import babel from "@rolldown/plugin-babel";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
+import { playwright } from "@vitest/browser-playwright";
 import { defineProject, type TestProjectInlineConfiguration } from "vite-plus/test/config";
-import { preview } from "vite-plus/test/browser-preview";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 import pkg from "./package.json" with { type: "json" };
@@ -88,15 +88,8 @@ const unitTestProject = {
   },
 } satisfies TestProjectInlineConfiguration;
 
-// From apps/web: T3CODE_TEST_VIBE_GEOMETRY=1 pnpm exec vp test run -t "browser geometry"
 const vibeGeometryTestProject = {
   extends: true,
-  optimizeDeps: {
-    include: [
-      "vite-plus > @vitest/browser-preview > @testing-library/dom",
-      "vite-plus > @vitest/browser-preview > @testing-library/user-event",
-    ],
-  },
   test: {
     name: "vibe-geometry",
     include: [
@@ -105,7 +98,8 @@ const vibeGeometryTestProject = {
     ],
     browser: {
       enabled: true,
-      provider: preview(),
+      headless: true,
+      provider: playwright(),
       instances: [{ browser: "chromium" }],
     },
     testTimeout: 60_000,
@@ -282,10 +276,7 @@ export default defineConfig(() => {
       },
     },
     test: {
-      projects:
-        process.env.T3CODE_TEST_VIBE_GEOMETRY === "1"
-          ? [defineProject(vibeGeometryTestProject)]
-          : [defineProject(unitTestProject)],
+      projects: [defineProject(unitTestProject), defineProject(vibeGeometryTestProject)],
     },
   };
 });

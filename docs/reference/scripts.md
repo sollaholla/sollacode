@@ -13,6 +13,7 @@
 - `vp run build` - Builds the application and package workspaces selected by the root `build` script.
 - `vp run typecheck` - Strict TypeScript checks for all packages.
 - `vp run test` - Runs workspace tests.
+- `vp run --filter @t3tools/web test` - Runs web unit tests and headless Chromium geometry checks. Run `pnpm --filter @t3tools/web exec playwright install chromium --only-shell` once after installing dependencies or updating Playwright. On Linux, add `--with-deps` if the browser's system libraries are missing.
 - `node apps/server/scripts/t3-sqlite-state.ts <query|exec> --base-dir <path> ...` - Inspects or seeds an isolated Solla Code SQLite database; writes create a private backup first.
 - `vp run dist:desktop:artifact -- --platform <mac|linux|win> --target <target> --arch <arch>` - Builds a desktop artifact for a specific platform/target/arch.
 - `node scripts/rerun-unassigned-jobs.ts` - Reruns workflow jobs GitHub cancelled without starting, until a runner takes them. Run by `.github/workflows/rerun-unassigned-jobs.yml`; reads `GITHUB_TOKEN`, `GITHUB_REPOSITORY` and `RUN_ID`.

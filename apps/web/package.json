@@ -8,7 +8,7 @@
     "build": "vp build",
     "preview": "vp preview",
     "typecheck": "tsgo --noEmit",
-    "test": "vp test run --passWithNoTests --project unit"
+    "test": "vp test run --passWithNoTests"
   },
   "dependencies": {
     "@base-ui/react": "^1.4.1",
@@ -82,9 +82,11 @@
     "@types/react-dom": "~19.2.3",
     "@vercel/config": "^0.3.0",
     "@vitejs/plugin-react": "^6.0.0",
+    "@vitest/browser-playwright": "4.1.9",
     "babel-plugin-react-compiler": "1.0.0",
     "happy-dom": "^20.11.6",
     "msw": "2.12.11",
+    "playwright": "1.60.0",
     "tailwindcss": "^4.0.0",
     "vite": "catalog:",
     "vite-plus": "catalog:"

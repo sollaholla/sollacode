@@ -13,10 +13,11 @@ import {
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it as defineTest, vi } from "vite-plus/test";
 import {
   expectSafeScrollport,
   inBrowser,
+  phoneInset,
   simulateBottomSafeArea,
 } from "../../../test/browserGeometry";
 
@@ -229,6 +230,7 @@ function renderBoard(container: HTMLDivElement) {
 }
 
 describe("VibeBoardPage", () => {
+  const it = defineTest.skipIf(inBrowser);
   let originalGetAnimationsDescriptor: PropertyDescriptor | undefined;
   let patchedGetAnimations = false;
 
@@ -324,50 +326,91 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it.runIf(inBrowser)("browser geometry clips cards in every column during scrolling", async () => {
-    const tabs = [
-      ["Queue", "queued"],
-      ["Needs you", "needs-you"],
-      ["In progress", "working"],
-      ["In review", "reviewing"],
-      ["Done", "done"],
-    ] as const;
-    const items = tabs.flatMap(([, status]) =>
-      Array.from({ length: 28 }, (_, index) => ({
-        ...makeItem(`${status}-${index}`, status),
-        description: "An example request with enough text to show where a card gets clipped.",
-        position: index,
-      })),
-    );
-    fixture.boardResult = AsyncResult.success(makeSnapshot({ items }));
-    const { page } = await import("vite-plus/test/browser");
-    await page.viewport(430, 932);
-    const restore = await simulateBottomSafeArea();
-    const container = document.createElement("div");
-    container.style.height = "100dvh";
-    document.body.append(container);
-    const { render, unmount } = renderBoard(container);
-    try {
-      await render();
-      for (const [label, status] of tabs) {
-        const tab = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find(
-          (button) => button.firstElementChild?.textContent === label,
-        );
-        if (!tab) throw new Error(`Missing ${label} tab`);
-        await act(async () => tab.click());
-        const target = Array.from(container.querySelectorAll("button")).find((button) =>
-          button.textContent.startsWith(`Item ${status}-15`),
-        );
-        const scrollport = target?.closest<HTMLElement>(".overflow-y-auto");
-        if (!target || !scrollport) throw new Error(`Missing ${label} scroll fixture`);
-        expectSafeScrollport(scrollport, target);
+  defineTest.runIf(inBrowser)(
+    "browser geometry clips cards in every column during scrolling",
+    async () => {
+      const tabs = [
+        ["Queue", "queued"],
+        ["Needs you", "needs-you"],
+        ["In progress", "working"],
+        ["In review", "reviewing"],
+        ["Done", "done"],
+      ] as const;
+      const items = tabs.flatMap(([, status]) =>
+        Array.from({ length: 28 }, (_, index) => ({
+          ...makeItem(`${status}-${index}`, status),
+          description: "An example request with enough text to show where a card gets clipped.",
+          position: index,
+        })),
+      );
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items }));
+      const { page } = await import("vite-plus/test/browser");
+      await page.viewport(430, 932);
+      const restore = await simulateBottomSafeArea();
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        for (const [label, status] of tabs) {
+          const tab = Array.from(
+            container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+          ).find((button) => button.firstElementChild?.textContent === label);
+          if (!tab) throw new Error(`Missing ${label} tab`);
+          await act(async () => tab.click());
+          const target = Array.from(container.querySelectorAll("button")).find((button) =>
+            button.textContent.startsWith(`Item ${status}-15`),
+          );
+          const scrollport = target?.closest<HTMLElement>(".overflow-y-auto");
+          if (!target || !scrollport) throw new Error(`Missing ${label} scroll fixture`);
+          expectSafeScrollport(scrollport, target);
+        }
+      } finally {
+        await unmount();
+        container.remove();
+        restore();
       }
-    } finally {
-      await unmount();
-      container.remove();
-      restore();
-    }
-  });
+    },
+  );
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the Done archive control above the gesture area",
+    async () => {
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ items: [makeItem("shipped", "done")] }),
+        usesWorktrees: true,
+      });
+      const { page } = await import("vite-plus/test/browser");
+      await page.viewport(430, 932);
+      const restore = await simulateBottomSafeArea();
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
+        const view = page.getByRole("button", { name: /^Shipped archive \(1\) View$/ });
+        const archive = view.element();
+        const scrollport = archive.closest(".overflow-y-auto");
+        if (!scrollport) throw new Error("Missing Done scrollport");
+        const edge = innerHeight - phoneInset;
+        expect(scrollport.scrollHeight).toBe(scrollport.clientHeight);
+        expect(scrollport.getBoundingClientRect().bottom).toBeCloseTo(edge, 0);
+        expect(archive.getBoundingClientRect().bottom).toBeCloseTo(edge - 10, 0);
+
+        await act(async () => view.click());
+        expect(page.getByRole("button", { name: /^Item shipped/ }).element().textContent).toContain(
+          "Item shipped",
+        );
+      } finally {
+        await unmount();
+        container.remove();
+        restore();
+      }
+    },
+  );
 
   it("renders Idle badge (always visible, accessible, no native title) and enabled empty-state copy on an empty enabled board, and toggles Pause -> Resume", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
