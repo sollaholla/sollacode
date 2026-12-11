@@ -382,6 +382,39 @@ it.effect(
         Layer.mock(VibeBoards)({
           store: {} as VibeBoardsShape["store"],
           git: {} as VibeBoardsShape["git"],
+          snapshot: () =>
+            Effect.succeed({
+              board: {
+                projectId,
+                status: "running" as const,
+                maxConcurrentAgents: 2,
+                targetGrade: "A" as const,
+                maxReviewRounds: 6,
+                modelSelection: null,
+                advisorModelSelection: null,
+                reviewerModelSelection: null,
+                releaseModelSelection: null,
+                releaseApproval: "auto" as const,
+                targetBranch: null,
+                autoReleaseReview: true,
+                deployMode: "manual" as const,
+                deployWorkflowFiles: [],
+                deployPrompt: null,
+                deployModelSelection: null,
+                autoDequeue: true,
+                reuseChats: true,
+                tagStyles: {},
+                createdAt: "2026-12-10T00:00:00.000Z",
+                updatedAt: "2026-12-10T00:00:00.000Z",
+              },
+              items: [],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            }),
           ensureBoard: () =>
             Effect.succeed({
               projectId,
@@ -473,11 +506,25 @@ it.effect(
         }),
       );
 
+      const loaded = yield* handleVibeBoard({ action: "get_board" }).pipe(Effect.provide(layer));
+      assert.strictEqual(loaded.action, "get_board");
+      assert.strictEqual(loaded.board?.board.releaseApproval, "auto");
+      assert.include(loaded.detail, "releaseApproval=auto");
+
       const usage = yield* handleVibeBoard({ action: "provider_usage" }).pipe(
         Effect.provide(layer),
       );
       assert.strictEqual(usage.action, "provider_usage");
       assert.strictEqual(usage.providers?.length, 1);
+
+      // Omitting releaseApproval preserves the default "auto" mode in update_board responses.
+      const updatedDefault = yield* handleVibeBoard({
+        action: "update_board",
+        maxConcurrentAgents: 2,
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(updatedDefault.action, "update_board");
+      assert.strictEqual(updatedDefault.board?.board.releaseApproval, "auto");
+      assert.include(updatedDefault.detail, "releaseApproval=auto");
 
       const updated = yield* handleVibeBoard({
         action: "update_board",
@@ -492,14 +539,14 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.strictEqual(updated.action, "update_board");
       assert.include(updated.detail, "releaseApproval=manual");
-      assert.deepStrictEqual((updates[0] as { modelSelection?: unknown }).modelSelection, {
+      assert.deepStrictEqual((updates[1] as { modelSelection?: unknown }).modelSelection, {
         instanceId: "antigravity",
         model: "gemini-4-neon",
         options: [{ id: "effort", value: "medium" }],
       });
-      assert.strictEqual((updates[0] as { deployMode?: unknown }).deployMode, "auto");
+      assert.strictEqual((updates[1] as { deployMode?: unknown }).deployMode, "auto");
       assert.deepStrictEqual(
-        (updates[0] as { deployModelSelection?: unknown }).deployModelSelection,
+        (updates[1] as { deployModelSelection?: unknown }).deployModelSelection,
         {
           instanceId: "antigravity",
           model: "gemini-4-neon",

@@ -811,6 +811,84 @@ describe("VibeScheduler in a git project", () => {
   });
 
   it.effect(
+    "stages passed worktree items with diff preview and ships them when releaseApproval is manual",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-manual-release-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "one\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: false,
+        });
+        const item = yield* startItem(world, "Stage manual release");
+        assert.ok(item.worktreePath && item.branch);
+
+        // Uncommitted worktree edits are committed cleanly when staging in Release.
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "one\ntwo\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+
+        const staged = yield* getItem(item.itemId);
+        assert.strictEqual(staged.status, "ready-to-release");
+
+        const preview = yield* boards.releasePreview(projectId);
+        assert.strictEqual(preview.releaseApproval, "manual");
+        assert.strictEqual(preview.stagedItems.length, 1);
+        assert.strictEqual(preview.stagedItems[0]?.itemId, item.itemId);
+        assert.strictEqual(preview.stagedItems[0]?.mergeStatus, "clean");
+        assert.strictEqual(preview.stagedItems[0]?.files[0]?.path, "app.txt");
+        assert.include(preview.stagedItems[0]?.diff ?? "", "+two");
+
+        // Approve & ship -> lands on main, cleans up worktree, and records manual release history.
+        const shipped = yield* boards.shipRelease({ projectId });
+        assert.strictEqual(shipped.shippedCount, 1);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.ok(done.mergedCommit);
+        assert.strictEqual(git(repo, "rev-parse", "main"), done.mergedCommit);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"),
+          "one\ntwo\n",
+        );
+        assert.isFalse(NodeFS.existsSync(item.worktreePath), "the worktree is cleaned up");
+
+        const afterPreview = yield* boards.releasePreview(projectId);
+        assert.strictEqual(afterPreview.stagedItems.length, 0);
+        assert.strictEqual(afterPreview.recentReleases[0]?.status, "shipped");
+        assert.strictEqual(afterPreview.recentReleases[0]?.autoApproved, false);
+        assert.deepStrictEqual(afterPreview.recentReleases[0]?.landedCommits, [done.mergedCommit]);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "auto-resolves merge conflicts during release shipping and finishes landing without re-approval",
     () => {
       const world = newWorld();
@@ -1064,6 +1142,64 @@ describe("VibeScheduler in a git project", () => {
         assert.strictEqual(
           NodeFS.readFileSync(NodePath.join(repo, "feature.txt"), "utf8"),
           "grade-c-version\n",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "acceptItem merges immediately without shipImmediately under the default auto releaseApproval mode",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-accept-auto-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "feature.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        // Leave releaseApproval at its default ("auto").
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false, reuseChats: false });
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Accept grade B under auto default");
+        assert.ok(item.worktreePath);
+
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "feature.txt"), "grade-b-version\n");
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review1, [
+          { discipline: "Quality", grade: "B", findings: "Acceptable." },
+        ]);
+
+        // Omitting shipImmediately still enters merging immediately because default releaseApproval is "auto".
+        const accepted = yield* boards.acceptItem({
+          itemId: item.itemId,
+          reviewId: review1.reviewId,
+        });
+        assert.strictEqual(accepted.status, "merging");
+
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "feature.txt"), "utf8"),
+          "grade-b-version\n",
         );
       }).pipe(
         Effect.provide(makeLayer(world, { realGit: true })),

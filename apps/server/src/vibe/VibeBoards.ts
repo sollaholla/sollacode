@@ -788,10 +788,7 @@ export const make = Effect.gen(function* () {
         yield* store.saveBoard(next).pipe(Effect.mapError(storeFailure("saving the board")));
 
         // Switching to auto-release ships any already-staged items right away.
-        if (
-          input.releaseApproval === "auto" &&
-          (board.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL) !== "auto"
-        ) {
+        if (input.releaseApproval === "auto" && board.releaseApproval !== "auto") {
           const allItems = yield* store
             .listItems(input.projectId)
             .pipe(Effect.mapError(storeFailure("listing items")));
@@ -1608,9 +1605,7 @@ export const make = Effect.gen(function* () {
 
         const isWorktree = item.workspaceKind === "worktree";
         const shouldMergeNow =
-          isWorktree &&
-          ((board.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL) === "auto" ||
-            input.shipImmediately === true);
+          isWorktree && (board.releaseApproval === "auto" || input.shipImmediately === true);
         const nextStatus: VibeItemRecord["status"] = !isWorktree
           ? "done"
           : shouldMergeNow
@@ -2156,7 +2151,7 @@ export const make = Effect.gen(function* () {
         baseBranch,
         targetBranch,
         availableBranches,
-        releaseApproval: board.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL,
+        releaseApproval: board.releaseApproval,
         autoReleaseReview: board.autoReleaseReview !== false,
         deployMode: board.deployMode ?? "manual",
         deployWorkflowFiles: board.deployWorkflowFiles ?? [],

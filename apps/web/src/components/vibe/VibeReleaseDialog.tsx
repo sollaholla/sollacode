@@ -1112,7 +1112,7 @@ export function VibeReleaseDialog({
       } else {
         toastManager.add({
           type: "success",
-          title: mode === "auto" ? "Auto-merge enabled" : "Manual release mode enabled",
+          title: mode === "auto" ? "Auto-merge enabled" : "Manual release enabled",
           description:
             mode === "auto"
               ? "Done items will automatically enter the Release workflow and merge."
@@ -1565,21 +1565,8 @@ export function VibeReleaseDialog({
                   <button
                     type="button"
                     disabled={busy}
-                    aria-pressed={effectiveApproval === "manual"}
-                    onClick={() => void handleToggleApproval("manual")}
-                    className={cn(
-                      "inline-flex min-h-9 min-w-0 items-center justify-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7 md:px-2.5 pointer-coarse:min-h-11",
-                      effectiveApproval === "manual"
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <span className="truncate">Approve manually</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy}
                     aria-pressed={effectiveApproval === "auto"}
+                    title="Default: passed worktree items enter the Release workflow automatically."
                     onClick={() => void handleToggleApproval("auto")}
                     className={cn(
                       "inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7 md:px-2.5 pointer-coarse:min-h-11",
@@ -1589,7 +1576,22 @@ export function VibeReleaseDialog({
                     )}
                   >
                     <SparklesIcon className="size-3 shrink-0" aria-hidden="true" />
-                    <span className="truncate">Auto-approve</span>
+                    <span className="truncate">Auto-merge</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={effectiveApproval === "manual"}
+                    title="Hold passed worktree items in Release until you approve and ship them."
+                    onClick={() => void handleToggleApproval("manual")}
+                    className={cn(
+                      "inline-flex min-h-9 min-w-0 items-center justify-center whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-7 md:px-2.5 pointer-coarse:min-h-11",
+                      effectiveApproval === "manual"
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <span className="truncate">Manual release</span>
                   </button>
                 </div>
                 <Button
@@ -1987,7 +1989,7 @@ export function VibeReleaseDialog({
           ) : tab === "history" ? (
             recentReleases.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-border/70 px-6 py-10 text-center text-xs text-muted-foreground">
-                No releases shipped yet. Passed worktree items appear here once approved and merged.
+                No releases shipped yet. Passed worktree items appear here once merged.
               </div>
             ) : (
               <div className="flex flex-col gap-2.5">
@@ -2329,12 +2331,12 @@ export function VibeReleaseDialog({
                   </div>
                   <div className="text-xs font-semibold text-foreground">
                     {effectiveApproval === "auto"
-                      ? "Auto-approve releases is active"
+                      ? "Auto-merge (default) is active"
                       : "No items staged for release yet"}
                   </div>
                   <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-muted-foreground">
                     {effectiveApproval === "auto"
-                      ? "Passed worktree items automatically merge into your base branch and resolve any conflicts end-to-end. Switch to Approve manually anytime to review diffs before shipping."
+                      ? "Passed worktree items automatically enter the Release workflow, merge into your target branch, and resolve any conflicts end-to-end. Switch to Manual release anytime to review diffs before shipping."
                       : "Once an item passes independent review in its worktree, it lands here so you can inspect commits, files, and diffs before shipping."}
                   </p>
                 </div>
@@ -2356,8 +2358,8 @@ export function VibeReleaseDialog({
                 : stagedItems.length > 0
                   ? `${selectedIds.size} of ${stagedItems.length} staged ${stagedItems.length === 1 ? "item" : "items"} selected`
                   : effectiveApproval === "auto"
-                    ? "Auto-approve enabled"
-                    : "Manual release approval"}
+                    ? "Auto-merge (default)"
+                    : "Manual release"}
           </span>
           <div className="ml-auto flex shrink-0 items-center gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>

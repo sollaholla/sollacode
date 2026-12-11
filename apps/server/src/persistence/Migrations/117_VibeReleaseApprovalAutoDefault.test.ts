@@ -10,12 +10,21 @@ const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layerMemory()));
 
 layer("117_VibeReleaseApprovalAutoDefault", (it) => {
   it.effect(
-    "switches existing manual boards to auto once while preserving staged items and allowing manual opt-back",
+    "updates vibe_boards.release_approval schema default and existing rows to auto while preserving staged items and manual opt-back",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`PRAGMA foreign_keys = ON`;
         yield* runMigrations({ toMigrationInclusive: 116 });
+
+        const beforeColumns = yield* sql<{
+          readonly name: string;
+          readonly dflt_value: string | null;
+        }>`PRAGMA table_info(vibe_boards)`;
+        assert.strictEqual(
+          beforeColumns.find((column) => column.name === "release_approval")?.dflt_value,
+          "'manual'",
+        );
 
         const now = "2026-12-10T00:00:00.000Z";
         yield* sql`
@@ -38,6 +47,25 @@ layer("117_VibeReleaseApprovalAutoDefault", (it) => {
 
         yield* runMigrations();
 
+        // Column schema default itself is now 'auto'.
+        const afterColumns = yield* sql<{
+          readonly name: string;
+          readonly dflt_value: string | null;
+        }>`PRAGMA table_info(vibe_boards)`;
+        assert.strictEqual(
+          afterColumns.find((column) => column.name === "release_approval")?.dflt_value,
+          "'auto'",
+        );
+        assert.isUndefined(afterColumns.find((column) => column.name === "release_approval_next"));
+
+        // Inserting a new board without specifying release_approval uses the 'auto' column default.
+        yield* sql`
+          INSERT INTO vibe_boards (
+            project_id, status, max_concurrent_agents, target_grade, max_review_rounds,
+            created_at, updated_at
+          ) VALUES ('proj-default', 'running', 1, 'A', 6, ${now}, ${now})
+        `;
+
         const migratedBoards = yield* sql<{
           readonly projectId: string;
           readonly releaseApproval: string;
@@ -48,6 +76,7 @@ layer("117_VibeReleaseApprovalAutoDefault", (it) => {
         `;
         assert.deepEqual(migratedBoards, [
           { projectId: "proj-auto", releaseApproval: "auto" },
+          { projectId: "proj-default", releaseApproval: "auto" },
           { projectId: "proj-manual", releaseApproval: "auto" },
         ]);
 
@@ -77,6 +106,7 @@ layer("117_VibeReleaseApprovalAutoDefault", (it) => {
         `;
         assert.deepEqual(afterManualOptBack, [
           { projectId: "proj-auto", releaseApproval: "auto" },
+          { projectId: "proj-default", releaseApproval: "auto" },
           { projectId: "proj-manual", releaseApproval: "manual" },
         ]);
       }),

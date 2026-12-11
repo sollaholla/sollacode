@@ -6,7 +6,6 @@ import {
   NonNegativeInt,
   ThreadId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
-  VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_DEPLOY_THREAD_ID_PREFIX,
   VIBE_MAX_CONCURRENT_AGENTS_GLOBAL,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
@@ -1866,7 +1865,7 @@ export const make = Effect.gen(function* () {
           }).pipe(Effect.ignoreCause({ log: true }));
         }
 
-        const autoRelease = (board.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL) === "auto";
+        const autoRelease = board.releaseApproval === "auto";
         const alreadyApproved = item.releaseApprovedAt != null;
         const shouldMergeNow = autoRelease || alreadyApproved || item.mergePriority;
         const effectiveTargetBranch = board.targetBranch ?? item.baseBranch;
