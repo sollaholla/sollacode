@@ -60,6 +60,7 @@ import {
   vibeActivationBlocker,
   vibeCanActivate,
   vibeColumnForStatus,
+  vibeItemHoldsAgentSlot,
 } from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -1933,6 +1934,9 @@ export function VibeBoardPage({
   const autoDequeue = board?.autoDequeue !== false;
   const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
   const pendingInterrupts = snapshot?.pendingInterrupts === true;
+  const interruptStopUnconfirmed = pendingInterrupts && snapshot?.interruptStopUnconfirmed === true;
+  const isPriorityMergeBlocker =
+    blocker !== undefined && vibeItemHoldsAgentSlot(blocker.status) && !blocker.deployRecovery;
   const heldByBlocker = (item: VibeItem) =>
     !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId);
   const unconfirmedInterruptThreads = useMemo(() => {
@@ -1983,14 +1987,14 @@ export function VibeBoardPage({
     }
   };
   const queueHoldMessage = pendingInterrupts
-    ? snapshot?.interruptStopUnconfirmed
+    ? interruptStopUnconfirmed
       ? "A provider stop could not be confirmed. Check the interrupted chats below, then confirm stopped to release the hold."
       : "Waiting for the interrupted chats to stop."
     : blocker?.status === "needs-you"
       ? "The blocker needs your input."
       : blocker?.status === "queued" && !autoDequeue
         ? "Start the blocker manually to continue."
-        : "Other items will wait for the blocker to finish.";
+        : "Other board work is paused until the blocker is resolved.";
   const handleStartQueuedItem = async (item: VibeItem) => {
     if (heldByBlocker(item)) return;
     const result = await startItem({
@@ -2543,35 +2547,74 @@ export function VibeBoardPage({
         </header>
 
         {blocker || pendingInterrupts ? (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs">
-            <div role="status" aria-label="Queue hold" className="min-w-0 space-y-1">
-              <div className="font-semibold">
-                {blocker ? `Queue held for ${blocker.title}` : "Queue held while chats stop"}
-              </div>
-              <div className="text-muted-foreground">{queueHoldMessage}</div>
-              {snapshot?.interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  {unconfirmedInterruptThreads.map(({ threadId, label }) => (
-                    <Link
-                      key={threadId}
-                      to="/$environmentId/$threadId"
-                      params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
-                      className="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-background/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
-                    >
-                      {label}
-                    </Link>
-                  ))}
+          <div
+            className={cn(
+              "flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-3 py-2 text-xs md:px-5",
+              isPriorityMergeBlocker
+                ? "border-rose-500/35 bg-rose-500/10 text-rose-950 dark:text-rose-100"
+                : "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100",
+            )}
+          >
+            <div
+              role="status"
+              aria-label="Queue hold"
+              className="flex min-w-0 flex-[1_1_12rem] items-start gap-2"
+            >
+              <AlertTriangleIcon
+                className={cn(
+                  "mt-0.5 size-4 shrink-0",
+                  isPriorityMergeBlocker
+                    ? "text-rose-600 dark:text-rose-400"
+                    : "text-amber-600 dark:text-amber-400",
+                )}
+              />
+              <div className="min-w-0 space-y-0.5">
+                <div className="truncate font-semibold" title={blocker?.title}>
+                  {blocker
+                    ? isPriorityMergeBlocker
+                      ? `Priority merge blocker · ${blocker.title}`
+                      : `Queue held for ${blocker.title}`
+                    : "Queue held while chats stop"}
                 </div>
-              ) : null}
+                <div
+                  className={cn(
+                    isPriorityMergeBlocker
+                      ? "text-rose-900/80 dark:text-rose-200/85"
+                      : "text-amber-900/80 dark:text-amber-200/85",
+                  )}
+                >
+                  {queueHoldMessage}
+                </div>
+                {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {unconfirmedInterruptThreads.map(({ threadId, label }) => (
+                      <Link
+                        key={threadId}
+                        to="/$environmentId/$threadId"
+                        params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md border bg-background/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent",
+                          isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                        )}
+                      >
+                        {label}
+                      </Link>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              {snapshot?.interruptStopUnconfirmed ? (
+              {interruptStopUnconfirmed ? (
                 <Button
                   type="button"
                   size="xs"
                   variant="outline"
                   disabled={clearingInterruptHold}
-                  className="shrink-0"
+                  className={cn(
+                    "shrink-0 bg-background/80 text-xs",
+                    isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                  )}
                   onClick={() => void handleClearInterruptHold()}
                 >
                   Confirm stopped & release hold
@@ -2582,7 +2625,10 @@ export function VibeBoardPage({
                   type="button"
                   size="xs"
                   variant="outline"
-                  className="shrink-0"
+                  className={cn(
+                    "shrink-0 bg-background/80 text-xs",
+                    isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                  )}
                   onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
                 >
                   Open blocker
@@ -3017,42 +3063,6 @@ export function VibeBoardPage({
             />
           </div>
         ) : null}
-
-        {/* Priority merge blocker alert banner */}
-        {(() => {
-          const priorityBlocker = (snapshot?.items ?? []).find(
-            (item) =>
-              item.mergePriority &&
-              (item.status === "working" ||
-                item.status === "reviewing" ||
-                item.status === "merging"),
-          );
-          if (!priorityBlocker) return null;
-          return (
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-950 dark:text-rose-100 md:px-5">
-              <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-2">
-                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400" />
-                <div className="flex min-w-0 flex-col gap-0.5">
-                  <span className="font-medium">
-                    Other board work is paused until the blocker is resolved.
-                  </span>
-                  <span className="truncate" title={priorityBlocker.title}>
-                    Priority merge blocker · {priorityBlocker.title}
-                  </span>
-                </div>
-              </div>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                className="border-rose-500/40 bg-background/80 text-xs"
-                onClick={(event) => openItem(priorityBlocker.itemId, event.currentTarget)}
-              >
-                Inspect blocker
-              </Button>
-            </div>
-          );
-        })()}
 
         {/* Actionable release bar when passed worktree items await approval */}
         {snapshot?.usesWorktrees && readyToReleaseItems.length > 0 ? (

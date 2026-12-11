@@ -130,7 +130,11 @@ vi.mock("../ProjectFavicon", () => ({
 }));
 
 vi.mock("./VibeItemDetailPanel", () => ({
-  VibeItemDetailPanel: () => null,
+  VibeItemDetailPanel: ({ item }: { item: VibeItem }) => (
+    <div role="dialog" aria-label="Item details">
+      {item.title}
+    </div>
+  ),
 }));
 
 vi.mock("./VibeReleaseDialog", () => ({
@@ -1803,6 +1807,152 @@ describe("VibeBoardPage", () => {
         releaseButton!.click();
       });
       expect(fixture.clearInterruptHold).toHaveBeenCalledTimes(1);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("renders a single unified hold banner when a priority merge blocker is active", async () => {
+    const priorityBlocker: VibeItem = {
+      ...makeItem("merge-blocker", "working"),
+      title: "Fix release conflict",
+      mergePriority: true,
+    };
+    const waitingItem = makeItem("waiting", "queued");
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [priorityBlocker, waitingItem] }),
+    );
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
+      expect(holdRegions).toHaveLength(1);
+      const holdRegion = holdRegions[0]!;
+      expect(holdRegion.textContent).toContain("Priority merge blocker · Fix release conflict");
+      expect(holdRegion.textContent).toContain(
+        "Other board work is paused until the blocker is resolved.",
+      );
+      expect(container.textContent).not.toContain("Queue held for Fix release conflict");
+      expect(container.textContent).not.toContain("Inspect blocker");
+
+      const blockerButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).filter((button) => /Open blocker|Inspect blocker/.test(button.textContent ?? ""));
+      expect(blockerButtons).toHaveLength(1);
+      expect(blockerButtons[0]?.textContent?.trim()).toBe("Open blocker");
+
+      await act(async () => {
+        blockerButtons[0]!.click();
+      });
+      const detailDialog = container.querySelector('[role="dialog"][aria-label="Item details"]');
+      expect(detailDialog?.textContent).toContain("Fix release conflict");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("keeps interrupt-hold controls in the unified banner alongside an active priority merge blocker and in pending-interrupts-only mode", async () => {
+    fixture.clearInterruptHold.mockClear();
+    const workerThreadId = "thread-interrupt-1" as ThreadId;
+    const priorityBlocker: VibeItem = {
+      ...makeItem("merge-blocker-int", "reviewing"),
+      title: "Resolve merge hold",
+      mergePriority: true,
+    };
+    const pausedItem: VibeItem = {
+      ...makeItem("paused-during-merge", "queued"),
+      title: "Interrupted task",
+      workerThreadId,
+    };
+    const baseSnapshot = makeSnapshot({ items: [priorityBlocker, pausedItem] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      pendingInterrupts: true,
+      interruptStopUnconfirmed: true,
+      unconfirmedInterruptThreadIds: [workerThreadId],
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
+      expect(holdRegions).toHaveLength(1);
+      expect(holdRegions[0]?.textContent).toContain("Priority merge blocker · Resolve merge hold");
+      expect(holdRegions[0]?.textContent).toContain("Interrupted task (Builder)");
+      expect(
+        Array.from(container.querySelectorAll("button")).filter(
+          (button) => button.textContent?.trim() === "Open blocker",
+        ),
+      ).toHaveLength(1);
+      expect(
+        Array.from(container.querySelectorAll("button")).filter(
+          (button) => button.textContent?.trim() === "Confirm stopped & release hold",
+        ),
+      ).toHaveLength(1);
+
+      // Pending interrupts without an active blocker item
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ items: [pausedItem] }),
+        pendingInterrupts: true,
+      });
+      await render();
+
+      const interruptOnlyRegions = container.querySelectorAll(
+        '[role="status"][aria-label="Queue hold"]',
+      );
+      expect(interruptOnlyRegions).toHaveLength(1);
+      expect(interruptOnlyRegions[0]?.textContent).toContain("Queue held while chats stop");
+      expect(interruptOnlyRegions[0]?.textContent).toContain(
+        "Waiting for the interrupted chats to stop.",
+      );
+      expect(
+        Array.from(container.querySelectorAll("button")).some(
+          (button) => button.textContent?.trim() === "Open blocker",
+        ),
+      ).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("keeps deploy-recovery blockers labeled as queue holds rather than priority merge blockers while active", async () => {
+    const recoveryBlocker: VibeItem = {
+      ...makeItem("active-recovery", "working"),
+      title: "Fix staging deploy",
+      mergePriority: true,
+      deployRecovery: {
+        releaseId: "release-fixture" as VibeReleaseHistoryEntry["releaseId"],
+        targetBranch: "release/stable",
+        deployThreadId: "deploy-fixture" as ThreadId,
+        failedAt: "2026-12-10T11:00:00.000Z",
+        manual: false,
+      },
+    };
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [recoveryBlocker] }));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const holdRegions = container.querySelectorAll('[role="status"][aria-label="Queue hold"]');
+      expect(holdRegions).toHaveLength(1);
+      expect(holdRegions[0]?.textContent).toContain("Queue held for Fix staging deploy");
+      expect(holdRegions[0]?.textContent).not.toContain("Priority merge blocker");
+      expect(holdRegions[0]?.textContent).toContain(
+        "Other board work is paused until the blocker is resolved.",
+      );
     } finally {
       await unmount();
       container.remove();
