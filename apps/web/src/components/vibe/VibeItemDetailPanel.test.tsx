@@ -467,6 +467,36 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
     fixture.inspectReviewerEdit.mockResolvedValueOnce({
       _tag: "Success",
       value: {
+        diff: "",
+        truncated: false,
+        against: "check-start",
+        checkoutToken,
+        headChanged: true,
+        indexChanged: false,
+        baselineHead: "1".repeat(40),
+        currentHead: "2".repeat(40),
+      },
+    });
+    const { container, unmount } = await renderPanel({ item: pausedItem("review") });
+    try {
+      const diffPanel = container.querySelector<HTMLElement>(`#vibe-diff-panel-${ITEM_ID}`);
+      expect(diffPanel?.hidden).toBe(true);
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(diffPanel?.hidden).toBe(false);
+      expect(diffPanel?.textContent).toContain("HEAD commit changed");
+      expect(diffPanel?.textContent).toContain("without changing working-tree files.");
+      const resume = button(container, "Resume anyway");
+      expect(resume.disabled).toBe(false);
+      expect(resume.getAttribute("aria-describedby")).toBe(`vibe-resume-hint-${ITEM_ID}`);
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("announces commit-blocked failure and moves focus to Retry now across intermediate reviewing state", async () => {
+    fixture.inspectReviewerEdit.mockResolvedValueOnce({
+      _tag: "Success",
+      value: {
         diff: "+file edit",
         truncated: false,
         against: "check-start",
@@ -479,16 +509,22 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
     });
     const { container, rerender, unmount } = await renderPanel({ item: pausedItem("review") });
     try {
-      const diffPanel = container.querySelector<HTMLElement>(`#vibe-diff-panel-${ITEM_ID}`);
-      expect(diffPanel?.hidden).toBe(true);
       await act(async () => button(container, "Inspect checkout changes").click());
-      expect(diffPanel?.hidden).toBe(false);
+      const diffPanel = container.querySelector<HTMLElement>(`#vibe-diff-panel-${ITEM_ID}`);
       expect(diffPanel?.textContent).toContain("HEAD commit changed");
       expect(diffPanel?.querySelector('pre[role="region"]')?.textContent).toBe("+file edit");
-      const resume = button(container, "Resume anyway");
-      expect(resume.disabled).toBe(false);
-      expect(resume.getAttribute("aria-describedby")).toBe(`vibe-resume-hint-${ITEM_ID}`);
-      await act(async () => resume.click());
+      await act(async () => button(container, "Resume anyway").click());
+      // Step 1: immediate post-RPC broadcast while scheduler runs commitAcknowledgedVibeCheckout.
+      await rerender({
+        item: makeItem({
+          status: "reviewing",
+          attention: null,
+        }),
+      });
+      expect(
+        [...container.querySelectorAll('[role="status"]')].map((n) => n.textContent),
+      ).toContain("Work resumed with the accepted checkout.");
+      // Step 2: scheduler asynchronously reports commit hook failure.
       await rerender({
         item: makeItem({
           status: "needs-you",

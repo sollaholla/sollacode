@@ -620,10 +620,18 @@ export const make = Effect.gen(function* () {
             )
               return null;
             const now = yield* nowIso;
+            const releaseAudit =
+              source === "release" && current.releaseAudit?.acknowledgedCheckout !== undefined
+                ? {
+                    targetBranch: current.releaseAudit.targetBranch,
+                    targetCommit: current.releaseAudit.targetCommit,
+                  }
+                : current.releaseAudit;
             const next: VibeItemRecord = {
               ...current,
               status: "needs-you",
               reviewAcknowledgment: null,
+              ...(releaseAudit !== undefined ? { releaseAudit } : {}),
               ...(current.status === "working"
                 ? {
                     promptText: null,
@@ -1875,6 +1883,7 @@ export const make = Effect.gen(function* () {
         const accepted =
           item.reviewAcknowledgment ?? checkoutFromFingerprint(review.workspaceFingerprint);
         const checkout = workingDirectory(item, context);
+        let committedSha: string | null = null;
         if (accepted !== null) {
           const checked = yield* commitAcknowledgedVibeCheckout(boards.git, {
             worktree: checkout,
@@ -1904,6 +1913,7 @@ export const make = Effect.gen(function* () {
             yield* pauseForReviewerEdit(item, "review");
             return;
           }
+          committedSha = checked.success.commit;
         } else if (isWorktree) {
           // Saved verdicts from older releases need an explicit snapshot before landing.
           yield* pauseForReviewerEdit(item, "review", false);
@@ -1912,6 +1922,18 @@ export const make = Effect.gen(function* () {
         if (review.status === "running") {
           const closed = yield* closeReview(review, "passed");
           if (closed === null) return;
+        }
+        if (committedSha !== null && committedSha !== review.reviewedCommit) {
+          const nextCommit = committedSha as VibeReviewRecord["reviewedCommit"];
+          yield* boards
+            .withLock(
+              Effect.gen(function* () {
+                const latest = yield* store.getReview(review.reviewId);
+                if (Option.isNone(latest) || latest.value.reviewedCommit === nextCommit) return;
+                yield* store.saveReview({ ...latest.value, reviewedCommit: nextCommit });
+              }),
+            )
+            .pipe(Effect.ignoreCause({ log: true }));
         }
         if (!isWorktree) {
           const saved = yield* patchItem(item, (latest, now) =>
@@ -2658,7 +2680,8 @@ export const make = Effect.gen(function* () {
               other.itemId !== item.itemId &&
               (other.status === "merging" ||
                 vibeItemAwaitsReviewerEditDecision(other) ||
-                other.attention?.kind === "release-commit-blocked") &&
+                (other.status === "needs-you" &&
+                  other.attention?.kind === "release-commit-blocked")) &&
               other.releaseThreadId === canonicalReleaseId,
           );
           if (busyOnOtherItem) {

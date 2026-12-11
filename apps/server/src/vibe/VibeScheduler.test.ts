@@ -988,9 +988,15 @@ describe("VibeScheduler reviewer-edited decisions", () => {
             assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
           } else {
             assert.strictEqual(after.status, "ready-to-release");
+            const passedReview = Option.getOrThrow(yield* store.getReview(review.reviewId));
+            assert.strictEqual(passedReview.status, "passed");
             assert.strictEqual(
-              Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
-              "passed",
+              passedReview.reviewedCommit,
+              gitOutput(item.worktreePath, "rev-parse", "HEAD"),
+            );
+            assert.strictEqual(
+              gitOutput(item.worktreePath, "show", `${passedReview.reviewedCommit}:app.txt`),
+              "edited by reviewer",
             );
           }
         }),

@@ -202,12 +202,12 @@ interface VibeLightboxHostHandle {
   readonly close: () => void;
 }
 
+const isReviewerEditStaleError = Schema.is(VibeReviewerEditStaleError);
+
 /**
  * Isolates lightbox modal state from live Vibe detail panel updates so incoming
  * progress notes, reviews, or status changes never re-render ExpandedImageDialog.
  */
-const isReviewerEditStaleError = Schema.is(VibeReviewerEditStaleError);
-
 const VibeLightboxHost = memo(function VibeLightboxHost({
   fullScreenMobile,
   hostRef,
@@ -547,7 +547,13 @@ export function VibeItemDetailPanel({
   const [saving, setSaving] = useState(false);
   const decisionInFlight = useRef<string | null>(null);
   const [inFlightPauseId, setInFlightPauseId] = useState<string | null>(null);
-  const pendingDecision = useRef<{ pauseId: string } | null>(null);
+  const pendingDecision = useRef<{
+    readonly pauseId: string;
+    readonly decision: "resume" | "cancel";
+    readonly source: "review" | "release";
+    readonly reviewRound: number;
+    announcedResumed: boolean;
+  } | null>(null);
   const diffRequestSeq = useRef(0);
   const [decisionStatus, setDecisionStatus] = useState("");
   const [expandedDiff, setExpandedDiff] = useState<string | null>(null);
@@ -558,6 +564,7 @@ export function VibeItemDetailPanel({
     stale?: boolean;
   } | null>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
+  const inspectButton = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const titleFocus = useRef<HTMLHeadingElement>(null);
   // Capture the triggering element synchronously on first render, before child Sheet
@@ -628,6 +635,10 @@ export function VibeItemDetailPanel({
     activeItemIdRef.current = item.itemId;
     uploadingAttachmentsRef.current = false;
     setUploadingAttachments(false);
+    pendingDecision.current = null;
+    decisionInFlight.current = null;
+    setInFlightPauseId(null);
+    setDecisionStatus("");
     lightboxRef.current?.close();
   }, [item.itemId]);
 
@@ -704,19 +715,47 @@ export function VibeItemDetailPanel({
   useEffect(() => {
     const pending = pendingDecision.current;
     if (pending === null || pending.pauseId === pauseId) return;
-    pendingDecision.current = null;
     decisionInFlight.current = null;
-    setDecisionStatus(
-      cancelled
-        ? "Attempt cancelled. The checkout was kept and the slot is free."
-        : commitBlocked
-          ? "Could not commit the accepted checkout. Fix the issue and retry, or move the item to the end of the queue."
-          : pauseId
-            ? "The checkout changed again. Review the new pause before continuing."
-            : "Work resumed with the accepted checkout.",
-    );
-    (cancelled || commitBlocked ? retryButton.current : titleFocus.current)?.focus();
-  }, [cancelled, commitBlocked, pauseId]);
+    const awaitingResumeOutcome =
+      pending.decision === "resume" &&
+      item.attention === null &&
+      (pending.source === "release"
+        ? item.status === "merging" && item.releaseDecision === "approved"
+        : (item.status === "reviewing" || item.status === "working") &&
+          item.reviewRound === pending.reviewRound);
+    if (awaitingResumeOutcome) {
+      if (!pending.announcedResumed) {
+        pending.announcedResumed = true;
+        setDecisionStatus("Work resumed with the accepted checkout.");
+        titleFocus.current?.focus();
+      }
+      return;
+    }
+    pendingDecision.current = null;
+    if (cancelled) {
+      setDecisionStatus("Attempt cancelled. The checkout was kept and the slot is free.");
+      retryButton.current?.focus();
+    } else if (commitBlocked) {
+      setDecisionStatus(
+        "Could not commit the accepted checkout. Fix the issue and retry, or move the item to the end of the queue.",
+      );
+      retryButton.current?.focus();
+    } else if (pauseId) {
+      setDecisionStatus("The checkout changed again. Review the new pause before continuing.");
+      (inspectButton.current ?? titleFocus.current)?.focus();
+    } else if (!pending.announcedResumed) {
+      setDecisionStatus("Work resumed with the accepted checkout.");
+      titleFocus.current?.focus();
+    }
+  }, [
+    cancelled,
+    commitBlocked,
+    item.attention,
+    item.releaseDecision,
+    item.reviewRound,
+    item.status,
+    pauseId,
+  ]);
   const canAcceptAsIs =
     !awaitsReviewerEdit &&
     !cancelled &&
@@ -988,7 +1027,13 @@ export function VibeItemDetailPanel({
     const itemRef = { itemId: item.itemId, pauseId };
     decisionInFlight.current = pauseId;
     setInFlightPauseId(pauseId);
-    pendingDecision.current = { pauseId };
+    pendingDecision.current = {
+      pauseId,
+      decision,
+      source: editPause.source,
+      reviewRound: item.reviewRound,
+      announcedResumed: false,
+    };
     setDecisionStatus("");
     setSaving(true);
     setDecisionError(null);
@@ -1287,6 +1332,7 @@ export function VibeItemDetailPanel({
                       type="button"
                       size="xs"
                       variant="outline"
+                      ref={inspectButton}
                       aria-expanded={diffExpanded}
                       aria-controls={`vibe-diff-panel-${item.itemId}`}
                       onClick={() => {
@@ -1333,7 +1379,7 @@ export function VibeItemDetailPanel({
                         <div className="min-w-0 space-y-1">
                           <p>
                             {currentDiff.result.against === "check-start"
-                              ? `Changes since the ${editPause.source === "release" ? "release audit" : "review"} began`
+                              ? `Changes since the ${editPause.source === "release" ? "release audit" : "review"} began.`
                               : currentDiff.result.against === "check-start-commit"
                                 ? `Changes against the commit at the start of the ${editPause.source === "release" ? "release audit" : "review"}. The original checkout snapshot is unavailable.`
                                 : "Changes against the current Git commit. The original checkout snapshot is unavailable."}
