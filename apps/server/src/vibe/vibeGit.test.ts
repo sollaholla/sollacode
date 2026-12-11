@@ -4,9 +4,13 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
+import { ServerConfig } from "../config.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import {
   cleanUpVibeItem,
   detectVibeWorkspace,
@@ -18,6 +22,7 @@ import {
   workspaceFingerprint,
   type VibeGitRunner,
 } from "./vibeGit.ts";
+import { makeVibeGitRunner } from "./vibeGitRunner.ts";
 
 // Real git against a throwaway repository: these paths only ever touch the
 // temp directory each test creates.
@@ -329,6 +334,88 @@ describe("inspectVibeItemChanges", () => {
       expect(conflicted.mergeStatus).toBe("conflict");
       expect(conflicted.conflictFiles).toContain("app.txt");
       expect(git(worktree, "status", "--porcelain=v1")).toBe("");
+    }),
+  );
+
+  it.effect(
+    "truncates diffs exceeding 240 KB cleanly via makeVibeGitRunner instead of failing preview",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        // > 260 KB unified diff exceeds the 240,000-byte preview cap.
+        const largeBody = Array.from(
+          { length: 4_000 },
+          (_, index) => `line-${String(index).padStart(4, "0")}-${"x".repeat(60)}`,
+        ).join("\n");
+        write(worktree, "large.txt", `${largeBody}\n`);
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "add large generated file");
+
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const productionRunner = makeVibeGitRunner(driver);
+        const inspected = yield* inspectVibeItemChanges(productionRunner, {
+          worktree,
+          baseBranch: "main",
+        });
+
+        expect(inspected.commits).toHaveLength(1);
+        expect(inspected.commits[0]?.subject).toBe("add large generated file");
+        expect(inspected.files).toEqual([
+          expect.objectContaining({
+            path: "large.txt",
+            status: "added",
+            additions: 4_000,
+            deletions: 0,
+          }),
+        ]);
+        expect(inspected.totalAdditions).toBe(4_000);
+        expect(inspected.totalDeletions).toBe(0);
+        expect(inspected.mergeStatus).toBe("clean");
+        expect(inspected.diffTruncated).toBe(true);
+        expect(inspected.diff.length).toBeGreaterThan(0);
+        expect(inspected.diff.length).toBeLessThanOrEqual(120_000);
+      }).pipe(
+        Effect.provide(
+          GitVcsDriver.layer.pipe(
+            Layer.provide(
+              ServerConfig.layerTest(process.cwd(), { prefix: "vibe-git-preview-test-" }),
+            ),
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      ),
+  );
+
+  it.effect("marks diffTruncated when stdoutTruncated is reported for shorter UTF-8 output", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const worktree = makeItemWorktree();
+      write(worktree, "app.txt", "line one\nupdated\n");
+      git(worktree, "add", "--all");
+      git(worktree, "commit", "--message", "update app");
+
+      let sawAllowTruncation = false;
+      const truncatingRunner: VibeGitRunner = {
+        run: (cwd, args, options) =>
+          Effect.sync(() => {
+            const result = runGit(cwd, args);
+            if (args[0] === "diff" && args.includes("--no-color")) {
+              sawAllowTruncation = options?.allowTruncation === true;
+              return { ...result, stdoutTruncated: true };
+            }
+            return result;
+          }),
+        createWorktree: runner.createWorktree,
+      };
+
+      const inspected = yield* inspectVibeItemChanges(truncatingRunner, {
+        worktree,
+        baseBranch: "main",
+      });
+      expect(sawAllowTruncation).toBe(true);
+      expect(inspected.diffTruncated).toBe(true);
+      expect(inspected.files).toHaveLength(1);
     }),
   );
 });

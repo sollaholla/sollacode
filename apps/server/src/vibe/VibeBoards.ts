@@ -2070,17 +2070,45 @@ export const make = Effect.gen(function* () {
         }
         const board = yield* ensureBoard(item.projectId);
         const now = yield* nowIso;
-        if (item.attention.kind === "merge-blocked") {
+        const isReleaseAttention =
+          item.attention.kind === "merge-blocked" ||
+          (item.releaseApprovedAt !== null &&
+            item.attention.kind !== "reviewer-edited" &&
+            (item.releaseThreadId !== null ||
+              item.attention.message.startsWith("Release ") ||
+              item.attention.message.startsWith(
+                "There is no model configured for the Release Agent",
+              )));
+        if (isReleaseAttention) {
           yield* requireActivation(item.projectId, itemId);
-          // The work already passed review; only the merge is retried.
+          // The work already passed review; only the merge / Release Agent audit is retried.
+          const keepApprovedDecision = item.releaseDecision === "approved";
           const next: VibeItemRecord = {
             ...item,
             status: "merging",
             attention: null,
+            ...(keepApprovedDecision
+              ? {}
+              : {
+                  releaseThreadId: null,
+                  releaseDecision: null,
+                  releasePromptMessageId: null,
+                  releasePromptDispatchedAt: null,
+                  releasePromptAttempts: 0,
+                  releaseWorkspaceFingerprint: null,
+                  releaseNudgedAt: null,
+                  releaseConflictFiles: [],
+                }),
             updatedAt: now,
           };
           yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("retrying the item")));
-          yield* addNote({ item, kind: "system", text: "Retrying the merge." });
+          yield* addNote({
+            item,
+            kind: "system",
+            text: keepApprovedDecision
+              ? "Retrying the merge."
+              : "Retrying the release audit and merge.",
+          });
           return next;
         }
         const bounds = yield* store

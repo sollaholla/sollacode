@@ -7,14 +7,20 @@ import {
 } from "@t3tools/contracts";
 import { THREAD_CACHE_MAX_CHARS } from "@t3tools/client-runtime/platform/thread-cache-format";
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
-import { ConnectionCatalogDocument, EnvironmentCacheStore } from "@t3tools/client-runtime/platform";
+import {
+  ConnectionCatalogDocument,
+  ConnectionRegistrationStore,
+  ConnectionTargetStore,
+  DeferredThreadCommandStore,
+  EnvironmentCacheStore,
+} from "@t3tools/client-runtime/platform";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { afterEach, vi } from "vite-plus/test";
 
-import { connectionStorageLayer, makeCatalogBackend, makeCatalogStore } from "./storage";
+import { connectionStorageLayer, makeCatalogStore } from "./storage";
 
 const emptyCatalog = {
   schemaVersion: 1,
@@ -64,9 +70,10 @@ describe("makeCatalogStore", () => {
   );
 });
 
-describe("makeCatalogBackend", () => {
+describe("desktop connection storage", () => {
   it.effect("fails writes when desktop secure storage declines the catalog", () =>
     Effect.gen(function* () {
+      installFailedIndexedDb();
       const setConnectionCatalog = vi.fn().mockResolvedValue(false);
       vi.stubGlobal("window", {
         desktopBridge: {
@@ -74,13 +81,73 @@ describe("makeCatalogBackend", () => {
           setConnectionCatalog,
         },
       });
-      const backend = makeCatalogBackend({} as IDBDatabase);
+      yield* Effect.gen(function* () {
+        const registrations = yield* ConnectionRegistrationStore;
+        const error = yield* registrations
+          .remove({
+            _tag: "PrimaryConnectionTarget",
+            environmentId: cacheEnvironmentId,
+            label: "Local",
+            httpBaseUrl: "http://localhost:3773",
+            wsBaseUrl: "ws://localhost:3773",
+          })
+          .pipe(Effect.flip);
+        expect(error.message).toContain("Desktop secure storage is unavailable");
+        expect(setConnectionCatalog).toHaveBeenCalled();
+      }).pipe(Effect.provide(connectionStorageLayer));
+    }),
+  );
 
-      const error = yield* backend.write("{}").pipe(Effect.flip);
+  it.effect(
+    "uses the desktop catalog and treats snapshots as cache misses when IndexedDB fails",
+    () =>
+      Effect.gen(function* () {
+        installFailedIndexedDb();
+        const getConnectionCatalog = vi.fn().mockResolvedValue(null);
+        vi.stubGlobal("window", {
+          desktopBridge: { getConnectionCatalog, setConnectionCatalog: vi.fn() },
+        });
 
-      expect(error).toBeInstanceOf(ConnectionTransientError);
-      expect(error.message).toContain("Desktop secure storage is unavailable");
-      expect(setConnectionCatalog).toHaveBeenCalledWith("{}");
+        yield* Effect.gen(function* () {
+          const targets = yield* ConnectionTargetStore;
+          const cache = yield* EnvironmentCacheStore;
+          const queue = yield* DeferredThreadCommandStore;
+
+          expect(yield* targets.list).toEqual([]);
+          expect(getConnectionCatalog).toHaveBeenCalledOnce();
+          expect(yield* cache.loadShell(cacheEnvironmentId)).toEqual(Option.none());
+          expect(yield* cache.loadThread(cacheEnvironmentId, cacheThreadId)).toEqual(Option.none());
+          yield* cache.saveThread(cacheEnvironmentId, threadSnapshot);
+          yield* cache.clear(cacheEnvironmentId);
+          const error = yield* queue.clear(cacheEnvironmentId).pipe(Effect.flip);
+          expect(error.message).toContain("Desktop IndexedDB is unavailable");
+        }).pipe(Effect.provide(connectionStorageLayer));
+      }),
+  );
+
+  it.effect("surfaces the open failure when the browser catalog also depends on IndexedDB", () =>
+    Effect.gen(function* () {
+      installFailedIndexedDb();
+      vi.stubGlobal("window", {});
+      const error = yield* Effect.provide(ConnectionTargetStore, connectionStorageLayer).pipe(
+        Effect.flip,
+      );
+      expect(error.message).toContain("Injected IndexedDB transaction failure");
+    }),
+  );
+
+  it.effect("reports a synchronous cache transaction failure as a recoverable read error", () =>
+    Effect.gen(function* () {
+      const { database } = installMemoryIndexedDb();
+      vi.spyOn(database, "transaction").mockImplementation(() => {
+        throw new DOMException("Injected closed database", "InvalidStateError");
+      });
+      yield* Effect.gen(function* () {
+        const cache = yield* EnvironmentCacheStore;
+        const error = yield* cache.loadShell(cacheEnvironmentId).pipe(Effect.flip);
+        expect(error.operation).toBe("load-shell");
+        expect(error.message).toContain("Injected closed database");
+      }).pipe(Effect.provide(connectionStorageLayer));
     }),
   );
 });
@@ -112,6 +179,18 @@ const threadSnapshot: OrchestrationThreadDetailSnapshot = {
     session: null,
   },
 };
+
+function installFailedIndexedDb() {
+  vi.stubGlobal("indexedDB", {
+    open() {
+      const request = Object.assign(new EventTarget(), {
+        error: new DOMException("Injected IndexedDB transaction failure", "UnknownError"),
+      });
+      queueMicrotask(() => request.dispatchEvent(new Event("error")));
+      return request;
+    },
+  });
+}
 
 function installMemoryIndexedDb() {
   vi.stubGlobal("window", {});
@@ -153,7 +232,7 @@ function installMemoryIndexedDb() {
       return request;
     },
   });
-  return { values, removed };
+  return { database, values, removed };
 }
 
 const threadCacheId = `thread:${cacheEnvironmentId}:${cacheThreadId}`;

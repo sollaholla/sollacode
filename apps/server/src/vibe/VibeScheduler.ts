@@ -51,6 +51,7 @@ import type {
   VibeItemRecord,
   VibeReleaseRecord,
   VibeReviewRecord,
+  VibeThreadState,
 } from "../persistence/Services/VibeStore.ts";
 import {
   makeInitialReleaseRecord,
@@ -99,6 +100,8 @@ export const VIBE_SETTLE_STABLE_MS = 3_000;
 export const VIBE_PROMPT_START_STALL_MS = 120_000;
 /** Re-sends of one prompt before the item needs the person. */
 export const VIBE_MAX_PROMPT_RETRIES = 2;
+/** Automatic restarts of a Release Agent audit if its chat is archived or deleted mid-audit. */
+export const VIBE_MAX_RELEASE_THREAD_RECOVERIES = 2;
 /** A worker that stopped without handing in is given this long to be continued by Agent mode. */
 export const VIBE_NO_SUBMIT_GRACE_MS = 60_000;
 /** An errored turn is given this long for the provider's own retries before the item needs the person. */
@@ -199,11 +202,42 @@ export const make = Effect.gen(function* () {
   const settleThreadAttempts = new Map<string, number>();
   /** Threads whose bounded final summary has already been persisted onto the Vibe item. */
   const summarizedSettledThreads = new Set<string>();
+  /** Per merging item: consecutive missing-thread recoveries to bound automatic restarts. */
+  const releaseMissingThreadRecoveries = new Map<string, number>();
   const MAX_DONE_SETTLE_ATTEMPTS = 5;
   const VIBE_ARCHIVED_CHAT_SUMMARY_MAX_LENGTH = 1_200;
 
   const getShell = (threadId: ThreadId) =>
     projections.getThreadShellById(threadId).pipe(Effect.orElseSucceed(() => Option.none()));
+
+  const getThreadState = (threadId: ThreadId) =>
+    store.getThreadState(threadId).pipe(Effect.orElseSucceed((): VibeThreadState => "absent"));
+
+  /**
+   * Resolves whether a deterministic reusable Vibe thread ID (`vibe-release:`,
+   * `vibe-review:`, `vibe-advisor:`) can be reused, created for the first time,
+   * or must be skipped because it was archived or deleted.
+   *
+   * `getThreadShellById` only returns active (non-archived, non-deleted) rows,
+   * so `Option.none()` alone cannot distinguish a never-created thread from an
+   * archived or deleted one whose deterministic `vibe-thread:<id>` receipt still
+   * exists.
+   */
+  const resolveReusableThread = Effect.fn("VibeScheduler.resolveReusableThread")(function* (
+    canonicalId: ThreadId,
+  ) {
+    const shell = yield* getShell(canonicalId);
+    if (Option.isSome(shell)) {
+      return shell.value.archivedAt === null
+        ? ({ kind: "reuse-active", shell: shell.value } as const)
+        : ({ kind: "unavailable", state: "archived" } as const);
+    }
+    const state = yield* getThreadState(canonicalId);
+    if (state === "absent") {
+      return { kind: "create-canonical" } as const;
+    }
+    return { kind: "unavailable", state } as const;
+  });
 
   /**
    * Preserves a bounded snapshot of a Vibe chat's final assistant output on its
@@ -954,8 +988,8 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       if (board.reuseChats !== false) {
         const canonical = ThreadId.make(`${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}`);
-        const shell = yield* getShell(canonical);
-        if (Option.isNone(shell) || shell.value.archivedAt === null) {
+        const reusable = yield* resolveReusableThread(canonical);
+        if (reusable.kind === "reuse-active" || reusable.kind === "create-canonical") {
           return canonical;
         }
       }
@@ -1119,6 +1153,11 @@ export const make = Effect.gen(function* () {
   const sendWorkerPrompt = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       if (item.workerThreadId === null) return;
+      if (Option.isNone(yield* getShell(item.workerThreadId))) {
+        // Defer to stepWorking, which cleanly replaces archived/deleted idle Builder chats.
+        yield* boards.wake;
+        return;
+      }
       const text = item.promptText ?? (yield* defaultWorkerPrompt(item, board, context));
       const seq = item.promptSeq + 1;
       const messageId = MessageId.make(`${VIBE_PROMPT_MESSAGE_ID_PREFIX}${item.itemId}:${seq}`);
@@ -1167,12 +1206,12 @@ export const make = Effect.gen(function* () {
       let reusingWarmReviewer = false;
       if (board.reuseChats !== false) {
         const canonical = ThreadId.make(`${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}`);
-        const existingShell = yield* getShell(canonical);
-        if (Option.isNone(existingShell)) {
+        const reusable = yield* resolveReusableThread(canonical);
+        if (reusable.kind === "create-canonical") {
           reviewerThreadId = canonical;
-        } else if (existingShell.value.archivedAt === null) {
+        } else if (reusable.kind === "reuse-active") {
           reviewerThreadId = canonical;
-          reusingWarmReviewer = existingShell.value.latestTurn !== null;
+          reusingWarmReviewer = reusable.shell.latestTurn !== null;
         } else {
           reviewerThreadId = ThreadId.make(
             `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}:${round}:${randomSuffix()}`,
@@ -1387,26 +1426,80 @@ export const make = Effect.gen(function* () {
             });
             return;
           }
-          const reuseAsSideChat = board.reuseChats !== false && item.workerThreadId !== null;
-          const created = yield* createChat({
-            threadId: advisorThreadId,
-            item,
-            title: reuseAsSideChat
-              ? `Advisor: ${item.title}`
-              : `Advisor (${reason === "stuck" ? "recovery" : "start"}): ${item.title}`,
-            modelSelection,
-            context,
-            ...(reuseAsSideChat
-              ? { isSideChat: true, sideChatParentThreadId: item.workerThreadId }
-              : {}),
-          }).pipe(Effect.result);
-          if (created._tag === "Failure") {
+          const workerShell = item.workerThreadId
+            ? yield* getShell(item.workerThreadId)
+            : Option.none();
+          const reuseAsSideChat =
+            board.reuseChats !== false &&
+            item.workerThreadId !== null &&
+            Option.isSome(workerShell) &&
+            workerShell.value.archivedAt === null;
+          let targetAdvisorThreadId = advisorThreadId;
+          let currentItem = item;
+          const plannedState = yield* getThreadState(advisorThreadId);
+          if (plannedState !== "absent") {
+            const freshId = ThreadId.make(
+              `${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}:${reason}:${randomSuffix()}`,
+            );
+            const replaced = yield* patchItem(item, (latest, now) =>
+              latest.status === "working" &&
+              latest.advisorThreadId === advisorThreadId &&
+              latest.advisorPromptDispatchedAt === null
+                ? { ...latest, advisorThreadId: freshId, updatedAt: now }
+                : null,
+            );
+            if (replaced === null) return;
+            currentItem = replaced;
+            targetAdvisorThreadId = freshId;
+          }
+          const openAdvisorChat = (threadId: ThreadId) =>
+            createChat({
+              threadId,
+              item: currentItem,
+              title: reuseAsSideChat
+                ? `Advisor: ${currentItem.title}`
+                : `Advisor (${reason === "stuck" ? "recovery" : "start"}): ${currentItem.title}`,
+              modelSelection,
+              context,
+              ...(reuseAsSideChat
+                ? { isSideChat: true, sideChatParentThreadId: currentItem.workerThreadId }
+                : {}),
+            }).pipe(Effect.result);
+          let created = yield* openAdvisorChat(targetAdvisorThreadId);
+          let createdShell =
+            created._tag === "Success" ? yield* getShell(targetAdvisorThreadId) : Option.none();
+          if (
+            (created._tag === "Failure" || Option.isNone(createdShell)) &&
+            plannedState === "absent" &&
+            targetAdvisorThreadId === advisorThreadId
+          ) {
+            const freshId = ThreadId.make(
+              `${VIBE_ADVISOR_THREAD_ID_PREFIX}${item.itemId}:${reason}:${randomSuffix()}`,
+            );
+            const replaced = yield* patchItem(currentItem, (latest, now) =>
+              latest.status === "working" &&
+              latest.advisorThreadId === advisorThreadId &&
+              latest.advisorPromptDispatchedAt === null
+                ? { ...latest, advisorThreadId: freshId, updatedAt: now }
+                : null,
+            );
+            if (replaced === null) return;
+            currentItem = replaced;
+            targetAdvisorThreadId = freshId;
+            created = yield* openAdvisorChat(targetAdvisorThreadId);
+            createdShell =
+              created._tag === "Success" ? yield* getShell(targetAdvisorThreadId) : Option.none();
+          }
+          if (created._tag === "Failure" || Option.isNone(createdShell)) {
             yield* finishAdvisor({
-              item,
+              item: currentItem,
               board,
               context,
               guidance: null,
-              fallbackNote: `Advisor chat could not be opened (${created.failure.message}); continuing with builder.`,
+              fallbackNote:
+                created._tag === "Failure"
+                  ? `Advisor chat could not be opened (${created.failure.message}); continuing with builder.`
+                  : "Advisor chat was not active after creation; continuing with builder.",
             });
           }
           return;
@@ -1501,15 +1594,20 @@ export const make = Effect.gen(function* () {
       switch (observed.kind) {
         case "busy":
           return;
-        case "missing-thread":
+        case "missing-thread": {
+          const advisorState = yield* getThreadState(advisorThreadId);
           yield* finishAdvisor({
             item,
             board,
             context,
             guidance: null,
-            fallbackNote: "Advisor chat was deleted; continuing with builder.",
+            fallbackNote:
+              advisorState === "archived"
+                ? "Advisor chat was archived; continuing with builder."
+                : "Advisor chat was deleted; continuing with builder.",
           });
           return;
+        }
         case "not-started": {
           if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
           if (item.advisorPromptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
@@ -1640,28 +1738,81 @@ export const make = Effect.gen(function* () {
       }
       const shell = yield* getShell(item.workerThreadId);
       if (Option.isNone(shell)) {
+        const workerState = yield* getThreadState(item.workerThreadId);
         if (item.promptMessageId === null) {
-          // Created a moment ago and not projected yet, or the create never
-          // landed: re-sending it is safe, the command receipt dedupes it.
           const modelSelection = yield* resolveModel(board, context);
           if (modelSelection === null) return;
-          yield* createChat({
-            threadId: item.workerThreadId,
-            item,
-            title: item.title,
+          if (workerState === "absent") {
+            // Created a moment ago and not projected yet, or the create never
+            // landed: re-sending it is safe, the command receipt dedupes it.
+            const created = yield* createChat({
+              threadId: item.workerThreadId,
+              item,
+              title: item.title,
+              modelSelection,
+              context,
+            }).pipe(Effect.result);
+            if (created._tag === "Failure") {
+              yield* needsYou(
+                item,
+                "setup-failed",
+                `Could not open the item's chat: ${created.failure.message}`,
+              );
+              return;
+            }
+            if (Option.isSome(yield* getShell(item.workerThreadId))) {
+              return;
+            }
+          }
+          // The previous Builder chat was archived or deleted (or its receipt
+          // deduplicated against an unavailable thread): open a fresh chat in
+          // the same workspace so work continues cleanly without hanging.
+          const freshWorkerThreadId = ThreadId.make(
+            `${VIBE_WORKER_THREAD_ID_PREFIX}${item.itemId}:${randomSuffix()}`,
+          );
+          const replaced = yield* patchItem(item, (latest, now) =>
+            latest.status === "working" &&
+            latest.workerThreadId === item.workerThreadId &&
+            latest.promptMessageId === null
+              ? { ...latest, workerThreadId: freshWorkerThreadId, updatedAt: now }
+              : null,
+          );
+          if (replaced === null) return;
+          const createdFresh = yield* createChat({
+            threadId: freshWorkerThreadId,
+            item: replaced,
+            title: replaced.title,
             modelSelection,
             context,
-          }).pipe(
-            Effect.catch((error) =>
-              needsYou(item, "setup-failed", `Could not open the item's chat: ${error.message}`),
-            ),
+          }).pipe(Effect.result);
+          if (
+            createdFresh._tag === "Failure" ||
+            Option.isNone(yield* getShell(freshWorkerThreadId))
+          ) {
+            yield* needsYou(
+              replaced,
+              "setup-failed",
+              createdFresh._tag === "Failure"
+                ? `Could not open a replacement chat for the item: ${createdFresh.failure.message}`
+                : "Could not open a replacement chat for the item.",
+            );
+            return;
+          }
+          yield* note(
+            replaced,
+            workerState === "archived"
+              ? "Builder chat was archived; continuing in a fresh chat in the same workspace."
+              : "Builder chat was deleted; continuing in a fresh chat in the same workspace.",
           );
+          yield* boards.wake;
           return;
         }
         yield* needsYou(
           item,
           "chat-deleted",
-          "The item's chat was deleted. Retry to continue in a new chat; the work so far is kept.",
+          workerState === "archived"
+            ? "The item's chat was archived. Retry to continue in a new chat; the work so far is kept."
+            : "The item's chat was deleted. Retry to continue in a new chat; the work so far is kept.",
         );
         return;
       }
@@ -1730,7 +1881,17 @@ export const make = Effect.gen(function* () {
         dispatchedAt: item.promptDispatchedAt,
       });
       switch (observed.kind) {
-        case "missing-thread":
+        case "missing-thread": {
+          const workerState = yield* getThreadState(item.workerThreadId);
+          yield* needsYou(
+            item,
+            "chat-deleted",
+            workerState === "archived"
+              ? "The item's chat was archived. Retry to continue in a new chat; the work so far is kept."
+              : "The item's chat was deleted. Retry to continue in a new chat; the work so far is kept.",
+          );
+          return;
+        }
         case "busy":
           return;
         case "not-started": {
@@ -2111,25 +2272,66 @@ export const make = Effect.gen(function* () {
             yield* needsYou(item, "setup-failed", "There is no model to run the reviewer.");
             return;
           }
-          const reuseAsSideChat = board.reuseChats !== false && item.workerThreadId !== null;
-          const created = yield* createChat({
-            threadId: review.reviewerThreadId,
-            item,
-            title: reuseAsSideChat
-              ? `Reviewer: ${item.title}`
-              : `Review ${review.round}: ${item.title}`,
-            modelSelection,
-            context,
-            ...(reuseAsSideChat
-              ? { isSideChat: true, sideChatParentThreadId: item.workerThreadId }
-              : {}),
-          }).pipe(Effect.result);
-          if (created._tag === "Failure") {
+          const reuseAsSideChat =
+            board.reuseChats !== false &&
+            item.workerThreadId !== null &&
+            Option.isSome(workerShell) &&
+            workerShell.value.archivedAt === null;
+          let targetReviewerThreadId = review.reviewerThreadId;
+          const plannedState = yield* getThreadState(review.reviewerThreadId);
+          if (plannedState !== "absent") {
+            const freshId = ThreadId.make(
+              `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}:${review.round}:${randomSuffix()}`,
+            );
+            const updatedReview = yield* patchReview(review, (current) => ({
+              ...current,
+              reviewerThreadId: freshId,
+            }));
+            if (updatedReview === null) return;
+            targetReviewerThreadId = freshId;
+          }
+          const openReviewerChat = (threadId: ThreadId) =>
+            createChat({
+              threadId,
+              item,
+              title: reuseAsSideChat
+                ? `Reviewer: ${item.title}`
+                : `Review ${review.round}: ${item.title}`,
+              modelSelection,
+              context,
+              ...(reuseAsSideChat
+                ? { isSideChat: true, sideChatParentThreadId: item.workerThreadId }
+                : {}),
+            }).pipe(Effect.result);
+          let created = yield* openReviewerChat(targetReviewerThreadId);
+          let createdShell =
+            created._tag === "Success" ? yield* getShell(targetReviewerThreadId) : Option.none();
+          if (
+            (created._tag === "Failure" || Option.isNone(createdShell)) &&
+            plannedState === "absent" &&
+            targetReviewerThreadId === review.reviewerThreadId
+          ) {
+            const freshId = ThreadId.make(
+              `${VIBE_REVIEW_THREAD_ID_PREFIX}${item.itemId}:${review.round}:${randomSuffix()}`,
+            );
+            const updatedReview = yield* patchReview(review, (current) => ({
+              ...current,
+              reviewerThreadId: freshId,
+            }));
+            if (updatedReview === null) return;
+            targetReviewerThreadId = freshId;
+            created = yield* openReviewerChat(targetReviewerThreadId);
+            createdShell =
+              created._tag === "Success" ? yield* getShell(targetReviewerThreadId) : Option.none();
+          }
+          if (created._tag === "Failure" || Option.isNone(createdShell)) {
             yield* closeReview(review, "invalid");
             yield* needsYou(
               item,
               "setup-failed",
-              `Could not open the reviewer's chat: ${created.failure.message}`,
+              created._tag === "Failure"
+                ? `Could not open the reviewer's chat: ${created.failure.message}`
+                : "The reviewer's chat was not active after creation.",
             );
           }
           // Prompt it once the new chat is projected.
@@ -2207,15 +2409,19 @@ export const make = Effect.gen(function* () {
       switch (observed.kind) {
         case "busy":
           return;
-        case "missing-thread":
+        case "missing-thread": {
+          const reviewerState = yield* getThreadState(review.reviewerThreadId);
           yield* closeReview(review, "invalid");
           // A reviewer fault: retrying keeps the worker's chat and starts a fresh review.
           yield* needsYou(
             item,
             "review-not-submitted",
-            "The reviewer's chat was deleted before it submitted grades.",
+            reviewerState === "archived"
+              ? "The reviewer's chat was archived before it submitted grades."
+              : "The reviewer's chat was deleted before it submitted grades.",
           );
           return;
+        }
         case "not-started": {
           if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
           if (review.promptAttempts >= VIBE_MAX_PROMPT_RETRIES) {
@@ -2657,12 +2863,12 @@ export const make = Effect.gen(function* () {
             // Serialize audits on the shared Release Agent chat so prompt cache stays intact.
             return;
           }
-          const existingShell = yield* getShell(canonicalReleaseId);
-          if (Option.isNone(existingShell)) {
+          const reusable = yield* resolveReusableThread(canonicalReleaseId);
+          if (reusable.kind === "create-canonical") {
             reuseReleaseThreadId = canonicalReleaseId;
-          } else if (existingShell.value.archivedAt === null) {
+          } else if (reusable.kind === "reuse-active") {
             reuseReleaseThreadId = canonicalReleaseId;
-            reuseExistingReleaseShell = existingShell.value;
+            reuseExistingReleaseShell = reusable.shell;
           }
         }
 
@@ -2719,21 +2925,64 @@ export const make = Effect.gen(function* () {
             grades: entry.grades,
           }));
 
-        const releaseThreadId =
+        const createFreshReleaseChat = () =>
+          Effect.gen(function* () {
+            const freshId = ThreadId.make(
+              `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.itemId}:${randomSuffix()}`,
+            );
+            const createdFresh = yield* createChat({
+              threadId: freshId,
+              item,
+              title: `Release (${targetBranch}): ${item.title}`,
+              modelSelection: releaseModel,
+              context,
+              forceProjectWorkspace: false,
+            }).pipe(Effect.result);
+            if (createdFresh._tag === "Failure") {
+              return { ok: false as const, message: createdFresh.failure.message };
+            }
+            const freshShell = yield* getShell(freshId);
+            if (Option.isNone(freshShell)) {
+              return {
+                ok: false as const,
+                message: "The new Release Agent chat was not active after creation.",
+              };
+            }
+            return { ok: true as const, threadId: freshId };
+          });
+
+        let releaseThreadId =
           reuseReleaseThreadId ??
           ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${item.itemId}:${randomSuffix()}`);
+        let usingExistingReleaseChat = false;
         if (reuseExistingReleaseShell !== null) {
-          if (!sameModelSelection(reuseExistingReleaseShell.modelSelection, releaseModel)) {
-            yield* engine
-              .dispatch({
-                type: "thread.meta.update",
-                commandId: CommandId.make(
-                  `vibe-release-model:${releaseThreadId}:${randomSuffix()}`,
-                ),
-                threadId: releaseThreadId,
-                modelSelection: releaseModel,
-              })
-              .pipe(Effect.ignoreCause({ log: true }));
+          // Re-verify the reused chat stayed active while git prepared the merge.
+          const currentReuseShell = yield* getShell(releaseThreadId);
+          if (Option.isSome(currentReuseShell) && currentReuseShell.value.archivedAt === null) {
+            usingExistingReleaseChat = true;
+            if (!sameModelSelection(currentReuseShell.value.modelSelection, releaseModel)) {
+              yield* engine
+                .dispatch({
+                  type: "thread.meta.update",
+                  commandId: CommandId.make(
+                    `vibe-release-model:${releaseThreadId}:${randomSuffix()}`,
+                  ),
+                  threadId: releaseThreadId,
+                  modelSelection: releaseModel,
+                })
+                .pipe(Effect.ignoreCause({ log: true }));
+            }
+          } else {
+            const fallback = yield* createFreshReleaseChat();
+            if (!fallback.ok) {
+              yield* needsYou(
+                item,
+                "merge-blocked",
+                `Could not start Release Agent chat: ${fallback.message}`,
+              );
+              return;
+            }
+            releaseThreadId = fallback.threadId;
           }
         } else {
           const created = yield* createChat({
@@ -2747,13 +2996,33 @@ export const make = Effect.gen(function* () {
             context,
             forceProjectWorkspace: reuseReleaseThreadId !== null,
           }).pipe(Effect.result);
-          if (created._tag === "Failure") {
-            yield* needsYou(
-              item,
-              "setup-failed",
-              `Could not start Release Agent chat: ${created.failure.message}`,
-            );
-            return;
+          const createdShell =
+            created._tag === "Success" ? yield* getShell(releaseThreadId) : Option.none();
+          if (created._tag === "Failure" || Option.isNone(createdShell)) {
+            if (reuseReleaseThreadId !== null) {
+              // The canonical Release Agent chat could not be created or stayed
+              // archived/deleted (for example, via a deduplicated receipt):
+              // recover cleanly with a fresh per-item Release Agent chat.
+              const fallback = yield* createFreshReleaseChat();
+              if (!fallback.ok) {
+                yield* needsYou(
+                  item,
+                  "merge-blocked",
+                  `Could not start Release Agent chat: ${fallback.message}`,
+                );
+                return;
+              }
+              releaseThreadId = fallback.threadId;
+            } else {
+              yield* needsYou(
+                item,
+                "merge-blocked",
+                created._tag === "Failure"
+                  ? `Could not start Release Agent chat: ${created.failure.message}`
+                  : "Release Agent chat was not active after creation.",
+              );
+              return;
+            }
           }
         }
         settleSeen.delete(releaseThreadId);
@@ -2794,23 +3063,62 @@ export const make = Effect.gen(function* () {
             : null,
         );
         if (saved === null) return;
-        const dispatched = yield* dispatchTurn({
+        let activeSaved = saved;
+        let dispatched = yield* dispatchTurn({
           commandId: `vibe-release-send:${releaseThreadId}:${randomSuffix()}`,
           threadId: releaseThreadId,
           messageId: promptMessageId,
           text: prompt,
           modelSelection: releaseModel,
         }).pipe(Effect.result);
+        if (
+          dispatched._tag === "Failure" &&
+          usingExistingReleaseChat &&
+          Option.isNone(yield* getShell(releaseThreadId))
+        ) {
+          // The reused canonical chat disappeared right as we dispatched: swap to a fresh chat.
+          const fallback = yield* createFreshReleaseChat();
+          if (fallback.ok) {
+            const retryMsgId = MessageId.make(
+              `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release:${item.itemId}:${randomSuffix()}`,
+            );
+            const swapped = yield* patchItem(saved, (latest, ts) =>
+              latest.status === "merging" && latest.releaseThreadId === releaseThreadId
+                ? {
+                    ...latest,
+                    releaseThreadId: fallback.threadId,
+                    releasePromptMessageId: retryMsgId,
+                    releasePromptDispatchedAt: ts,
+                    releasePromptAttempts: 1,
+                    updatedAt: ts,
+                  }
+                : null,
+            );
+            if (swapped !== null) {
+              activeSaved = swapped;
+              releaseThreadId = fallback.threadId;
+              settleSeen.delete(releaseThreadId);
+              summarizedSettledThreads.delete(releaseThreadId);
+              dispatched = yield* dispatchTurn({
+                commandId: `vibe-release-send:${releaseThreadId}:${randomSuffix()}`,
+                threadId: releaseThreadId,
+                messageId: retryMsgId,
+                text: prompt,
+                modelSelection: releaseModel,
+              }).pipe(Effect.result);
+            }
+          }
+        }
         if (dispatched._tag === "Failure") {
           yield* needsYou(
-            saved,
+            activeSaved,
             "dispatch-failed",
             `Release Agent chat failed to start: ${dispatched.failure.message}`,
           );
           return;
         }
         yield* note(
-          saved,
+          activeSaved,
           conflictFiles.length > 0
             ? `Release Agent auditing ${conflictFiles.length} conflict${conflictFiles.length === 1 ? "" : "s"} against ${targetBranch}.`
             : `Release Agent auditing candidate merge commit for ${targetBranch} (${now.slice(11, 16)} UTC).`,
@@ -2863,7 +3171,21 @@ export const make = Effect.gen(function* () {
         dispatchedAt: item.releasePromptDispatchedAt,
       });
       if (observed.kind === "missing-thread") {
-        yield* patchItem(item, (latest, now) =>
+        const threadState = yield* getThreadState(releaseThreadId);
+        const recoveries = (releaseMissingThreadRecoveries.get(item.itemId) ?? 0) + 1;
+        if (recoveries > VIBE_MAX_RELEASE_THREAD_RECOVERIES) {
+          releaseMissingThreadRecoveries.delete(item.itemId);
+          yield* needsYou(
+            item,
+            "merge-blocked",
+            threadState === "archived"
+              ? "Release Agent chat was archived repeatedly before submitting a decision. Retry to run a fresh release audit."
+              : "Release Agent chat disappeared repeatedly before submitting a decision. Retry to run a fresh release audit.",
+          );
+          return;
+        }
+        releaseMissingThreadRecoveries.set(item.itemId, recoveries);
+        const reset = yield* patchItem(item, (latest, now) =>
           latest.status === "merging" && latest.releaseThreadId === releaseThreadId
             ? {
                 ...latest,
@@ -2871,11 +3193,26 @@ export const make = Effect.gen(function* () {
                 releasePromptMessageId: null,
                 releasePromptDispatchedAt: null,
                 releasePromptAttempts: 0,
+                releaseNudgedAt: null,
                 updatedAt: now,
               }
             : null,
         );
+        if (reset !== null) {
+          yield* note(
+            reset,
+            threadState === "archived"
+              ? "Release Agent chat was archived; restarting the release audit in a fresh chat."
+              : threadState === "deleted"
+                ? "Release Agent chat was deleted; restarting the release audit in a fresh chat."
+                : "Release Agent chat is no longer available; restarting the release audit in a fresh chat.",
+          );
+          yield* boards.wake;
+        }
         return;
+      }
+      if (observed.kind === "busy" || observed.kind === "settled") {
+        releaseMissingThreadRecoveries.delete(item.itemId);
       }
       if (observed.kind === "not-started") {
         if (observed.stalledMs < VIBE_PROMPT_START_STALL_MS) return;
@@ -3461,7 +3798,13 @@ export const make = Effect.gen(function* () {
         dispatchedAt: release.deployPromptDispatchedAt,
       });
       if (observed.kind === "missing-thread") {
-        yield* failDeploy(release, "Deploy Agent chat was deleted before completing.");
+        const deployState = yield* getThreadState(deployThreadId);
+        yield* failDeploy(
+          release,
+          deployState === "archived"
+            ? "Deploy Agent chat was archived before completing."
+            : "Deploy Agent chat was deleted before completing.",
+        );
         return;
       }
       if (observed.kind === "not-started") {
@@ -3658,6 +4001,9 @@ export const make = Effect.gen(function* () {
     }
     for (const threadId of resumedIncompleteTurns.keys()) {
       if (!isTrackedActive(threadId)) resumedIncompleteTurns.delete(threadId);
+    }
+    for (const itemId of releaseMissingThreadRecoveries.keys()) {
+      if (!activeItemIds.has(itemId)) releaseMissingThreadRecoveries.delete(itemId);
     }
     yield* settleRemainingDoneThreads;
   }).pipe(

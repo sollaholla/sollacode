@@ -26,6 +26,7 @@ export interface GitRunResult {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly stdoutTruncated?: boolean;
 }
 
 /** The slice of git the Vibe loop needs; production wraps `GitVcsDriver`. */
@@ -34,7 +35,11 @@ export interface VibeGitRunner {
   readonly run: (
     cwd: string,
     args: ReadonlyArray<string>,
-    options?: { readonly timeoutMs?: number; readonly maxOutputBytes?: number },
+    options?: {
+      readonly timeoutMs?: number;
+      readonly maxOutputBytes?: number;
+      readonly allowTruncation?: boolean;
+    },
   ) => Effect.Effect<GitRunResult, VibeGitError>;
   /** Creates a worktree on a new branch from `baseBranch` and returns its path. */
   readonly createWorktree: (input: {
@@ -464,11 +469,13 @@ export const inspectVibeItemChanges = (
     const diffResult = yield* git.run(
       input.worktree,
       ["diff", "--no-ext-diff", "--no-color", rangeTriple],
-      { maxOutputBytes: PREVIEW_DIFF_MAX_CHARS * 2 },
+      { maxOutputBytes: PREVIEW_DIFF_MAX_CHARS * 2, allowTruncation: true },
     );
     const rawDiff = diffResult.exitCode === 0 ? diffResult.stdout : "";
-    const diffTruncated = rawDiff.length > PREVIEW_DIFF_MAX_CHARS;
-    const diff = diffTruncated ? rawDiff.slice(0, PREVIEW_DIFF_MAX_CHARS) : rawDiff;
+    const diffTruncated =
+      diffResult.stdoutTruncated === true || rawDiff.length > PREVIEW_DIFF_MAX_CHARS;
+    const diff =
+      rawDiff.length > PREVIEW_DIFF_MAX_CHARS ? rawDiff.slice(0, PREVIEW_DIFF_MAX_CHARS) : rawDiff;
 
     const mergeTree = yield* git.run(input.worktree, [
       "merge-tree",
@@ -572,12 +579,11 @@ export const prepareVibeMergeInWorktree = (
     if (head.exitCode !== 0 || itemHead.length === 0) {
       return { kind: "blocked", detail: `Could not read the item's commit: ${brief(head)}` };
     }
-    const statResult = yield* git.run(input.worktree, [
-      "diff",
-      "--stat",
-      "--no-color",
-      `${input.targetBranch}..HEAD`,
-    ]);
+    const statResult = yield* git.run(
+      input.worktree,
+      ["diff", "--stat", "--no-color", `${input.targetBranch}..HEAD`],
+      { allowTruncation: true },
+    );
     return {
       kind: "clean",
       commit: itemHead,
