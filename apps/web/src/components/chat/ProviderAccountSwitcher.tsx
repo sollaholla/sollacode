@@ -124,14 +124,10 @@ function ClaudeAccountRow(props: {
   const confirmWarningId = useId();
   const removeButtonRef = useRef<HTMLButtonElement | null>(null);
   const cancelRemoveButtonRef = useRef<HTMLButtonElement | null>(null);
-  const wasConfirmingRef = useRef(false);
   useEffect(() => {
     if (props.confirmingRemoval) {
       cancelRemoveButtonRef.current?.focus();
-    } else if (wasConfirmingRef.current) {
-      removeButtonRef.current?.focus();
     }
-    wasConfirmingRef.current = props.confirmingRemoval;
   }, [props.confirmingRemoval]);
   const name = accountName(provider);
   const signedIn = provider.auth.status === "authenticated";
@@ -200,7 +196,8 @@ function ClaudeAccountRow(props: {
           <button
             ref={removeButtonRef}
             type="button"
-            disabled={props.removing}
+            disabled={props.removing || props.confirmingRemoval}
+            aria-expanded={props.confirmingRemoval}
             className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:size-9"
             aria-label={`Remove ${name}`}
             title="Remove"
@@ -266,7 +263,10 @@ function ClaudeAccountRow(props: {
               variant="outline"
               aria-describedby={confirmWarningId}
               disabled={props.removing}
-              onClick={props.onCancelRemove}
+              onClick={() => {
+                props.onCancelRemove?.();
+                queueMicrotask(() => removeButtonRef.current?.focus());
+              }}
             >
               Cancel
             </Button>

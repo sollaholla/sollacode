@@ -450,9 +450,7 @@ function ProviderSettingsNativeSignIn(
           <DialogPopup className="max-h-[90dvh] max-w-xl overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Sign in to {props.displayName}</DialogTitle>
-              <DialogDescription>
-                Authentication runs on {environment.label}. Complete the provider’s login there.
-              </DialogDescription>
+              <DialogDescription>Authentication runs on {environment.label}.</DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-5">
               <ProviderAccountSwitchOverlay
@@ -514,7 +512,7 @@ export function ProviderSettingsAuthDialog(
   const onCloseRef = useLatestRef(props.onClose);
 
   useEffect(() => {
-    if (startedRef.current) return;
+    if (startedRef.current || props.provider === null) return;
     startedRef.current = true;
     void (async () => {
       if (props.intent === "reauthenticate") {
@@ -524,7 +522,7 @@ export function ProviderSettingsAuthDialog(
       }
       setStarting(false);
     })();
-  }, [accountSwitch, props.instanceId, props.intent]);
+  }, [accountSwitch, props.instanceId, props.intent, props.provider]);
 
   const flow = accountSwitch.providerAccountSwitch;
   const terminalStatus =
@@ -581,9 +579,7 @@ export function ProviderSettingsAuthDialog(
       <DialogPopup className="max-h-[90dvh] max-w-xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Sign in to {props.displayName}</DialogTitle>
-          <DialogDescription>
-            Authentication runs on {props.environmentLabel}. Complete the provider’s login there.
-          </DialogDescription>
+          <DialogDescription>Authentication runs on {props.environmentLabel}.</DialogDescription>
         </DialogHeader>
         <div className="px-5 pb-5">
           {flow ? (

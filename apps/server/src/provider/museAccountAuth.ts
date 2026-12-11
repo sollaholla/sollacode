@@ -111,8 +111,22 @@ function statsMatch(a: NodeFS.Stats, b: NodeFS.Stats): boolean {
 function readRegularFileNoFollow(filePath: string) {
   return Effect.tryPromise({
     try: async () => {
-      const flags = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0);
-      const handle = await NodeFSP.open(filePath, flags);
+      const noFollow = NodeFS.constants.O_NOFOLLOW ?? 0;
+      // On Windows O_NOFOLLOW is 0; reject symlinks via lstat before opening.
+      if (noFollow === 0) {
+        const linkInfo = await NodeFSP.lstat(filePath);
+        if (linkInfo.isSymbolicLink()) {
+          const err = new Error("Symbolic link not allowed") as NodeJS.ErrnoException;
+          err.code = "ELOOP";
+          throw err;
+        }
+        if (!linkInfo.isFile()) {
+          const err = new Error("Not a regular file") as NodeJS.ErrnoException;
+          err.code = "EISDIR";
+          throw err;
+        }
+      }
+      const handle = await NodeFSP.open(filePath, NodeFS.constants.O_RDONLY | noFollow);
       try {
         const info = await handle.stat();
         if (!info.isFile()) {
@@ -120,7 +134,8 @@ function readRegularFileNoFollow(filePath: string) {
           err.code = "EISDIR";
           throw err;
         }
-        return await handle.readFile("utf8");
+        const content = await handle.readFile("utf8");
+        return { content, info };
       } finally {
         await handle.close();
       }
@@ -143,7 +158,7 @@ export const readMuseAuthStatus = Effect.fn("readMuseAuthStatus")(function* (con
   const credentialPath = museAuthFilePath(config.environment);
   const direct = yield* readRegularFileNoFollow(credentialPath).pipe(Effect.result);
   if (direct._tag === "Success") {
-    return yield* parseMuseCredential(direct.success);
+    return yield* parseMuseCredential(direct.success.content);
   }
   const code = direct.failure.code;
   // ELOOP (symlink) or EISDIR / non-regular file: surface distinctly so UI does not
@@ -212,31 +227,39 @@ export function makeMuseAccountAuth(config: {
 
       const fs = yield* FileSystem.FileSystem;
       const credentialPath = museAuthFilePath(config.environment);
-      const lstatResult = yield* lstatFile(credentialPath).pipe(Effect.result);
+      const initialRead = yield* readRegularFileNoFollow(credentialPath).pipe(Effect.result);
       let existing:
         | { readonly kind: "missing" }
         | { readonly kind: "readable"; readonly content: string; readonly info: NodeFS.Stats }
         | { readonly kind: "unreadable"; readonly info: NodeFS.Stats };
 
-      if (lstatResult._tag === "Failure") {
-        if (lstatResult.failure.code === "ENOENT") {
-          existing = { kind: "missing" };
-        } else {
-          return yield* authError("Could not inspect the existing Muse credential.");
-        }
+      if (initialRead._tag === "Success") {
+        existing = {
+          kind: "readable",
+          content: initialRead.success.content,
+          info: initialRead.success.info,
+        };
+      } else if (initialRead.failure.code === "ENOENT") {
+        existing = { kind: "missing" };
+      } else if (initialRead.failure.code === "ELOOP" || initialRead.failure.code === "EISDIR") {
+        return yield* authError(
+          "The Muse credential path is not a regular file and cannot be repaired automatically.",
+        );
       } else {
-        const info = lstatResult.success;
-        if (info.isSymbolicLink() || !info.isFile()) {
-          return yield* authError(
-            "The Muse credential path is not a regular file and cannot be repaired automatically.",
-          );
-        }
-        const original = yield* fs.readFileString(credentialPath).pipe(Effect.result);
-        if (original._tag === "Success") {
-          existing = { kind: "readable", content: original.success, info };
-        } else if (original.failure.reason._tag === "NotFound") {
-          existing = { kind: "missing" };
+        const lstatResult = yield* lstatFile(credentialPath).pipe(Effect.result);
+        if (lstatResult._tag === "Failure") {
+          if (lstatResult.failure.code === "ENOENT") {
+            existing = { kind: "missing" };
+          } else {
+            return yield* authError("Could not inspect the existing Muse credential.");
+          }
         } else {
+          const info = lstatResult.success;
+          if (info.isSymbolicLink() || !info.isFile()) {
+            return yield* authError(
+              "The Muse credential path is not a regular file and cannot be repaired automatically.",
+            );
+          }
           if (!input.allowLogout) {
             return yield* authError(
               input.legacyClient ? legacyUpgradeMessage : credentialRepairMessage,
@@ -387,32 +410,22 @@ export function makeMuseAccountAuth(config: {
         const expectedInfo = existing.info;
         const previousPath = path.join(temporaryConfigHome, "previous-credential");
         yield* Effect.gen(function* () {
-          const currentInfo = yield* lstatFile(credentialPath).pipe(
+          const current = yield* readRegularFileNoFollow(credentialPath).pipe(
             Effect.mapError(() => installFailure),
           );
-          if (
-            currentInfo.isSymbolicLink() ||
-            !currentInfo.isFile() ||
-            !statsMatch(currentInfo, expectedInfo)
-          ) {
+          if (!statsMatch(current.info, expectedInfo) || current.content !== expectedContent) {
             return yield* installFailure;
           }
-          const current = yield* fs
-            .readFileString(credentialPath)
-            .pipe(Effect.mapError(() => installFailure));
-          if (current !== expectedContent) return yield* installFailure;
           yield* fs
             .rename(credentialPath, previousPath)
             .pipe(Effect.mapError(() => installFailure));
           yield* Effect.gen(function* () {
-            const movedInfo = yield* lstatFile(previousPath).pipe(
+            const moved = yield* readRegularFileNoFollow(previousPath).pipe(
               Effect.mapError(() => installFailure),
             );
-            if (!statsMatch(movedInfo, expectedInfo)) return yield* installFailure;
-            const moved = yield* fs
-              .readFileString(previousPath)
-              .pipe(Effect.mapError(() => installFailure));
-            if (moved !== expectedContent) return yield* installFailure;
+            if (!statsMatch(moved.info, expectedInfo) || moved.content !== expectedContent) {
+              return yield* installFailure;
+            }
             yield* install;
           }).pipe(
             // Never rename back over a destination: fs.link fails with EEXIST if another
@@ -424,6 +437,9 @@ export function makeMuseAccountAuth(config: {
         const expectedInfo = existing.info;
         const previousPath = path.join(temporaryConfigHome, "previous-credential");
         yield* Effect.gen(function* () {
+          // If another process made the file readable (or swapped it to a symlink) during sign-in, preserve it.
+          const reread = yield* readRegularFileNoFollow(credentialPath).pipe(Effect.result);
+          if (reread._tag === "Success") return yield* installFailure;
           const currentInfo = yield* lstatFile(credentialPath).pipe(
             Effect.mapError(() => installFailure),
           );
@@ -434,9 +450,6 @@ export function makeMuseAccountAuth(config: {
           ) {
             return yield* installFailure;
           }
-          // If another process made the file readable during sign-in, preserve it.
-          const reread = yield* fs.readFileString(credentialPath).pipe(Effect.result);
-          if (reread._tag === "Success") return yield* installFailure;
           yield* fs
             .rename(credentialPath, previousPath)
             .pipe(Effect.mapError(() => installFailure));

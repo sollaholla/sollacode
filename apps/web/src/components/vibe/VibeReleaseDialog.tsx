@@ -6,6 +6,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
+  type ProviderAccountSwitchState,
   type ProviderInstanceId,
   type ServerProvider,
   type ThreadId,
@@ -63,6 +64,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
+import { ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
 import {
@@ -835,8 +837,17 @@ export function VibeReleaseDialog({
   tagStyles,
   onInspectItem,
   onOpenThread,
+  activeAccountSwitch,
+  addingAccount,
+  environmentLabel,
   onSwitchReleaseProviderAccount,
   onSwitchDeployProviderAccount,
+  onSignInAccount,
+  onAddReleaseAccount,
+  onAddDeployAccount,
+  onRemoveAccount,
+  onManageAccounts,
+  onShowAccountSwitch,
 }: {
   readonly open: boolean;
   readonly initialTab?: "current" | "deploy" | "history" | undefined;
@@ -859,8 +870,19 @@ export function VibeReleaseDialog({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly activeAccountSwitch?: ProviderAccountSwitchState | null | undefined;
+  readonly addingAccount?: boolean | undefined;
+  readonly environmentLabel?: string | null | undefined;
   readonly onSwitchReleaseProviderAccount?: RequestProviderAccountAction | undefined;
   readonly onSwitchDeployProviderAccount?: RequestProviderAccountAction | undefined;
+  readonly onSignInAccount?: ((instanceId: ProviderInstanceId) => void) | undefined;
+  readonly onAddReleaseAccount?: ((preferredModel: string) => Promise<boolean>) | undefined;
+  readonly onAddDeployAccount?: ((preferredModel: string) => Promise<boolean>) | undefined;
+  readonly onRemoveAccount?:
+    | ((instanceId: ProviderInstanceId) => void | Promise<unknown>)
+    | undefined;
+  readonly onManageAccounts?: (() => void) | undefined;
+  readonly onShowAccountSwitch?: (() => void) | undefined;
 }) {
   const idPrefix = useId();
   const currentTabId = `${idPrefix}-tab-current`;
@@ -1731,6 +1753,37 @@ export function VibeReleaseDialog({
                           );
                         }}
                       />
+                      {onSwitchDeployProviderAccount ? (
+                        <ProviderAccountSwitcher
+                          providers={envProviders}
+                          activeInstanceId={effectiveDeploySelection.instanceId}
+                          activeSwitch={activeAccountSwitch ?? null}
+                          activeModel={effectiveDeploySelection.model}
+                          environmentId={environmentId}
+                          triggerLabel="Deploy Agent provider account"
+                          onSwitchUser={onSwitchDeployProviderAccount}
+                          onUseAccount={(instanceId, model) => {
+                            const nextSelection = selectAppModelWithHighEffort(
+                              effectiveDeploySelection,
+                              createModelSelection(instanceId, model),
+                              envProviders,
+                            );
+                            void handleSaveDeployModel(nextSelection);
+                          }}
+                          {...(onSignInAccount ? { onSignInAccount } : {})}
+                          {...(onAddDeployAccount
+                            ? {
+                                addingAccount: addingAccount === true,
+                                onAddAccount: () =>
+                                  onAddDeployAccount(effectiveDeploySelection.model),
+                              }
+                            : {})}
+                          selectionContext={`Choose an account for Deploy on ${environmentLabel ?? "this environment"}. Your selection is saved for this project.`}
+                          {...(onRemoveAccount ? { onRemoveAccount } : {})}
+                          {...(onManageAccounts ? { onManageAccounts } : {})}
+                          {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                        />
+                      ) : null}
                     </div>
                   ) : (
                     <div className="flex h-11 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8 pointer-coarse:h-11">
@@ -2198,6 +2251,37 @@ export function VibeReleaseDialog({
                             );
                           }}
                         />
+                        {onSwitchReleaseProviderAccount ? (
+                          <ProviderAccountSwitcher
+                            providers={envProviders}
+                            activeInstanceId={effectiveReleaseSelection.instanceId}
+                            activeSwitch={activeAccountSwitch ?? null}
+                            activeModel={effectiveReleaseSelection.model}
+                            environmentId={environmentId}
+                            triggerLabel="Release Agent provider account"
+                            onSwitchUser={onSwitchReleaseProviderAccount}
+                            onUseAccount={(instanceId, model) => {
+                              const nextSelection = selectAppModelWithHighEffort(
+                                effectiveReleaseSelection,
+                                createModelSelection(instanceId, model),
+                                envProviders,
+                              );
+                              void handleSaveReleaseModel(nextSelection);
+                            }}
+                            {...(onSignInAccount ? { onSignInAccount } : {})}
+                            {...(onAddReleaseAccount
+                              ? {
+                                  addingAccount: addingAccount === true,
+                                  onAddAccount: () =>
+                                    onAddReleaseAccount(effectiveReleaseSelection.model),
+                                }
+                              : {})}
+                            selectionContext={`Choose an account for Release on ${environmentLabel ?? "this environment"}. Your selection is saved for this project.`}
+                            {...(onRemoveAccount ? { onRemoveAccount } : {})}
+                            {...(onManageAccounts ? { onManageAccounts } : {})}
+                            {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                          />
+                        ) : null}
                       </div>
                     ) : (
                       <div className="flex h-11 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8 pointer-coarse:h-11">

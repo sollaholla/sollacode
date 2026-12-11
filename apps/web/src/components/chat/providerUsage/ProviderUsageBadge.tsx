@@ -1,4 +1,5 @@
 import type {
+  ProviderAccountSwitchState,
   ProviderInstanceId,
   ProviderUsageResetOutcome,
   ServerProvider,
@@ -13,6 +14,7 @@ import {
   providerAccountActionSurface,
   providerNeedsAccountRepair,
 } from "../providerAccountActions";
+import { isProviderAccountSwitchActive } from "../providerAccountSwitchState";
 import { ProviderInstanceIcon } from "../ProviderInstanceIcon";
 import { ProviderUsageDetails } from "./ProviderUsageDetails";
 import { UsageWindowElapsedOverlay, useMinuteTick } from "./UsageWindowMeters";
@@ -51,6 +53,8 @@ export function ProviderUsageBadgeDetails(props: {
    * usage, so a Claude login is picked the same way as from the composer.
    */
   readonly renderAccounts?: RenderProviderAccounts;
+  readonly activeSwitch?: ProviderAccountSwitchState | null;
+  readonly onShowAccountSwitch?: () => void;
   readonly accountView?: { readonly open: boolean; readonly setOpen: (open: boolean) => void };
   /** Closes the popup this card sits in. */
   readonly onClose?: () => void;
@@ -162,13 +166,19 @@ export function ProviderUsageBadgeDetails(props: {
           account={providerUsageAccount(provider)}
           switchAccountButtonRef={usageActionRef}
           switchAccountLabel={
-            provider.driver === "deepcode" || renderAccounts
-              ? "Switch account"
-              : providerNeedsAccountRepair(provider)
-                ? "Repair sign-in"
-                : provider.auth.status === "unauthenticated"
-                  ? "Sign in"
-                  : "Switch user"
+            props.activeSwitch &&
+            props.activeSwitch.instanceId === provider.instanceId &&
+            isProviderAccountSwitchActive(props.activeSwitch) &&
+            props.onShowAccountSwitch &&
+            !renderAccounts
+              ? "Finish signing in"
+              : provider.driver === "deepcode" || renderAccounts
+                ? "Switch account"
+                : providerNeedsAccountRepair(provider)
+                  ? "Repair sign-in"
+                  : provider.auth.status === "unauthenticated"
+                    ? "Sign in"
+                    : "Switch user"
           }
           externalUsageLink={providerUsageExternalLink(provider.driver)}
           isRefreshing={isRefreshing}
@@ -176,9 +186,19 @@ export function ProviderUsageBadgeDetails(props: {
           {...(canRefresh ? { onRefresh: () => void refreshUsage() } : {})}
           {...(renderAccounts
             ? { onSwitchUser: () => setAccountsOpen(true) }
-            : onSwitchUser
-              ? { onSwitchUser: () => onSwitchUser(provider.instanceId) }
-              : {})}
+            : props.activeSwitch &&
+                props.activeSwitch.instanceId === provider.instanceId &&
+                isProviderAccountSwitchActive(props.activeSwitch) &&
+                props.onShowAccountSwitch
+              ? {
+                  onSwitchUser: () => {
+                    props.onClose?.();
+                    props.onShowAccountSwitch?.();
+                  },
+                }
+              : onSwitchUser
+                ? { onSwitchUser: () => onSwitchUser(provider.instanceId) }
+                : {})}
           {...(onUseReset
             ? {
                 onUseReset: (creditId: string | undefined, idempotencyKey: string) =>
@@ -201,10 +221,14 @@ export function ProviderUsageBadge({
   onUseReset,
   onDismissResetCredit,
   renderAccounts,
+  activeSwitch,
+  onShowAccountSwitch,
 }: {
   summary: ProviderUsageSummary;
   compactMetric: CompactProviderUsageMetric;
   renderAccounts?: RenderProviderAccounts;
+  activeSwitch?: ProviderAccountSwitchState | null;
+  onShowAccountSwitch?: () => void;
   detailsSide: "top" | "bottom";
   onRefreshProvider?: (provider: ServerProvider) => Promise<void>;
   onSwitchUser?: (instanceId: ProviderInstanceId) => void;
@@ -334,6 +358,8 @@ export function ProviderUsageBadge({
           {...(onUseReset ? { onUseReset } : {})}
           {...(onDismissResetCredit ? { onDismissResetCredit } : {})}
           {...(renderAccounts ? { renderAccounts } : {})}
+          {...(activeSwitch !== undefined ? { activeSwitch } : {})}
+          {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
           accountView={{ open: accountsOpen, setOpen: setAccountsOpen }}
           onClose={() => setPopupOpen(false)}
         />

@@ -248,6 +248,8 @@ type VibeClaudeAccountTarget =
   | "reviewer"
   | "release"
   | "deploy"
+  | "releaseDialog"
+  | "deployDialog"
   | "autoIntake";
 
 function roleAccountSelectionContext(role: string, environmentLabel: string | undefined) {
@@ -1385,12 +1387,14 @@ export function VibeBoardPage({
           const base =
             (draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
             effectiveReviewerSelection;
-          const selected = selectAppModelWithHighEffort(base, nextSelection, envProviders);
-          if (releaseOpen) {
-            void applyModelChanges({ releaseModelSelection: selected });
-          } else {
-            setDraftRelease(selected);
-          }
+          setDraftRelease(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "releaseDialog": {
+          const base = board?.releaseModelSelection ?? effectiveReviewerSelection;
+          void applyModelChanges({
+            releaseModelSelection: selectAppModelWithHighEffort(base, nextSelection, envProviders),
+          });
           break;
         }
         case "deploy": {
@@ -1398,12 +1402,17 @@ export function VibeBoardPage({
             (draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
             board?.releaseModelSelection ??
             effectiveReviewerSelection;
-          const selected = selectAppModelWithHighEffort(base, nextSelection, envProviders);
-          if (releaseOpen) {
-            void applyModelChanges({ deployModelSelection: selected });
-          } else {
-            setDraftDeploy(selected);
-          }
+          setDraftDeploy(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "deployDialog": {
+          const base =
+            board?.deployModelSelection ??
+            board?.releaseModelSelection ??
+            effectiveReviewerSelection;
+          void applyModelChanges({
+            deployModelSelection: selectAppModelWithHighEffort(base, nextSelection, envProviders),
+          });
           break;
         }
         case "autoIntake": {
@@ -1432,7 +1441,6 @@ export function VibeBoardPage({
       effectiveBuilderSelection,
       effectiveReviewerSelection,
       envProviders,
-      releaseOpen,
       updateAutoIntakeModel,
     ],
   );
@@ -1465,25 +1473,33 @@ export function VibeBoardPage({
             : target === "release"
               ? ((draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
                 effectiveReviewerSelection)
-              : target === "deploy"
-                ? ((draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
-                  board?.releaseModelSelection ??
-                  effectiveReviewerSelection)
-                : target === "autoIntake"
-                  ? effectiveAutoIntakeSelection
-                  : effectiveBuilderSelection;
+              : target === "releaseDialog"
+                ? (board?.releaseModelSelection ?? effectiveReviewerSelection)
+                : target === "deploy"
+                  ? ((draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+                    board?.releaseModelSelection ??
+                    effectiveReviewerSelection)
+                  : target === "deployDialog"
+                    ? (board?.deployModelSelection ??
+                      board?.releaseModelSelection ??
+                      effectiveReviewerSelection)
+                    : target === "autoIntake"
+                      ? effectiveAutoIntakeSelection
+                      : effectiveBuilderSelection;
       const roleLabel =
         target === "advisor"
           ? "Advisor"
           : target === "reviewer"
             ? "Reviewer"
-            : target === "release"
+            : target === "release" || target === "releaseDialog"
               ? "Release"
-              : target === "deploy"
+              : target === "deploy" || target === "deployDialog"
                 ? "Deploy"
                 : target === "autoIntake"
                   ? "Auto-route"
                   : "Builder";
+      const savesImmediately =
+        target === "autoIntake" || target === "releaseDialog" || target === "deployDialog";
       return (
         <ClaudeAccountsPanel
           providers={envProviders}
@@ -1502,8 +1518,7 @@ export function VibeBoardPage({
           onAddAccount={() => triggerAddClaudeAccount(target, selection.model)}
           addingAccount={claudeAccounts.addingClaudeAccount}
           selectionContext={
-            target === "autoIntake" ||
-            (releaseOpen && (target === "release" || target === "deploy"))
+            savesImmediately
               ? `Choose an account for ${roleLabel} on ${boardEnvironmentLabel ?? "this environment"}. Your selection is saved for this project.`
               : roleAccountSelectionContext(roleLabel, boardEnvironmentLabel ?? undefined)
           }
@@ -1534,7 +1549,6 @@ export function VibeBoardPage({
       environmentId,
       handleClaudeAccountAddedAndSignedIn,
       manageProviderAccounts,
-      releaseOpen,
       requestRoleProviderAccountSwitch,
       triggerAddClaudeAccount,
     ],
@@ -2583,6 +2597,8 @@ export function VibeBoardPage({
                       onSwitchUser={requestRoleProviderAccountSwitch("builder")}
                       onUseReset={handleUseProviderReset}
                       renderAccounts={renderUsageClaudeAccounts}
+                      activeSwitch={accountSwitch.providerAccountSwitch}
+                      onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                     />
                   ) : null}
                 </div>
@@ -3642,8 +3658,19 @@ export function VibeBoardPage({
           deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
           deployPrompt={board?.deployPrompt ?? null}
           deployModelSelection={board?.deployModelSelection ?? null}
-          onSwitchReleaseProviderAccount={requestRoleProviderAccountSwitch("release")}
-          onSwitchDeployProviderAccount={requestRoleProviderAccountSwitch("deploy")}
+          activeAccountSwitch={accountSwitch.providerAccountSwitch}
+          addingAccount={claudeAccounts.addingClaudeAccount}
+          environmentLabel={boardEnvironmentLabel}
+          onSwitchReleaseProviderAccount={requestRoleProviderAccountSwitch("releaseDialog")}
+          onSwitchDeployProviderAccount={requestRoleProviderAccountSwitch("deployDialog")}
+          onSignInAccount={(instanceId) =>
+            void accountSwitch.beginProviderAccountSwitch(instanceId)
+          }
+          onAddReleaseAccount={(model) => triggerAddClaudeAccount("releaseDialog", model)}
+          onAddDeployAccount={(model) => triggerAddClaudeAccount("deployDialog", model)}
+          onRemoveAccount={claudeAccounts.removeClaudeAccount}
+          onManageAccounts={manageProviderAccounts}
+          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
           recentReleases={snapshot.recentReleases ?? []}
           instanceEntries={instanceEntries}
           envProviders={envProviders}

@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   ModelSelection,
   OrchestrationThreadActivity,
+  ProviderAccountSwitchState,
   ProviderInstanceId,
   ProviderUsageResetOutcome,
   ServerProvider,
@@ -125,6 +126,8 @@ export function ProviderUsageBar(props: {
     idempotencyKey: string,
   ) => Promise<ProviderUsageResetOutcome>;
   renderAccounts?: RenderProviderAccounts;
+  activeSwitch?: ProviderAccountSwitchState | null;
+  onShowAccountSwitch?: () => void;
 }) {
   const persistedByAccountKey = useProviderUsageStore((state) => state.byAccountKey);
   const recordUsage = useProviderUsageStore((state) => state.record);
@@ -173,6 +176,8 @@ export function ProviderUsageBar(props: {
           {...(props.onSwitchUser ? { onSwitchUser: props.onSwitchUser } : {})}
           {...(props.onUseReset ? { onUseReset: props.onUseReset } : {})}
           {...(props.renderAccounts ? { renderAccounts: props.renderAccounts } : {})}
+          {...(props.activeSwitch !== undefined ? { activeSwitch: props.activeSwitch } : {})}
+          {...(props.onShowAccountSwitch ? { onShowAccountSwitch: props.onShowAccountSwitch } : {})}
           {...(summary.accountKey
             ? {
                 onDismissResetCredit: (credit: ProviderUsageResetCredit) => {

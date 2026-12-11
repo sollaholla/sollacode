@@ -628,9 +628,9 @@ export function ProviderInstanceCard({
       <Collapsible open={isExpanded} onOpenChange={onExpandedChange}>
         <CollapsibleContent>
           <div id={detailsId} className="space-y-5 px-3 pb-4 pt-2 sm:px-4">
-            {signInCommand ? (
+            {signInCommand || liveProvider?.supportsAccountSwitch === true ? (
               <ProviderSettingsSignIn
-                command={signInCommand}
+                command={signInCommand ?? ""}
                 displayName={displayName}
                 driver={liveProvider?.driver ?? instance.driver}
                 instanceId={instanceId}

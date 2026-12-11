@@ -157,6 +157,14 @@ export function useChatProviderAccountSwitch(
     async (instanceId: ProviderInstanceId, intent: ProviderAccountAuthenticationIntent) => {
       const generation = environmentGenerationRef.current;
       const pendingLogin = newClaudeAccountLoginRef.current;
+      if (
+        pendingLogin !== null &&
+        (pendingLogin.environmentId !== environmentId ||
+          pendingLogin.instanceId !== instanceId ||
+          intent !== "sign-in")
+      ) {
+        newClaudeAccountLoginRef.current = null;
+      }
       dismissedProviderAccountSwitchIdRef.current = null;
       setProviderAccountSwitchHidden(false);
       setProviderAccountSwitchCancelling(false);
@@ -203,6 +211,15 @@ export function useChatProviderAccountSwitch(
       instanceId: ProviderInstanceId,
       intent: NonNullable<Parameters<RequestProviderAccountAction>[1]>,
     ) => {
+      if (
+        providerAccountSwitch &&
+        providerAccountSwitchHidden &&
+        providerAccountSwitch.instanceId === instanceId &&
+        isProviderAccountSwitchActive(providerAccountSwitch)
+      ) {
+        setProviderAccountSwitchHidden(false);
+        return;
+      }
       const provider = providerStatuses.find((entry) => entry.instanceId === instanceId);
       if (!provider) return;
       const surface = providerAccountActionSurface(provider, intent);
@@ -212,7 +229,12 @@ export function useChatProviderAccountSwitch(
         setPendingProviderAccountAction({ instanceId, surface });
       }
     },
-    [providerStatuses, startProviderAuthentication],
+    [
+      providerAccountSwitch,
+      providerAccountSwitchHidden,
+      providerStatuses,
+      startProviderAuthentication,
+    ],
   );
   const requestProviderAccountSwitch = useCallback<RequestProviderAccountAction>(
     (instanceId, intent = "choose") => void routeProviderAccountAction(instanceId, intent),
@@ -235,11 +257,12 @@ export function useChatProviderAccountSwitch(
 
   const retryProviderAccountSwitch = useCallback(() => {
     if (!providerAccountSwitch) return;
-    if (providerAccountSwitch.intent === "reauthenticate") {
-      setProviderAccountSwitch(null);
-      requestProviderAccountSwitch(providerAccountSwitch.instanceId, "reauthenticate");
+    const { instanceId, intent } = providerAccountSwitch;
+    setProviderAccountSwitch(null);
+    if (intent === "reauthenticate") {
+      requestProviderAccountSwitch(instanceId, "reauthenticate");
     } else {
-      requestProviderAccountSwitch(providerAccountSwitch.instanceId, "sign-in");
+      requestProviderAccountSwitch(instanceId, "sign-in");
     }
   }, [providerAccountSwitch, requestProviderAccountSwitch]);
 

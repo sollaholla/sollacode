@@ -320,6 +320,8 @@ export function ChatViewComposerSection({
                 onSwitchUser={requestProviderAccountSwitch}
                 onUseReset={redeemProviderUsageReset}
                 renderAccounts={renderUsageClaudeAccounts}
+                activeSwitch={providerAccountSwitch}
+                onShowAccountSwitch={showProviderAccountSwitch}
               />
             ) : null
           }
