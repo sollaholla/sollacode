@@ -1,9 +1,15 @@
 // @effect-diagnostics nodeBuiltinImport:off - Detached installer filesystem work.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import {
+  DEFAULT_KEEP_RELEASES,
+  assertValidKeepReleases,
+  type ReleaseCleanupOutcome,
+} from "@t3tools/shared/releaseRetentionPolicy";
+
+export { DEFAULT_KEEP_RELEASES };
 
 const MIN_AGE_MS = 24 * 60 * 60 * 1_000;
-export const DEFAULT_KEEP_RELEASES = 5;
 const RELEASE_NAME = /^Solla-Code-(\d+)\.(\d+)\.(\d+)-(arm64|x64)\.(zip|dmg|exe|AppImage)$/;
 const PLATFORM_RELEASE_DIRS = ["mac", "win", "linux"] as const;
 const PLATFORM_RELEASE_DIR_SET = new Set<string>(PLATFORM_RELEASE_DIRS);
@@ -44,14 +50,6 @@ function isTransientFsRaceError(error: unknown): boolean {
     typeof error.code === "string" &&
     TRANSIENT_FS_RACE_CODES.has(error.code)
   );
-}
-
-function assertValidKeepReleases(keepReleases: number): void {
-  if (!Number.isSafeInteger(keepReleases) || keepReleases < 1) {
-    throw new RangeError(
-      `Invalid keepReleases (${String(keepReleases)}): must be a positive safe integer.`,
-    );
-  }
 }
 
 /** Keep `keepReleases` distinct versions per architecture/format, plus the artifact just installed. */
@@ -336,6 +334,7 @@ async function cleanupReleaseTargets(input: {
   readonly isEnabled: () => Promise<boolean>;
   readonly openPaths: (targetPaths?: ReadonlyArray<string>) => Promise<ReadonlySet<string>>;
   readonly onRemoved?: (entry: RemovedReleaseArtifact) => void;
+  readonly onOutcome?: (outcome: ReleaseCleanupOutcome) => void;
 }): Promise<Array<RemovedReleaseArtifact>> {
   const keepReleases = input.keepReleases ?? DEFAULT_KEEP_RELEASES;
   assertValidKeepReleases(keepReleases);
@@ -345,7 +344,13 @@ async function cleanupReleaseTargets(input: {
     files.push(...(await collectReleaseFilesInDir(target.directory, target.includeChildDirs)));
   }
   const candidates = planReleaseCleanup(files, input.preserveNameOrPath, input.nowMs, keepReleases);
-  if (candidates.length === 0) return removed;
+  const canTightenRetention =
+    keepReleases > 1 &&
+    planReleaseCleanup(files, input.preserveNameOrPath, input.nowMs, 1).length > candidates.length;
+  if (candidates.length === 0) {
+    input.onOutcome?.({ status: "no_eligible_artifacts", canTightenRetention });
+    return removed;
+  }
 
   // Pre-stat all candidates (and eligible companion blockmaps) so one batched scoped open-file
   // query covers the entire sweep while per-unlink lstat checks preserve TOCTOU safety.
@@ -392,13 +397,20 @@ async function cleanupReleaseTargets(input: {
     });
   }
 
-  if (prepared.length === 0) return removed;
+  if (prepared.length === 0) {
+    input.onOutcome?.({ status: "no_eligible_artifacts", canTightenRetention });
+    return removed;
+  }
 
   const open = await input.openPaths(targetPaths);
   const openMatcher = await buildOpenFileMatcher(open);
 
+  let disabledMidSweep = false;
   for (const candidate of prepared) {
-    if (!(await input.isEnabled())) break;
+    if (!(await input.isEnabled())) {
+      disabledMidSweep = true;
+      break;
+    }
     if (
       openMatcher.isOpen(candidate.path, candidate.dev, candidate.ino) ||
       (candidate.blockmap &&
@@ -456,6 +468,14 @@ async function cleanupReleaseTargets(input: {
       }
     }
   }
+  if (disabledMidSweep) {
+    input.onOutcome?.({ status: "disabled", canTightenRetention: false });
+  } else {
+    input.onOutcome?.({
+      status: removed.length > 0 ? "cleaned" : "no_eligible_artifacts",
+      canTightenRetention,
+    });
+  }
   return removed;
 }
 
@@ -467,10 +487,16 @@ export async function cleanupReleaseArtifacts(input: {
   /** A fresh process/open-file inventory. Unknown inventory must throw, never return empty. */
   readonly openPaths: (targetPaths?: ReadonlyArray<string>) => Promise<ReadonlySet<string>>;
   readonly onRemoved?: (entry: RemovedReleaseArtifact) => void;
+  readonly onOutcome?: (outcome: ReleaseCleanupOutcome) => void;
 }) {
   const keepReleases = input.keepReleases ?? DEFAULT_KEEP_RELEASES;
   assertValidKeepReleases(keepReleases);
-  if (!RELEASE_NAME.test(NodePath.basename(input.artifactPath)) || !(await input.isEnabled())) {
+  if (!RELEASE_NAME.test(NodePath.basename(input.artifactPath))) {
+    input.onOutcome?.({ status: "unverified_root", canTightenRetention: false });
+    return [];
+  }
+  if (!(await input.isEnabled())) {
+    input.onOutcome?.({ status: "disabled", canTightenRetention: false });
     return [];
   }
   const rawArtifactDir = NodePath.resolve(NodePath.dirname(input.artifactPath));
@@ -481,7 +507,10 @@ export async function cleanupReleaseArtifacts(input: {
   if (candidateRoot) {
     // Reject any symlink segment along release/ -> platform/ -> subdir/ before scanning.
     canonicalArtifactDir = await resolveNonSymlinkChain(candidateRoot, rawArtifactDir);
-    if (!canonicalArtifactDir) return [];
+    if (!canonicalArtifactDir) {
+      input.onOutcome?.({ status: "unverified_root", canTightenRetention: false });
+      return [];
+    }
     const verifiedTargets = await resolveVerifiedReleaseRootScanTargets(candidateRoot);
     if (
       verifiedTargets.length > 0 &&
@@ -493,7 +522,10 @@ export async function cleanupReleaseArtifacts(input: {
     }
   } else {
     canonicalArtifactDir = await resolveNonSymlinkDirectory(rawArtifactDir);
-    if (!canonicalArtifactDir) return [];
+    if (!canonicalArtifactDir) {
+      input.onOutcome?.({ status: "unverified_root", canTightenRetention: false });
+      return [];
+    }
     scanTargets = [{ directory: canonicalArtifactDir, includeChildDirs: false }];
   }
 
@@ -506,6 +538,7 @@ export async function cleanupReleaseArtifacts(input: {
     isEnabled: input.isEnabled,
     openPaths: input.openPaths,
     ...(input.onRemoved ? { onRemoved: input.onRemoved } : {}),
+    ...(input.onOutcome ? { onOutcome: input.onOutcome } : {}),
   });
 }
 
@@ -522,12 +555,19 @@ export async function cleanupReleaseRoot(input: {
   /** A fresh process/open-file inventory. Unknown inventory must throw, never return empty. */
   readonly openPaths: (targetPaths?: ReadonlyArray<string>) => Promise<ReadonlySet<string>>;
   readonly onRemoved?: (entry: RemovedReleaseArtifact) => void;
+  readonly onOutcome?: (outcome: ReleaseCleanupOutcome) => void;
 }) {
   const keepReleases = input.keepReleases ?? DEFAULT_KEEP_RELEASES;
   assertValidKeepReleases(keepReleases);
-  if (!(await input.isEnabled())) return [];
+  if (!(await input.isEnabled())) {
+    input.onOutcome?.({ status: "disabled", canTightenRetention: false });
+    return [];
+  }
   const scanTargets = await resolveVerifiedReleaseRootScanTargets(input.releaseRoot);
-  if (scanTargets.length === 0) return [];
+  if (scanTargets.length === 0) {
+    input.onOutcome?.({ status: "unverified_root", canTightenRetention: false });
+    return [];
+  }
   const rawPreserve = input.preserveArtifactPath?.trim() ?? "";
   const preserveNameOrPath =
     rawPreserve && hasPathSeparator(rawPreserve)
@@ -543,5 +583,6 @@ export async function cleanupReleaseRoot(input: {
     isEnabled: input.isEnabled,
     openPaths: input.openPaths,
     ...(input.onRemoved ? { onRemoved: input.onRemoved } : {}),
+    ...(input.onOutcome ? { onOutcome: input.onOutcome } : {}),
   });
 }

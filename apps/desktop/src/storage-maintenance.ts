@@ -4,6 +4,10 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import {
+  parseKeepReleasesOption,
+  type ReleaseCleanupOutcome,
+} from "@t3tools/shared/releaseRetentionPolicy";
+import {
   cleanupReleaseArtifacts,
   cleanupReleaseRoot,
   type RemovedReleaseArtifact,
@@ -23,6 +27,7 @@ const { values } = NodeUtil.parseArgs({
 const artifactPath = values.artifact?.trim() || undefined;
 const releaseRoot = values["release-root"]?.trim() || undefined;
 if (!artifactPath && !releaseRoot) throw new Error("--artifact or --release-root is required");
+const keepReleases = parseKeepReleasesOption(values["keep-releases"]);
 const configuredHome = process.env.T3CODE_HOME?.trim() || undefined;
 // Only fall back to the default settings path when --settings is omitted; an explicit blank
 // --settings value passes "" to storageCleanupEnabled so it fails closed.
@@ -35,26 +40,16 @@ const settingsPath =
         "settings.json",
       );
 
-function parseKeepReleasesOption(rawValue: string | undefined): number | undefined {
-  if (rawValue === undefined) return undefined;
-  const trimmed = rawValue.trim();
-  if (!/^[1-9]\d*$/.test(trimmed)) {
-    throw new RangeError(`Invalid --keep-releases value: ${JSON.stringify(rawValue)}`);
-  }
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed < 1) {
-    throw new RangeError(`Invalid --keep-releases value: ${JSON.stringify(rawValue)}`);
-  }
-  return parsed;
-}
-
 async function maintainRelease() {
-  const keepReleases = parseKeepReleasesOption(values["keep-releases"]);
   const storageProbePath = releaseRoot ?? NodePath.dirname(artifactPath!);
   const beforeBytes = await availableStorageBytes(storageProbePath);
   const removed: Array<RemovedReleaseArtifact> = [];
   const onRemoved = (entry: RemovedReleaseArtifact) => {
     removed.push(entry);
+  };
+  let outcome: ReleaseCleanupOutcome | undefined;
+  const onOutcome = (nextOutcome: ReleaseCleanupOutcome) => {
+    outcome = nextOutcome;
   };
   let cleanupError: unknown;
   try {
@@ -67,6 +62,7 @@ async function maintainRelease() {
         isEnabled: () => storageCleanupEnabled(settingsPath),
         openPaths: openStoragePaths,
         onRemoved,
+        onOutcome,
       });
     } else {
       await cleanupReleaseArtifacts({
@@ -76,6 +72,7 @@ async function maintainRelease() {
         isEnabled: () => storageCleanupEnabled(settingsPath),
         openPaths: openStoragePaths,
         onRemoved,
+        onOutcome,
       });
     }
   } catch (error: unknown) {
@@ -84,8 +81,18 @@ async function maintainRelease() {
 
   if (cleanupError === undefined || removed.length > 0) {
     const afterBytes = await availableStorageBytes(storageProbePath).catch(() => beforeBytes);
+    const resolvedOutcome: ReleaseCleanupOutcome = outcome ?? {
+      status: removed.length > 0 ? "cleaned" : "no_eligible_artifacts",
+      canTightenRetention: false,
+    };
     process.stdout.write(
-      `${JSON.stringify({ event: "release storage cleanup", removed, availableBytesDelta: afterBytes - beforeBytes })}\n`,
+      `${JSON.stringify({
+        event: "release storage cleanup",
+        status: resolvedOutcome.status,
+        canTightenRetention: resolvedOutcome.canTightenRetention,
+        removed,
+        availableBytesDelta: afterBytes - beforeBytes,
+      })}\n`,
     );
   }
   if (cleanupError !== undefined) {

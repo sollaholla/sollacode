@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, expect, it } from "vite-plus/test";
+import type { ReleaseCleanupOutcome } from "@t3tools/shared/releaseRetentionPolicy";
 import {
   DEFAULT_KEEP_RELEASES,
   cleanupReleaseArtifacts,
@@ -690,6 +691,7 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
     Math.floor((NOW - 60_000) / 1000),
   );
 
+  const outcomes: Array<ReleaseCleanupOutcome> = [];
   const removedAt5 = await cleanupReleaseRoot({
     releaseRoot,
     preserveArtifactPath: NodePath.join(macDir, name(1014)),
@@ -697,8 +699,13 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
     keepReleases: 5,
     isEnabled: async () => true,
     openPaths: async () => new Set(),
+    onOutcome: (outcome) => outcomes.push(outcome),
   });
   expect(removedAt5).toEqual([]);
+  expect(outcomes.at(-1)).toEqual({
+    status: "no_eligible_artifacts",
+    canTightenRetention: true,
+  });
 
   const removedAt2 = await cleanupReleaseRoot({
     releaseRoot,
@@ -707,6 +714,7 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
     keepReleases: 2,
     isEnabled: async () => true,
     openPaths: async () => new Set(),
+    onOutcome: (outcome) => outcomes.push(outcome),
   });
   expect(removedAt2.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
     [
@@ -718,6 +726,10 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
       name(991, "x64", "exe"),
     ].toSorted(),
   );
+  expect(outcomes.at(-1)).toEqual({
+    status: "cleaned",
+    canTightenRetention: true,
+  });
   // Top 2 versions per platform remain intact.
   expect(await NodeFSP.readFile(NodePath.join(macDir, name(1014)), "utf8")).toBe(
     "installer-payload",
@@ -731,4 +743,69 @@ it("supports parameterized keepReleases while preserving age floor, installed ar
   expect(await NodeFSP.readFile(NodePath.join(winDir, name(1012, "x64", "exe")), "utf8")).toBe(
     "installer-payload",
   );
+
+  // Tightening further to keepReleases=1 prunes the 2nd-newest aged version per platform and reports canTightenRetention=false.
+  const removedAt1 = await cleanupReleaseRoot({
+    releaseRoot,
+    preserveArtifactPath: NodePath.join(macDir, name(1014)),
+    nowMs: NOW,
+    keepReleases: 1,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+    onOutcome: (outcome) => outcomes.push(outcome),
+  });
+  expect(removedAt1.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
+    [name(1013), name(1012, "x64", "exe")].toSorted(),
+  );
+  expect(outcomes.at(-1)).toEqual({
+    status: "cleaned",
+    canTightenRetention: false,
+  });
+
+  // Disabled cleanup and unverified release roots report structured non-tightenable outcomes.
+  await cleanupReleaseRoot({
+    releaseRoot,
+    nowMs: NOW,
+    keepReleases: 5,
+    isEnabled: async () => false,
+    openPaths: async () => new Set(),
+    onOutcome: (outcome) => outcomes.push(outcome),
+  });
+  expect(outcomes.at(-1)).toEqual({
+    status: "disabled",
+    canTightenRetention: false,
+  });
+
+  await cleanupReleaseRoot({
+    releaseRoot: NodePath.join(tmpRoot, "unverified", "release"),
+    nowMs: NOW,
+    keepReleases: 5,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+    onOutcome: (outcome) => outcomes.push(outcome),
+  });
+  expect(outcomes.at(-1)).toEqual({
+    status: "unverified_root",
+    canTightenRetention: false,
+  });
+
+  // cleanupReleaseArtifacts also honors a valid custom keepReleases on a 5-version directory.
+  const standaloneDir = NodePath.join(tmpRoot, "standalone-artifacts");
+  await NodeFSP.mkdir(standaloneDir, { recursive: true });
+  for (const patch of [990, 991, 992, 993, 994]) {
+    await writeWithAge(NodePath.join(standaloneDir, name(patch)), 0);
+  }
+  const artifactOutcomes: Array<ReleaseCleanupOutcome> = [];
+  const removedArtifacts = await cleanupReleaseArtifacts({
+    artifactPath: NodePath.join(standaloneDir, name(994)),
+    nowMs: NOW,
+    keepReleases: 2,
+    isEnabled: async () => true,
+    openPaths: async () => new Set(),
+    onOutcome: (outcome) => artifactOutcomes.push(outcome),
+  });
+  expect(removedArtifacts.map((entry) => NodePath.basename(entry.path)).toSorted()).toEqual(
+    [name(990), name(991), name(992)].toSorted(),
+  );
+  expect(artifactOutcomes).toEqual([{ status: "cleaned", canTightenRetention: true }]);
 });

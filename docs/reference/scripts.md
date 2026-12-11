@@ -38,8 +38,9 @@ build that died is taken over automatically: when its process is gone, or after 
   (`builder-debug.yml`, `*-unpacked`) into that folder. The local release flows already do: Mac
   builds go to `release/mac/` and Windows installers to `release/win/`. When
   `automaticStorageCleanupEnabled` is not disabled and retention is anchored to a verified Solla
-  Code `release/` root, release retention keeps the newest five distinct versions per
-  architecture/format (and never deletes artifacts younger than 24 hours) across direct files in
+  Code `release/` root, routine release retention keeps the newest five distinct versions per
+  architecture/format (low-disk pre-build recovery can tighten this progressively to `2` or `1`, as
+  described below; artifacts younger than 24 hours are never deleted) across direct files in
   `release/` and across `release/mac/`, `release/win/`, and `release/linux/` plus their 1-level
   child subdirectories (arbitrary subdirectories directly under `release/` are not scanned; installs
   from outside a verified `release/` root stay strictly confined to the artifact directory).
@@ -76,12 +77,13 @@ avoid repeating the download. The verified `pty.node` is also cached below `rele
 
 Before starting a build (after read-only checkout, package-version, and running-app checks pass,
 and again before macOS packaging), the action enforces a 5 GiB free-disk preflight across the
-repository, `os.tmpdir()`, and the install target's parent directory. Whenever a headroom check fails,
-it runs progressive best-effort release retention against `release/` (`5` → `2` → `1` distinct
-versions per architecture/format, stopping as soon as headroom is recovered, while keeping the
-24-hour age floor, open-file protection, and `automaticStorageCleanupEnabled` check, even if
-`release/mac/` does not exist yet) and re-probes disk headroom before failing closed. Routine
-post-install cleanup continues to retain five distinct versions per architecture/format. Set
+repository, `os.tmpdir()`, and the install target's parent directory. Whenever a headroom check fails
+and `automaticStorageCleanupEnabled` is not disabled, it runs progressive best-effort release
+retention against `release/` (`5` → `2` → `1` distinct versions per architecture/format, even if
+`release/mac/` does not exist yet), re-probing disk headroom after each pass that frees space and
+stopping as soon as headroom is satisfied or no further eligible artifacts exist, while keeping the
+24-hour age floor, open-file protection, and target/installed artifact intact. Routine post-install
+cleanup continues to retain five distinct versions per architecture/format. Set
 `T3CODE_MIN_RELEASE_DISK_BYTES` to override the threshold in bytes (or `0` to disable). The action
 always verifies internal version alignment
 across `apps/server/package.json`, `apps/desktop/package.json`, `apps/web/package.json`, and

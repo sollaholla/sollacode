@@ -9,7 +9,15 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import {
+  LOW_DISK_KEEP_RELEASES_TIERS,
+  assertValidKeepReleases,
+  assertValidKeepReleasesTiers,
+  type ReleaseCleanupStatus,
+} from "@t3tools/shared/releaseRetentionPolicy";
 import { compareParsedStrictSemver, parseStrictSemver } from "@t3tools/shared/semver";
+
+export { LOW_DISK_KEEP_RELEASES_TIERS };
 
 import {
   installWindowsReleaseOverSshIfAvailable,
@@ -37,15 +45,6 @@ const DEFAULT_MAC_APP_PATH = `/Applications/${PRODUCT_NAME}.app`;
 const DEFAULT_DESKTOP_HEALTH_URL = "http://127.0.0.1:3773/";
 const BYTES_PER_GIB = 1024 * 1024 * 1024;
 export const DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES = 5 * BYTES_PER_GIB;
-export const LOW_DISK_KEEP_RELEASES_TIERS = [5, 2, 1] as const;
-
-function assertValidKeepReleases(keepReleases: number): void {
-  if (!Number.isSafeInteger(keepReleases) || keepReleases < 1) {
-    throw new RangeError(
-      `Invalid keepReleases (${String(keepReleases)}): must be a positive safe integer.`,
-    );
-  }
-}
 
 function formatGiB(bytes: number): string {
   return `${(bytes / BYTES_PER_GIB).toFixed(2)} GiB`;
@@ -212,25 +211,63 @@ export function resolveStorageSettingsPath(
   return NodePath.join(baseDir, "userdata", "settings.json");
 }
 
+export type ReclaimSpaceStatus = ReleaseCleanupStatus | "missing_release_root" | "unknown";
+
+export interface ReclaimSpaceResult {
+  readonly reclaimedBytes: number;
+  readonly removedCount?: number;
+  readonly status?: ReclaimSpaceStatus;
+  readonly canTightenRetention?: boolean;
+}
+
+export class ReleaseReclaimError extends Error {
+  readonly reclaimedBytes: number;
+  readonly removedCount: number;
+  override readonly cause: unknown;
+
+  constructor(input: {
+    readonly cause: unknown;
+    readonly reclaimedBytes: number;
+    readonly removedCount: number;
+  }) {
+    const baseMessage = input.cause instanceof Error ? input.cause.message : String(input.cause);
+    super(baseMessage, { cause: input.cause });
+    this.name = "ReleaseReclaimError";
+    this.reclaimedBytes = input.reclaimedBytes;
+    this.removedCount = input.removedCount;
+    this.cause = input.cause;
+  }
+}
+
 export class InsufficientDiskHeadroomError extends Error {
   readonly path: string;
+  readonly label?: string;
   readonly availableBytes: number;
   readonly minBytes: number;
+  readonly recoverySummary?: string;
 
   constructor(input: {
     readonly path: string;
     readonly label?: string;
     readonly availableBytes: number;
     readonly minBytes: number;
+    readonly recoverySummary?: string;
   }) {
     const location = input.label ? `${input.label} (${input.path})` : input.path;
+    const recoverySuffix = input.recoverySummary ? ` ${input.recoverySummary}` : "";
     super(
-      `Insufficient free disk space at ${location}: ${formatGiB(input.availableBytes)} available, at least ${formatGiB(input.minBytes)} required for desktop staging and packaging. Free disk space before retrying (or override with T3CODE_MIN_RELEASE_DISK_BYTES).`,
+      `Insufficient free disk space at ${location}: ${formatGiB(input.availableBytes)} available, at least ${formatGiB(input.minBytes)} required for desktop staging and packaging.${recoverySuffix} Free disk space before retrying (or override with T3CODE_MIN_RELEASE_DISK_BYTES).`,
     );
     this.name = "InsufficientDiskHeadroomError";
     this.path = input.path;
+    if (input.label !== undefined) {
+      this.label = input.label;
+    }
     this.availableBytes = input.availableBytes;
     this.minBytes = input.minBytes;
+    if (input.recoverySummary !== undefined) {
+      this.recoverySummary = input.recoverySummary;
+    }
   }
 }
 
@@ -273,18 +310,65 @@ export async function assertSufficientDiskHeadroom(input: {
   return { availableBytes, minBytes: input.minBytes };
 }
 
+function normalizeReclaimSpaceResult(value: number | ReclaimSpaceResult): {
+  readonly structured: boolean;
+  readonly reclaimedBytes: number;
+  readonly status?: ReclaimSpaceStatus;
+  readonly canTightenRetention?: boolean;
+} {
+  if (typeof value === "number") {
+    return {
+      structured: false,
+      reclaimedBytes: Number.isFinite(value) && value > 0 ? value : 0,
+    };
+  }
+  return {
+    structured: true,
+    reclaimedBytes:
+      Number.isFinite(value.reclaimedBytes) && value.reclaimedBytes > 0 ? value.reclaimedBytes : 0,
+    ...(value.status !== undefined ? { status: value.status } : {}),
+    ...(value.canTightenRetention !== undefined
+      ? { canTightenRetention: value.canTightenRetention }
+      : {}),
+  };
+}
+
+function formatRetentionRecoverySummary(input: {
+  readonly configuredTiers?: ReadonlyArray<number>;
+  readonly attemptedTiers: ReadonlyArray<number | undefined>;
+  readonly reclaimedBytes: number;
+  readonly status?: ReclaimSpaceStatus;
+  readonly hadError: boolean;
+}): string {
+  const parts: Array<string> = [];
+  if (input.configuredTiers && input.configuredTiers.length > 0) {
+    parts.push(`tiers [${input.configuredTiers.map(String).join(", ")}]`);
+    const numericAttempted = input.attemptedTiers.filter(
+      (tier): tier is number => tier !== undefined,
+    );
+    if (numericAttempted.length > 0) {
+      parts.push(`attempted [${numericAttempted.map(String).join(", ")}]`);
+    }
+  }
+  parts.push(`reclaimed ${formatGiB(input.reclaimedBytes)}`);
+  if (input.hadError) {
+    parts.push("cleanup error");
+  } else if (input.status !== undefined) {
+    parts.push(`status: ${input.status}`);
+  }
+  return `Automatic release retention (${parts.join("; ")}) did not free enough space.`;
+}
+
 export async function assertSufficientReleaseDiskHeadroom(input: {
   readonly targets: ReadonlyArray<DiskHeadroomTarget>;
   readonly minBytes: number;
   readonly readAvailableBytes?: (targetPath: string) => Promise<number>;
-  readonly reclaimSpace?: (keepReleases?: number) => Promise<number>;
+  readonly reclaimSpace?: (keepReleases?: number) => Promise<number | ReclaimSpaceResult>;
   readonly reclaimKeepReleasesTiers?: ReadonlyArray<number>;
   readonly onReclaimError?: (error: unknown) => void;
 }): Promise<{ readonly reclaimedBytes: number }> {
   if (input.reclaimKeepReleasesTiers !== undefined) {
-    for (const tier of input.reclaimKeepReleasesTiers) {
-      assertValidKeepReleases(tier);
-    }
+    assertValidKeepReleasesTiers(input.reclaimKeepReleasesTiers);
   }
   const checkAll = async () => {
     const seenPaths = new Set<string>();
@@ -316,17 +400,41 @@ export async function assertSufficientReleaseDiskHeadroom(input: {
     }
     const tiers: ReadonlyArray<number | undefined> =
       input.reclaimKeepReleasesTiers !== undefined ? input.reclaimKeepReleasesTiers : [undefined];
+    if (tiers.length === 0) {
+      throw initialError;
+    }
     let totalReclaimedBytes = 0;
-    let lastError: unknown = initialError;
-    for (const keepReleases of tiers) {
+    let lastError: InsufficientDiskHeadroomError = initialError;
+    let lastStatus: ReclaimSpaceStatus | undefined;
+    let hadReclaimError = false;
+    const attemptedTiers: Array<number | undefined> = [];
+
+    for (let index = 0; index < tiers.length; index += 1) {
+      const keepReleases = tiers[index];
+      attemptedTiers.push(keepReleases);
       let reclaimFailed = false;
+      let structured = false;
+      let tierReclaimedBytes = 0;
+      let canTightenRetention: boolean | undefined;
+
       try {
-        const reclaimed = await input.reclaimSpace(keepReleases);
-        if (Number.isFinite(reclaimed) && reclaimed > 0) {
-          totalReclaimedBytes += reclaimed;
-        }
+        const normalized = normalizeReclaimSpaceResult(await input.reclaimSpace(keepReleases));
+        structured = normalized.structured;
+        tierReclaimedBytes = normalized.reclaimedBytes;
+        totalReclaimedBytes += tierReclaimedBytes;
+        lastStatus = normalized.status ?? lastStatus;
+        canTightenRetention = normalized.canTightenRetention;
       } catch (reclaimError) {
         reclaimFailed = true;
+        hadReclaimError = true;
+        if (
+          reclaimError instanceof ReleaseReclaimError &&
+          Number.isFinite(reclaimError.reclaimedBytes) &&
+          reclaimError.reclaimedBytes > 0
+        ) {
+          tierReclaimedBytes = reclaimError.reclaimedBytes;
+          totalReclaimedBytes += tierReclaimedBytes;
+        }
         // Surface cleanup diagnostics, then unconditionally re-probe headroom in case partial
         // deletions already freed enough space before the error/timeout occurred.
         const onReclaimError =
@@ -338,6 +446,23 @@ export async function assertSufficientReleaseDiskHeadroom(input: {
           });
         onReclaimError(reclaimError);
       }
+
+      if (!reclaimFailed && structured && tierReclaimedBytes === 0) {
+        if (
+          lastStatus === "disabled" ||
+          lastStatus === "unverified_root" ||
+          lastStatus === "missing_release_root" ||
+          canTightenRetention === false
+        ) {
+          break;
+        }
+        if (index + 1 < tiers.length) {
+          // 0 bytes were deleted on this tier; skip redundant statfs sweep and escalate immediately.
+          continue;
+        }
+        break;
+      }
+
       try {
         await checkAll();
         return { reclaimedBytes: totalReclaimedBytes };
@@ -346,18 +471,48 @@ export async function assertSufficientReleaseDiskHeadroom(input: {
           throw nextError;
         }
         lastError = nextError;
-        if (reclaimFailed) {
+        if (
+          reclaimFailed ||
+          lastStatus === "disabled" ||
+          lastStatus === "unverified_root" ||
+          lastStatus === "missing_release_root" ||
+          canTightenRetention === false
+        ) {
           break;
         }
       }
     }
-    throw lastError;
+
+    throw new InsufficientDiskHeadroomError({
+      path: lastError.path,
+      ...(lastError.label !== undefined ? { label: lastError.label } : {}),
+      availableBytes: lastError.availableBytes,
+      minBytes: lastError.minBytes,
+      recoverySummary: formatRetentionRecoverySummary({
+        ...(input.reclaimKeepReleasesTiers !== undefined
+          ? { configuredTiers: input.reclaimKeepReleasesTiers }
+          : {}),
+        attemptedTiers,
+        reclaimedBytes: totalReclaimedBytes,
+        ...(lastStatus !== undefined ? { status: lastStatus } : {}),
+        hadError: hadReclaimError,
+      }),
+    });
   }
 }
+
+const VALID_CLEANUP_STATUSES = new Set<string>([
+  "cleaned",
+  "disabled",
+  "unverified_root",
+  "no_eligible_artifacts",
+]);
 
 export function parseStorageMaintenanceOutput(stdout: string): {
   readonly removedCount: number;
   readonly reclaimedBytes: number;
+  readonly status?: ReleaseCleanupStatus;
+  readonly canTightenRetention?: boolean;
 } {
   const lines = stdout
     .split("\n")
@@ -393,7 +548,22 @@ export function parseStorageMaintenanceOutput(stdout: string): {
         reclaimedBytes += item.bytes;
       }
     }
-    return { removedCount: parsed.removed.length, reclaimedBytes };
+    const status =
+      "status" in parsed &&
+      typeof parsed.status === "string" &&
+      VALID_CLEANUP_STATUSES.has(parsed.status)
+        ? (parsed.status as ReleaseCleanupStatus)
+        : undefined;
+    const canTightenRetention =
+      "canTightenRetention" in parsed && typeof parsed.canTightenRetention === "boolean"
+        ? parsed.canTightenRetention
+        : undefined;
+    return {
+      removedCount: parsed.removed.length,
+      reclaimedBytes,
+      ...(status !== undefined ? { status } : {}),
+      ...(canTightenRetention !== undefined ? { canTightenRetention } : {}),
+    };
   }
   return { removedCount: 0, reclaimedBytes: 0 };
 }
@@ -410,10 +580,12 @@ export async function reclaimReleaseArtifacts(input: {
   ) => Promise<{ readonly stdout: string; readonly stderr: string; readonly error?: unknown }>;
   readonly logStdout?: (message: string) => void;
   readonly logStderr?: (message: string) => void;
-}): Promise<number> {
+}): Promise<ReclaimSpaceResult> {
   if (input.keepReleases !== undefined) {
     assertValidKeepReleases(input.keepReleases);
   }
+  const logStdout = input.logStdout ?? ((message: string) => process.stdout.write(message));
+  const logStderr = input.logStderr ?? ((message: string) => process.stderr.write(message));
   const releaseRoot = NodePath.join(input.repoRoot, "release");
   const maintenanceScriptPath = NodePath.join(
     input.repoRoot,
@@ -423,7 +595,12 @@ export async function reclaimReleaseArtifacts(input: {
     "storage-maintenance.ts",
   );
   if (!NodeFS.existsSync(releaseRoot) || !NodeFS.existsSync(maintenanceScriptPath)) {
-    return 0;
+    return {
+      removedCount: 0,
+      reclaimedBytes: 0,
+      status: "missing_release_root",
+      canTightenRetention: false,
+    };
   }
   const args = [
     "--release-root",
@@ -452,20 +629,39 @@ export async function reclaimReleaseArtifacts(input: {
   const { stdout, stderr, error } = await execMaintenance(maintenanceScriptPath, args);
   const trimmedStderr = stderr.trim();
   if (trimmedStderr.length > 0) {
-    (input.logStderr ?? ((message) => process.stderr.write(message)))(`${trimmedStderr}\n`);
+    logStderr(`${trimmedStderr}\n`);
   }
-  const { removedCount, reclaimedBytes } = parseStorageMaintenanceOutput(stdout);
-  if (reclaimedBytes > 0) {
-    const keepSuffix =
-      input.keepReleases !== undefined ? ` (keep ${String(input.keepReleases)})` : "";
-    (input.logStdout ?? ((message) => process.stdout.write(message)))(
-      `Reclaimed ${formatGiB(reclaimedBytes)} from ${String(removedCount)} stale release artifact(s) before building${keepSuffix}.\n`,
+  const parsed = parseStorageMaintenanceOutput(stdout);
+  const keepSuffix =
+    input.keepReleases !== undefined ? ` (keep ${String(input.keepReleases)})` : "";
+  if (parsed.reclaimedBytes > 0) {
+    logStdout(
+      `Reclaimed ${formatGiB(parsed.reclaimedBytes)} from ${String(parsed.removedCount)} stale release artifact(s) before building${keepSuffix}.\n`,
+    );
+  } else if (!error) {
+    const statusDetail = parsed.status ?? "unknown";
+    logStdout(
+      `Pre-build release retention reclaimed 0 bytes${keepSuffix} (status: ${statusDetail}).\n`,
     );
   }
   if (error) {
+    if (parsed.reclaimedBytes > 0) {
+      throw new ReleaseReclaimError({
+        cause: error,
+        reclaimedBytes: parsed.reclaimedBytes,
+        removedCount: parsed.removedCount,
+      });
+    }
     throw error;
   }
-  return reclaimedBytes;
+  return {
+    removedCount: parsed.removedCount,
+    reclaimedBytes: parsed.reclaimedBytes,
+    status: parsed.status ?? (parsed.reclaimedBytes > 0 ? "cleaned" : "unknown"),
+    ...(parsed.canTightenRetention !== undefined
+      ? { canTightenRetention: parsed.canTightenRetention }
+      : {}),
+  };
 }
 
 function commandRunsExecutable(command: string, executablePath: string): boolean {
