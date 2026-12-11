@@ -57,6 +57,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -592,18 +593,28 @@ export function VibeItemDetailPanel({
   const inspectButton = useRef<HTMLButtonElement>(null);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const titleFocus = useRef<HTMLHeadingElement>(null);
-  // Capture the triggering element synchronously on first render and item switches,
-  // before child Sheet layout effects apply initialFocus to the dialog heading.
-  const [opener, setOpener] = useState<{
+  // Capture the triggering element before child Sheet layout effects apply initialFocus,
+  // and update it in useLayoutEffect on item switches without mutating state during render.
+  const [initialOpener] = useState<HTMLElement | null>(() => captureOpenerElement());
+  const openerRef = useRef<{
     readonly itemId: VibeItem["itemId"];
     readonly element: HTMLElement | null;
-  }>(() => ({ itemId: item.itemId, element: captureOpenerElement() }));
-  if (opener.itemId !== item.itemId) {
-    setOpener({ itemId: item.itemId, element: captureOpenerElement() });
-  }
-  const openerElement = opener.itemId === item.itemId ? opener.element : null;
+  } | null>(null);
+  useLayoutEffect(() => {
+    if (openerRef.current === null) {
+      openerRef.current = { itemId: item.itemId, element: initialOpener };
+    } else if (openerRef.current.itemId !== item.itemId) {
+      openerRef.current = { itemId: item.itemId, element: captureOpenerElement() };
+    }
+  }, [initialOpener, item.itemId]);
   const narrow = useIsMobile();
   const resolveFinalFocus = useCallback((): HTMLElement | false => {
+    const openerElement =
+      openerRef.current !== null
+        ? openerRef.current.itemId === item.itemId
+          ? openerRef.current.element
+          : null
+        : initialOpener;
     const candidates = [
       openerElement,
       document.getElementById(vibeItemCardFocusId(item.itemId)),
@@ -618,18 +629,20 @@ export function VibeItemDetailPanel({
           element.getClientRects().length > 0,
       ) ?? false
     );
-  }, [openerElement, fallbackFocus, item.itemId]);
+  }, [fallbackFocus, initialOpener, item.itemId]);
+  const resolveFinalFocusRef = useRef(resolveFinalFocus);
+  resolveFinalFocusRef.current = resolveFinalFocus;
   useEffect(() => {
     if (!narrow) return;
     return () => {
       // Fallback only when the panel is unmounted directly without Sheet's finalFocus hook.
       queueMicrotask(() => {
         if (document.activeElement !== document.body) return;
-        const target = resolveFinalFocus();
+        const target = resolveFinalFocusRef.current();
         if (target) target.focus();
       });
     };
-  }, [narrow, resolveFinalFocus]);
+  }, [narrow]);
   const [decisionError, setDecisionError] = useState<{
     readonly itemId: VibeItem["itemId"];
     readonly pauseId: string;
@@ -1152,6 +1165,20 @@ export function VibeItemDetailPanel({
         });
         pauseDecisionRef.current = null;
         setPauseDecision(null);
+      } else {
+        const returnedPause = result.value?.attention?.reviewerEditPause;
+        if (returnedPause?.id === targetPauseId) {
+          if (returnedPause.cancelling) {
+            prevCancellingRef.current = {
+              itemId: targetItemId,
+              pauseId: targetPauseId,
+              cancelling: true,
+            };
+          } else {
+            pauseDecisionRef.current = null;
+            setPauseDecision(null);
+          }
+        }
       }
     } catch {
       if (!mountedRef.current || activeItemIdRef.current !== targetItemId) return;
@@ -1476,7 +1503,7 @@ export function VibeItemDetailPanel({
                         </p>
                       ) : currentDiff?.result ? (
                         <div className="min-w-0 space-y-2">
-                          <p>
+                          <p className="leading-relaxed text-muted-foreground">
                             {currentDiff.result.against === "check-start"
                               ? `Changes since the ${editPause.source === "release" ? "release audit" : "review"} began.`
                               : currentDiff.result.against === "check-start-commit"
@@ -1484,7 +1511,7 @@ export function VibeItemDetailPanel({
                                 : "Changes against the current Git commit. The original checkout snapshot is unavailable."}
                           </p>
                           {currentDiff.result.headChanged || currentDiff.result.indexChanged ? (
-                            <div className="space-y-1">
+                            <div className="space-y-1 leading-relaxed text-muted-foreground">
                               {currentDiff.result.headChanged ? (
                                 <p>
                                   HEAD commit changed (
@@ -1522,17 +1549,21 @@ export function VibeItemDetailPanel({
                             </pre>
                           ) : !currentDiff.result.headChanged &&
                             !currentDiff.result.indexChanged ? (
-                            <p>No file differences in this comparison.</p>
+                            <p className="leading-relaxed text-muted-foreground">
+                              No file differences in this comparison.
+                            </p>
                           ) : null}
                           {currentDiff.result.truncated ? (
-                            <p>
+                            <p className="leading-relaxed text-muted-foreground">
                               Only the first part of the diff is shown. Resume anyway accepts the
                               entire inspected checkout.
                             </p>
                           ) : null}
                         </div>
                       ) : (
-                        <p>Reading checkout changes…</p>
+                        <p className="leading-relaxed text-muted-foreground">
+                          Reading checkout changes…
+                        </p>
                       )
                     ) : null}
                   </div>
@@ -2249,7 +2280,7 @@ export function VibeItemDetailPanel({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    disabled={saving}
+                    disabled={saving || decisionBusy}
                     onClick={() => setConfirmDelete(false)}
                   >
                     Cancel
@@ -2258,7 +2289,7 @@ export function VibeItemDetailPanel({
                     type="button"
                     size="xs"
                     variant="destructive"
-                    disabled={saving}
+                    disabled={saving || decisionBusy}
                     onClick={() => void handleDelete()}
                   >
                     Delete
@@ -2270,6 +2301,7 @@ export function VibeItemDetailPanel({
                 type="button"
                 size="xs"
                 variant="ghost"
+                disabled={saving || decisionBusy}
                 className="text-muted-foreground hover:text-destructive"
                 onClick={() => setConfirmDelete(true)}
               >

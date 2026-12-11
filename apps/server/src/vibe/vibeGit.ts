@@ -543,6 +543,7 @@ export const commitVibeWorktreeLeftovers = (
     const status = yield* git.run(input.worktree, [
       "status",
       "--porcelain=v1",
+      "--untracked-files=normal",
       "--ignore-submodules=none",
     ]);
     if (status.exitCode !== 0) return { ok: false as const, detail: brief(status) };

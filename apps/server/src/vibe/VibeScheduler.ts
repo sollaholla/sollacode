@@ -567,6 +567,7 @@ export const make = Effect.gen(function* () {
           ? {
               ...current,
               status: "needs-you",
+              reviewAcknowledgment: null,
               attention: { kind, message, at: now },
               updatedAt: now,
             }
@@ -616,7 +617,6 @@ export const make = Effect.gen(function* () {
               }
             } else if (
               current.status !== "merging" ||
-              current.releaseDecision !== "approved" ||
               current.releasePromptMessageId !== item.releasePromptMessageId
             )
               return null;
@@ -1963,17 +1963,9 @@ export const make = Effect.gen(function* () {
           yield* pauseForReviewerEdit(item, "review", false);
           return;
         } else if (review.workspaceFingerprint !== null) {
-          const currentFingerprint = yield* workspaceFingerprint(boards.git, checkout).pipe(
-            Effect.orElseSucceed(() => null),
-          );
-          if (currentFingerprint === null) {
-            yield* pauseForReviewerEdit(item, "review", false);
-            return;
-          }
-          if (currentFingerprint !== review.workspaceFingerprint) {
-            yield* pauseForReviewerEdit(item, "review");
-            return;
-          }
+          // Legacy non-tree-v1 fingerprint in folder mode cannot be verified safely.
+          yield* pauseForReviewerEdit(item, "review", false);
+          return;
         }
         const finalizePassedReview = (
           buildNextItem: (latest: VibeItemRecord, now: string) => VibeItemRecord,
@@ -3080,8 +3072,25 @@ export const make = Effect.gen(function* () {
       }
       if (observed.kind !== "settled" || observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
 
+      const checkReleaseEditsBeforePause = () =>
+        Effect.gen(function* () {
+          if (item.releaseWorkspaceFingerprint === null || worktreePath === null) return false;
+          const currentFingerprint = yield* workspaceFingerprint(boards.git, worktreePath).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (
+            currentFingerprint === null ||
+            currentFingerprint !== item.releaseWorkspaceFingerprint
+          ) {
+            yield* pauseForReviewerEdit(item, "release", currentFingerprint !== null);
+            return true;
+          }
+          return false;
+        });
+
       const lastError = observed.shell.session?.lastError ?? null;
       if (isUsageLockedError(lastError)) {
+        if (yield* checkReleaseEditsBeforePause()) return;
         yield* needsYou(
           item,
           "usage-limit",
@@ -3091,6 +3100,7 @@ export const make = Effect.gen(function* () {
       }
       if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
         if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
+        if (yield* checkReleaseEditsBeforePause()) return;
         yield* needsYou(
           item,
           "turn-failed",
@@ -3137,6 +3147,7 @@ export const make = Effect.gen(function* () {
         }
       }
       if (observed.state === "interrupted") {
+        if (yield* checkReleaseEditsBeforePause()) return;
         yield* needsYou(
           item,
           "stopped",
@@ -3180,6 +3191,7 @@ export const make = Effect.gen(function* () {
         }
       }
 
+      if (yield* checkReleaseEditsBeforePause()) return;
       yield* needsYou(
         item,
         "review-not-submitted",

@@ -151,15 +151,31 @@ export const openVibeRefTransaction = (
         };
         return {
           transaction,
-          close: async () => {
+          beginClose: () => {
             rl.close();
             if (!closed && !git.stdin.destroyed && git.stdin.writable) {
               git.stdin.end(committed ? undefined : "abort\0");
             }
-            await exited;
+          },
+          exited,
+          kill: () => {
+            if (!closed) git.kill("SIGTERM");
           },
         };
       }),
-      ({ close }) => Effect.promise(close),
+      ({ beginClose, exited, kill }) =>
+        Effect.sync(beginClose).pipe(
+          Effect.andThen(
+            Effect.promise(() => exited).pipe(
+              Effect.timeoutOption("2 seconds"),
+              Effect.flatMap((completed) =>
+                completed._tag === "None"
+                  ? Effect.sync(kill).pipe(Effect.andThen(Effect.promise(() => exited)))
+                  : Effect.void,
+              ),
+            ),
+          ),
+          Effect.ignoreCause({ log: true }),
+        ),
     ).pipe(Effect.map(({ transaction }) => transaction));
   });

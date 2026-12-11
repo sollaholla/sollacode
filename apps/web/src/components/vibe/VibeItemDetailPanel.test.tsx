@@ -590,6 +590,7 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       expect(resume.disabled).toBe(true);
       expect(button(container, "Cancel").disabled).toBe(true);
       expect(button(container, "Hide changes").disabled).toBe(true);
+      expect(button(container, "Delete item").disabled).toBe(true);
     } finally {
       await unmount();
     }

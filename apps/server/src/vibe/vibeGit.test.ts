@@ -450,6 +450,23 @@ describe("workspaceFingerprint", () => {
       expect(result._tag).toBe("Failure");
     }),
   );
+
+  it.effect("commits untracked files even when status.showUntrackedFiles is no", () =>
+    Effect.gen(function* () {
+      initRepo();
+      git(repo, "config", "status.showUntrackedFiles", "no");
+      write(repo, "untracked.txt", "created during review\n");
+      const snap = yield* workspaceFingerprint(runner, repo);
+      const expectedTree = snap.split(":")[3]!;
+      const result = yield* commitVibeWorktreeLeftovers(runner, {
+        worktree: repo,
+        title: "Untracked config test",
+        expectedTree,
+      });
+      expect(result).toEqual({ ok: true, committed: true });
+      expect(git(repo, "show", "HEAD:untracked.txt")).toBe("created during review");
+    }),
+  );
 });
 
 describe("fastForwardTargetToWorktree", () => {

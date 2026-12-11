@@ -54,6 +54,7 @@ import {
   vibeColumnForStatus,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHasBlockedCheckoutCommit,
+  vibeItemReservesAgentCapacity,
 } from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -2714,11 +2715,7 @@ export function VibeBoardPage({
         {/* Priority merge blocker alert banner */}
         {(() => {
           const priorityBlocker = (snapshot?.items ?? []).find(
-            (item) =>
-              item.mergePriority &&
-              (item.status === "working" ||
-                item.status === "reviewing" ||
-                item.status === "merging"),
+            (item) => item.mergePriority && vibeItemReservesAgentCapacity(item),
           );
           if (!priorityBlocker) return null;
           return (
