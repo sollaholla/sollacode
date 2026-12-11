@@ -15,6 +15,7 @@ import {
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
   VIBE_MAX_ITEMS_PER_BOARD,
+  VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   type ModelSelection,
@@ -50,6 +51,7 @@ import {
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { makeInitialReleaseRecord, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import {
+  VIBE_MAX_RELEASE_THREAD_RECOVERIES,
   VIBE_NO_SUBMIT_GRACE_MS,
   VIBE_PROMPT_START_STALL_MS,
   VIBE_RESTART_RESUME_GRACE_MS,
@@ -73,6 +75,7 @@ const model: ModelSelection = {
 interface World {
   readonly commands: Array<OrchestrationCommand>;
   readonly shells: Map<string, OrchestrationThreadShell>;
+  readonly acceptedCommandIds: Set<string>;
   readonly failInterrupts: Set<ThreadId>;
   readonly failProviderStops: Set<ThreadId>;
   readonly deferInterrupts: Set<ThreadId>;
@@ -175,13 +178,18 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
             } satisfies OrchestrationProjectShell)
           : Option.none(),
       ),
-    getThreadShellById: (threadId) =>
-      Effect.succeed(Option.fromNullishOr(world.shells.get(threadId))),
+    getThreadShellById: (threadId) => {
+      const shell = world.shells.get(threadId);
+      return Effect.succeed(
+        shell && shell.archivedAt === null ? Option.some(shell) : Option.none(),
+      );
+    },
   });
   const engine = Layer.effect(
     OrchestrationEngineService,
     Effect.gen(function* () {
       const store = yield* VibeStore;
+      const sql = yield* SqlClient.SqlClient;
       return {
         getReadModel: () => Effect.die("unused in VibeScheduler.test"),
         readEvents: () => Effect.die("unused in VibeScheduler.test") as never,
@@ -191,6 +199,9 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
         dispatch: (command) =>
           Effect.gen(function* () {
             world.commands.push(command);
+            if (world.acceptedCommandIds.has(command.commandId)) {
+              return { sequence: world.commands.length };
+            }
             if (command.type === "thread.turn.interrupt") {
               if (world.failInterrupts.has(command.threadId)) {
                 return yield* new PersistenceSqlError({ operation: "test dispatch failure" });
@@ -212,7 +223,26 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
               }
             }
             if (command.type === "thread.create" && !world.shells.has(command.threadId)) {
+              world.acceptedCommandIds.add(command.commandId);
               world.shells.set(command.threadId, makeShell(command));
+              yield* sql`
+                INSERT OR IGNORE INTO projection_threads
+                  (thread_id, project_id, title, branch, worktree_path, created_at, updated_at,
+                   runtime_mode, interaction_mode, is_side_chat, side_chat_parent_thread_id)
+                VALUES (
+                  ${command.threadId},
+                  ${command.projectId},
+                  ${command.title},
+                  ${command.branch ?? null},
+                  ${command.worktreePath ?? null},
+                  ${command.createdAt},
+                  ${command.createdAt},
+                  ${command.runtimeMode},
+                  ${command.interactionMode},
+                  ${command.isSideChat === true ? 1 : 0},
+                  ${command.isSideChat === true ? (command.sideChatParentThreadId ?? null) : null}
+                )
+              `.pipe(Effect.ignoreCause({ log: false }));
               if (world.onThreadCreate) {
                 yield* world.onThreadCreate(command.threadId);
               }
@@ -240,11 +270,68 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
 const newWorld = (): World => ({
   commands: [],
   shells: new Map(),
+  acceptedCommandIds: new Set(),
   failInterrupts: new Set(),
   failProviderStops: new Set(),
   deferInterrupts: new Set(),
   workspaceRoot: "/nonexistent/vibe-project",
 });
+
+/** Mirrors archiving a thread in both the in-memory shell projection and SQLite. */
+const archiveThread = (world: World, threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const existing = world.shells.get(threadId);
+    if (existing) {
+      world.shells.set(threadId, { ...existing, archivedAt: now, updatedAt: now });
+    }
+    yield* sql`
+      UPDATE projection_threads
+      SET archived_at = ${now}, updated_at = ${now}
+      WHERE thread_id = ${threadId}
+    `;
+  });
+
+/** Mirrors deleting a thread (optionally after deleted-thread persistence purge). */
+const deleteThread = (
+  world: World,
+  threadId: ThreadId,
+  options: { readonly purged?: boolean } = {},
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const now = DateTime.formatIso(yield* DateTime.now);
+    world.shells.delete(threadId);
+    if (options.purged) {
+      yield* sql`DELETE FROM projection_threads WHERE thread_id = ${threadId}`;
+      yield* sql`
+        INSERT INTO orchestration_events
+          (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at,
+           command_id, causation_event_id, correlation_id, actor_kind, payload_json, metadata_json)
+        VALUES (
+          ${`evt-del-${threadId}-${world.commands.length}`},
+          'thread',
+          ${threadId},
+          1,
+          'thread.deleted',
+          ${now},
+          ${`cmd-del-${threadId}`},
+          NULL,
+          NULL,
+          'client',
+          '{}',
+          '{}'
+        )
+      `;
+    } else {
+      yield* sql`
+        UPDATE projection_threads
+        SET deleted_at = ${now}, updated_at = ${now}
+        WHERE thread_id = ${threadId}
+      `;
+    }
+  });
 
 /** Plays one finished turn: the prompt's turn row, the chat's latest turn and its last reply. */
 const settleTurn = (
@@ -2975,6 +3062,481 @@ describe("VibeScheduler in a git project", () => {
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );
+
+  it.effect(
+    "recovers cleanly with a fresh Release Agent chat when the canonical Release Agent chat is archived or deleted",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-archived-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const canonicalReleaseId = ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`);
+
+        // Release 1 creates and uses the canonical Release Agent thread.
+        const item1 = yield* startItem(world, "First release item");
+        NodeFS.writeFileSync(NodePath.join(item1.worktreePath!, "first.txt"), "one\n");
+        const review1 = yield* handInAndOpenReview(world, item1.itemId);
+        yield* gradeAndSettle(world, review1, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing1 = yield* getItem(item1.itemId);
+        assert.strictEqual(auditing1.releaseThreadId, canonicalReleaseId);
+        yield* boards.submitReleaseDecision({
+          threadId: canonicalReleaseId,
+          verdict: "approve",
+          summary: "First item verified.",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item1.itemId)).status, "done");
+
+        // User archives the canonical Release Agent chat before Release 2.
+        yield* archiveThread(world, canonicalReleaseId);
+
+        const item2 = yield* startItem(world, "Second release item");
+        NodeFS.writeFileSync(NodePath.join(item2.worktreePath!, "second.txt"), "two\n");
+        const review2 = yield* handInAndOpenReview(world, item2.itemId);
+        yield* gradeAndSettle(world, review2, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing2 = yield* getItem(item2.itemId);
+        assert.strictEqual(auditing2.status, "merging");
+        assert.ok(auditing2.releaseThreadId);
+        assert.notStrictEqual(
+          auditing2.releaseThreadId,
+          canonicalReleaseId,
+          "must skip archived canonical Release Agent chat",
+        );
+        assert.isTrue(
+          auditing2.releaseThreadId.startsWith(`${VIBE_RELEASE_THREAD_ID_PREFIX}${item2.itemId}:`),
+        );
+
+        // Another drain keeps the fresh Release Agent chat active instead of looping.
+        const turnsBefore = turnStarts(world).length;
+        yield* scheduler.drain;
+        assert.strictEqual(turnStarts(world).length, turnsBefore);
+        assert.strictEqual(
+          (yield* getItem(item2.itemId)).releaseThreadId,
+          auditing2.releaseThreadId,
+        );
+
+        yield* boards.submitReleaseDecision({
+          threadId: auditing2.releaseThreadId!,
+          verdict: "approve",
+          summary: "Second item verified in fresh chat.",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item2.itemId)).status, "done");
+
+        // Also cover a deleted and purged canonical thread (tombstone only in orchestration_events).
+        yield* deleteThread(world, canonicalReleaseId, { purged: true });
+
+        const item3 = yield* startItem(world, "Third release item");
+        NodeFS.writeFileSync(NodePath.join(item3.worktreePath!, "third.txt"), "three\n");
+        const review3 = yield* handInAndOpenReview(world, item3.itemId);
+        yield* gradeAndSettle(world, review3, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing3 = yield* getItem(item3.itemId);
+        assert.strictEqual(auditing3.status, "merging");
+        assert.ok(auditing3.releaseThreadId);
+        assert.notStrictEqual(auditing3.releaseThreadId, canonicalReleaseId);
+        yield* boards.submitReleaseDecision({
+          threadId: auditing3.releaseThreadId!,
+          verdict: "approve",
+          summary: "Third item verified after canonical purge.",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item3.itemId)).status, "done");
+        // Also cover a stale accepted thread.create receipt with no projection row:
+        // createChat deduplicates as a no-op, getShell stays none, and scheduler falls back to a fresh chat.
+        const item4 = yield* startItem(world, "Fourth release item");
+        NodeFS.writeFileSync(NodePath.join(item4.worktreePath!, "fourth.txt"), "four\n");
+        const review4 = yield* handInAndOpenReview(world, item4.itemId);
+        yield* gradeAndSettle(world, review4, passingGrades);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`DELETE FROM orchestration_events WHERE stream_id = ${canonicalReleaseId}`;
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing4 = yield* getItem(item4.itemId);
+        assert.strictEqual(auditing4.status, "merging");
+        assert.ok(auditing4.releaseThreadId);
+        assert.notStrictEqual(auditing4.releaseThreadId, canonicalReleaseId);
+        yield* boards.submitReleaseDecision({
+          threadId: auditing4.releaseThreadId!,
+          verdict: "approve",
+          summary: "Fourth item verified after stale create receipt fallback.",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item4.itemId)).status, "done");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "restarts a Release Agent audit in a fresh chat if archived mid-audit and bounds repeated archiving to needs-you",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-midaudit-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+
+        const item = yield* startItem(world, "Mid-audit archive recovery");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "mid.txt"), "mid\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const firstThread = (yield* getItem(item.itemId)).releaseThreadId!;
+        assert.ok(firstThread);
+
+        // Archive the active Release Agent chat mid-audit -> recovers automatically in a fresh chat.
+        yield* archiveThread(world, firstThread);
+        yield* scheduler.drain; // detects archived chat & clears releaseThreadId
+        yield* scheduler.drain; // launches fresh chat
+
+        const recovered = yield* getItem(item.itemId);
+        assert.strictEqual(recovered.status, "merging");
+        assert.ok(recovered.releaseThreadId);
+        assert.notStrictEqual(recovered.releaseThreadId, firstThread);
+
+        // Repeatedly archiving before the audit runs hits the recovery cap cleanly instead of looping forever.
+        for (let attempt = 1; attempt <= VIBE_MAX_RELEASE_THREAD_RECOVERIES; attempt += 1) {
+          const currentThread = (yield* getItem(item.itemId)).releaseThreadId!;
+          assert.ok(currentThread);
+          yield* archiveThread(world, currentThread);
+          yield* scheduler.drain;
+          if (attempt < VIBE_MAX_RELEASE_THREAD_RECOVERIES) {
+            yield* scheduler.drain;
+          }
+        }
+
+        const blocked = yield* getItem(item.itemId);
+        assert.strictEqual(blocked.status, "needs-you");
+        assert.strictEqual(blocked.attention?.kind, "merge-blocked");
+        assert.include(blocked.attention?.message ?? "", "archived repeatedly");
+
+        // Retrying resets stale release state and finishes the merge in a fresh chat.
+        const retried = yield* boards.retryItem(item.itemId, "front");
+        assert.strictEqual(retried.status, "merging");
+        assert.strictEqual(retried.releaseThreadId, null);
+
+        yield* scheduler.drain;
+        const freshAfterRetry = yield* getItem(item.itemId);
+        assert.strictEqual(freshAfterRetry.status, "merging");
+        assert.ok(freshAfterRetry.releaseThreadId);
+        yield* boards.submitReleaseDecision({
+          threadId: freshAfterRetry.releaseThreadId!,
+          verdict: "approve",
+          summary: "Verified after retry.",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item.itemId)).status, "done");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "autonomously re-merges and lands when checked-out main advances cleanly during Release Agent audit",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-ff-clean-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+
+        const item = yield* startItem(world, "Auto-merge diverged clean");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "feature.txt"), "from-item\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.strictEqual(auditing.status, "merging");
+        assert.ok(auditing.releaseThreadId);
+
+        // Checked-out main advances on an unrelated file while the Release Agent audits.
+        NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "from-main\n");
+        runGit(repo, ["add", "--all"]);
+        runGit(repo, ["commit", "--message", "advance main during audit"]);
+
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId!,
+          verdict: "approve",
+          summary: "Audited cleanly.",
+        });
+        yield* scheduler.drain;
+
+        const landed = yield* getItem(item.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.strictEqual(landed.attention, null);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "feature.txt"), "utf8"),
+          "from-item\n",
+        );
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "other.txt"), "utf8"),
+          "from-main\n",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "autonomously routes conflicts to the Builder when checked-out main diverges with conflicting edits after Release Agent approval",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "vibe-release-ff-conflict-"),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+
+        const item = yield* startItem(world, "Auto-resolve diverged conflict");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "item-version\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.strictEqual(auditing.status, "merging");
+        assert.ok(auditing.releaseThreadId);
+
+        // Checked-out main modifies the same file before fast-forward runs.
+        NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "main-version\n");
+        runGit(repo, ["add", "--all"]);
+        runGit(repo, ["commit", "--message", "conflicting main edit"]);
+
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId!,
+          verdict: "approve",
+          summary: "Audited cleanly before main moved.",
+        });
+        yield* scheduler.drain;
+
+        const routed = yield* getItem(item.itemId);
+        assert.strictEqual(routed.status, "working");
+        assert.strictEqual(routed.attention, null);
+        assert.ok(routed.releaseApprovedAt, "release approval persists for automatic re-merge");
+        assert.strictEqual(routed.releaseDecision, null);
+        const prompt = lastTurnStart(world);
+        assert.strictEqual(prompt.threadId, routed.workerThreadId);
+        assert.include(prompt.message.text, "app.txt");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "refreshes releaseWorkspaceFingerprint after auto-merging diverged main so a subsequent retry never trips reviewer-edited",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-ff-retry-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+
+        const item = yield* startItem(world, "Retry after dirty main cleared");
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath!, "app.txt"), "item-change\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.ok(auditing.releaseThreadId);
+
+        // Checked-out main both advances on another file AND holds an uncommitted edit on app.txt.
+        NodeFS.writeFileSync(NodePath.join(repo, "other.txt"), "from-main\n");
+        runGit(repo, ["add", "other.txt"]);
+        runGit(repo, ["commit", "--message", "advance main"]);
+        NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "local-unsaved\n");
+
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId!,
+          verdict: "approve",
+          summary: "Audited cleanly.",
+        });
+        yield* scheduler.drain;
+
+        // Auto-merge updated the item worktree, then safely blocked on local dirty edit in main.
+        const blocked = yield* getItem(item.itemId);
+        assert.strictEqual(blocked.status, "needs-you");
+        assert.strictEqual(blocked.attention?.kind, "merge-blocked");
+        assert.notInclude(blocked.attention?.message ?? "", "hint:");
+
+        // User restores the local edit and retries merge -> lands cleanly without reviewer-edited error.
+        runGit(repo, ["checkout", "--", "app.txt"]);
+        yield* boards.retryItem(item.itemId, "front");
+        yield* scheduler.drain;
+
+        const landed = yield* getItem(item.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"),
+          "item-change\n",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "recovers cleanly when canonical Reviewer, Advisor, or idle Builder chats are archived",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const advisorModel: ModelSelection = {
+          instanceId: ProviderInstanceId.make("mock-provider"),
+          model: "advisor-model",
+        };
+        yield* boards.updateBoard({ projectId, advisorModelSelection: advisorModel });
+
+        const created = yield* boards.createItem({
+          projectId,
+          title: "Archived chat recovery across roles",
+          description: "Verify advisor, builder, and reviewer recover cleanly.",
+        });
+        yield* scheduler.drain; // claim + worker + advisor start
+        yield* scheduler.drain; // advisor prompt
+
+        const canonicalAdvisorId = ThreadId.make(
+          `${VIBE_ADVISOR_THREAD_ID_PREFIX}${created.itemId}`,
+        );
+        assert.strictEqual((yield* getItem(created.itemId)).advisorThreadId, canonicalAdvisorId);
+
+        // Complete initial advisor so builder runs, then archive the canonical advisor chat.
+        yield* settleTurn(world, {
+          threadId: canonicalAdvisorId,
+          messageId: lastTurnStart(world).message.messageId,
+          state: "completed",
+          reply: "Initial plan.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        yield* archiveThread(world, canonicalAdvisorId);
+
+        // Complete builder round 1 and open canonical reviewer chat.
+        const worker1 = (yield* getItem(created.itemId)).workerThreadId!;
+        yield* boards.submitWork({ threadId: worker1, summary: "Round 1 implementation" });
+        yield* settleTurn(world, {
+          threadId: worker1,
+          messageId: (yield* getItem(created.itemId)).promptMessageId!,
+          state: "completed",
+          reply: "Submitted round 1.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        yield* scheduler.drain; // create reviewer
+        yield* scheduler.drain; // dispatch reviewer prompt
+
+        const canonicalReviewerId = ThreadId.make(
+          `${VIBE_REVIEW_THREAD_ID_PREFIX}${created.itemId}`,
+        );
+        const rev1 = Option.getOrThrow(yield* store.latestReview(created.itemId));
+        assert.strictEqual(rev1.reviewerThreadId, canonicalReviewerId);
+
+        // Archive the Builder chat while the item is in review, then fail round 1.
+        // Round 2 must replace the archived Builder chat cleanly and skip an archived canonical Reviewer chat.
+        yield* archiveThread(world, worker1);
+        yield* gradeAndSettle(world, rev1, failingGrades);
+        yield* archiveThread(world, canonicalReviewerId);
+
+        // Drain lets the newly created replacement Builder chat receive the round 2 revision prompt.
+        yield* scheduler.drain;
+        const worker2Item = yield* getItem(created.itemId);
+        assert.strictEqual(worker2Item.status, "working");
+        assert.ok(worker2Item.workerThreadId);
+        assert.notStrictEqual(worker2Item.workerThreadId, worker1);
+        assert.ok(worker2Item.promptMessageId);
+
+        // Submit round 2 -> Reviewer must skip archived canonical reviewer and spawn a fresh one.
+        yield* boards.submitWork({
+          threadId: worker2Item.workerThreadId!,
+          summary: "Round 2 implementation",
+        });
+        yield* settleTurn(world, {
+          threadId: worker2Item.workerThreadId!,
+          messageId: worker2Item.promptMessageId!,
+          state: "completed",
+          reply: "Submitted round 2.\nAGENT_STOP",
+        });
+        yield* drainSettled;
+        yield* scheduler.drain; // create fresh reviewer
+        yield* scheduler.drain; // dispatch fresh reviewer
+
+        const rev2 = Option.getOrThrow(yield* store.latestReview(created.itemId));
+        assert.strictEqual(rev2.round, 2);
+        assert.notStrictEqual(rev2.reviewerThreadId, canonicalReviewerId);
+        assert.ok(rev2.promptDispatchedAt);
+
+        // Fail round 2 with same lowest grade -> triggers stuck advisor, which must skip
+        // the archived canonical advisor and spawn a fresh advisor chat.
+        yield* gradeAndSettle(world, rev2, failingGrades);
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+
+        const advisingStuck = yield* getItem(created.itemId);
+        assert.strictEqual(advisingStuck.status, "working");
+        assert.ok(advisingStuck.advisorThreadId);
+        assert.notStrictEqual(advisingStuck.advisorThreadId, canonicalAdvisorId);
+        assert.ok(advisingStuck.advisorPromptDispatchedAt);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 });
 
 describe("VibeBoards", () => {
@@ -3042,6 +3604,23 @@ describe("VibeBoards", () => {
       const retried = yield* boards.retryItem(item.itemId, "front");
       assert.strictEqual(retried.status, "merging");
       assert.strictEqual(retried.attention, null);
+
+      // Retrying a Release Agent failure also returns directly to merging with fresh release state.
+      yield* needsYou(item.itemId, {
+        releaseApprovedAt: "2026-06-01T11:55:00.000Z",
+        releaseThreadId: ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`),
+        releaseDecision: null,
+        releasePromptAttempts: 2,
+        attention: {
+          kind: "dispatch-failed",
+          message: "Release Agent chat failed to start: Thread unavailable.",
+          at: "2026-06-01T12:05:00.000Z",
+        },
+      });
+      const retriedRelease = yield* boards.retryItem(item.itemId, "front");
+      assert.strictEqual(retriedRelease.status, "merging");
+      assert.strictEqual(retriedRelease.releaseThreadId, null);
+      assert.strictEqual(retriedRelease.attention, null);
     }).pipe(Effect.provide(makeLayer(world)));
   });
 

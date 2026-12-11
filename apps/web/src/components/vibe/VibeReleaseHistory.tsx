@@ -42,6 +42,7 @@ import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Button } from "../ui/button";
+import { VibeCollapsibleText } from "./VibeCollapsibleText";
 
 function formatShortTimestamp(timestamp: string): string {
   const date = new Date(timestamp);
@@ -462,25 +463,34 @@ function DeployDetails({
       {entry.deployError && !hideApprovalError ? (
         <div
           className={cn(
-            "rounded-lg border px-2.5 py-1.5 text-[11px] wrap-anywhere",
+            "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere",
             showAlert
               ? "border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-200"
               : "border-border/70 bg-muted/35 text-muted-foreground",
           )}
         >
-          <RedactedInlineText text={entry.deployError} />
+          <VibeCollapsibleText
+            text={entry.deployError}
+            expandLabel="Show full error"
+            maxExpandedHeightClassName="max-h-60"
+          />
         </div>
       ) : null}
       {entry.deploySummary && entry.deploySummary.trim() !== entry.deployError?.trim() ? (
         <div
           className={cn(
-            "rounded-lg border px-2.5 py-1.5 text-[11px] wrap-anywhere text-foreground/90",
+            "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere text-foreground/90",
             entry.deployStatus === "failed"
               ? "border-border/70 bg-muted/35"
               : "border-emerald-500/25 bg-emerald-500/8",
           )}
         >
-          <RedactedInlineText text={entry.deploySummary} />
+          <VibeCollapsibleText
+            text={entry.deploySummary}
+            clampLines={2}
+            expandLabel="Show full summary"
+            maxExpandedHeightClassName="max-h-48"
+          />
         </div>
       ) : null}
     </>

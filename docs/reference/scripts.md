@@ -36,8 +36,13 @@ build that died is taken over automatically: when its process is gone, or after 
 
 - Give concurrent builds different `--output-dir`s. electron-builder writes its own files
   (`builder-debug.yml`, `*-unpacked`) into that folder. The local release flows already do: Mac
-  builds go to `release/mac/` and Windows installers to `release/win/`. Release retention keeps the
-  newest five of each.
+  builds go to `release/mac/` and Windows installers to `release/win/`. When
+  `automaticStorageCleanupEnabled` is not disabled and retention is anchored to a verified Solla
+  Code `release/` root, release retention keeps the newest five distinct versions per
+  architecture/format (and never deletes artifacts younger than 24 hours) across direct files in
+  `release/` and across `release/mac/`, `release/win/`, and `release/linux/` plus their 1-level
+  child subdirectories (arbitrary subdirectories directly under `release/` are not scanned; installs
+  from outside a verified `release/` root stay strictly confined to the artifact directory).
 - Source edits saved while a build is in its build phase may or may not ship. Edits saved after it
   logs `Build phase done` never do. Finish editing before you start a build.
 - `--skip-build` reuses whatever is in `apps/*/dist` without rebuilding (the release action does
@@ -68,6 +73,26 @@ the default profile, stops it when finished if the action started it, and retain
 avoid repeating the download. The verified `pty.node` is also cached below `release/.native-cache`.
 `T3CODE_DESKTOP_RESOURCE_MONITOR_PREBUILD` and
 `T3CODE_DESKTOP_WSL_PREBUILD` can point at already verified native payloads instead.
+
+Before starting a build (after read-only checkout, package-version, and running-app checks pass,
+and again before macOS packaging), the action enforces a 5 GiB free-disk preflight across the
+repository, `os.tmpdir()`, and the install target's parent directory. Whenever a headroom check fails,
+it runs best-effort release retention once for that check against `release/` (pruning artifacts
+older than 24 hours beyond the newest five distinct versions per architecture/format when
+`automaticStorageCleanupEnabled` is not disabled, even if `release/mac/` does not exist yet) and
+re-probes disk headroom before failing closed. Set `T3CODE_MIN_RELEASE_DISK_BYTES` to override the
+threshold in bytes (or `0` to disable). The action always verifies internal version alignment
+across `apps/server/package.json`, `apps/desktop/package.json`, `apps/web/package.json`, and
+`packages/contracts/package.json`. Automated deploys can also enable these opt-in preflight guards:
+
+- `T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT=1`: refuses dirty working trees.
+- `T3CODE_FORBID_VERSION_DOWNGRADE=1`: refuses installing a checkout whose semver is older than
+  the local macOS `/Applications/Solla Code.app`. Same-version reinstalls remain allowed, while
+  missing, unreadable, or invalid `Info.plist` or `package.json` versions fail closed. This guard
+  checks local macOS only, not remote Windows SSH peers.
+- `T3CODE_EXPECTED_RELEASE_VERSION=<semver>` (optional leading `v` accepted): requires the checkout
+  manifests to match an explicit package version bump. Avoid passing a Vibe release-history badge
+  when `package.json` was not bumped.
 
 ## Desktop `.dmg` packaging notes
 

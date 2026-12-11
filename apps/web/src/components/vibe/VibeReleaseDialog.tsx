@@ -71,6 +71,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { RedactedInlineText } from "../settings/RedactedSensitiveText";
+import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { ReleaseHistoryRow, VibeReleaseHistoryPages } from "./VibeReleaseHistory";
 import { VibeRepositoryPicker } from "./VibeRepositoryPicker";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -344,8 +345,11 @@ function ReleaseItemCard({
           {expanded ? (
             <div className="mt-3 flex flex-col gap-3 border-t border-border/60 pt-3">
               {item.error ? (
-                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
-                  Could not inspect git diff: {item.error}
+                <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs leading-snug text-amber-800 dark:text-amber-300">
+                  <VibeCollapsibleText
+                    text={`Could not inspect git diff: ${item.error}`}
+                    expandLabel="Show full error"
+                  />
                 </div>
               ) : null}
 

@@ -1332,6 +1332,35 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const getThreadState: VibeStoreShape["getThreadState"] = Effect.fn("VibeStore.getThreadState")(
+    function* (threadId) {
+      const [row] = yield* sql<{
+        readonly archivedAt: string | null;
+        readonly deletedAt: string | null;
+      }>`
+        SELECT archived_at AS "archivedAt", deleted_at AS "deletedAt"
+        FROM projection_threads
+        WHERE thread_id = ${threadId}
+        LIMIT 1
+      `;
+      if (row) {
+        if (row.deletedAt !== null) return "deleted" as const;
+        if (row.archivedAt !== null) return "archived" as const;
+        return "active" as const;
+      }
+      const [deletedTombstone] = yield* sql<{ readonly present: number }>`
+        SELECT 1 AS "present"
+        FROM orchestration_events
+        WHERE aggregate_kind = 'thread'
+          AND stream_id = ${threadId}
+          AND event_type = 'thread.deleted'
+        LIMIT 1
+      `;
+      return deletedTombstone ? ("deleted" as const) : ("absent" as const);
+    },
+    (effect) => Effect.mapError(effect, mapStoreError("VibeStore.getThreadState")),
+  );
+
   const listThreadImages: VibeStoreShape["listThreadImages"] = ({ threadIds, limit }) =>
     Effect.gen(function* () {
       const images: Array<VibeImageRow & { readonly rowOrder: number }> = [];
@@ -1783,6 +1812,7 @@ const makeVibeStore = Effect.gen(function* () {
         ),
         Effect.mapError(mapStoreError("VibeStore.failedDeploys")),
       ),
+    getThreadState,
     getPromptTurn: (input) =>
       promptTurnRow(input).pipe(Effect.mapError(mapStoreError("VibeStore.getPromptTurn"))),
     latestAssistantMessage: (input) =>

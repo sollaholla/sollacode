@@ -5,8 +5,11 @@
 // environment it was launched from while it schedules the guarded installer.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+
+import { compareParsedStrictSemver, parseStrictSemver } from "@t3tools/shared/semver";
 
 import {
   installWindowsReleaseOverSshIfAvailable,
@@ -32,6 +35,395 @@ export interface DesktopReleaseContext {
 const PRODUCT_NAME = "Solla Code";
 const DEFAULT_MAC_APP_PATH = `/Applications/${PRODUCT_NAME}.app`;
 const DEFAULT_DESKTOP_HEALTH_URL = "http://127.0.0.1:3773/";
+const BYTES_PER_GIB = 1024 * 1024 * 1024;
+export const DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES = 5 * BYTES_PER_GIB;
+
+function formatGiB(bytes: number): string {
+  return `${(bytes / BYTES_PER_GIB).toFixed(2)} GiB`;
+}
+
+export function resolveMinDiskHeadroomBytes(configuredBytes: string | undefined): number {
+  const value = configuredBytes?.trim();
+  if (!value) return DEFAULT_MIN_RELEASE_DISK_HEADROOM_BYTES;
+  if (!/^\d+$/.test(value)) {
+    throw new Error(`The configured minimum release disk headroom is invalid: ${value}`);
+  }
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(`The configured minimum release disk headroom is invalid: ${value}`);
+  }
+  return parsed;
+}
+
+export function resolveRequireCleanCheckout(configuredValue: string | undefined): boolean {
+  const value = configuredValue?.trim().toLowerCase();
+  if (!value || value === "0" || value === "false") return false;
+  if (value === "1" || value === "true") return true;
+  throw new Error(`The configured clean-checkout requirement is invalid: ${configuredValue ?? ""}`);
+}
+
+export function resolveForbidVersionDowngrade(configuredValue: string | undefined): boolean {
+  const value = configuredValue?.trim().toLowerCase();
+  if (!value || value === "0" || value === "false") return false;
+  if (value === "1" || value === "true") return true;
+  throw new Error(`The configured version-downgrade guard is invalid: ${configuredValue ?? ""}`);
+}
+
+export function assertCleanReleaseCheckout(input: {
+  readonly repoRoot: string;
+  readonly readPorcelainStatus?: (repoRoot: string) => string;
+}): void {
+  const readPorcelainStatus =
+    input.readPorcelainStatus ??
+    ((repoRoot: string) =>
+      NodeChildProcess.execFileSync("git", ["status", "--porcelain"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+      }));
+  const output = readPorcelainStatus(input.repoRoot);
+  const dirtyLines = output
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .filter((line) => line.length > 0);
+  if (dirtyLines.length > 0) {
+    const preview = dirtyLines.slice(0, 10).join("\n");
+    const suffix = dirtyLines.length > 10 ? `\n...and ${String(dirtyLines.length - 10)} more` : "";
+    throw new Error(
+      `Refusing to build a release from a dirty working tree at ${input.repoRoot} (${String(dirtyLines.length)} uncommitted change(s)):\n${preview}${suffix}`,
+    );
+  }
+}
+
+export function assertMatchingPackageVersions(input: {
+  readonly serverVersion: string;
+  readonly desktopVersion: string;
+  readonly webVersion: string;
+  readonly contractsVersion: string;
+}): void {
+  const manifests: ReadonlyArray<readonly [string, string]> = [
+    ["apps/server/package.json", input.serverVersion.trim()],
+    ["apps/desktop/package.json", input.desktopVersion.trim()],
+    ["apps/web/package.json", input.webVersion.trim()],
+    ["packages/contracts/package.json", input.contractsVersion.trim()],
+  ];
+  const emptyManifest = manifests.find(([, version]) => version.length === 0);
+  if (emptyManifest) {
+    throw new Error(`Release package version is empty in ${emptyManifest[0]}.`);
+  }
+  const [, expected] = manifests[0]!;
+  if (manifests.some(([, version]) => version !== expected)) {
+    const summary = manifests.map(([file, version]) => `${file} is ${version}`).join(", ");
+    throw new Error(`Release package version mismatch: ${summary}.`);
+  }
+}
+
+/**
+ * Guards the local macOS app bundle (`/Applications/Solla Code.app` or
+ * `T3CODE_DESKTOP_APP_PATH`) against silent semver downgrades when
+ * `T3CODE_FORBID_VERSION_DOWNGRADE=1` is enabled. Same-version reinstalls are
+ * allowed. Remote Windows SSH peers are not checked by this guard.
+ */
+export function assertNotDowngradingInstalledApp(input: {
+  readonly appPath: string;
+  readonly checkoutVersion: string;
+  readonly readInstalledVersion?: (appPath: string) => string | undefined;
+}): void {
+  const checkoutVersion = input.checkoutVersion.trim();
+  const parsedCheckout = parseStrictSemver(checkoutVersion);
+  if (!parsedCheckout) {
+    throw new Error(
+      `Invalid checkout version in package.json (${JSON.stringify(checkoutVersion)}) while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
+    );
+  }
+
+  const infoPlistPath = NodePath.join(input.appPath, "Contents", "Info.plist");
+  const readInstalledVersion =
+    input.readInstalledVersion ??
+    ((appPath: string) => {
+      try {
+        const raw = NodeChildProcess.execFileSync(
+          "/usr/libexec/PlistBuddy",
+          [
+            "-c",
+            "Print :CFBundleShortVersionString",
+            NodePath.join(appPath, "Contents", "Info.plist"),
+          ],
+          { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        ).trim();
+        return raw.length > 0 ? raw : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+
+  const installedVersion = readInstalledVersion(input.appPath)?.trim();
+  if (!installedVersion) {
+    throw new Error(
+      `Could not determine installed Solla Code version from ${infoPlistPath} while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
+    );
+  }
+  const parsedInstalled = parseStrictSemver(installedVersion);
+  if (!parsedInstalled) {
+    throw new Error(
+      `Invalid installed Solla Code version in ${infoPlistPath} (${JSON.stringify(installedVersion)}) while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
+    );
+  }
+  if (compareParsedStrictSemver(parsedCheckout, parsedInstalled) < 0) {
+    throw new Error(
+      `Refusing to downgrade installed Solla Code at ${input.appPath} from ${installedVersion} to ${checkoutVersion} (T3CODE_FORBID_VERSION_DOWNGRADE=1).`,
+    );
+  }
+}
+
+export function assertExpectedReleaseVersion(input: {
+  readonly actualVersion: string;
+  readonly expectedVersion: string | undefined;
+}): void {
+  const rawExpected = input.expectedVersion?.trim();
+  if (!rawExpected) return;
+  const expected = rawExpected.replace(/^v/i, "");
+  if (!expected) {
+    throw new Error(
+      `Invalid expected release version (T3CODE_EXPECTED_RELEASE_VERSION): ${rawExpected}`,
+    );
+  }
+  const actual = input.actualVersion.trim().replace(/^v/i, "");
+  if (actual !== expected) {
+    throw new Error(
+      `Release version mismatch: checkout version is ${actual}, expected ${expected} (T3CODE_EXPECTED_RELEASE_VERSION).`,
+    );
+  }
+}
+
+export function resolveStorageSettingsPath(
+  configuredHome: string | undefined,
+  homeDir = NodeOS.homedir(),
+): string {
+  const baseDir = configuredHome?.trim() || NodePath.join(homeDir, ".solla-code");
+  return NodePath.join(baseDir, "userdata", "settings.json");
+}
+
+export class InsufficientDiskHeadroomError extends Error {
+  readonly path: string;
+  readonly availableBytes: number;
+  readonly minBytes: number;
+
+  constructor(input: {
+    readonly path: string;
+    readonly label?: string;
+    readonly availableBytes: number;
+    readonly minBytes: number;
+  }) {
+    const location = input.label ? `${input.label} (${input.path})` : input.path;
+    super(
+      `Insufficient free disk space at ${location}: ${formatGiB(input.availableBytes)} available, at least ${formatGiB(input.minBytes)} required for desktop staging and packaging. Free disk space before retrying (or override with T3CODE_MIN_RELEASE_DISK_BYTES).`,
+    );
+    this.name = "InsufficientDiskHeadroomError";
+    this.path = input.path;
+    this.availableBytes = input.availableBytes;
+    this.minBytes = input.minBytes;
+  }
+}
+
+export interface DiskHeadroomTarget {
+  readonly label: string;
+  readonly path: string;
+}
+
+export async function assertSufficientDiskHeadroom(input: {
+  readonly path: string;
+  readonly label?: string;
+  readonly minBytes: number;
+  readonly readAvailableBytes?: (targetPath: string) => Promise<number>;
+}): Promise<{ readonly availableBytes: number; readonly minBytes: number }> {
+  if (!Number.isFinite(input.minBytes) || input.minBytes < 0) {
+    throw new Error(
+      `Invalid minimum release disk headroom (${String(input.minBytes)}): must be a non-negative finite number.`,
+    );
+  }
+  const readAvailableBytes =
+    input.readAvailableBytes ??
+    (async (targetPath: string) => {
+      const stats = await NodeFS.promises.statfs(targetPath);
+      return stats.bavail * stats.bsize;
+    });
+  const availableBytes = await readAvailableBytes(input.path);
+  if (!Number.isFinite(availableBytes) || availableBytes < 0) {
+    throw new Error(
+      `Unable to determine available disk space at ${input.path}: received invalid reading ${String(availableBytes)}.`,
+    );
+  }
+  if (input.minBytes > 0 && availableBytes < input.minBytes) {
+    throw new InsufficientDiskHeadroomError({
+      path: input.path,
+      ...(input.label ? { label: input.label } : {}),
+      availableBytes,
+      minBytes: input.minBytes,
+    });
+  }
+  return { availableBytes, minBytes: input.minBytes };
+}
+
+export async function assertSufficientReleaseDiskHeadroom(input: {
+  readonly targets: ReadonlyArray<DiskHeadroomTarget>;
+  readonly minBytes: number;
+  readonly readAvailableBytes?: (targetPath: string) => Promise<number>;
+  readonly reclaimSpace?: () => Promise<number>;
+  readonly onReclaimError?: (error: unknown) => void;
+}): Promise<{ readonly reclaimedBytes: number }> {
+  const checkAll = async () => {
+    const seenPaths = new Set<string>();
+    for (const target of input.targets) {
+      const resolved = NodePath.resolve(target.path);
+      if (seenPaths.has(resolved)) continue;
+      seenPaths.add(resolved);
+      await assertSufficientDiskHeadroom({
+        path: resolved,
+        label: target.label,
+        minBytes: input.minBytes,
+        ...(input.readAvailableBytes ? { readAvailableBytes: input.readAvailableBytes } : {}),
+      });
+    }
+  };
+
+  try {
+    await checkAll();
+    return { reclaimedBytes: 0 };
+  } catch (initialError) {
+    // Only trigger destructive retention cleanup for genuine low-disk errors, never for statfs/NaN errors.
+    if (
+      !(initialError instanceof InsufficientDiskHeadroomError) ||
+      !input.reclaimSpace ||
+      !Number.isFinite(input.minBytes) ||
+      input.minBytes <= 0
+    ) {
+      throw initialError;
+    }
+    let reclaimedBytes = 0;
+    try {
+      reclaimedBytes = await input.reclaimSpace();
+    } catch (reclaimError) {
+      // Surface cleanup diagnostics, then unconditionally re-probe headroom in case partial
+      // deletions already freed enough space before the error/timeout occurred.
+      const onReclaimError =
+        input.onReclaimError ??
+        ((error: unknown) => {
+          process.stderr.write(
+            `Pre-build release cleanup failed before completing: ${error instanceof Error ? error.message : String(error)}\n`,
+          );
+        });
+      onReclaimError(reclaimError);
+    }
+    await checkAll();
+    return { reclaimedBytes };
+  }
+}
+
+export function parseStorageMaintenanceOutput(stdout: string): {
+  readonly removedCount: number;
+  readonly reclaimedBytes: number;
+} {
+  const lines = stdout
+    .split("\n")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.startsWith("{"));
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(lines[index]!);
+    } catch {
+      continue;
+    }
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      !("event" in parsed) ||
+      parsed.event !== "release storage cleanup" ||
+      !("removed" in parsed) ||
+      !Array.isArray(parsed.removed)
+    ) {
+      continue;
+    }
+    let reclaimedBytes = 0;
+    for (const item of parsed.removed) {
+      if (
+        typeof item === "object" &&
+        item !== null &&
+        "bytes" in item &&
+        typeof item.bytes === "number" &&
+        Number.isFinite(item.bytes) &&
+        item.bytes > 0
+      ) {
+        reclaimedBytes += item.bytes;
+      }
+    }
+    return { removedCount: parsed.removed.length, reclaimedBytes };
+  }
+  return { removedCount: 0, reclaimedBytes: 0 };
+}
+
+export async function reclaimReleaseArtifacts(input: {
+  readonly repoRoot: string;
+  readonly artifactPath: string;
+  readonly settingsPath: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly execMaintenance?: (
+    maintenanceScriptPath: string,
+    args: ReadonlyArray<string>,
+  ) => Promise<{ readonly stdout: string; readonly stderr: string; readonly error?: unknown }>;
+  readonly logStdout?: (message: string) => void;
+  readonly logStderr?: (message: string) => void;
+}): Promise<number> {
+  const releaseRoot = NodePath.join(input.repoRoot, "release");
+  const maintenanceScriptPath = NodePath.join(
+    input.repoRoot,
+    "apps",
+    "desktop",
+    "src",
+    "storage-maintenance.ts",
+  );
+  if (!NodeFS.existsSync(releaseRoot) || !NodeFS.existsSync(maintenanceScriptPath)) {
+    return 0;
+  }
+  const args = [
+    "--release-root",
+    releaseRoot,
+    "--artifact",
+    input.artifactPath,
+    "--settings",
+    input.settingsPath,
+  ];
+  const execMaintenance =
+    input.execMaintenance ??
+    ((scriptPath: string, scriptArgs: ReadonlyArray<string>) =>
+      new Promise<{ readonly stdout: string; readonly stderr: string; readonly error?: unknown }>(
+        (resolve) => {
+          NodeChildProcess.execFile(
+            process.execPath,
+            [scriptPath, ...scriptArgs],
+            { cwd: input.repoRoot, env: input.env, encoding: "utf8", timeout: 120_000 },
+            (error, stdout, stderr) => {
+              resolve({ stdout, stderr, ...(error ? { error } : {}) });
+            },
+          );
+        },
+      ));
+  const { stdout, stderr, error } = await execMaintenance(maintenanceScriptPath, args);
+  const trimmedStderr = stderr.trim();
+  if (trimmedStderr.length > 0) {
+    (input.logStderr ?? ((message) => process.stderr.write(message)))(`${trimmedStderr}\n`);
+  }
+  const { removedCount, reclaimedBytes } = parseStorageMaintenanceOutput(stdout);
+  if (reclaimedBytes > 0) {
+    (input.logStdout ?? ((message) => process.stdout.write(message)))(
+      `Reclaimed ${formatGiB(reclaimedBytes)} from ${String(removedCount)} stale release artifact(s) before building.\n`,
+    );
+  }
+  if (error) {
+    throw error;
+  }
+  return reclaimedBytes;
+}
 
 function commandRunsExecutable(command: string, executablePath: string): boolean {
   return command === executablePath || command.startsWith(`${executablePath} `);
@@ -224,12 +616,15 @@ function readPackageVersion(packagePath: string): string {
     typeof parsed !== "object" ||
     parsed === null ||
     !("version" in parsed) ||
-    typeof parsed.version !== "string" ||
-    parsed.version.length === 0
+    typeof parsed.version !== "string"
   ) {
     throw new Error(`Could not read the release version from ${packagePath}.`);
   }
-  return parsed.version;
+  const version = parsed.version.trim();
+  if (version.length === 0) {
+    throw new Error(`Could not read the release version from ${packagePath}.`);
+  }
+  return version;
 }
 
 export async function buildAndInstallDesktopRelease(): Promise<void> {
@@ -258,9 +653,35 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
   }
   const configuredDesktopPid = resolveConfiguredDesktopPid(process.env.T3CODE_DESKTOP_ROOT_PID);
   const healthUrl = resolveDesktopHealthUrl(process.env.T3CODE_DESKTOP_UPDATE_HEALTH_URL);
+  const minDiskHeadroomBytes = resolveMinDiskHeadroomBytes(
+    process.env.T3CODE_MIN_RELEASE_DISK_BYTES,
+  );
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone release entry point has no Effect runtime.
   const architecture = resolveMacBuildArch(process.arch);
   const version = readPackageVersion(NodePath.join(repoRoot, "apps", "server", "package.json"));
+  const desktopVersion = readPackageVersion(
+    NodePath.join(repoRoot, "apps", "desktop", "package.json"),
+  );
+  const webVersion = readPackageVersion(NodePath.join(repoRoot, "apps", "web", "package.json"));
+  const contractsVersion = readPackageVersion(
+    NodePath.join(repoRoot, "packages", "contracts", "package.json"),
+  );
+  assertMatchingPackageVersions({
+    serverVersion: version,
+    desktopVersion,
+    webVersion,
+    contractsVersion,
+  });
+  if (resolveRequireCleanCheckout(process.env.T3CODE_REQUIRE_CLEAN_RELEASE_CHECKOUT)) {
+    assertCleanReleaseCheckout({ repoRoot });
+  }
+  assertExpectedReleaseVersion({
+    actualVersion: version,
+    expectedVersion: process.env.T3CODE_EXPECTED_RELEASE_VERSION,
+  });
+  if (resolveForbidVersionDowngrade(process.env.T3CODE_FORBID_VERSION_DOWNGRADE)) {
+    assertNotDowngradingInstalledApp({ appPath, checkoutVersion: version });
+  }
   const artifactPath = resolveReleaseArtifactPath({ repoRoot, version, architecture });
   const logPath = NodePath.join(repoRoot, "release", "desktop-release-install.log");
 
@@ -280,7 +701,27 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
       ...(configuredDesktopPid !== undefined ? { configuredDesktopPid } : {}),
     });
   };
+  // Complete all read-only runtime validations before triggering any destructive disk cleanup.
   const initialRuntime = readDesktopRuntime();
+
+  const settingsPath = resolveStorageSettingsPath(process.env.T3CODE_HOME);
+  const diskHeadroomTargets: ReadonlyArray<DiskHeadroomTarget> = [
+    { label: "repository", path: repoRoot },
+    { label: "staging tmpdir", path: NodeOS.tmpdir() },
+    { label: "install target", path: NodePath.dirname(appPath) },
+  ];
+  const reclaimReleaseSpace = () =>
+    reclaimReleaseArtifacts({
+      repoRoot,
+      artifactPath,
+      settingsPath,
+      env: buildEnvironment,
+    });
+  await assertSufficientReleaseDiskHeadroom({
+    targets: diskHeadroomTargets,
+    minBytes: minDiskHeadroomBytes,
+    reclaimSpace: reclaimReleaseSpace,
+  });
 
   const artifactBuildScript = NodePath.join(repoRoot, "scripts", "build-desktop-artifact.ts");
   await runWindowsThenMacRelease({
@@ -298,6 +739,11 @@ export async function buildAndInstallDesktopRelease(): Promise<void> {
       );
     },
     mac: async (windowsBuilt) => {
+      await assertSufficientReleaseDiskHeadroom({
+        targets: diskHeadroomTargets,
+        minBytes: minDiskHeadroomBytes,
+        reclaimSpace: reclaimReleaseSpace,
+      });
       process.stdout.write(
         `Building Solla Code ${version} for macOS ${architecture} in release mode (installed app PID ${String(initialRuntime.desktopPid)})...\n`,
       );

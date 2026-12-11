@@ -26,6 +26,7 @@ export interface GitRunResult {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
+  readonly stdoutTruncated?: boolean;
 }
 
 /** The slice of git the Vibe loop needs; production wraps `GitVcsDriver`. */
@@ -34,7 +35,11 @@ export interface VibeGitRunner {
   readonly run: (
     cwd: string,
     args: ReadonlyArray<string>,
-    options?: { readonly timeoutMs?: number; readonly maxOutputBytes?: number },
+    options?: {
+      readonly timeoutMs?: number;
+      readonly maxOutputBytes?: number;
+      readonly allowTruncation?: boolean;
+    },
   ) => Effect.Effect<GitRunResult, VibeGitError>;
   /** Creates a worktree on a new branch from `baseBranch` and returns its path. */
   readonly createWorktree: (input: {
@@ -64,6 +69,7 @@ export type VibeWorkspaceDetection =
 
 export type VibeLandResult =
   | { readonly kind: "landed"; readonly commit: string; readonly note: string | null }
+  | { readonly kind: "target-moved"; readonly detail: string }
   | { readonly kind: "conflict"; readonly files: ReadonlyArray<string> }
   | { readonly kind: "blocked"; readonly detail: string };
 
@@ -156,11 +162,18 @@ export const ensureLocalBranch = (
 const FINGERPRINT_MAX_DIFF_BYTES = 32 * 1024 * 1024;
 const PREVIEW_DIFF_MAX_CHARS = 120_000;
 const PREVIEW_MAX_COMMITS = 50;
-const DETAIL_MAX_CHARS = 600;
+const DETAIL_MAX_CHARS = 360;
+const MAX_LAND_FAST_FORWARD_ATTEMPTS = 3;
 
 const firstLine = (text: string) => text.trim().split(/\r?\n/u)[0]?.trim() ?? "";
 const brief = (result: GitRunResult) => {
-  const text = (result.stderr.trim() || result.stdout.trim()).replace(/\s+/gu, " ");
+  const raw = result.stderr.trim() || result.stdout.trim();
+  const lines = raw
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const meaningful = lines.filter((line) => !/^hint:/iu.test(line));
+  const text = (meaningful.length > 0 ? meaningful : lines).join(" ").replace(/\s+/gu, " ");
   return text.length > DETAIL_MAX_CHARS ? `${text.slice(0, DETAIL_MAX_CHARS - 1)}…` : text;
 };
 
@@ -464,11 +477,13 @@ export const inspectVibeItemChanges = (
     const diffResult = yield* git.run(
       input.worktree,
       ["diff", "--no-ext-diff", "--no-color", rangeTriple],
-      { maxOutputBytes: PREVIEW_DIFF_MAX_CHARS * 2 },
+      { maxOutputBytes: PREVIEW_DIFF_MAX_CHARS * 2, allowTruncation: true },
     );
     const rawDiff = diffResult.exitCode === 0 ? diffResult.stdout : "";
-    const diffTruncated = rawDiff.length > PREVIEW_DIFF_MAX_CHARS;
-    const diff = diffTruncated ? rawDiff.slice(0, PREVIEW_DIFF_MAX_CHARS) : rawDiff;
+    const diffTruncated =
+      diffResult.stdoutTruncated === true || rawDiff.length > PREVIEW_DIFF_MAX_CHARS;
+    const diff =
+      rawDiff.length > PREVIEW_DIFF_MAX_CHARS ? rawDiff.slice(0, PREVIEW_DIFF_MAX_CHARS) : rawDiff;
 
     const mergeTree = yield* git.run(input.worktree, [
       "merge-tree",
@@ -572,12 +587,11 @@ export const prepareVibeMergeInWorktree = (
     if (head.exitCode !== 0 || itemHead.length === 0) {
       return { kind: "blocked", detail: `Could not read the item's commit: ${brief(head)}` };
     }
-    const statResult = yield* git.run(input.worktree, [
-      "diff",
-      "--stat",
-      "--no-color",
-      `${input.targetBranch}..HEAD`,
-    ]);
+    const statResult = yield* git.run(
+      input.worktree,
+      ["diff", "--stat", "--no-color", `${input.targetBranch}..HEAD`],
+      { allowTruncation: true },
+    );
     return {
       kind: "clean",
       commit: itemHead,
@@ -589,19 +603,43 @@ export const prepareVibeMergeInWorktree = (
  * Phase 2 of a Release Agent merge: fast-forwards `targetBranch` to the already-prepared
  * and Release-Agent-approved commit in `worktree`.
  */
-export const fastForwardTargetToWorktree = (
-  git: VibeGitRunner,
-  input: {
-    readonly root: string;
-    readonly worktree: string;
-    readonly targetBranch: string;
-  },
-) =>
-  Effect.gen(function* (): Effect.fn.Return<VibeLandResult, VibeGitError> {
+export const fastForwardTargetToWorktree = Effect.fn("vibeGit.fastForwardTargetToWorktree")(
+  function* (
+    git: VibeGitRunner,
+    input: {
+      readonly root: string;
+      readonly worktree: string;
+      readonly targetBranch: string;
+    },
+  ): Effect.fn.Return<VibeLandResult, VibeGitError> {
     const head = yield* git.run(input.worktree, ["rev-parse", "HEAD"]);
     const itemHead = firstLine(head.stdout);
     if (head.exitCode !== 0 || itemHead.length === 0) {
       return { kind: "blocked", detail: `Could not read the item's commit: ${brief(head)}` };
+    }
+
+    const baseRef = `refs/heads/${input.targetBranch}`;
+    const readBaseHead = () =>
+      git
+        .run(input.root, ["rev-parse", "--verify", "--quiet", baseRef])
+        .pipe(
+          Effect.map((result) => (result.exitCode === 0 ? firstLine(result.stdout) || null : null)),
+        );
+    const baseHead = yield* readBaseHead();
+    if (baseHead === null) {
+      return { kind: "blocked", detail: `The branch ${input.targetBranch} no longer exists.` };
+    }
+
+    const isBaseAncestor = (candidateBaseHead: string) =>
+      git
+        .run(input.root, ["merge-base", "--is-ancestor", candidateBaseHead, itemHead])
+        .pipe(Effect.map((result) => result.exitCode === 0));
+
+    if (!(yield* isBaseAncestor(baseHead))) {
+      return {
+        kind: "target-moved",
+        detail: `${input.targetBranch} moved while the item was landing.`,
+      };
     }
 
     const list = yield* git.run(input.root, ["worktree", "list", "--porcelain"]);
@@ -611,50 +649,57 @@ export const fastForwardTargetToWorktree = (
         detail: `Could not list the repository's worktrees: ${brief(list)}`,
       };
     }
-    const baseRef = `refs/heads/${input.targetBranch}`;
     const checkout = parseWorktreeList(list.stdout).find((entry) => entry.branch === baseRef);
     if (checkout) {
-      const fastForward = yield* git.run(checkout.path, ["merge", "--ff-only", itemHead]);
+      const fastForward = yield* git.run(checkout.path, [
+        "-c",
+        "advice.diverging=false",
+        "merge",
+        "--ff-only",
+        itemHead,
+      ]);
       if (fastForward.exitCode !== 0) {
+        const latestBaseHead = yield* readBaseHead();
+        if (
+          latestBaseHead !== null &&
+          latestBaseHead !== baseHead &&
+          !(yield* isBaseAncestor(latestBaseHead))
+        ) {
+          return {
+            kind: "target-moved",
+            detail: `${input.targetBranch} moved while the item was landing.`,
+          };
+        }
         return {
           kind: "blocked",
-          detail: `${input.targetBranch} is checked out in ${checkout.path} and could not move forward to the item's work: ${brief(fastForward)}`,
+          detail: `Could not fast-forward ${input.targetBranch}: ${brief(fastForward)}`,
         };
       }
       return { kind: "landed", commit: itemHead, note: null };
     }
 
-    const current = yield* git.run(input.root, ["rev-parse", "--verify", "--quiet", baseRef]);
-    const baseHead = firstLine(current.stdout);
-    if (current.exitCode !== 0 || baseHead.length === 0) {
-      return { kind: "blocked", detail: `The branch ${input.targetBranch} no longer exists.` };
-    }
-    const ancestor = yield* git.run(input.root, [
-      "merge-base",
-      "--is-ancestor",
-      baseHead,
-      itemHead,
-    ]);
-    if (ancestor.exitCode !== 0) {
-      return {
-        kind: "blocked",
-        detail: `${input.targetBranch} moved while the item was landing. Retry to merge the latest work.`,
-      };
-    }
     const update = yield* git.run(input.root, ["update-ref", baseRef, itemHead, baseHead]);
     if (update.exitCode !== 0) {
+      const latestBaseHead = yield* readBaseHead();
+      if (latestBaseHead !== null && latestBaseHead !== baseHead) {
+        return {
+          kind: "target-moved",
+          detail: `${input.targetBranch} moved while the item was landing.`,
+        };
+      }
       return {
         kind: "blocked",
         detail: `Could not move ${input.targetBranch} to the item's work: ${brief(update)}`,
       };
     }
     return { kind: "landed", commit: itemHead, note: null };
-  });
+  },
+);
 
 /**
  * Lands a passed item on its target branch in one step (used when autoReleaseReview is off).
  */
-export const landVibeItem = (
+export const landVibeItem = Effect.fn("vibeGit.landVibeItem")(function* (
   git: VibeGitRunner,
   input: {
     readonly root: string;
@@ -664,8 +709,12 @@ export const landVibeItem = (
     readonly requireExistingTarget?: boolean;
     readonly title: string;
   },
-) =>
-  Effect.gen(function* (): Effect.fn.Return<VibeLandResult, VibeGitError> {
+): Effect.fn.Return<VibeLandResult, VibeGitError> {
+  let lastResult: VibeLandResult = {
+    kind: "target-moved",
+    detail: `${input.baseBranch} moved while the item was landing.`,
+  };
+  for (let attempt = 0; attempt < MAX_LAND_FAST_FORWARD_ATTEMPTS; attempt += 1) {
     const prepared = yield* prepareVibeMergeInWorktree(git, {
       root: input.root,
       worktree: input.worktree,
@@ -677,12 +726,16 @@ export const landVibeItem = (
       title: input.title,
     });
     if (prepared.kind !== "clean") return prepared;
-    return yield* fastForwardTargetToWorktree(git, {
+    const landed = yield* fastForwardTargetToWorktree(git, {
       root: input.root,
       worktree: input.worktree,
       targetBranch: input.baseBranch,
     });
-  });
+    if (landed.kind !== "target-moved") return landed;
+    lastResult = landed;
+  }
+  return lastResult;
+});
 
 /**
  * Removes a landed item's worktree and branch. Best effort and never forced:

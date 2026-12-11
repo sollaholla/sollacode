@@ -88,6 +88,7 @@ import { useModalFocusTrap } from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   readImageFilesToUploads,
@@ -952,8 +953,12 @@ export function VibeItemDetailPanel({
 
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5 overflow-y-auto p-4 [&_.chat-markdown_:not(pre)>code]:box-decoration-slice!">
           {error ? (
-            <div className="wrap-anywhere rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {error}
+            <div className="rounded-xl border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+              <VibeCollapsibleText
+                text={error}
+                expandLabel="Show full error"
+                className="leading-snug"
+              />
             </div>
           ) : null}
 
@@ -1032,10 +1037,14 @@ export function VibeItemDetailPanel({
           ) : null}
 
           {item.attention ? (
-            <div className="flex flex-col gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3.5 text-xs">
-              <div className="flex items-start gap-2 font-medium leading-relaxed text-amber-800 dark:text-amber-300">
+            <div className="flex flex-col gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs">
+              <div className="flex items-start gap-2 font-medium leading-snug text-amber-800 dark:text-amber-300">
                 <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" />
-                <span className="min-w-0 wrap-anywhere">{item.attention.message}</span>
+                <VibeCollapsibleText
+                  text={item.attention.message}
+                  expandLabel="Show full error"
+                  className="min-w-0 flex-1"
+                />
               </div>
               <div className="flex flex-wrap gap-2">
                 {!item.deployRecovery?.capacityHold &&

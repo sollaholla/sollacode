@@ -131,6 +131,9 @@ export interface VibeAssistantMessage {
   readonly createdAt: string;
 }
 
+/** Lifecycle status of a thread ID in the projection/event store. */
+export type VibeThreadState = "absent" | "active" | "archived" | "deleted";
+
 export interface VibeStatusCount {
   readonly projectId: ProjectId;
   readonly status: string;
@@ -406,6 +409,10 @@ export interface VibeStoreShape {
     ProjectionRepositoryError
   >;
 
+  /** Reports whether a thread ID is absent, active, archived, or deleted. */
+  readonly getThreadState: (
+    threadId: ThreadId,
+  ) => Effect.Effect<VibeThreadState, ProjectionRepositoryError>;
   /** The newest turn the prompt message started in the thread, if the projection has one. */
   readonly getPromptTurn: (input: {
     readonly threadId: ThreadId;
