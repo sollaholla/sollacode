@@ -943,14 +943,16 @@ export const make = Effect.gen(function* () {
         releases.some((release) => !release.workspaceRoot) ||
         latestDeployed.some((release) => !release.workspaceRoot) ||
         activeDeploys.some((release) => !release.workspaceRoot);
-      const original = needsLegacyWorkspace
-        ? context.gitRepoPath !== null || context.deployWorkspacePath !== null
-          ? yield* requireProject(board.projectId, {
-              gitRepoPath: null,
-              deployWorkspacePath: null,
-            })
-          : context
-        : null;
+      let original: VibeProjectContext | null = null;
+      if (needsLegacyWorkspace) {
+        original =
+          context.gitRepoPath !== null || context.deployWorkspacePath !== null
+            ? yield* requireProject(board.projectId, {
+                gitRepoPath: null,
+                deployWorkspacePath: null,
+              })
+            : context;
+      }
       const hasLegacyNullBranch =
         original !== null &&
         original.detection.kind === "worktree" &&
@@ -958,22 +960,23 @@ export const make = Effect.gen(function* () {
         (releases.some((r) => !r.workspaceRoot && !r.baseBranch?.trim()) ||
           latestDeployed.some((r) => !r.workspaceRoot && !r.baseBranch?.trim()) ||
           activeDeploys.some((r) => !r.workspaceRoot && !r.baseBranch?.trim()));
-      const checkedOriginalSettings = hasLegacyNullBranch
-        ? {
-            root: original.workspaceRoot,
-            row: Option.getOrNull(
-              yield* store
-                .getWorkspaceSettings(board.projectId, original.workspaceRoot)
-                .pipe(Effect.mapError(storeFailure("reading workspace settings"))),
-            ),
-          }
-        : null;
-      const originalTargetBranch =
-        checkedOriginalSettings === null
-          ? null
-          : checkedOriginalSettings.row !== null
-            ? checkedOriginalSettings.row.targetBranch
-            : legacyWorkspaceSettings(board, context, checkedOriginalSettings.root).targetBranch;
+      let checkedOriginalSettings: {
+        readonly root: string;
+        readonly row: VibeWorkspaceSettings | null;
+      } | null = null;
+      let originalTargetBranch: string | null = null;
+      if (hasLegacyNullBranch && original !== null) {
+        const row = Option.getOrNull(
+          yield* store
+            .getWorkspaceSettings(board.projectId, original.workspaceRoot)
+            .pipe(Effect.mapError(storeFailure("reading workspace settings"))),
+        );
+        checkedOriginalSettings = { root: original.workspaceRoot, row };
+        originalTargetBranch =
+          row !== null
+            ? row.targetBranch
+            : legacyWorkspaceSettings(board, context, original.workspaceRoot).targetBranch;
+      }
       const scope =
         original !== null
           ? resolveVibeReleaseLegacyFallbackScope({

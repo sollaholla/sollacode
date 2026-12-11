@@ -1921,8 +1921,12 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         deployPanel.querySelectorAll<HTMLElement>("div.rounded-xl.border"),
       ).find((row) => row.textContent?.includes("v1.8.0"));
       expect(blockedFailedRow).toBeDefined();
-      expect(blockedFailedRow!.textContent).toContain("Failure acknowledged");
-      expect(blockedFailedRow!.textContent).toContain("Newer deploy in progress");
+      const blockedFailedStatus = blockedFailedRow!.querySelector<HTMLElement>(
+        "[role='status'][aria-live='polite']",
+      );
+      expect(blockedFailedStatus).not.toBeNull();
+      expect(blockedFailedStatus!.textContent).toContain("Failure acknowledged");
+      expect(blockedFailedStatus!.textContent).toContain("Newer deploy in progress");
       expect(
         Array.from(blockedFailedRow!.querySelectorAll<HTMLButtonElement>("button")).map(
           (button) => button.textContent?.trim() ?? "",
@@ -2030,10 +2034,16 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       const workspaceRow = rows.find((row) => row.textContent?.includes("/Users/me/static-site"))!;
       expect(workspaceRow.textContent).toContain("Workspace deploy");
 
-      // Superseded approval-required row hides badge, Approve deploy button, AND contradictory approval error text.
+      // Active crash-recovered approval-required row labels deployCompletedAt as Interrupted (never Completed) and avoids emerald summary chrome.
+      const approvalRow = rows.find((row) => row.textContent?.includes("/Users/me/repo-a"))!;
+      expect(approvalRow.textContent).toContain("Interrupted");
+      expect(approvalRow.textContent).not.toContain("Completed");
+
+      // Superseded approval-required row hides badge, Approve deploy button, approval error, stale timestamps, and stale summary.
       const supersededApproval: VibeReleaseHistoryEntry = {
         ...approvalEntry,
         releaseId: "rel-approval-superseded" as VibeReleaseId,
+        deploySummary: "Partial output before crash.",
         supersededByDeploy: true,
       };
       await act(async () => {
@@ -2060,6 +2070,10 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(supersededPanel.textContent).not.toContain(
         "Review the deployment instructions and approve deployment",
       );
+      expect(supersededPanel.textContent).not.toContain("Completed");
+      expect(supersededPanel.textContent).not.toContain("Interrupted");
+      expect(supersededPanel.textContent).not.toContain("Deploy started");
+      expect(supersededPanel.textContent).not.toContain("Partial output before crash.");
     } finally {
       await act(async () => {
         root.unmount();

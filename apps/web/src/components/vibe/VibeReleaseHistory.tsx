@@ -262,37 +262,48 @@ export function ReleaseHistoryRow({
             )}
             {entry.status === "shipped" ? "Shipped" : "Shipping…"}
           </span>
-          {deployBadge ? (
+          {deployBadge ||
+          (blockedByNewerDeploy &&
+            !supersededByDeploy &&
+            effectiveDeployConfigured &&
+            entry.status === "shipped" &&
+            entry.deployStatus === "failed") ? (
             <span
               ref={statusRef}
               role="status"
               aria-live="polite"
               tabIndex={-1}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
-                deployBadge.className,
-              )}
+              className="inline-flex flex-wrap items-center gap-1.5"
             >
-              {deployBadge.icon === "clock" ? (
-                <ClockIcon className="size-2.5" aria-hidden="true" />
-              ) : deployBadge.icon === "check" ? (
-                <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
-              ) : deployBadge.icon === "alert" ? (
-                <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
-              ) : (
-                <CloudUploadIcon className="size-2.5" aria-hidden="true" />
-              )}
-              {unacknowledgedFailure && pending ? "Clearing deploy alert…" : deployBadge.label}
-            </span>
-          ) : null}
-          {blockedByNewerDeploy &&
-          !supersededByDeploy &&
-          effectiveDeployConfigured &&
-          entry.status === "shipped" &&
-          entry.deployStatus === "failed" ? (
-            <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
-              <ClockIcon className="size-2.5" aria-hidden="true" />
-              Newer deploy in progress
+              {deployBadge ? (
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold",
+                    deployBadge.className,
+                  )}
+                >
+                  {deployBadge.icon === "clock" ? (
+                    <ClockIcon className="size-2.5" aria-hidden="true" />
+                  ) : deployBadge.icon === "check" ? (
+                    <CheckCircle2Icon className="size-2.5" aria-hidden="true" />
+                  ) : deployBadge.icon === "alert" ? (
+                    <AlertTriangleIcon className="size-2.5" aria-hidden="true" />
+                  ) : (
+                    <CloudUploadIcon className="size-2.5" aria-hidden="true" />
+                  )}
+                  {unacknowledgedFailure && pending ? "Clearing deploy alert…" : deployBadge.label}
+                </span>
+              ) : null}
+              {blockedByNewerDeploy &&
+              !supersededByDeploy &&
+              effectiveDeployConfigured &&
+              entry.status === "shipped" &&
+              entry.deployStatus === "failed" ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
+                  <ClockIcon className="size-2.5" aria-hidden="true" />
+                  Newer deploy in progress
+                </span>
+              ) : null}
             </span>
           ) : null}
           <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
@@ -376,8 +387,10 @@ export function ReleaseHistoryRow({
       <DeployDetails
         entry={entry}
         showAlert={unacknowledgedFailure}
-        hideApprovalError={
-          entry.deployApprovalRequired === true && (supersededByDeploy || blockedByNewerDeploy)
+        hideApprovalDetails={
+          entry.deployApprovalRequired === true &&
+          entry.deployStatus == null &&
+          (supersededByDeploy || blockedByNewerDeploy)
         }
       />
 
@@ -434,33 +447,45 @@ export function ReleaseHistoryRow({
 type DeployDetailsEntry = Pick<
   VibeReleaseHistoryEntry,
   "deployStartedAt" | "deployCompletedAt" | "deployStatus" | "deployError" | "deploySummary"
->;
+> & {
+  readonly deployApprovalRequired?: boolean | undefined;
+};
 
 function DeployDetails({
   entry,
   showAlert = false,
-  hideApprovalError = false,
+  hideApprovalDetails = false,
 }: {
   readonly entry: DeployDetailsEntry;
   readonly showAlert?: boolean;
-  readonly hideApprovalError?: boolean;
+  readonly hideApprovalDetails?: boolean;
 }) {
+  if (hideApprovalDetails) return null;
   const started = entry.deployStartedAt ? formatShortTimestamp(entry.deployStartedAt) : null;
   const completed = entry.deployCompletedAt ? formatShortTimestamp(entry.deployCompletedAt) : null;
+  const completedLabel =
+    entry.deployStatus === "succeeded"
+      ? "Completed"
+      : entry.deployStatus === "failed"
+        ? "Failed"
+        : entry.deployApprovalRequired === true
+          ? "Interrupted"
+          : null;
+  const showCompleted = completed !== null && completedLabel !== null;
   return (
     <>
-      {started || completed ? (
+      {started || showCompleted ? (
         <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
           {started ? <span>Deploy started {started}</span> : null}
-          {started && completed ? <span aria-hidden="true">·</span> : null}
-          {completed ? (
+          {started && showCompleted ? <span aria-hidden="true">·</span> : null}
+          {showCompleted ? (
             <span>
-              {entry.deployStatus === "failed" ? "Failed" : "Completed"} {completed}
+              {completedLabel} {completed}
             </span>
           ) : null}
         </div>
       ) : null}
-      {entry.deployError && !hideApprovalError ? (
+      {entry.deployError ? (
         <div
           className={cn(
             "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere",
@@ -480,9 +505,9 @@ function DeployDetails({
         <div
           className={cn(
             "rounded-lg border px-2.5 py-2 text-[11px] leading-snug wrap-anywhere text-foreground/90",
-            entry.deployStatus === "failed"
-              ? "border-border/70 bg-muted/35"
-              : "border-emerald-500/25 bg-emerald-500/8",
+            entry.deployStatus === "succeeded"
+              ? "border-emerald-500/25 bg-emerald-500/8"
+              : "border-border/70 bg-muted/35",
           )}
         >
           <VibeCollapsibleText
