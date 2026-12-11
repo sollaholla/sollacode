@@ -1404,6 +1404,113 @@ describe("VibeScheduler reviewer-edited decisions", () => {
     );
   }
 
+  it.effect(
+    "pauses a Release Agent request_changes kickback on checkout edits and resumes into working preserving feedback",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+          const item = yield* startItem(world, "Kickback edit item");
+          assert.ok(item.worktreePath);
+          const checkout = item.worktreePath;
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "builder changes\n");
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* gradeAndSettle(world, review, passingGrades);
+          yield* boards.shipRelease({ projectId });
+          yield* scheduler.drain;
+          const auditing = yield* getItem(item.itemId);
+          assert.ok(auditing.releaseThreadId);
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Waiting item",
+            description: "Should stay queued.",
+          });
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "release agent edit\n");
+          yield* boards.submitReleaseDecision({
+            threadId: auditing.releaseThreadId,
+            verdict: "request_changes",
+            summary: "Fix regression.",
+            issues: "Restore API compatibility.",
+          });
+          yield* scheduler.drain;
+          const { id: pauseId, source } = yield* assertReviewerEditHold(auditing, next.itemId);
+          assert.strictEqual(source, "release");
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.releaseDecision, "changes-requested");
+          assert.include(paused.promptText ?? "", "Restore API compatibility.");
+
+          const inspection = yield* boards.inspectReviewerEdit({ itemId: item.itemId, pauseId });
+          yield* boards.decideReviewerEdit({
+            itemId: item.itemId,
+            pauseId,
+            decision: "resume",
+            checkoutToken: inspection.checkoutToken,
+          });
+          yield* scheduler.drain;
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.include(resumed.promptText ?? "", "Restore API compatibility.");
+          assert.isTrue(resumed.reviewAcknowledgment == null);
+          assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+        }),
+      ),
+  );
+
+  it.effect(
+    "pauses a Release Agent audit that settles without a decision after edits and commits acknowledged changes on resume",
+    () =>
+      withReviewerEditRepo((world) =>
+        Effect.gen(function* () {
+          const boards = yield* setUp;
+          const scheduler = yield* VibeScheduler;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+          const item = yield* startItem(world, "Interrupted audit item");
+          assert.ok(item.worktreePath);
+          const checkout = item.worktreePath;
+          NodeFS.writeFileSync(NodePath.join(checkout, "app.txt"), "builder changes\n");
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* gradeAndSettle(world, review, passingGrades);
+          yield* boards.shipRelease({ projectId });
+          yield* scheduler.drain;
+          const auditing = yield* getItem(item.itemId);
+          assert.ok(auditing.releaseThreadId);
+          const next = yield* boards.createItem({
+            projectId,
+            title: "Waiting item",
+            description: "Should stay queued.",
+          });
+          NodeFS.writeFileSync(NodePath.join(checkout, "audit-no-decision.txt"), "edited\n");
+          assert.ok(auditing.releasePromptMessageId);
+          yield* settleTurn(world, {
+            threadId: auditing.releaseThreadId,
+            messageId: auditing.releasePromptMessageId,
+            state: "interrupted",
+          });
+          yield* drainSettled;
+          const { id: pauseId, source } = yield* assertReviewerEditHold(auditing, next.itemId);
+          assert.strictEqual(source, "release");
+          assert.isNull((yield* getItem(item.itemId)).releaseDecision);
+
+          const inspection = yield* boards.inspectReviewerEdit({ itemId: item.itemId, pauseId });
+          yield* boards.decideReviewerEdit({
+            itemId: item.itemId,
+            pauseId,
+            decision: "resume",
+            checkoutToken: inspection.checkoutToken,
+          });
+          yield* scheduler.drain;
+          const restarted = yield* getItem(item.itemId);
+          assert.strictEqual(restarted.status, "merging");
+          assert.ok(restarted.releasePromptMessageId);
+          assert.notEqual(restarted.releasePromptMessageId, auditing.releasePromptMessageId);
+          assert.strictEqual(gitOutput(checkout, "show", "HEAD:audit-no-decision.txt"), "edited");
+          assert.strictEqual((yield* getItem(next.itemId)).status, "queued");
+        }),
+      ),
+  );
+
   for (const missingMember of [false, true])
     it.effect(
       missingMember

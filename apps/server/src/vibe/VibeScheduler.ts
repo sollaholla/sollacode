@@ -616,8 +616,11 @@ export const make = Effect.gen(function* () {
                 yield* store.saveReview({ ...review, status: "paused", completedAt: null });
               }
             } else if (
-              current.status !== "merging" ||
-              current.releasePromptMessageId !== item.releasePromptMessageId
+              !(
+                (current.status === "merging" &&
+                  current.releasePromptMessageId === item.releasePromptMessageId) ||
+                (current.status === "working" && current.releaseDecision === "changes-requested")
+              )
             )
               return null;
             const now = yield* nowIso;
@@ -635,7 +638,9 @@ export const make = Effect.gen(function* () {
               ...(releaseAudit !== undefined ? { releaseAudit } : {}),
               ...(current.status === "working"
                 ? {
-                    promptText: null,
+                    ...(source === "release" && current.releaseDecision === "changes-requested"
+                      ? {}
+                      : { promptText: null }),
                     promptMessageId: null,
                     promptDispatchedAt: null,
                     promptAttempts: 0,
@@ -1073,7 +1078,8 @@ export const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => null),
       );
       if (current === checkoutFingerprint(item.reviewAcknowledgment)) return true;
-      yield* pauseForReviewerEdit(item, "review", current !== null);
+      const source = item.releaseDecision === "changes-requested" ? "release" : "review";
+      yield* pauseForReviewerEdit(item, source, current !== null);
       return false;
     });
 
@@ -1083,7 +1089,14 @@ export const make = Effect.gen(function* () {
           latest.status === "working" &&
           latest.promptMessageId === item.promptMessageId &&
           latest.activeReviewId === item.activeReviewId
-            ? { ...latest, reviewAcknowledgment: null, activeReviewId: null, updatedAt: now }
+            ? {
+                ...latest,
+                reviewAcknowledgment: null,
+                activeReviewId: null,
+                releaseWorkspaceFingerprint: null,
+                releaseAudit: null,
+                updatedAt: now,
+              }
             : null,
         ).pipe(Effect.asVoid)
       : Effect.void;
@@ -1660,8 +1673,39 @@ export const make = Effect.gen(function* () {
         yield* stepAdvisor(item, board, context);
         return;
       }
+      let releaseFingerprintPending =
+        item.releaseDecision === "changes-requested" && item.releaseWorkspaceFingerprint !== null;
+      if (releaseFingerprintPending) {
+        if (item.releaseThreadId !== null) {
+          const releaseShell = Option.getOrNull(yield* getShell(item.releaseThreadId));
+          if (releaseShell !== null && vibeThreadHasActiveTurn(releaseShell)) return;
+        }
+        if (item.reviewAcknowledgment == null) {
+          const current = yield* workspaceFingerprint(
+            boards.git,
+            workingDirectory(item, context),
+          ).pipe(Effect.orElseSucceed(() => null));
+          if (current === null || current !== item.releaseWorkspaceFingerprint) {
+            yield* pauseForReviewerEdit(item, "release", current !== null);
+            return;
+          }
+          const cleared = yield* patchItem(item, (latest, now) =>
+            latest.status === "working" &&
+            latest.releaseDecision === "changes-requested" &&
+            latest.releaseWorkspaceFingerprint === item.releaseWorkspaceFingerprint
+              ? {
+                  ...latest,
+                  releaseWorkspaceFingerprint: null,
+                  releaseAudit: null,
+                  updatedAt: now,
+                }
+              : null,
+          );
+          if (cleared !== null) releaseFingerprintPending = false;
+        }
+      }
       const builderModel = yield* resolveModel(board, context);
-      if (item.reviewAcknowledgment == null) {
+      if (item.reviewAcknowledgment == null && !releaseFingerprintPending) {
         const switchedBuilder = yield* syncActiveChatModel({
           item,
           roleLabel: "builder",
@@ -2805,6 +2849,41 @@ export const make = Effect.gen(function* () {
             reuseReleaseThreadId = canonicalReleaseId;
             reuseExistingReleaseShell = existingShell.value;
           }
+        }
+
+        if (
+          item.releaseDecision === null &&
+          item.releaseAudit?.acknowledgedCheckout !== undefined
+        ) {
+          const committed = yield* commitAcknowledgedVibeCheckout(boards.git, {
+            worktree: worktreePath,
+            title: item.title,
+            accepted: item.releaseAudit.acknowledgedCheckout,
+          }).pipe(Effect.result);
+          if (committed._tag === "Failure" || committed.success.kind === "blocked") {
+            const detail =
+              committed._tag === "Failure" ? committed.failure.detail : committed.success.detail;
+            yield* needsYou(
+              item,
+              "release-commit-blocked",
+              `Could not commit the acknowledged worktree changes: ${detail}`,
+            );
+            return;
+          }
+          if (committed.success.kind === "changed") {
+            yield* pauseForReviewerEdit(item, "release");
+            return;
+          }
+          const clearedAudit = {
+            targetBranch: item.releaseAudit.targetBranch,
+            targetCommit: item.releaseAudit.targetCommit,
+          };
+          const updated = yield* patchItem(item, (latest, now) =>
+            latest.status === "merging" && latest.releaseDecision === null
+              ? { ...latest, releaseAudit: clearedAudit, updatedAt: now }
+              : null,
+          );
+          if (updated === null) return;
         }
 
         const prepared = yield* prepareVibeMergeInWorktree(boards.git, {

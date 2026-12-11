@@ -550,7 +550,10 @@ function VibeItemCard({
 }) {
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   const lowest =
-    latestReview && latestReview.status !== "invalid" && !cancelled
+    latestReview &&
+    latestReview.status !== "invalid" &&
+    latestReview.status !== "paused" &&
+    !cancelled
       ? lowestVibeGrade(latestReview.grades)
       : null;
   const isConsultingAdvisor = item.status === "working" && (item.advisorThreadId ?? null) !== null;

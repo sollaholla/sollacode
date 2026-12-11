@@ -25,6 +25,7 @@ import {
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
   vibeItemHasBlockedCheckoutCommit,
+  vibeReviewPasses,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -635,9 +636,10 @@ export function VibeItemDetailPanel({
   useEffect(() => {
     if (!narrow) return;
     return () => {
-      // Fallback only when the panel is unmounted directly without Sheet's finalFocus hook.
+      // Fallback only when the panel actually unmounts without Sheet's finalFocus hook,
+      // not when resizing from narrow Sheet to desktop aside while still mounted.
       queueMicrotask(() => {
-        if (document.activeElement !== document.body) return;
+        if (mountedRef.current || document.activeElement !== document.body) return;
         const target = resolveFinalFocusRef.current();
         if (target) target.focus();
       });
@@ -846,6 +848,25 @@ export function VibeItemDetailPanel({
     mergeBlocked,
     pauseId,
   ]);
+  const pausedReview =
+    editPause?.source === "review"
+      ? (reviews.find((entry) => entry.round === item.reviewRound && entry.status === "paused") ??
+        reviews.find((entry) => entry.round === item.reviewRound))
+      : undefined;
+  const resumeOutcomeHint =
+    editPause === null
+      ? ""
+      : editPause.source === "release"
+        ? item.releaseDecision === "approved"
+          ? "Resume anyway accepts the inspected checkout and finishes merging the approved release."
+          : item.releaseDecision === "changes-requested"
+            ? "Resume anyway accepts the inspected checkout and sends the release feedback to the Builder."
+            : "Resume anyway accepts the inspected checkout and restarts the release audit."
+        : pausedReview && pausedReview.grades.length > 0
+          ? vibeReviewPasses(pausedReview.grades, pausedReview.targetGrade)
+            ? "Resume anyway accepts the inspected checkout and advances the passing review."
+            : "Resume anyway accepts the inspected checkout and sends the review findings to the Builder."
+          : "Resume anyway accepts the inspected checkout and continues with a fresh review.";
   const canAcceptAsIs =
     !awaitsReviewerEdit &&
     !cancelled &&
@@ -1431,8 +1452,8 @@ export function VibeItemDetailPanel({
                   ) : (
                     <p id={`vibe-resume-hint-${item.itemId}`} className="text-foreground">
                       {currentDiff?.result
-                        ? "Resume anyway accepts the inspected checkout. Cancel keeps the checkout and frees the slot."
-                        : "Inspect checkout changes first to enable Resume anyway. Cancel keeps the checkout and frees the slot."}
+                        ? `${resumeOutcomeHint} Cancel keeps the checkout and frees the slot.`
+                        : `Inspect checkout changes first to enable Resume anyway. ${resumeOutcomeHint} Cancel keeps the checkout and frees the slot.`}
                     </p>
                   )}
                 </div>

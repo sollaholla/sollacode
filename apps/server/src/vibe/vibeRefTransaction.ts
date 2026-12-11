@@ -161,16 +161,36 @@ export const openVibeRefTransaction = (
           kill: () => {
             if (!closed) git.kill("SIGTERM");
           },
+          killForce: () => {
+            if (!closed) git.kill("SIGKILL");
+          },
         };
       }),
-      ({ beginClose, exited, kill }) =>
+      ({ beginClose, exited, kill, killForce }) =>
         Effect.sync(beginClose).pipe(
           Effect.andThen(
             Effect.promise(() => exited).pipe(
               Effect.timeoutOption("2 seconds"),
               Effect.flatMap((completed) =>
                 completed._tag === "None"
-                  ? Effect.sync(kill).pipe(Effect.andThen(Effect.promise(() => exited)))
+                  ? Effect.sync(kill).pipe(
+                      Effect.andThen(
+                        Effect.promise(() => exited).pipe(
+                          Effect.timeoutOption("2 seconds"),
+                          Effect.flatMap((terminated) =>
+                            terminated._tag === "None"
+                              ? Effect.sync(killForce).pipe(
+                                  Effect.andThen(
+                                    Effect.promise(() => exited).pipe(
+                                      Effect.timeoutOption("2 seconds"),
+                                    ),
+                                  ),
+                                )
+                              : Effect.void,
+                          ),
+                        ),
+                      ),
+                    )
                   : Effect.void,
               ),
             ),

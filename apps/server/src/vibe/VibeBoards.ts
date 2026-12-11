@@ -118,7 +118,6 @@ import {
   commitVibeWorktreeLeftovers,
   checkoutFingerprint,
   detectVibeWorkspace,
-  workspaceFingerprint,
   inspectVibeItemChanges,
   inspectReviewerEdit,
   isValidVibeBranchName,
@@ -1680,11 +1679,11 @@ export const make = Effect.gen(function* () {
         if (
           acknowledgment !== null &&
           pause.source === "release" &&
-          item.releaseDecision === "approved" &&
+          item.releaseDecision !== "changes-requested" &&
           releaseAudit === null
         ) {
           return yield* new VibeInvalidRequestError({
-            detail: "The approved release has changed.",
+            detail: "The release target is unavailable.",
           });
         }
         const now = yield* nowIso;
@@ -1728,25 +1727,31 @@ export const make = Effect.gen(function* () {
                     ...updated,
                     ...CLEARED_REVIEW_FIELDS,
                     ...CLEARED_PROMPT_FIELDS,
-                    ...CLEARED_RELEASE_AUDIT_FIELDS,
                     status: "working",
+                    releaseDecision: "changes-requested",
                     promptText: item.promptText,
                     reviewAcknowledgment: acknowledgment.checkout,
                   };
                   yield* store.saveItem(resumed);
                   return resumed;
                 }
-                const resumed: VibeItemRecord = {
-                  ...updated,
-                  ...CLEARED_RELEASE_AUDIT_FIELDS,
-                  status: "merging",
-                  releasePromptMessageId: null,
-                  releasePromptDispatchedAt: null,
-                  releasePromptAttempts: 0,
-                  releaseNudgedAt: null,
-                };
-                yield* store.saveItem(resumed);
-                return resumed;
+                if (releaseAudit !== null) {
+                  const resumed: VibeItemRecord = {
+                    ...updated,
+                    status: "merging",
+                    releaseThreadId: null,
+                    releaseAudit: {
+                      ...releaseAudit,
+                      acknowledgedCheckout: acknowledgment.checkout,
+                    },
+                    releasePromptMessageId: null,
+                    releasePromptDispatchedAt: null,
+                    releasePromptAttempts: 0,
+                    releaseNudgedAt: null,
+                  };
+                  yield* store.saveItem(resumed);
+                  return resumed;
+                }
               }
 
               const linked =
@@ -1823,15 +1828,16 @@ export const make = Effect.gen(function* () {
             detail: "Cancellation is already in progress.",
           });
         }
-        if (
-          initialPause.source === "release" &&
-          (initial.worktreePath === null || initial.releaseDecision !== "approved")
-        ) {
+        if (initialPause.source === "release" && initial.worktreePath === null) {
           return yield* new VibeInvalidRequestError({
-            detail: "The approved release worktree is unavailable.",
+            detail: "The release worktree is unavailable.",
           });
         }
-        if (initialPause.source === "release" && !initial.releaseAudit) {
+        if (
+          initialPause.source === "release" &&
+          initial.releaseDecision !== "changes-requested" &&
+          !initial.releaseAudit
+        ) {
           const board = Option.getOrNull(
             yield* store
               .getBoard(initial.projectId)
@@ -3157,62 +3163,21 @@ export const make = Effect.gen(function* () {
           blocker,
         });
 
-        if (item.releaseWorkspaceFingerprint !== null && item.worktreePath !== null) {
-          const currentFingerprint = yield* workspaceFingerprint(git, item.worktreePath).pipe(
-            Effect.orElseSucceed(() => null),
-          );
-          if (
-            currentFingerprint === null ||
-            currentFingerprint !== item.releaseWorkspaceFingerprint
-          ) {
-            const couldVerify = currentFingerprint !== null;
-            const pauseMessage = couldVerify
-              ? "Files changed during the release audit. Inspect the checkout to decide whether to continue."
-              : "The checkout could not be verified after the release audit. Inspect the checkout to decide whether to continue.";
-            const paused: VibeItemRecord = {
-              ...item,
-              status: "needs-you",
-              priority: blocker ? "blocker" : (item.priority ?? null),
-              mergePriority: true,
-              releaseApprovedAt: null,
-              releaseDecision: "changes-requested",
-              releaseSummary: cleanSummary,
-              promptText,
-              attention: {
-                kind: "reviewer-edited",
-                message: pauseMessage,
-                at: now,
-                reviewerEditPause: {
-                  id: NodeCrypto.randomUUID(),
-                  source: "release",
-                  verificationFailed: !couldVerify,
-                },
-              },
-              updatedAt: now,
-            };
-            yield* store
-              .saveItem(paused)
-              .pipe(Effect.mapError(storeFailure("pausing after release edits")));
-            yield* addNote({
-              item: paused,
-              kind: "system",
-              text: `Needs you: ${pauseMessage}`,
-            });
-            return paused;
-          }
-        }
-
         const kickedBack: VibeItemRecord = {
           ...item,
           ...CLEARED_REVIEW_FIELDS,
           ...CLEARED_PROMPT_FIELDS,
-          ...CLEARED_RELEASE_AUDIT_FIELDS,
           status: "working",
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
           releaseApprovedAt: null,
           releaseDecision: "changes-requested",
           releaseSummary: cleanSummary,
+          releasePromptMessageId: null,
+          releasePromptDispatchedAt: null,
+          releasePromptAttempts: 0,
+          releaseNudgedAt: null,
+          releaseConflictFiles: [],
           promptText,
           updatedAt: now,
         };
