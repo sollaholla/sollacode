@@ -16,6 +16,7 @@ import {
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
   VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
   VIBE_INTAKE_THREAD_ID_PREFIX,
+  VIBE_ITEM_TITLE_MAX_LENGTH,
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_MAX_NOTES_PER_ITEM,
@@ -69,6 +70,7 @@ import {
   type VibeTagRenameInput,
   type VibeTagStyle,
 } from "@t3tools/contracts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import {
   hasVibeDeployConfig,
   lowestVibeGrade,
@@ -126,6 +128,25 @@ const STREAM_COALESCE = Duration.millis(150);
 const ITEM_IMAGES_LIMIT = 200;
 /** Queue positions closer than this are renumbered before inserting between them. */
 const MIN_POSITION_GAP = 1e-6;
+const DEPLOY_RESOLUTION_ITEM_PREFIX = "deploy-resolution-";
+
+const deployResolutionItemId = (releaseId: VibeReleaseId) =>
+  VibeItemId.make(
+    DEPLOY_RESOLUTION_ITEM_PREFIX + NodeCrypto.createHash("sha256").update(releaseId).digest("hex"),
+  );
+
+const isDeployResolutionItem = (item: Pick<VibeItemRecord, "itemId">) =>
+  item.itemId.startsWith(DEPLOY_RESOLUTION_ITEM_PREFIX);
+
+export const nextDeployResolution = (items: ReadonlyArray<VibeItemRecord>) =>
+  items.find(
+    (item) => item.status === "queued" && item.mergePriority && isDeployResolutionItem(item),
+  );
+
+export const blocksVibeDequeue = (item: VibeItemRecord) =>
+  item.mergePriority &&
+  (vibeItemHoldsAgentSlot(item.status) ||
+    (item.status === "needs-you" && isDeployResolutionItem(item)));
 
 export interface VibeProjectContext {
   readonly projectId: ProjectId;
@@ -222,6 +243,11 @@ export interface VibeBoardsShape {
     readonly blocker?: boolean | undefined;
     readonly releaseVersion?: string | undefined;
   }) => Effect.Effect<void, VibeError>;
+  /** Records a scheduler-detected failure if the observed deploy attempt is still current. */
+  readonly failDeploy: (
+    observed: VibeReleaseRecord,
+    error: string,
+  ) => Effect.Effect<void, VibeError>;
   /** MCP: the Deploy Agent submits the final outcome of a release deployment. */
   readonly submitDeployResult: (input: {
     readonly threadId: ThreadId;
@@ -537,7 +563,7 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const addNote: VibeBoardsShape["addNote"] = ({ item, kind, text }) =>
+  const writeNote = ({ item, kind, text }: Parameters<VibeBoardsShape["addNote"]>[0]) =>
     Effect.gen(function* () {
       const body = clip(text, VIBE_NOTE_MAX_LENGTH);
       if (body.length === 0) return;
@@ -549,7 +575,10 @@ export const make = Effect.gen(function* () {
         createdAt: yield* nowIso,
       });
       yield* store.pruneNotes(item.itemId, VIBE_MAX_NOTES_PER_ITEM);
-    }).pipe(Effect.mapError(storeFailure("saving a progress note")));
+    });
+
+  const addNote: VibeBoardsShape["addNote"] = (input) =>
+    writeNote(input).pipe(Effect.mapError(storeFailure("saving a progress note")));
 
   const snapshot: VibeBoardsShape["snapshot"] = (projectId) =>
     Effect.gen(function* () {
@@ -1014,6 +1043,63 @@ export const make = Effect.gen(function* () {
       catch: () => undefined,
     }).pipe(Effect.ignoreCause({ log: false }));
 
+  const newQueuedItem = (
+    input: Pick<
+      VibeItemRecord,
+      | "itemId"
+      | "projectId"
+      | "title"
+      | "description"
+      | "position"
+      | "reviewRoundLimit"
+      | "mergePriority"
+      | "itemType"
+      | "priority"
+      | "tags"
+      | "attachments"
+      | "createdAt"
+      | "updatedAt"
+    >,
+  ): VibeItemRecord => ({
+    ...input,
+    status: "queued",
+    workerThreadId: null,
+    advisorThreadId: null,
+    workspaceKind: null,
+    branch: null,
+    baseBranch: null,
+    worktreePath: null,
+    reviewRound: 0,
+    submittedSummary: null,
+    attention: null,
+    mergedCommit: null,
+    releaseApprovedAt: null,
+    releaseThreadId: null,
+    releaseDecision: null,
+    releaseSummary: null,
+    releaseVersion: null,
+    startedAt: null,
+    completedAt: null,
+    activeReviewId: null,
+    promptSeq: 0,
+    promptText: null,
+    promptMessageId: null,
+    promptDispatchedAt: null,
+    promptAttempts: 0,
+    resumeNote: null,
+    submittedAt: null,
+    advisorPromptMessageId: null,
+    advisorPromptDispatchedAt: null,
+    advisorPromptAttempts: 0,
+    advisorReason: null,
+    releasePromptMessageId: null,
+    releasePromptDispatchedAt: null,
+    releasePromptAttempts: 0,
+    releaseWorkspaceFingerprint: null,
+    releaseNudgedAt: null,
+    releaseConflictFiles: [],
+  });
+
   const createItem: VibeBoardsShape["createItem"] = (input) =>
     withLock(
       Effect.gen(function* () {
@@ -1038,29 +1124,13 @@ export const make = Effect.gen(function* () {
           0,
           VIBE_MAX_ITEM_ATTACHMENTS,
         );
-        const item: VibeItemRecord = {
+        const item = newQueuedItem({
           itemId,
           projectId: input.projectId,
           title: input.title,
           description: input.description.trim(),
-          status: "queued",
           position: (bounds.max ?? 0) + 1,
-          workerThreadId: null,
-          advisorThreadId: null,
-          workspaceKind: null,
-          branch: null,
-          baseBranch: null,
-          worktreePath: null,
-          reviewRound: 0,
           reviewRoundLimit: board.maxReviewRounds,
-          submittedSummary: null,
-          attention: null,
-          mergedCommit: null,
-          releaseApprovedAt: null,
-          releaseThreadId: null,
-          releaseDecision: null,
-          releaseSummary: null,
-          releaseVersion: null,
           mergePriority: false,
           itemType: input.itemType ?? null,
           priority: input.priority ?? null,
@@ -1068,27 +1138,7 @@ export const make = Effect.gen(function* () {
           attachments,
           createdAt: now,
           updatedAt: now,
-          startedAt: null,
-          completedAt: null,
-          activeReviewId: null,
-          promptSeq: 0,
-          promptText: null,
-          promptMessageId: null,
-          promptDispatchedAt: null,
-          promptAttempts: 0,
-          resumeNote: null,
-          submittedAt: null,
-          advisorPromptMessageId: null,
-          advisorPromptDispatchedAt: null,
-          advisorPromptAttempts: 0,
-          advisorReason: null,
-          releasePromptMessageId: null,
-          releasePromptDispatchedAt: null,
-          releasePromptAttempts: 0,
-          releaseWorkspaceFingerprint: null,
-          releaseNudgedAt: null,
-          releaseConflictFiles: [],
-        };
+        });
         yield* store.insertItem(item).pipe(Effect.mapError(storeFailure("adding the item")));
         return item;
       }),
@@ -1486,6 +1536,17 @@ export const make = Effect.gen(function* () {
         const boardItems = yield* store
           .listItems(item.projectId)
           .pipe(Effect.mapError(storeFailure("listing items")));
+        const recovery = nextDeployResolution(boardItems);
+        if (
+          boardItems.some(
+            (entry) => blocksVibeDequeue(entry) && vibeItemHoldsAgentSlot(entry.status),
+          ) ||
+          (recovery !== undefined ? recovery.itemId !== itemId : boardItems.some(blocksVibeDequeue))
+        ) {
+          return yield* new VibeInvalidRequestError({
+            detail: "Resolve the priority blocker before starting other queued items.",
+          });
+        }
         const activeOnBoard = boardItems.filter(
           (entry) =>
             entry.status === "working" ||
@@ -2442,6 +2503,59 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
 
+  /** Requeue active work under the board lock and transaction, then interrupt the returned chats. */
+  const pauseActiveItems = Effect.fn("vibe.pauseActiveItems")(function* (
+    projectId: ProjectId,
+    now: string,
+    options: {
+      readonly except?: VibeItemId;
+      readonly resumeNote: string;
+      readonly activity: string;
+    },
+  ) {
+    const items = yield* store.listItems(projectId);
+    const active = items.filter(
+      (item) =>
+        item.itemId !== options.except &&
+        (item.status === "working" || item.status === "reviewing"),
+    );
+    const firstQueued = items.find((item) => item.status === "queued")?.position ?? 1;
+    const firstPosition = firstQueued - active.length;
+    const threads = new Set<ThreadId>();
+    for (const [index, item] of active.entries()) {
+      if (item.workerThreadId !== null) threads.add(item.workerThreadId);
+      if (item.advisorThreadId !== null) threads.add(item.advisorThreadId);
+      if (item.activeReviewId !== null) {
+        const review = yield* store.getReview(VibeReviewId.make(item.activeReviewId));
+        if (Option.isSome(review) && review.value.status === "running") {
+          threads.add(review.value.reviewerThreadId);
+          yield* store.saveReview({ ...review.value, status: "invalid", completedAt: now });
+        }
+      }
+      const paused: VibeItemRecord = {
+        ...item,
+        status: "queued",
+        position: firstPosition + index,
+        activeReviewId: null,
+        promptText: null,
+        promptMessageId: null,
+        promptDispatchedAt: null,
+        promptAttempts: 0,
+        advisorThreadId: null,
+        advisorPromptMessageId: null,
+        advisorPromptDispatchedAt: null,
+        advisorPromptAttempts: 0,
+        advisorReason: null,
+        submittedAt: null,
+        resumeNote: options.resumeNote,
+        updatedAt: now,
+      };
+      yield* store.saveItem(paused);
+      yield* writeNote({ item: paused, kind: "system", text: options.activity });
+    }
+    return { count: active.length, firstPosition, threads };
+  });
+
   const submitReleaseDecision: VibeBoardsShape["submitReleaseDecision"] = (input) =>
     withLock(
       Effect.gen(function* () {
@@ -2551,62 +2665,23 @@ export const make = Effect.gen(function* () {
           submittedAt: null,
           updatedAt: now,
         };
-        yield* store
-          .saveItem(kickedBack)
+        const paused = yield* store
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* store.saveItem(kickedBack);
+              if (!blocker) return null;
+              return yield* pauseActiveItems(item.projectId, now, {
+                except: item.itemId,
+                resumeNote: `Paused while priority merge blocker "${item.title}" was fixed; resuming now.`,
+                activity: `Paused automatically while merge blocker "${item.title}" is resolved first.`,
+              });
+            }),
+          )
           .pipe(Effect.mapError(storeFailure("sending item back from release")));
-
-        let pausedCount = 0;
-        if (blocker) {
-          const allItems = yield* store
-            .listItems(item.projectId)
-            .pipe(Effect.mapError(storeFailure("listing board items")));
-          const bounds = yield* store
-            .queuePositionBounds(item.projectId)
-            .pipe(Effect.mapError(storeFailure("reading queue bounds")));
-          let nextPos = (bounds.min ?? 1) - 1;
-          for (const other of allItems) {
-            if (other.itemId === item.itemId) continue;
-            if (other.status !== "working" && other.status !== "reviewing") continue;
-            if (other.workerThreadId) yield* interruptThreadIfRunning(other.workerThreadId);
-            if (other.advisorThreadId) yield* interruptThreadIfRunning(other.advisorThreadId);
-            if (other.activeReviewId !== null) {
-              const rev = yield* store
-                .getReview(VibeReviewId.make(other.activeReviewId))
-                .pipe(Effect.orElseSucceed(() => Option.none<VibeReviewRecord>()));
-              if (Option.isSome(rev) && rev.value.status === "running") {
-                yield* interruptThreadIfRunning(rev.value.reviewerThreadId);
-                yield* store
-                  .saveReview({ ...rev.value, status: "invalid", completedAt: now })
-                  .pipe(Effect.ignoreCause({ log: true }));
-              }
-            }
-            const paused: VibeItemRecord = {
-              ...other,
-              status: "queued",
-              position: nextPos--,
-              activeReviewId: null,
-              promptText: null,
-              promptMessageId: null,
-              promptDispatchedAt: null,
-              promptAttempts: 0,
-              advisorThreadId: null,
-              advisorPromptMessageId: null,
-              advisorPromptDispatchedAt: null,
-              advisorPromptAttempts: 0,
-              advisorReason: null,
-              submittedAt: null,
-              resumeNote: `Paused while priority merge blocker "${item.title}" was fixed; resuming now.`,
-              updatedAt: now,
-            };
-            yield* store.saveItem(paused).pipe(Effect.ignoreCause({ log: true }));
-            yield* addNote({
-              item: paused,
-              kind: "system",
-              text: `Paused automatically while merge blocker "${item.title}" is resolved first.`,
-            });
-            pausedCount += 1;
-          }
+        if (paused !== null) {
+          yield* Effect.forEach(paused.threads, interruptThreadIfRunning, { discard: true });
         }
+        const pausedCount = paused?.count ?? 0;
 
         yield* addNote({
           item: kickedBack,
@@ -2670,6 +2745,146 @@ export const make = Effect.gen(function* () {
       Effect.map(toVibeReleaseHistoryEntry),
     );
 
+  const createDeployResolution = Effect.fn("vibe.createDeployResolution")(function* (
+    release: VibeReleaseRecord,
+    board: VibeBoard,
+    targetBranch: string | null,
+    now: string,
+  ) {
+    const label = release.releaseVersion ?? release.releaseId;
+    const itemId = deployResolutionItemId(release.releaseId);
+    const existing = yield* store.getItem(itemId);
+    if (Option.isSome(existing)) {
+      yield* writeNote({
+        item: existing.value,
+        kind: "system",
+        text: `The deploy retry for ${label} failed again. See Release History for the latest result.`,
+      });
+      return [];
+    }
+
+    // A release that already contains recovery work must never spawn a chain of fixes.
+    const recoveryId = release.itemIds.find((itemId) => isDeployResolutionItem({ itemId }));
+    if (recoveryId !== undefined) {
+      const recovery = yield* store.getItem(recoveryId);
+      if (Option.isSome(recovery)) {
+        yield* writeNote({
+          item: recovery.value,
+          kind: "system",
+          text: `Deploy failed for ${label}, which included this resolution. See Release History for the result.`,
+        });
+      }
+      return [];
+    }
+
+    const paused = yield* pauseActiveItems(release.projectId, now, {
+      resumeNote: `Paused after the deploy for ${label} failed; resuming work now.`,
+      activity: `Paused automatically after the deploy for ${label} failed. The deploy resolution is prioritized.`,
+    });
+    const item = newQueuedItem({
+      itemId,
+      projectId: release.projectId,
+      title: clip(`Resolve failed deploy for ${label}`, VIBE_ITEM_TITLE_MAX_LENGTH),
+      description: [
+        `Release ID: ${release.releaseId}`,
+        ...(release.releaseVersion ? [`Release version: ${release.releaseVersion}`] : []),
+        `Target branch: ${targetBranch ?? "No Git target configured"}`,
+        ...(release.deployThreadId ? [`Deploy chat: solla://chat/${release.deployThreadId}`] : []),
+        ...(release.deploySummary
+          ? [`Deploy summary:\n${redactSensitiveTextInline(release.deploySummary)}`]
+          : []),
+        ...(release.deployError
+          ? [`Deploy error:\n${redactSensitiveTextInline(release.deployError)}`]
+          : []),
+        "Inspect the deploy chat, workflow, and logs. Diagnose the failure, fix the root cause, verify the fix, and submit the item for review. Record the steps needed to verify the next deployment.",
+      ].join("\n\n"),
+      position: paused.firstPosition - 1,
+      reviewRoundLimit: board.maxReviewRounds,
+      mergePriority: true,
+      itemType: "bug",
+      priority: "blocker",
+      tags: [],
+      attachments: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    yield* store.insertItem(item);
+    yield* writeNote({
+      item,
+      kind: "system",
+      text: `Created automatically with blocker priority after the deploy for ${label} failed.${
+        paused.count > 0
+          ? ` Paused ${paused.count} active ${paused.count === 1 ? "item" : "items"} pending resolution.`
+          : ""
+      }`,
+    });
+    return paused.threads;
+  });
+
+  /** Saves the failure and the corresponding board changes atomically under the board lock. */
+  const completeDeploy = Effect.fn("vibe.completeDeploy")(function* (
+    release: VibeReleaseRecord,
+    result: {
+      readonly status: "succeeded" | "failed";
+      readonly summary: string | null;
+      readonly error: string | null;
+    },
+  ) {
+    const now = yield* nowIso;
+    const updated: VibeReleaseRecord = {
+      ...release,
+      deployStatus: result.status,
+      deploySummary: result.summary,
+      deployError: result.error,
+      deployCompletedAt: now,
+    };
+    const context =
+      result.status === "failed" ? yield* projectContext(release.projectId) : Option.none();
+    const board = Option.isSome(context) ? yield* ensureBoard(release.projectId) : null;
+    const threads = yield* store
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* store.saveRelease(updated);
+          if (board === null || Option.isNone(context)) return [];
+          const targetBranch =
+            release.baseBranch ??
+            board.targetBranch ??
+            (context.value.detection.kind === "worktree"
+              ? context.value.detection.baseBranch
+              : null);
+          return yield* createDeployResolution(updated, board, targetBranch, now);
+        }),
+      )
+      .pipe(Effect.mapError(storeFailure("completing the release deploy")));
+    yield* Effect.forEach(threads, interruptThreadIfRunning, { discard: true });
+    return updated;
+  });
+
+  const failDeploy: VibeBoardsShape["failDeploy"] = (observed, error) =>
+    withLock(
+      Effect.gen(function* () {
+        const found = yield* store
+          .getRelease(observed.releaseId)
+          .pipe(Effect.mapError(storeFailure("loading the release deploy")));
+        if (Option.isNone(found)) return null;
+        const current = found.value;
+        if (
+          (current.deployStatus !== "queued" && current.deployStatus !== "running") ||
+          current.deployStatus !== observed.deployStatus ||
+          current.deployThreadId !== observed.deployThreadId
+        ) {
+          return null;
+        }
+        return yield* completeDeploy(current, {
+          status: "failed",
+          summary: current.deploySummary,
+          error: clip(error, VIBE_DEPLOY_SUMMARY_MAX_LENGTH),
+        });
+      }),
+    ).pipe(
+      Effect.flatMap((record) => (record === null ? Effect.void : finishChange(record.projectId))),
+    );
+
   const submitDeployResult: VibeBoardsShape["submitDeployResult"] = (input) =>
     withLock(
       Effect.gen(function* () {
@@ -2700,18 +2915,11 @@ export const make = Effect.gen(function* () {
                 VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
               )
             : null;
-        const now = yield* nowIso;
-        const updated: VibeReleaseRecord = {
-          ...release,
-          deployStatus: input.status,
-          deploySummary: cleanSummary,
-          deployError: cleanError,
-          deployCompletedAt: now,
-        };
-        yield* store
-          .saveRelease(updated)
-          .pipe(Effect.mapError(storeFailure("saving the deploy result")));
-        return updated;
+        return yield* completeDeploy(release, {
+          status: input.status,
+          summary: cleanSummary,
+          error: cleanError,
+        });
       }),
     ).pipe(Effect.flatMap((record) => finishChange(record.projectId)));
 
@@ -2752,6 +2960,7 @@ export const make = Effect.gen(function* () {
     submitReview,
     submitReleaseDecision,
     submitDeployResult,
+    failDeploy,
   } satisfies VibeBoardsShape;
 });
 

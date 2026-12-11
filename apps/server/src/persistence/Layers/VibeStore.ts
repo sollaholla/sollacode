@@ -1115,6 +1115,14 @@ const makeVibeStore = Effect.gen(function* () {
     }).pipe(Effect.mapError(mapStoreError("VibeStore.listThreadImages")));
 
   const store: VibeStoreShape = {
+    withTransaction: (effect) =>
+      sql
+        .withTransaction(effect)
+        .pipe(
+          Effect.catchTag("SqlError", (error) =>
+            Effect.fail(mapStoreError("VibeStore.withTransaction")(error)),
+          ),
+        ),
     getBoard: (projectId) =>
       getBoardRow({ projectId }).pipe(
         Effect.map(Option.map(toBoard)),

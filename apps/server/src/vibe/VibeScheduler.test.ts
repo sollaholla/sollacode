@@ -12,6 +12,7 @@ import {
   ThreadId,
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
+  VibeReleaseId,
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
   type ModelSelection,
@@ -40,12 +41,13 @@ import { runMigrations } from "../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../persistence/NodeSqliteClient.ts";
 import { VibeStore, type VibeItemRecord } from "../persistence/Services/VibeStore.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
-import { VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
+import { makeInitialReleaseRecord, VibeBoards, VibeBoardsLive } from "./VibeBoards.ts";
 import {
   VIBE_NO_SUBMIT_GRACE_MS,
   VIBE_PROMPT_START_STALL_MS,
   VIBE_RESTART_RESUME_GRACE_MS,
   VIBE_SETTLE_STABLE_MS,
+  VIBE_TURN_ERROR_GRACE_MS,
   VibeScheduler,
   VibeSchedulerLive,
 } from "./VibeScheduler.ts";
@@ -731,6 +733,312 @@ describe("VibeScheduler in a folder project", () => {
       assert.include(builderTurn.message.text, "Resilient build");
     }).pipe(Effect.provide(makeLayer(world)));
   });
+});
+
+const deployRecoveryFixture = <A, E>(
+  test: (
+    world: World,
+  ) => Effect.Effect<A, E, VibeBoards | VibeScheduler | VibeStore | SqlClient.SqlClient>,
+) => {
+  const world = newWorld();
+  const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-deploy-recovery-"));
+  const repo = NodePath.join(scratch, "repo");
+  NodeFS.mkdirSync(repo);
+  const git = (...args: Array<string>) => {
+    const result = runGit(repo, args);
+    assert.strictEqual(result.exitCode, 0, result.stderr);
+  };
+  git("init", "--initial-branch=main");
+  git("config", "user.name", "Test Author");
+  git("config", "user.email", "work@example.com");
+  git("config", "commit.gpgsign", "false");
+  git("commit", "--allow-empty", "--message", "initial");
+  world.workspaceRoot = repo;
+  return Effect.gen(function* () {
+    const boards = yield* setUp;
+    yield* boards.updateBoard({
+      projectId,
+      maxConcurrentAgents: 2,
+      autoReleaseReview: false,
+      deployPrompt: "Run deploy verification.",
+    });
+    return yield* test(world);
+  }).pipe(
+    Effect.provide(makeLayer(world, { realGit: true })),
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
+  );
+};
+
+const launchTestDeploy = (version: string, itemIds: ReadonlyArray<VibeItemId> = []) =>
+  Effect.gen(function* () {
+    const boards = yield* VibeBoards;
+    const scheduler = yield* VibeScheduler;
+    const store = yield* VibeStore;
+    const releaseId = VibeReleaseId.make(`release-${version}`);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* store.insertRelease(
+      makeInitialReleaseRecord({
+        releaseId,
+        projectId,
+        baseBranch: "main",
+        releaseVersion: version as NonNullable<
+          ReturnType<typeof makeInitialReleaseRecord>["releaseVersion"]
+        >,
+        status: "shipped",
+        autoApproved: false,
+        itemIds,
+        itemTitles: [],
+        landedCommits: [],
+        createdAt: now,
+        shippedAt: now,
+      }),
+    );
+    yield* boards.deployRelease({ releaseId });
+    yield* scheduler.drain;
+    const release = yield* store.getRelease(releaseId);
+    assert.ok(Option.isSome(release));
+    const threadId = release.value.deployThreadId;
+    const messageId = release.value.deployPromptMessageId;
+    assert.ok(threadId && messageId);
+    return { releaseId, threadId, messageId };
+  });
+
+describe("VibeScheduler deploy failure recovery", () => {
+  it.effect("pauses working and reviewing items and resumes both after the blocker lands", () =>
+    deployRecoveryFixture((world) =>
+      Effect.gen(function* () {
+        const boards = yield* VibeBoards;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const deploy = yield* launchTestDeploy("v1.2.0");
+        const working = yield* startItem(world, "Working item");
+        const reviewing = yield* startItem(world, "Reviewing item");
+        const review = yield* handInAndOpenReview(world, reviewing.itemId);
+        const queued = yield* boards.createItem({
+          projectId,
+          title: "Existing queue",
+          description: "",
+        });
+        const advisorThreadId = ThreadId.make(`${VIBE_ADVISOR_THREAD_ID_PREFIX}${working.itemId}`);
+        yield* store.saveItem({ ...working, advisorThreadId });
+        const result = {
+          threadId: deploy.threadId,
+          status: "failed",
+          summary: "Smoke checks failed.",
+          error: "Registry timeout",
+        } as const;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          CREATE TRIGGER reject_recovery BEFORE INSERT ON vibe_items
+          BEGIN SELECT RAISE(ABORT, 'test insert failure'); END
+        `;
+        yield* Effect.flip(boards.submitDeployResult(result));
+        assert.strictEqual((yield* getItem(working.itemId)).status, "working");
+        assert.strictEqual((yield* getItem(reviewing.itemId)).status, "reviewing");
+        assert.isFalse(world.commands.some((command) => command.type === "thread.turn.interrupt"));
+        const beforeRetry = yield* store.getRelease(deploy.releaseId);
+        assert.strictEqual(Option.getOrUndefined(beforeRetry)?.deployStatus, "running");
+        yield* sql`DROP TRIGGER reject_recovery`;
+
+        yield* boards.submitDeployResult(result);
+        yield* Effect.flip(boards.submitDeployResult(result));
+
+        const snapshot = yield* boards.snapshot(projectId);
+        const [resolution, pausedWorking, pausedReviewing, existing] = snapshot.items;
+        assert.lengthOf(snapshot.items, 4);
+        assert.ok(resolution && pausedWorking && pausedReviewing && existing);
+        assert.sameMembers(
+          [pausedWorking.itemId, pausedReviewing.itemId],
+          [working.itemId, reviewing.itemId],
+        );
+        assert.strictEqual(existing.itemId, queued.itemId);
+        assert.strictEqual(resolution.status, "queued");
+        assert.strictEqual(resolution.priority, "blocker");
+        assert.strictEqual(resolution.mergePriority, true);
+        assert.include(resolution.title, "v1.2.0");
+        for (const value of [
+          deploy.releaseId,
+          "main",
+          "Smoke checks failed.",
+          "Registry timeout",
+          deploy.threadId,
+          "Diagnose",
+        ]) {
+          assert.include(resolution.description, value);
+        }
+        for (const item of [working, reviewing]) {
+          const paused = yield* getItem(item.itemId);
+          assert.strictEqual(paused.status, "queued");
+          assert.strictEqual(paused.activeReviewId, null);
+          assert.strictEqual(paused.promptMessageId, null);
+          assert.strictEqual(paused.advisorThreadId, null);
+          assert.include(paused.resumeNote, "v1.2.0");
+          assert.ok(
+            snapshot.notes.some(
+              (note) =>
+                note.itemId === item.itemId &&
+                note.kind === "system" &&
+                note.text.includes("Paused automatically"),
+            ),
+          );
+        }
+        assert.ok(
+          snapshot.notes.some(
+            (note) =>
+              note.itemId === resolution.itemId &&
+              note.kind === "system" &&
+              note.text.includes("Created automatically"),
+          ),
+        );
+        const invalid = yield* store.getReview(review.reviewId);
+        assert.ok(Option.isSome(invalid));
+        assert.strictEqual(invalid.value.status, "invalid");
+        assert.ok(invalid.value.completedAt);
+        yield* Effect.flip(
+          boards.submitReview({
+            threadId: review.reviewerThreadId,
+            summary: "Late review result",
+            grades: passingGrades,
+          }),
+        );
+        const interrupted = world.commands
+          .filter((command) => command.type === "thread.turn.interrupt")
+          .map((command) => command.threadId);
+        assert.sameMembers(interrupted, [
+          working.workerThreadId,
+          advisorThreadId,
+          reviewing.workerThreadId,
+          review.reviewerThreadId,
+        ]);
+
+        yield* Effect.flip(boards.startItem(working.itemId));
+        yield* scheduler.drain;
+        yield* scheduler.drain;
+        const fixing = yield* getItem(resolution.itemId);
+        assert.strictEqual(fixing.status, "working");
+        assert.ok(fixing.workerThreadId && fixing.worktreePath && fixing.promptMessageId);
+        assert.strictEqual((yield* getItem(working.itemId)).status, "queued");
+        assert.strictEqual((yield* getItem(reviewing.itemId)).status, "queued");
+
+        NodeFS.writeFileSync(
+          NodePath.join(fixing.worktreePath, "deploy-fix.txt"),
+          "Updated registry settings",
+        );
+        const fixReview = yield* handInAndOpenReview(world, resolution.itemId);
+        assert.strictEqual((yield* getItem(working.itemId)).status, "queued");
+        assert.strictEqual((yield* getItem(reviewing.itemId)).status, "queued");
+        yield* gradeAndSettle(world, fixReview, passingGrades);
+        yield* scheduler.drain;
+        const landed = yield* getItem(resolution.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.strictEqual(landed.mergePriority, false);
+        assert.ok(landed.mergedCommit);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(world.workspaceRoot, "deploy-fix.txt"), "utf8"),
+          "Updated registry settings",
+        );
+
+        for (const item of [working, reviewing]) {
+          const resumed = yield* getItem(item.itemId);
+          assert.strictEqual(resumed.status, "working");
+          assert.strictEqual(resumed.workerThreadId, item.workerThreadId);
+          assert.strictEqual(resumed.resumeNote, null);
+          assert.include(resumed.promptText, "Paused after the deploy for v1.2.0 failed");
+        }
+        assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
+      }),
+    ),
+  );
+
+  it.effect(
+    "prioritizes a deploy thread crash and bounds failures of deploy retries and recovery releases",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const deploy = yield* launchTestDeploy("v2.0.0");
+          const working = yield* startItem(world);
+          yield* boards.reportProgress({
+            threadId: deploy.threadId,
+            text: "Waiting for the registry.",
+          });
+          yield* settleTurn(world, {
+            threadId: deploy.threadId,
+            messageId: deploy.messageId,
+            state: "error",
+            lastError: "Deploy process crashed",
+          });
+          yield* scheduler.drain;
+          yield* TestClock.adjust(Duration.millis(VIBE_TURN_ERROR_GRACE_MS + 1));
+          yield* scheduler.drain;
+
+          const snapshot = yield* boards.snapshot(projectId);
+          assert.lengthOf(snapshot.items, 2);
+          const fix = snapshot.items.find((item) => item.priority === "blocker");
+          assert.ok(fix);
+          assert.strictEqual(fix.status, "working");
+          assert.strictEqual(fix.mergePriority, true);
+          assert.include(fix.description, "Deploy Agent turn failed: Deploy process crashed");
+          assert.include(fix.description, "Waiting for the registry.");
+          assert.strictEqual((yield* getItem(working.itemId)).status, "queued");
+          assert.strictEqual(
+            snapshot.recentReleases.find((release) => release.releaseId === deploy.releaseId)
+              ?.deployStatus,
+            "failed",
+          );
+
+          yield* boards.deployRelease({ releaseId: deploy.releaseId });
+          yield* scheduler.drain;
+          const retried = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (release) => release.releaseId === deploy.releaseId,
+          );
+          assert.ok(retried?.deployThreadId);
+          yield* boards.submitDeployResult({
+            threadId: retried.deployThreadId,
+            status: "failed",
+            summary: "Retry still fails.",
+          });
+
+          const recoveryDeploy = yield* launchTestDeploy("v2.0.1", [fix.itemId]);
+          yield* boards.submitDeployResult({
+            threadId: recoveryDeploy.threadId,
+            status: "failed",
+            summary: "Recovery deployment failed.",
+          });
+          const after = yield* boards.snapshot(projectId);
+          assert.lengthOf(after.items, 2);
+          assert.strictEqual((yield* getItem(fix.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(working.itemId)).status, "queued");
+          assert.ok(
+            after.notes.some(
+              (note) => note.itemId === fix.itemId && note.text.includes("failed again"),
+            ),
+          );
+          assert.ok(
+            after.notes.some(
+              (note) =>
+                note.itemId === fix.itemId && note.text.includes("included this resolution"),
+            ),
+          );
+
+          const otherDeploy = yield* launchTestDeploy("v2.0.2");
+          yield* boards.submitDeployResult({
+            threadId: otherDeploy.threadId,
+            status: "failed",
+            summary: "A different release failed.",
+          });
+          yield* scheduler.drain;
+          const otherFailure = yield* boards.snapshot(projectId);
+          assert.lengthOf(otherFailure.items, 3);
+          const secondFix = otherFailure.items.find((item) => item.title.includes("v2.0.2"));
+          assert.strictEqual(secondFix?.status, "working");
+          assert.strictEqual(secondFix?.mergePriority, true);
+          assert.strictEqual((yield* getItem(fix.itemId)).status, "queued");
+          assert.strictEqual((yield* getItem(working.itemId)).status, "queued");
+        }),
+      ),
+  );
 });
 
 describe("VibeScheduler in a git project", () => {

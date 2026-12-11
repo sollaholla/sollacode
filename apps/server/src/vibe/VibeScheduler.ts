@@ -52,7 +52,9 @@ import type {
   VibeReviewRecord,
 } from "../persistence/Services/VibeStore.ts";
 import {
+  blocksVibeDequeue,
   makeInitialReleaseRecord,
+  nextDeployResolution,
   nowIso,
   storeFailure,
   VibeBoards,
@@ -767,9 +769,16 @@ export const make = Effect.gen(function* () {
     readonly expectedActiveTurnId?: TurnId;
     readonly attachments?: ReadonlyArray<ChatAttachment>;
   }) =>
-    nowIso.pipe(
-      Effect.flatMap((createdAt) =>
-        engine.dispatch({
+    boards.withLock(
+      Effect.gen(function* () {
+        // Order prompt sends against a concurrent pause so its interrupt always comes last.
+        const itemId = itemIdOfVibeThread(input.threadId);
+        if (itemId) {
+          const item = yield* store.getItem(VibeItemId.make(itemId));
+          if (Option.isSome(item) && item.value.status === "queued") return;
+        }
+        const createdAt = yield* nowIso;
+        yield* engine.dispatch({
           type: "thread.turn.start",
           commandId: CommandId.make(input.commandId),
           threadId: input.threadId,
@@ -787,9 +796,8 @@ export const make = Effect.gen(function* () {
           runtimeMode: "full-access",
           interactionMode: "agent",
           createdAt,
-        }),
-      ),
-      Effect.asVoid,
+        });
+      }),
     );
 
   /**
@@ -1841,6 +1849,7 @@ export const make = Effect.gen(function* () {
               ? {
                   ...latest,
                   status: "done",
+                  mergePriority: false,
                   completedAt: now,
                   updatedAt: now,
                 }
@@ -2946,26 +2955,22 @@ export const make = Effect.gen(function* () {
       liveProjects.has(item.projectId),
     );
     let globalActive = active.length;
-    const activeByProject = new Map<string, number>();
-    const mergeBlockerProjects = new Set<string>();
-    for (const item of active) {
-      activeByProject.set(item.projectId, (activeByProject.get(item.projectId) ?? 0) + 1);
-      if (item.mergePriority) {
-        mergeBlockerProjects.add(item.projectId);
-      }
-    }
     let progressed = true;
     while (progressed && globalActive < VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
       progressed = false;
       for (const { board, capacity } of candidates) {
         if (globalActive >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) break;
-        // Hold new work while a priority merge blocker is actively resolving on this board.
-        if (mergeBlockerProjects.has(board.projectId)) continue;
-        if ((activeByProject.get(board.projectId) ?? 0) >= capacity) continue;
         const claimed = yield* boards.withLock(
           Effect.gen(function* () {
             const items = yield* store.listItems(board.projectId);
+            const activeOnBoard = items.filter((item) => vibeItemHoldsAgentSlot(item.status));
+            if (activeOnBoard.length >= capacity || activeOnBoard.some(blocksVibeDequeue)) {
+              return null;
+            }
+            const recovery = nextDeployResolution(items);
+            if (recovery === undefined && items.some(blocksVibeDequeue)) return null;
             const next =
+              recovery ??
               items.find((item) => item.status === "queued" && item.mergePriority) ??
               items.find((item) => item.status === "queued");
             if (!next) return null;
@@ -2984,7 +2989,6 @@ export const make = Effect.gen(function* () {
         if (claimed === null) continue;
         progressed = true;
         globalActive += 1;
-        activeByProject.set(board.projectId, (activeByProject.get(board.projectId) ?? 0) + 1);
         yield* boards.changed(board.projectId);
         yield* note(claimed, "Picked up from the queue.");
       }
@@ -3124,16 +3128,7 @@ export const make = Effect.gen(function* () {
       );
 
   const failDeploy = (release: VibeReleaseRecord, errorMessage: string) =>
-    patchRelease(release, (latest, now) =>
-      latest.deployStatus === "queued" || latest.deployStatus === "running"
-        ? {
-            ...latest,
-            deployStatus: "failed",
-            deployError: errorMessage,
-            deployCompletedAt: now,
-          }
-        : null,
-    ).pipe(Effect.asVoid, Effect.ignoreCause({ log: true }));
+    boards.failDeploy(release, errorMessage).pipe(Effect.ignoreCause({ log: true }));
 
   const buildDeployPrompt = (
     release: VibeReleaseRecord,
@@ -3221,7 +3216,8 @@ export const make = Effect.gen(function* () {
         );
         const prompt = buildDeployPrompt(release, board, context, targetBranch);
         const saved = yield* patchRelease(release, (latest, ts) =>
-          latest.deployStatus === "queued" || latest.deployThreadId === null
+          latest.deployStatus === release.deployStatus &&
+          latest.deployThreadId === release.deployThreadId
             ? {
                 ...latest,
                 deployStatus: "running",
@@ -3425,6 +3421,14 @@ export const make = Effect.gen(function* () {
     );
 
   const drain: VibeSchedulerShape["drain"] = Effect.gen(function* () {
+    // Apply detected deploy blockers before stepping active items or claiming queued ones.
+    const activeDeploys = yield* store.listActiveDeploys();
+    const runningDeployProjects = new Set<string>(
+      activeDeploys
+        .filter((entry) => entry.deployStatus === "running" && entry.deployThreadId !== null)
+        .map((entry) => entry.projectId),
+    );
+    for (const release of activeDeploys) yield* stepDeploy(release, runningDeployProjects);
     yield* reconcileNeedsYou;
     const active = yield* store.listActiveItems();
     for (const item of active) yield* stepItem(item);
@@ -3439,13 +3443,6 @@ export const make = Effect.gen(function* () {
         yield* stepItem(item);
       }
     }
-    const activeDeploys = yield* store.listActiveDeploys();
-    const runningDeployProjects = new Set<string>(
-      activeDeploys
-        .filter((entry) => entry.deployStatus === "running" && entry.deployThreadId !== null)
-        .map((entry) => entry.projectId),
-    );
-    for (const release of activeDeploys) yield* stepDeploy(release, runningDeployProjects);
     // Forget in-memory observations for chats of items/deploys the loop no longer runs,
     // and clear settledDoneItems for any item that re-entered active work.
     const activeItemIds = new Set<string>(claimed.map((item) => item.itemId));

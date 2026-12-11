@@ -135,6 +135,9 @@ export interface VibeImageRow {
 }
 
 export interface VibeStoreShape {
+  readonly withTransaction: <A>(
+    effect: Effect.Effect<A, ProjectionRepositoryError>,
+  ) => Effect.Effect<A, ProjectionRepositoryError>;
   readonly getBoard: (
     projectId: ProjectId,
   ) => Effect.Effect<Option.Option<VibeBoard>, ProjectionRepositoryError>;
