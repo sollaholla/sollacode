@@ -379,7 +379,7 @@ export function vibeDeployAgentPrompt(input: {
     "",
     "When finished, verify the deployment outcome and call the t3-code MCP tool `vibe_submit_deploy_result` exactly once:",
     '- On success: `status: "succeeded"` with a concise `summary` of what was deployed and how it was verified.',
-    '- On failure: `status: "failed"` with a concise `summary` and actionable `error` explaining what failed.',
+    '- On failure: `status: "failed"` with a `failureCategory`, a concise `summary`, and an actionable `error` explaining what failed.',
     "Then end with AGENT_STOP on its own line.",
   ].join("\n");
 }
@@ -388,7 +388,7 @@ export function vibeDeployAgentPrompt(input: {
 export function vibeDeployAgentNudgePrompt(): string {
   return [
     "Your deploy result has not been submitted yet.",
-    'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary` and `error`), then end with AGENT_STOP on its own line.',
+    'Call the t3-code MCP tool `vibe_submit_deploy_result` now with `status: "succeeded"` (and `summary`) or `status: "failed"` (with `summary`, `error`, and `failureCategory`), then end with AGENT_STOP on its own line.',
   ].join("\n");
 }
 

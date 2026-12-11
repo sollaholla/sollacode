@@ -244,11 +244,24 @@ export const VibeBoard = Schema.Struct({
 });
 export type VibeBoard = typeof VibeBoard.Type;
 
+export const VibeDeployFailureCategory = Schema.Literals([
+  "build",
+  "tests",
+  "configuration",
+  "authentication",
+  "artifact",
+  "rollout",
+  "verification",
+  "other",
+]);
+export type VibeDeployFailureCategory = typeof VibeDeployFailureCategory.Type;
+
 export const VibeDeployRecovery = Schema.Struct({
   releaseId: VibeReleaseId,
   targetBranch: Schema.NullOr(Schema.String),
   deployThreadId: Schema.NullOr(ThreadId),
   failedAt: IsoDateTime,
+  reason: Schema.optionalKey(Schema.String),
   /** A person must decide whether to retry the recovery or handle the deploy separately. */
   manual: Schema.Boolean,
   capacityHold: Schema.optionalKey(Schema.Boolean),
@@ -388,6 +401,15 @@ export const VibeBoardSnapshot = Schema.Struct({
   board: VibeBoard,
   items: Schema.Array(VibeItem),
   pendingInterrupts: Schema.optionalKey(Schema.Boolean),
+  interruptStopUnconfirmed: Schema.optionalKey(Schema.Boolean),
+  deployHolds: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        releaseId: VibeReleaseId,
+        itemId: VibeItemId,
+      }),
+    ),
+  ),
   /** The newest notes of each item, at most `VIBE_SNAPSHOT_NOTES_PER_ITEM` per item, oldest first. */
   notes: Schema.Array(VibeNote),
   reviews: Schema.Array(VibeReview),
@@ -683,6 +705,11 @@ export const VibeReleasePreviewItem = Schema.Struct({
 });
 export type VibeReleasePreviewItem = typeof VibeReleasePreviewItem.Type;
 
+export const VibeReleasePreviewInput = Schema.Struct({
+  projectId: ProjectId,
+  releaseId: Schema.optionalKey(VibeReleaseId),
+});
+
 export const VibeReleasePreviewResult = Schema.Struct({
   projectId: ProjectId,
   usesWorktrees: Schema.Boolean,
@@ -711,6 +738,7 @@ export const VibeReleasePreviewResult = Schema.Struct({
   totalAdditions: NonNegativeInt,
   totalDeletions: NonNegativeInt,
   recentReleases: Schema.Array(VibeReleaseHistoryEntry),
+  focusedRelease: Schema.optionalKey(Schema.NullOr(VibeReleaseHistoryEntry)),
 });
 export type VibeReleasePreviewResult = typeof VibeReleasePreviewResult.Type;
 

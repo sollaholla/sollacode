@@ -1,3 +1,5 @@
+import { VibeStoreLive } from "../../persistence/Layers/VibeStore.ts";
+import { VIBE_PAUSE_COMMAND_PREFIX, VibeStore } from "../../persistence/Services/VibeStore.ts";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -164,6 +166,7 @@ describe("ProviderCommandReactor", () => {
     | ThreadWorkScheduler
     | ThreadWorkObligationRepository
     | ActionApprovalBroker.ActionApprovalBroker
+    | VibeStore
     | ServerSettingsService,
     unknown
   > | null = null;
@@ -987,6 +990,7 @@ describe("ProviderCommandReactor", () => {
       Layer.provideMerge(threadWorkPersistenceLayer),
       Layer.provideMerge(RuntimeLeaseRegistryLive),
     );
+    const vibeStoreLayer = VibeStoreLive.pipe(Layer.provide(SqlitePersistenceMemory));
     const providerCommandReactorLayer = makeProviderCommandReactorLive(
       input?.providerSilenceRestartMs === undefined &&
         input?.providerMidTurnSilenceRestartMs === undefined &&
@@ -1006,6 +1010,7 @@ describe("ProviderCommandReactor", () => {
     ).pipe(
       Layer.provideMerge(orchestrationLayer),
       Layer.provideMerge(ActionApprovalBroker.layer),
+      Layer.provideMerge(vibeStoreLayer),
       Layer.provideMerge(projectionSnapshotLayer),
       Layer.provideMerge(Layer.succeed(ProviderService, service)),
       Layer.provideMerge(
@@ -1048,6 +1053,7 @@ describe("ProviderCommandReactor", () => {
     );
     const layer = Layer.mergeAll(
       providerCommandReactorLayer,
+      vibeStoreLayer,
       threadWorkSchedulerLayer,
       threadWorkPersistenceLayer,
       projectionTurnPersistenceLayer,
@@ -1063,6 +1069,7 @@ describe("ProviderCommandReactor", () => {
     const policySettings = await runtime.runPromise(Effect.service(ServerSettingsService));
     const projectionTurns = await runtime.runPromise(Effect.service(ProjectionTurnRepository));
     const threadWorkScheduler = await runtime.runPromise(Effect.service(ThreadWorkScheduler));
+    const vibeStore = await runtime.runPromise(Effect.service(VibeStore));
     const actionApprovalBroker = await runtime.runPromise(
       Effect.service(ActionApprovalBroker.ActionApprovalBroker),
     );
@@ -1107,6 +1114,7 @@ describe("ProviderCommandReactor", () => {
 
     return {
       engine,
+      vibeStore,
       /** Promise-shaped dispatch, so a test needs no manual runner of its own. */
       dispatch: (command: Parameters<typeof engine.dispatch>[0]) =>
         Effect.runPromise(engine.dispatch(command)),
@@ -14857,6 +14865,137 @@ describe("ProviderCommandReactor", () => {
     expect(
       thread?.activities.some((activity) => activity.kind === "provider.turn.interrupt.failed"),
     ).toBe(true);
+  });
+
+  it("keeps a Vibe pause interrupt held when provider teardown fails despite local terminalization, and clears once teardown succeeds", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const projectId = asProjectId("project-1");
+    const threadId = ThreadId.make("thread-1");
+    const firstCommandId = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}attempt-1`);
+    const retryCommandId = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}attempt-2`);
+
+    await Effect.runPromise(
+      harness.vibeStore.insertBoardIfMissing({
+        projectId,
+        status: "running",
+        maxConcurrentAgents: 1,
+        targetGrade: "A",
+        maxReviewRounds: 4,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "manual",
+        targetBranch: null,
+        autoReleaseReview: true,
+        deployMode: "manual",
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        tagStyles: {},
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.vibeStore.savePendingInterrupt({
+        projectId,
+        threadId,
+        commandId: firstCommandId,
+        requestedAt: now,
+      }),
+    );
+
+    let failStop = true;
+    harness.stopSession.mockImplementation(((input: { readonly threadId: ThreadId }) => {
+      if (failStop) {
+        return Effect.fail(
+          new ProviderAdapterRequestError({
+            provider: "codex",
+            method: "session.stop",
+            detail: "child process refused SIGTERM",
+          }),
+        );
+      }
+      const index = harness.runtimeSessions.findIndex((entry) => entry.threadId === input.threadId);
+      if (index >= 0) harness.runtimeSessions.splice(index, 1);
+      return Effect.void;
+    }) as unknown as (input: unknown) => Effect.Effect<void>);
+
+    harness.runtimeSessions.push({
+      threadId,
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      runtimeMode: "approval-required",
+      activeTurnId: asTurnId("provider-turn-1"),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-vibe-session-set"),
+      threadId,
+      session: {
+        threadId,
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "approval-required",
+        activeTurnId: asTurnId("turn-1"),
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: firstCommandId,
+      threadId,
+      createdAt: now,
+    });
+
+    await waitFor(() => harness.stopSession.mock.calls.length === 1);
+    await harness.drain();
+
+    // Local thread projection is terminalized to stopped, yet the Vibe hold stays active and escalates.
+    const readModel = await harness.readModel();
+    const thread = readModel.threads.find((entry) => entry.id === threadId);
+    expect(thread?.session).toMatchObject({ status: "stopped", activeTurnId: null });
+    expect(
+      thread?.activities.some((activity) => activity.kind === "provider.turn.interrupt.failed"),
+    ).toBe(true);
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(true);
+    expect(await Effect.runPromise(harness.vibeStore.hasFailedInterrupts(projectId))).toBe(true);
+
+    // A retry that actually tears down the provider session clears both the hold and failure flag.
+    failStop = false;
+    const [pending] = await Effect.runPromise(harness.vibeStore.listPendingInterrupts(projectId));
+    expect(pending).toBeDefined();
+    const claimed = await Effect.runPromise(
+      harness.vibeStore.claimInterruptAttempt({
+        previous: pending!,
+        commandId: retryCommandId,
+        now: "2026-01-01T00:01:00.000Z",
+        nextAttemptAt: "2026-01-01T00:02:00.000Z",
+      }),
+    );
+    expect(claimed).toBe(true);
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: retryCommandId,
+      threadId,
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    await waitFor(() => harness.stopSession.mock.calls.length === 2);
+    await harness.drain();
+
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);
+    expect(await Effect.runPromise(harness.vibeStore.hasFailedInterrupts(projectId))).toBe(false);
   });
 
   it.each([

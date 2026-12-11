@@ -175,6 +175,8 @@ async function renderPanel({
   reviews = [],
   onClose = () => {},
   onOpenRelease,
+  onOpenDeployHistory,
+  activationHold,
   tagStyles,
 }: {
   readonly item?: VibeItem;
@@ -182,6 +184,8 @@ async function renderPanel({
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly onClose?: () => void;
   readonly onOpenRelease?: ComponentProps<typeof VibeItemDetailPanel>["onOpenRelease"];
+  readonly onOpenDeployHistory?: ComponentProps<typeof VibeItemDetailPanel>["onOpenDeployHistory"];
+  readonly activationHold?: string | null;
   readonly tagStyles?: VibeTagStylesMap;
 }) {
   const container = document.createElement("div");
@@ -203,6 +207,8 @@ async function renderPanel({
             reviews={next.reviews ?? reviews}
             onClose={onClose}
             onOpenRelease={onOpenRelease}
+            onOpenDeployHistory={onOpenDeployHistory}
+            activationHold={activationHold ?? null}
             tagStyles={tagStyles}
           />
         </TooltipProvider>,
@@ -1443,6 +1449,92 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
       addListenerSpy.mockRestore();
       historyBackSpy.mockRestore();
       await unmount();
+    }
+  });
+});
+
+describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
+  it("shows readable failure reason, routes to Release History without a deploy chat, and disables Accept as-is under a hold", async () => {
+    const onOpenDeployHistory = vi.fn();
+    const reason = "The Deploy Agent prompt state was lost.";
+    const recovery = await renderPanel({
+      item: makeItem({
+        title: "Resolve failed deploy for v1.4.0",
+        description: `${reason}\n\nUse the matching Release History entry to diagnose the failure.`,
+        deployRecovery: {
+          releaseId: "release-v1.4.0" as never,
+          targetBranch: "release/1.4",
+          deployThreadId: null,
+          failedAt: "2026-12-10T10:10:00.000Z",
+          reason,
+          manual: false,
+        },
+      }),
+      onOpenDeployHistory,
+    });
+    try {
+      const recoverySection = recovery.container.querySelector(
+        'section[aria-label="Deploy recovery"]',
+      );
+      expect(recoverySection?.textContent).toContain(reason);
+      expect(recoverySection?.textContent).not.toContain("Open Deploy chat");
+      const historyButton = Array.from(
+        recoverySection?.querySelectorAll<HTMLButtonElement>("button") ?? [],
+      ).find((button) => button.textContent?.includes("Open Release History"));
+      expect(historyButton).toBeDefined();
+      await act(async () => {
+        historyButton!.click();
+      });
+      expect(onOpenDeployHistory).toHaveBeenCalledTimes(1);
+    } finally {
+      await recovery.unmount();
+    }
+
+    const capacity = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        deployRecovery: {
+          releaseId: "release-v1.5.0" as never,
+          targetBranch: "main",
+          deployThreadId: "thread-deploy-1" as ThreadId,
+          failedAt: "2026-12-10T10:15:00.000Z",
+          reason: "The release build failed.",
+          manual: true,
+          capacityHold: true,
+        },
+      }),
+      onOpenDeployHistory,
+    });
+    try {
+      const recoverySection = capacity.container.querySelector(
+        'section[aria-label="Deploy recovery"]',
+      );
+      expect(recoverySection?.textContent).toContain("View unresolved releases");
+      expect(recoverySection?.textContent).not.toContain("Open Deploy chat");
+    } finally {
+      await capacity.unmount();
+    }
+
+    const heldNeedsYou = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "turn-failed",
+          message: "Provider error",
+          at: "2026-12-10T10:20:00.000Z",
+        },
+      }),
+      activationHold: "Resolve the priority blocker before starting other work on this board.",
+    });
+    try {
+      const acceptButton = Array.from(
+        heldNeedsYou.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Accept as Done"));
+      expect(acceptButton).toBeDefined();
+      expect(acceptButton!.disabled).toBe(true);
+      expect(heldNeedsYou.container.textContent).toContain("Resolve the priority blocker");
+    } finally {
+      await heldNeedsYou.unmount();
     }
   });
 });

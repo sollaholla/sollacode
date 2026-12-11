@@ -1,3 +1,4 @@
+import * as PubSub from "effect/PubSub";
 import {
   ChatImageAttachment,
   IsoDateTime,
@@ -482,6 +483,7 @@ export function extractToolResultImages(
 }
 
 const makeVibeStore = Effect.gen(function* () {
+  const interruptChanges = yield* PubSub.unbounded<ProjectId>();
   const sql = yield* SqlClient.SqlClient;
 
   const getBoardRow = SqlSchema.findOneOption({
@@ -656,6 +658,30 @@ const makeVibeStore = Effect.gen(function* () {
       LIMIT ${limit}
     `,
   });
+
+  const listHeldReleaseRows = SqlSchema.findAll({
+    Request: ProjectId,
+    Result: ReleaseDbRow,
+    execute: (projectId) => sql`
+      SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
+      WHERE project_id = ${projectId}
+        AND release_id IN (
+          SELECT hold.release_id FROM vibe_deploy_holds AS hold
+          JOIN vibe_items AS item ON item.item_id = hold.item_id
+          WHERE item.project_id = ${projectId} AND item.merge_priority = 1 AND item.status <> 'done'
+        )
+      ORDER BY created_at DESC, release_id
+    `,
+  });
+
+  const toPendingInterrupt = (row: Omit<VibePendingInterrupt, "failed"> & { failed: number }) => ({
+    ...row,
+    failed: row.failed !== 0,
+  });
+  const pendingInterruptColumns = sql.literal(`
+    project_id AS "projectId", thread_id AS "threadId", command_id AS "commandId",
+    requested_at AS "requestedAt", next_attempt_at AS "nextAttemptAt", attempts, failed
+  `);
 
   const writeItem = (item: VibeItemRecord, mode: "insert" | "update") => {
     const values = {
@@ -1230,25 +1256,97 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.mapError(mapStoreError("VibeStore.hasPendingInterrupts")),
       ),
     listPendingInterrupts: (projectId) =>
-      sql<VibePendingInterrupt>`
-        SELECT project_id AS "projectId", thread_id AS "threadId",
-          command_id AS "commandId", requested_at AS "requestedAt"
-        FROM vibe_pending_interrupts
+      sql<Parameters<typeof toPendingInterrupt>[0]>`
+        SELECT ${pendingInterruptColumns} FROM vibe_pending_interrupts
         ${projectId === undefined ? sql`` : sql`WHERE project_id = ${projectId}`}
-      `.pipe(Effect.mapError(mapStoreError("VibeStore.listPendingInterrupts"))),
+      `.pipe(
+        Effect.map((rows) => rows.map(toPendingInterrupt)),
+        Effect.mapError(mapStoreError("VibeStore.listPendingInterrupts")),
+      ),
     savePendingInterrupt: (entry) =>
       sql`
         INSERT INTO vibe_pending_interrupts (project_id, thread_id, command_id, requested_at)
         VALUES (${entry.projectId}, ${entry.threadId}, ${entry.commandId}, ${entry.requestedAt})
-        ON CONFLICT(project_id, thread_id) DO UPDATE
-        SET command_id = excluded.command_id, requested_at = excluded.requested_at
+        ON CONFLICT(project_id, thread_id) DO NOTHING
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.savePendingInterrupt"))),
-    deletePendingInterrupt: (entry) =>
+    listDueInterrupts: (now) =>
+      sql<Parameters<typeof toPendingInterrupt>[0]>`
+        SELECT ${pendingInterruptColumns} FROM vibe_pending_interrupts
+        WHERE next_attempt_at IS NULL OR next_attempt_at <= ${now}
+        ORDER BY next_attempt_at LIMIT 16
+      `.pipe(
+        Effect.map((rows) => rows.map(toPendingInterrupt)),
+        Effect.mapError(mapStoreError("VibeStore.listDueInterrupts")),
+      ),
+    claimInterruptAttempt: ({ previous, commandId, now, nextAttemptAt }) =>
       sql`
-        DELETE FROM vibe_pending_interrupts
-        WHERE project_id = ${entry.projectId} AND thread_id = ${entry.threadId}
-          AND command_id = ${entry.commandId}
-      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.deletePendingInterrupt"))),
+        UPDATE vibe_pending_interrupts
+        SET command_id = ${commandId}, requested_at = ${now},
+          next_attempt_at = ${nextAttemptAt}, attempts = attempts + 1
+        WHERE project_id = ${previous.projectId} AND thread_id = ${previous.threadId}
+          AND command_id = ${previous.commandId}
+          AND (next_attempt_at IS NULL OR next_attempt_at <= ${now})
+        RETURNING command_id
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(mapStoreError("VibeStore.claimInterruptAttempt")),
+      ),
+    interruptChanges,
+    interruptPreviouslyFailed: (commandId) =>
+      sql`SELECT 1 FROM vibe_pending_interrupts WHERE command_id = ${commandId} AND failed = 1 LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(mapStoreError("VibeStore.interruptPreviouslyFailed")),
+      ),
+    recordInterruptOutcome: ({ threadId, commandId, stopped, dispatchFailed }) =>
+      (stopped
+        ? sql<{
+            projectId: ProjectId;
+          }>`DELETE FROM vibe_pending_interrupts WHERE command_id = ${commandId} AND thread_id = ${threadId} RETURNING project_id AS "projectId"`
+        : sql<{
+            projectId: ProjectId;
+          }>`UPDATE vibe_pending_interrupts SET failed = ${dispatchFailed ? 2 : 1} WHERE command_id = ${commandId} AND thread_id = ${threadId} AND (failed = 0 OR (failed = 2 AND ${!dispatchFailed})) RETURNING project_id AS "projectId"`
+      ).pipe(
+        Effect.flatMap((rows) =>
+          Effect.forEach(rows, (row) => PubSub.publish(interruptChanges, row.projectId), {
+            discard: true,
+          }),
+        ),
+        Effect.mapError(mapStoreError("VibeStore.recordInterruptOutcome")),
+      ),
+    hasFailedInterrupts: (projectId) =>
+      sql`SELECT 1 FROM vibe_pending_interrupts WHERE project_id = ${projectId} AND failed <> 0 LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(mapStoreError("VibeStore.hasFailedInterrupts")),
+      ),
+    getDeployHold: (releaseId) =>
+      sql<{
+        itemId: VibeItemId;
+      }>`SELECT item_id AS "itemId" FROM vibe_deploy_holds WHERE release_id = ${releaseId}`.pipe(
+        Effect.map((rows) => rows[0]?.itemId ?? null),
+        Effect.mapError(mapStoreError("VibeStore.getDeployHold")),
+      ),
+    saveDeployHold: (releaseId, itemId) =>
+      sql`INSERT INTO vibe_deploy_holds (release_id, item_id) VALUES (${releaseId}, ${itemId})
+        ON CONFLICT(release_id) DO UPDATE SET item_id = excluded.item_id`.pipe(
+        Effect.asVoid,
+        Effect.mapError(mapStoreError("VibeStore.saveDeployHold")),
+      ),
+    deleteDeployHold: (releaseId) =>
+      sql`DELETE FROM vibe_deploy_holds WHERE release_id = ${releaseId}`.pipe(
+        Effect.asVoid,
+        Effect.mapError(mapStoreError("VibeStore.deleteDeployHold")),
+      ),
+    listDeployHolds: (projectId) =>
+      sql<{ releaseId: VibeReleaseId; itemId: VibeItemId }>`
+        SELECT hold.release_id AS "releaseId", item.item_id AS "itemId"
+        FROM vibe_deploy_holds AS hold JOIN vibe_items AS item ON hold.item_id = item.item_id
+        WHERE item.project_id = ${projectId} AND item.merge_priority = 1 AND item.status <> 'done'
+      `.pipe(Effect.mapError(mapStoreError("VibeStore.listDeployHolds"))),
+    listHeldReleases: (projectId) =>
+      listHeldReleaseRows(projectId).pipe(
+        Effect.map((rows) => rows.map(toReleaseRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listHeldReleases")),
+      ),
     listDoneItems: () =>
       listDoneItemRows(undefined).pipe(
         Effect.map((rows) => rows.map(toItemRecord)),

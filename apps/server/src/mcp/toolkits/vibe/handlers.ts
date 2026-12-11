@@ -132,6 +132,7 @@ export const handleVibeSubmitDeployResult = Effect.fn("VibeToolkit.submitDeployR
       status: input.status,
       summary: input.summary,
       error: input.error ?? undefined,
+      failureCategory: input.failureCategory,
     })
     .pipe(Effect.mapError(toToolError(threadId)));
   yield* boards.wake;

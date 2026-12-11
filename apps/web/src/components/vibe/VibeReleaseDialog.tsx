@@ -617,8 +617,10 @@ function ReleaseHistoryRow({
   onInspectItem,
   onDeployRelease,
   onOpenThread,
+  onViewDetails,
 }: {
   readonly entry: VibeReleaseHistoryEntry;
+  readonly onViewDetails?: (() => void) | undefined;
   readonly deployConfigured: boolean;
   readonly busy: boolean;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
@@ -654,6 +656,18 @@ function ReleaseHistoryRow({
 
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-border/75 bg-card/80 p-3">
+      {onViewDetails ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="xs"
+          touchTarget
+          className="self-start"
+          onClick={onViewDetails}
+        >
+          View release details
+        </Button>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {entry.releaseVersion ? (
@@ -815,6 +829,8 @@ const CUSTOM_BRANCH_VALUE = "__custom_branch__";
 export function VibeReleaseDialog({
   open,
   initialTab,
+  initialHistoryReleaseId,
+  heldReleaseIds,
   onOpenChange,
   onCloseComplete,
   environmentId,
@@ -837,6 +853,8 @@ export function VibeReleaseDialog({
   onOpenThread,
 }: {
   readonly open: boolean;
+  readonly initialHistoryReleaseId?: VibeReleaseId | undefined;
+  readonly heldReleaseIds?: ReadonlyArray<VibeReleaseId> | undefined;
   readonly initialTab?: "current" | "deploy" | "history" | undefined;
   readonly onOpenChange: (open: boolean) => void;
   readonly onCloseComplete?: (() => void) | undefined;
@@ -869,9 +887,17 @@ export function VibeReleaseDialog({
   const deployPromptId = `${idPrefix}-deploy-prompt`;
   const versionInputId = `${idPrefix}-release-version`;
 
+  const [historyReleaseId, setHistoryReleaseId] = useState(initialHistoryReleaseId);
   const previewAtom = useMemo(
-    () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
-    [environmentId, projectId],
+    () =>
+      vibeEnvironment.releasePreview({
+        environmentId,
+        input: {
+          projectId,
+          ...(historyReleaseId === undefined ? {} : { releaseId: historyReleaseId }),
+        },
+      }),
+    [environmentId, projectId, historyReleaseId],
   );
   const previewResult = useAtomValue(previewAtom);
   const refreshPreview = useAtomRefresh(previewAtom);
@@ -911,13 +937,14 @@ export function VibeReleaseDialog({
     prevDialogOpenRef.current = open;
     if (justOpened) {
       refreshPreview();
+      setHistoryReleaseId(initialHistoryReleaseId);
       setCustomBranchMode(false);
       setConfirmClearDeploy(false);
       if (initialTab) {
         setTab(initialTab);
       }
     }
-  }, [open, initialTab, refreshPreview]);
+  }, [open, initialTab, initialHistoryReleaseId, refreshPreview]);
 
   // Keep selected staged IDs synced (default to selecting all newly staged items).
   const stagedIdsKey = (preview?.stagedItems ?? []).map((item) => item.itemId).join(",");
@@ -936,6 +963,31 @@ export function VibeReleaseDialog({
     liveRecentReleases && liveRecentReleases.length > 0
       ? liveRecentReleases
       : (preview?.recentReleases ?? []);
+  const liveFocused = recentReleases.find((release) => release.releaseId === historyReleaseId);
+  const savedFocused =
+    preview?.focusedRelease?.releaseId === historyReleaseId ? preview?.focusedRelease : undefined;
+  const focused =
+    liveFocused && savedFocused
+      ? {
+          ...savedFocused,
+          ...liveFocused,
+          ...(liveFocused.deployStatus === savedFocused.deployStatus &&
+          liveFocused.deployThreadId === savedFocused.deployThreadId
+            ? {
+                deployError: liveFocused.deployError ?? savedFocused.deployError,
+                deploySummary: liveFocused.deploySummary ?? savedFocused.deploySummary,
+              }
+            : {}),
+        }
+      : (liveFocused ?? savedFocused);
+  const historyEntries =
+    historyReleaseId !== undefined
+      ? focused
+        ? [focused]
+        : []
+      : heldReleaseIds
+        ? recentReleases.filter((entry) => heldReleaseIds.includes(entry.releaseId))
+        : recentReleases;
   const overlappingFiles = preview?.overlappingFiles ?? [];
 
   const effectiveDeployMode: VibeDeployMode = deployMode ?? preview?.deployMode ?? "manual";
@@ -1993,39 +2045,64 @@ export function VibeReleaseDialog({
               </div>
             </div>
           ) : tab === "history" ? (
-            recentReleases.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-border/70 px-6 py-10 text-center text-xs text-muted-foreground">
-                No releases shipped yet. Passed worktree items appear here once approved and merged.
-              </div>
-            ) : (
-              <div className="flex flex-col gap-2.5">
-                {recentReleases.map((entry) => (
-                  <ReleaseHistoryRow
-                    key={entry.releaseId}
-                    entry={entry}
-                    deployConfigured={deployConfigured}
-                    busy={busy}
-                    onInspectItem={
-                      onInspectItem
-                        ? (itemId) => {
-                            onOpenChange(false);
-                            onInspectItem(itemId);
-                          }
-                        : undefined
-                    }
-                    onDeployRelease={(releaseId) => void handleDeployRelease(releaseId)}
-                    onOpenThread={
-                      onOpenThread
-                        ? (threadId) => {
-                            onOpenChange(false);
-                            onOpenThread(threadId);
-                          }
-                        : undefined
-                    }
-                  />
-                ))}
-              </div>
-            )
+            <div className="flex flex-col gap-2.5">
+              {historyReleaseId !== undefined ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  touchTarget
+                  className="self-start"
+                  onClick={() => setHistoryReleaseId(undefined)}
+                >
+                  {heldReleaseIds ? "Back to unresolved releases" : "Show all releases"}
+                </Button>
+              ) : null}
+              {historyEntries.length === 0 ? (
+                <div
+                  role="status"
+                  className="rounded-2xl border border-dashed border-border/70 px-6 py-10 text-center text-xs text-muted-foreground"
+                >
+                  {historyReleaseId !== undefined
+                    ? loading
+                      ? "Loading release…"
+                      : "This release is no longer available."
+                    : heldReleaseIds
+                      ? "No unresolved releases remain."
+                      : "No releases shipped yet."}
+                </div>
+              ) : null}
+              {historyEntries.map((entry) => (
+                <ReleaseHistoryRow
+                  key={entry.releaseId}
+                  entry={entry}
+                  onViewDetails={
+                    historyReleaseId === undefined
+                      ? () => setHistoryReleaseId(entry.releaseId)
+                      : undefined
+                  }
+                  deployConfigured={deployConfigured}
+                  busy={busy}
+                  onInspectItem={
+                    onInspectItem
+                      ? (itemId) => {
+                          onOpenChange(false);
+                          onInspectItem(itemId);
+                        }
+                      : undefined
+                  }
+                  onDeployRelease={(releaseId) => void handleDeployRelease(releaseId)}
+                  onOpenThread={
+                    onOpenThread
+                      ? (threadId) => {
+                          onOpenChange(false);
+                          onOpenThread(threadId);
+                        }
+                      : undefined
+                  }
+                />
+              ))}
+            </div>
           ) : (
             <>
               {/* Release configuration bar: Target branch, Release Agent model, Version & Audit toggle */}

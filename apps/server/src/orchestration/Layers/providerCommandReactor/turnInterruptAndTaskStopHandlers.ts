@@ -1,3 +1,4 @@
+import { VIBE_PAUSE_COMMAND_PREFIX } from "../../../persistence/Services/VibeStore.ts";
 import * as Effect from "effect/Effect";
 
 import type { ProviderIntentEvent } from "../ProviderCommandReactor.logic.ts";
@@ -10,6 +11,7 @@ export function makeTurnInterruptAndTaskStopHandlers(
 ) {
   const {
     providerService,
+    vibeStore,
     appendProviderFailureActivity,
     formatFailureDetail,
     setThreadSession,
@@ -102,22 +104,40 @@ export function makeTurnInterruptAndTaskStopHandlers(
     event: Extract<ProviderIntentEvent, { type: "thread.turn-interrupt-requested" }>,
   ) {
     forceSendBursts.delete(String(event.payload.threadId));
-    const thread = yield* resolveThread(event.payload.threadId);
-    if (!thread) {
-      return;
-    }
+    const threadId = event.payload.threadId;
+    const commandId = event.commandId?.startsWith(VIBE_PAUSE_COMMAND_PREFIX)
+      ? event.commandId
+      : null;
+    const reportStop = (stopped: boolean) =>
+      commandId === null
+        ? Effect.void
+        : vibeStore
+            .recordInterruptOutcome({ threadId, commandId, stopped })
+            .pipe(Effect.ignoreCause({ log: true }));
+    const thread = yield* resolveThread(threadId);
+    if (!thread && commandId === null) return;
     // Explicit Stop parks undelivered queued messages rather than hiding or
     // resending them. Send now can release that parked work deliberately;
     // provider handoff uses turn-interrupt mode and returns it to pending.
-    const session = thread.session;
-    const liveSession = (yield* providerService
-      .listSessions()
-      .pipe(Effect.orElseSucceed(() => []))).find(
-      (candidate) => candidate.threadId === event.payload.threadId && candidate.status !== "closed",
+    const session = thread?.session;
+    const liveSessions = yield* providerService
+      .listSessions(commandId === null ? undefined : { includeStale: true })
+      .pipe(Effect.result);
+    if (commandId !== null && liveSessions._tag === "Failure") {
+      yield* reportStop(false);
+      return;
+    }
+    const liveSession = (liveSessions._tag === "Success" ? liveSessions.success : []).find(
+      (candidate) => candidate.threadId === threadId && candidate.status !== "closed",
     );
+    const previouslyFailed =
+      commandId !== null &&
+      (yield* vibeStore
+        .interruptPreviouslyFailed(commandId)
+        .pipe(Effect.orElseSucceed(() => true)));
+    let verifiedStopped = !liveSession && !previouslyFailed;
     if (!session && !liveSession) {
-      // No session row at all, so nothing claims to be running and there is
-      // nothing to release. `derivePhase(null)` is already "disconnected".
+      yield* reportStop(verifiedStopped);
       return;
     }
     const interruptedAt = event.payload.createdAt;
@@ -140,13 +160,13 @@ export function makeTurnInterruptAndTaskStopHandlers(
      * provider that refuses to die still gets its failure surfaced as an
      * activity, but it no longer holds the thread hostage.
      */
-    if (session?.status === "stopped" && !liveSession) {
+    if (!liveSession && (session?.status === "stopped" || commandId !== null)) {
       // Nothing to kill upstream, but the row may still claim an active turn.
       // Fall through to the terminalization below rather than reporting a
       // failure the user cannot act on.
       yield* Effect.logDebug("provider turn interrupt on an already-stopped session", {
         threadId: event.payload.threadId,
-        activeTurnId: session.activeTurnId,
+        activeTurnId: session?.activeTurnId,
       });
     } else {
       // Orchestration turn ids are not provider turn ids, so interrupt by session.
@@ -173,7 +193,18 @@ export function makeTurnInterruptAndTaskStopHandlers(
         Effect.as(null),
         Effect.catchCause((cause) => Effect.succeed(formatFailureDetail(cause))),
       );
+      if (commandId !== null && stopFailure === null) {
+        verifiedStopped = yield* providerService.listSessions({ includeStale: true }).pipe(
+          Effect.map(
+            (sessions) =>
+              !sessions.some((entry) => entry.threadId === threadId && entry.status !== "closed"),
+          ),
+          Effect.timeout("5 seconds"),
+          Effect.orElseSucceed(() => false),
+        );
+      }
       if (stopFailure !== null) {
+        verifiedStopped = false;
         yield* appendProviderFailureActivity({
           threadId: event.payload.threadId,
           kind: "provider.turn.interrupt.failed",
@@ -199,18 +230,19 @@ export function makeTurnInterruptAndTaskStopHandlers(
       }
     }
 
-    if (alreadyIdle || !session) return;
-    yield* setThreadSession({
-      threadId: event.payload.threadId,
-      session: {
-        ...session,
-        status: "stopped",
-        activeTurnId: null,
-        lastError: null,
-        updatedAt: interruptedAt,
-      },
-      createdAt: interruptedAt,
-    });
+    if (!alreadyIdle && session)
+      yield* setThreadSession({
+        threadId: event.payload.threadId,
+        session: {
+          ...session,
+          status: "stopped",
+          activeTurnId: null,
+          lastError: null,
+          updatedAt: interruptedAt,
+        },
+        createdAt: interruptedAt,
+      });
+    yield* reportStop(verifiedStopped);
   });
 
   return {

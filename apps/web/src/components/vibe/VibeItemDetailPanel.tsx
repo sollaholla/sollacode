@@ -480,6 +480,7 @@ export function VibeItemDetailPanel({
   autoTagRunning,
   mobileLayoutOverride,
   onOpenRelease,
+  onOpenDeployHistory,
   returnFocus,
   onClose,
 }: {
@@ -493,6 +494,9 @@ export function VibeItemDetailPanel({
   readonly autoTagRunning?: boolean | undefined;
   /** Keeps the detail surface in place while Release is above it. */
   readonly mobileLayoutOverride?: boolean | undefined;
+  readonly onOpenDeployHistory?:
+    | ((resolveTarget: () => HTMLButtonElement | null) => void)
+    | undefined;
   readonly onOpenRelease?: ((resolveTarget: () => HTMLButtonElement | null) => void) | undefined;
   readonly returnFocus?: () => HTMLElement | null;
   readonly onClose: () => void;
@@ -515,6 +519,7 @@ export function VibeItemDetailPanel({
   const panelRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const inspectReleaseButtonRef = useRef<HTMLButtonElement>(null);
+  const deployHistoryButtonRef = useRef<HTMLButtonElement>(null);
   const setPanelRef = useCallback((node: HTMLElement | null) => {
     panelRef.current = node;
   }, []);
@@ -590,6 +595,13 @@ export function VibeItemDetailPanel({
   const canAcceptAsIs =
     !item.deployRecovery?.manual &&
     (item.status === "working" || item.status === "reviewing" || item.status === "needs-you");
+  const acceptHeld =
+    activationHold != null && (item.status === "needs-you" || item.workspaceKind === "worktree");
+  const recoveryReason = item.deployRecovery?.reason;
+  const displayBrief =
+    recoveryReason && item.description.startsWith(recoveryReason + "\n\n")
+      ? item.description.slice(recoveryReason.length + 2)
+      : item.description;
   const canEditAttachments = item.status !== "done";
   const canDelete = !vibeItemHoldsAgentSlot(item.status);
   const latestGradedReview = useMemo(
@@ -1067,7 +1079,8 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
-          {activationHold && (canStartNow || item.attention?.kind === "merge-blocked") ? (
+          {activationHold &&
+          (canStartNow || canAcceptAsIs || item.attention?.kind === "merge-blocked") ? (
             <p className="text-xs leading-relaxed text-muted-foreground">{activationHold}</p>
           ) : null}
 
@@ -1100,7 +1113,7 @@ export function VibeItemDetailPanel({
                   type="button"
                   size="xs"
                   variant="outline"
-                  disabled={saving}
+                  disabled={saving || acceptHeld}
                   className="border-emerald-500/40 bg-emerald-500/10 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
                   onClick={() => setPendingAcceptReview("latest")}
                 >
@@ -1165,19 +1178,43 @@ export function VibeItemDetailPanel({
             </div>
           ) : null}
 
-          {item.deployRecovery?.deployThreadId ? (
-            <div>
-              <Link
-                to="/$environmentId/$threadId"
-                params={buildThreadRouteParams(
-                  scopeThreadRef(environmentId, item.deployRecovery.deployThreadId),
-                )}
-                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted md:pointer-fine:min-h-0"
-              >
-                <ExternalLinkIcon className="size-3" aria-hidden="true" />
-                Open Deploy chat
-              </Link>
-            </div>
+          {item.deployRecovery ? (
+            <section
+              aria-label="Deploy recovery"
+              className="space-y-2 rounded-xl border border-border/75 p-3"
+            >
+              {recoveryReason && !item.deployRecovery.capacityHold ? (
+                <p className="text-xs leading-relaxed">{recoveryReason}</p>
+              ) : null}
+              <div className="flex flex-wrap items-center gap-2">
+                {onOpenDeployHistory ? (
+                  <Button
+                    ref={deployHistoryButtonRef}
+                    touchTarget
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => onOpenDeployHistory(() => deployHistoryButtonRef.current)}
+                  >
+                    {item.deployRecovery.capacityHold
+                      ? "View unresolved releases"
+                      : "Open Release History"}
+                  </Button>
+                ) : null}
+                {item.deployRecovery.deployThreadId && !item.deployRecovery.capacityHold ? (
+                  <Link
+                    to="/$environmentId/$threadId"
+                    params={buildThreadRouteParams(
+                      scopeThreadRef(environmentId, item.deployRecovery.deployThreadId),
+                    )}
+                    className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted md:pointer-fine:min-h-0"
+                  >
+                    <ExternalLinkIcon className="size-3" aria-hidden="true" />
+                    Open Deploy chat
+                  </Link>
+                ) : null}
+              </div>
+            </section>
           ) : null}
 
           {/* Tags & priority */}
@@ -1430,7 +1467,7 @@ export function VibeItemDetailPanel({
             ) : item.description.trim().length > 0 ? (
               <div className="max-h-60 min-w-0 overflow-x-hidden overflow-y-auto rounded-xl border border-border/75 bg-background/70 p-3.5 text-xs leading-relaxed text-foreground">
                 <ChatMarkdown
-                  text={item.description}
+                  text={displayBrief}
                   cwd={markdownCwd}
                   environmentId={environmentId}
                   threadRef={activeThreadRef}
@@ -1658,7 +1695,7 @@ export function VibeItemDetailPanel({
                     markdownCwd={markdownCwd}
                     review={review}
                     defaultExpanded={index === 0}
-                    canAccept={canAcceptAsIs}
+                    canAccept={canAcceptAsIs && !acceptHeld}
                     onAcceptReview={(selected) => setPendingAcceptReview(selected)}
                   />
                 ))}
@@ -1847,7 +1884,7 @@ export function VibeItemDetailPanel({
                     touchTarget
                     type="button"
                     size="sm"
-                    disabled={saving}
+                    disabled={saving || acceptHeld}
                     onClick={() =>
                       pendingAcceptReview !== null && void handleConfirmAccept(pendingAcceptReview)
                     }

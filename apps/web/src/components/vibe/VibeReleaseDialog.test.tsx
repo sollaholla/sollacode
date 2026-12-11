@@ -612,4 +612,105 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("focuses an older held release via focusedRelease and filters unresolved capacity-hold releases", async () => {
+    const olderRelease: VibeReleaseHistoryEntry = {
+      releaseId: "release-old-1" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "release/1.0",
+      releaseVersion: "v1.0.0",
+      status: "shipped",
+      autoApproved: false,
+      itemIds: ["item-old" as VibeItemId],
+      itemTitles: ["Older shipped change"],
+      landedCommits: ["abc1234"],
+      createdAt: "2026-12-01T10:00:00.000Z",
+      shippedAt: "2026-12-01T10:01:00.000Z",
+      deployStatus: "failed",
+      deployThreadId: null,
+      deploySummary: "Build failed on older release.",
+      deployError: "Registry returned 503 for v1.0.0.",
+      deployStartedAt: "2026-12-01T10:02:00.000Z",
+      deployCompletedAt: "2026-12-01T10:03:00.000Z",
+    };
+    const otherRelease: VibeReleaseHistoryEntry = {
+      ...olderRelease,
+      releaseId: "release-recent-2" as VibeReleaseId,
+      releaseVersion: "v2.0.0",
+      deployStatus: "succeeded",
+      deploySummary: "Deployed cleanly.",
+      deployError: null,
+    };
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview("Approved"),
+      recentReleases: [otherRelease],
+      focusedRelease: olderRelease,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              initialHistoryReleaseId={olderRelease.releaseId}
+              recentReleases={[
+                otherRelease,
+                { ...olderRelease, deployError: null, deploySummary: null },
+              ]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(panel?.textContent).toContain("v1.0.0");
+      expect(panel?.textContent).toContain("Registry returned 503 for v1.0.0.");
+      expect(panel?.textContent).not.toContain("v2.0.0");
+      expect(panel?.textContent).toContain("Show all releases");
+
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              heldReleaseIds={[olderRelease.releaseId]}
+              recentReleases={[otherRelease, olderRelease]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const showAllButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Back to unresolved releases"));
+      expect(showAllButton).toBeDefined();
+      await act(async () => {
+        showAllButton!.click();
+      });
+      const filteredPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(filteredPanel?.textContent).toContain("v1.0.0");
+      expect(filteredPanel?.textContent).not.toContain("v2.0.0");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

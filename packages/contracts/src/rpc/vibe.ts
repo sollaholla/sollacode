@@ -23,6 +23,7 @@ import {
   VibeOverviewStreamItem,
   VibeReleaseDeployInput,
   VibeReleaseHistoryEntry,
+  VibeReleasePreviewInput,
   VibeReleasePreviewResult,
   VibeReleaseRejectInput,
   VibeReleaseShipInput,
@@ -140,7 +141,7 @@ export const WsVibeTagRenameRpc = Rpc.make(WS_METHODS.vibeTagRename, {
 
 /** Inspects staged and shipping worktree changes, conflict status, and recent releases. */
 export const WsVibeReleasePreviewRpc = Rpc.make(WS_METHODS.vibeReleasePreview, {
-  payload: VibeBoardRef,
+  payload: VibeReleasePreviewInput,
   success: VibeReleasePreviewResult,
   error: VibeRpcError,
 });

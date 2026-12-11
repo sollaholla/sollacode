@@ -1,3 +1,4 @@
+import type * as PubSub from "effect/PubSub";
 import {
   IsoDateTime,
   type CommandId,
@@ -136,11 +137,16 @@ export interface VibeImageRow {
   readonly createdAt: string;
 }
 
+export const VIBE_PAUSE_COMMAND_PREFIX = "vibe-pause:";
+
 export interface VibePendingInterrupt {
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
   readonly commandId: CommandId;
   readonly requestedAt: string | null;
+  readonly nextAttemptAt?: string | null;
+  readonly attempts?: number;
+  readonly failed?: boolean;
 }
 
 export interface VibeStoreShape {
@@ -199,9 +205,47 @@ export interface VibeStoreShape {
   readonly savePendingInterrupt: (
     entry: VibePendingInterrupt,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
-  readonly deletePendingInterrupt: (
-    entry: VibePendingInterrupt,
+  readonly listDueInterrupts: (
+    now: string,
+  ) => Effect.Effect<ReadonlyArray<VibePendingInterrupt>, ProjectionRepositoryError>;
+  readonly claimInterruptAttempt: (input: {
+    readonly previous: VibePendingInterrupt;
+    readonly commandId: CommandId;
+    readonly now: string;
+    readonly nextAttemptAt: string;
+  }) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly interruptChanges: PubSub.PubSub<ProjectId>;
+  readonly interruptPreviouslyFailed: (
+    commandId: CommandId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly recordInterruptOutcome: (input: {
+    readonly threadId: ThreadId;
+    readonly commandId: CommandId;
+    readonly stopped: boolean;
+    readonly dispatchFailed?: boolean;
+  }) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly hasFailedInterrupts: (
+    projectId: ProjectId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly getDeployHold: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
+  readonly saveDeployHold: (
+    releaseId: VibeReleaseId,
+    itemId: VibeItemId,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteDeployHold: (
+    releaseId: VibeReleaseId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly listDeployHolds: (
+    projectId: ProjectId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly releaseId: VibeReleaseId; readonly itemId: VibeItemId }>,
+    ProjectionRepositoryError
+  >;
+  readonly listHeldReleases: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
   /** Items that reached done on any board, used to ensure their chats are settled. */
   readonly listDoneItems: () => Effect.Effect<
     ReadonlyArray<VibeItemRecord>,

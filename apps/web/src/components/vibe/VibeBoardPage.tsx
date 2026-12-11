@@ -47,6 +47,7 @@ import {
   type VibeItemType,
   type VibeNote,
   type VibeReview,
+  type VibeReleaseId,
   type VibeTag,
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
@@ -1304,6 +1305,10 @@ export function VibeBoardPage({
       return true;
     });
   };
+  const [releaseHistoryTarget, setReleaseHistoryTarget] = useState<{
+    readonly releaseId?: VibeReleaseId;
+    readonly holdItemId?: VibeItemId;
+  } | null>(null);
   const [releaseInitialTab, setReleaseInitialTab] = useState<"current" | "deploy" | "history">(
     "current",
   );
@@ -1902,7 +1907,9 @@ export function VibeBoardPage({
   const heldByBlocker = (item: VibeItem) =>
     !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId);
   const queueHoldMessage = pendingInterrupts
-    ? "Waiting for the interrupted chats to stop."
+    ? snapshot?.interruptStopUnconfirmed
+      ? "A provider stop could not be confirmed. Check the interrupted chats. Vibe will retry while the queue stays held."
+      : "Waiting for the interrupted chats to stop."
     : blocker?.status === "needs-you"
       ? "The blocker needs your input."
       : blocker?.status === "queued" && !autoDequeue
@@ -1993,6 +2000,7 @@ export function VibeBoardPage({
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
     resolveDetailFocus?: () => HTMLButtonElement | null,
+    historyTarget?: NonNullable<typeof releaseHistoryTarget>,
   ) => {
     const resolvedTab =
       preferredTab ??
@@ -2004,6 +2012,7 @@ export function VibeBoardPage({
     releaseFocusCleanupRef.current?.();
     releaseFocusCleanupRef.current = null;
     releaseDetailFocusRef.current = resolveDetailFocus ?? null;
+    setReleaseHistoryTarget(historyTarget ?? null);
     setReleaseInitialTab(resolvedTab);
     setDetailMobileLayoutAtReleaseOpen(mobileLayout);
     setReleaseOpen(true);
@@ -3661,6 +3670,18 @@ export function VibeBoardPage({
           autoTagRunning={autoTagRunning}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
+          onOpenDeployHistory={(resolveTarget) => {
+            const recovery = selectedItem.deployRecovery;
+            if (!recovery) return;
+            openReleaseDialog(
+              "history",
+              resolveTarget,
+              recovery.capacityHold &&
+                snapshot?.deployHolds?.some((hold) => hold.itemId === selectedItem.itemId)
+                ? { holdItemId: selectedItem.itemId }
+                : { releaseId: recovery.releaseId },
+            );
+          }}
           returnFocus={() =>
             detailTriggerRef.current?.isConnected
               ? detailTriggerRef.current
@@ -3670,10 +3691,18 @@ export function VibeBoardPage({
         />
       ) : null}
 
-      {snapshot?.usesWorktrees ? (
+      {snapshot && (snapshot.usesWorktrees || selectedItem?.deployRecovery) ? (
         <VibeReleaseDialog
           open={releaseOpen}
           initialTab={releaseInitialTab}
+          initialHistoryReleaseId={releaseHistoryTarget?.releaseId}
+          heldReleaseIds={
+            releaseHistoryTarget?.holdItemId
+              ? snapshot.deployHolds
+                  ?.filter((hold) => hold.itemId === releaseHistoryTarget.holdItemId)
+                  .map((hold) => hold.releaseId)
+              : undefined
+          }
           onOpenChange={setReleaseOpen}
           onCloseComplete={handleReleaseCloseComplete}
           environmentId={environmentId}

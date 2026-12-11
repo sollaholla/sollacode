@@ -1,3 +1,4 @@
+import { VibeStoreLive } from "../src/persistence/Layers/VibeStore.ts";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeChildProcess from "node:child_process";
 
@@ -368,6 +369,7 @@ export const makeOrchestrationIntegrationHarness = (
       generateProviderHandoff: () => Effect.succeed({ handoffPrompt: "" }),
     } as unknown as TextGenerationShape);
     const providerCommandReactorLayer = ProviderCommandReactorLive.pipe(
+      Layer.provide(VibeStoreLive.pipe(Layer.provide(persistenceLayer))),
       Layer.provideMerge(ActionApprovalBroker.layer),
       Layer.provideMerge(runtimeServicesLayer),
       Layer.provideMerge(gitWorkflowLayer),

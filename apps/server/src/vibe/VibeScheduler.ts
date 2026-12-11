@@ -44,6 +44,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 import * as OrchestrationEngine from "../orchestration/Services/OrchestrationEngine.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -3198,8 +3199,8 @@ export const make = Effect.gen(function* () {
         Effect.tap((saved) => (saved !== null ? boards.changed(release.projectId) : Effect.void)),
       );
 
-  const failDeploy = (release: VibeReleaseRecord, errorMessage: string) =>
-    boards.failDeploy(release, errorMessage).pipe(Effect.ignoreCause({ log: true }));
+  const failDeploy = (release: VibeReleaseRecord, reason: string, detail?: string) =>
+    boards.failDeploy(release, reason, detail).pipe(Effect.ignoreCause({ log: true }));
 
   const buildDeployPrompt = (
     release: VibeReleaseRecord,
@@ -3277,7 +3278,8 @@ export const make = Effect.gen(function* () {
         if (created._tag === "Failure") {
           yield* failDeploy(
             release,
-            `Could not start Deploy Agent chat: ${created.failure.message}`,
+            "The Deploy Agent chat could not be created.",
+            created.failure.message,
           );
           return;
         }
@@ -3327,7 +3329,8 @@ export const make = Effect.gen(function* () {
         if (dispatched._tag === "Failure") {
           yield* failDeploy(
             saved,
-            `Deploy Agent chat failed to start: ${dispatched.failure.message}`,
+            "The Deploy Agent turn could not start.",
+            dispatched.failure.message,
           );
         }
         return;
@@ -3385,7 +3388,11 @@ export const make = Effect.gen(function* () {
               : null,
           );
         } else if (nextAttempts >= VIBE_MAX_PROMPT_RETRIES) {
-          yield* failDeploy(release, `Deploy Agent retry failed to start: ${sent.failure.message}`);
+          yield* failDeploy(
+            release,
+            "The Deploy Agent retry could not start.",
+            sent.failure.message,
+          );
         } else {
           yield* patchRelease(release, (latest, now) =>
             latest.deployStatus === "running" && latest.deployThreadId === deployThreadId
@@ -3403,16 +3410,19 @@ export const make = Effect.gen(function* () {
 
       const lastError = observed.shell.session?.lastError ?? null;
       if (isUsageLockedError(lastError)) {
-        yield* failDeploy(release, `Deploy Agent paused on provider usage limit: ${lastError}`);
+        yield* failDeploy(
+          release,
+          "The Deploy Agent reached a provider usage limit.",
+          lastError ?? undefined,
+        );
         return;
       }
       if (observed.state === "error" || isPausedFailedSession(observed.shell)) {
         if (observed.settledForMs < VIBE_TURN_ERROR_GRACE_MS) return;
         yield* failDeploy(
           release,
-          lastError
-            ? `Deploy Agent turn failed: ${lastError}`
-            : "Deploy Agent turn ended with an error.",
+          "Deploy Agent turn ended with an error.",
+          lastError ?? undefined,
         );
         return;
       }
@@ -3492,7 +3502,7 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const drain: VibeSchedulerShape["drain"] = Effect.gen(function* () {
+  const drainBoardWork = Effect.gen(function* () {
     // Apply detected deploy blockers before stepping active items or claiming queued ones.
     const activeDeploys = yield* store.listActiveDeploys();
     const runningDeployProjects = new Set<string>(
@@ -3501,7 +3511,6 @@ export const make = Effect.gen(function* () {
         .map((entry) => entry.projectId),
     );
     for (const release of activeDeploys) yield* stepDeploy(release, runningDeployProjects);
-    yield* boards.reconcilePendingInterrupts;
     yield* reconcileNeedsYou;
     const active = yield* store.listActiveItems();
     for (const item of active) yield* stepItem(item);
@@ -3551,7 +3560,15 @@ export const make = Effect.gen(function* () {
       const shouldStart = yield* Ref.modify(started, (value) => [!value, true]);
       if (!shouldStart) return;
       yield* Effect.addFinalizer(() => Ref.set(started, false));
-      yield* Effect.forkScoped(Effect.forever(boards.takeWake.pipe(Effect.andThen(drain))));
+      yield* Effect.forkScoped(
+        Effect.forever(boards.takeWake.pipe(Effect.andThen(drainBoardWork))),
+      );
+      yield* Effect.forkScoped(
+        boards.reconcilePendingInterrupts.pipe(Effect.repeat(Schedule.spaced(Duration.seconds(2)))),
+      );
+      yield* Effect.forkScoped(
+        Stream.fromPubSub(store.interruptChanges).pipe(Stream.runForEach(() => boards.wake)),
+      );
       yield* Effect.forkScoped(
         boards.wake.pipe(Effect.repeat(Schedule.spaced(Duration.millis(VIBE_POLL_INTERVAL_MS)))),
       );
@@ -3559,6 +3576,10 @@ export const make = Effect.gen(function* () {
       yield* Effect.logInfo("vibe.scheduler.started", { pollIntervalMs: VIBE_POLL_INTERVAL_MS });
     });
 
+  const drain = boards.reconcilePendingInterrupts.pipe(
+    Effect.andThen(drainBoardWork),
+    Effect.andThen(boards.reconcilePendingInterrupts),
+  );
   return { start, drain } satisfies VibeSchedulerShape;
 });
 

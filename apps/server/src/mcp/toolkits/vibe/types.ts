@@ -2,6 +2,7 @@ import {
   ProjectId,
   ThreadId,
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
+  VibeDeployFailureCategory,
   VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
   VIBE_ITEM_DESCRIPTION_MAX_LENGTH,
   VIBE_ITEM_TITLE_MAX_LENGTH,
@@ -100,6 +101,9 @@ export const VibeSubmitDeployResultInput = Schema.Struct({
   }),
   summary: NonBlank(VIBE_DEPLOY_SUMMARY_MAX_LENGTH).annotate({
     description: "Concise summary of what was deployed and how it was verified (or what failed).",
+  }),
+  failureCategory: Schema.optionalKey(VibeDeployFailureCategory).annotate({
+    description: "When the deploy fails, select the stage that failed for the recovery brief.",
   }),
   error: Schema.optional(
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_DEPLOY_SUMMARY_MAX_LENGTH))),
