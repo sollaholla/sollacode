@@ -438,16 +438,19 @@ export function VibeOverviewPage() {
 
   const isRefreshingStats = projectOverviews.isLoading;
   const refreshProjectOverviews = projectOverviews.refresh;
+  const [hasRequestedRefresh, setHasRequestedRefresh] = useState(false);
   const handleRefreshStats = useCallback(() => {
     if (isRefreshingStats) return;
+    setHasRequestedRefresh(true);
     refreshProjectOverviews();
   }, [isRefreshingStats, refreshProjectOverviews]);
+  const showRefreshStatus = hasRequestedRefresh && isRefreshingStats;
 
   return (
     <main
       id="main-content"
       tabIndex={-1}
-      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background outline-none max-md:pb-safe"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background surface-grain outline-none max-md:pb-safe"
     >
       {vibeEnvironments.map((env) => (
         <EnvironmentVibeOverviewWatcher
@@ -460,10 +463,10 @@ export function VibeOverviewPage() {
         data-slot="vibe-overview-header"
         className={cn(
           "workspace-topbar border-b border-border/70 bg-background transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none",
-          "pl-[calc(env(safe-area-inset-left)+0.5rem)] pr-[calc(env(safe-area-inset-right)+0.5rem)] sm:pl-[calc(env(safe-area-inset-left)+1.5rem)] sm:pr-[calc(env(safe-area-inset-right)+1.5rem)]",
+          "pl-[calc(env(safe-area-inset-left)+0.5rem)] pr-[var(--vibe-header-pad-right)] [--vibe-header-pad-right:calc(env(safe-area-inset-right)+0.5rem)] sm:pl-[calc(env(safe-area-inset-left)+1.5rem)] sm:[--vibe-header-pad-right:calc(env(safe-area-inset-right)+1.5rem)]",
           COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
           isElectron
-            ? "drag-region wco:pr-[var(--workspace-native-controls-inset)]"
+            ? "drag-region wco:[--vibe-header-pad-right:var(--workspace-native-controls-inset)]"
             : "max-md:h-12 max-md:min-h-12",
         )}
       >
@@ -489,8 +492,8 @@ export function VibeOverviewPage() {
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {totalProjects > 0 ? (
+          {vibeEnvironments.length > 0 && totalProjects > 0 ? (
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
               <div
                 data-testid="vibe-overview-summary"
                 className="hidden items-center gap-2.5 text-xs text-muted-foreground sm:flex"
@@ -508,39 +511,39 @@ export function VibeOverviewPage() {
                 </span>
                 <span aria-hidden="true" className="ml-0.5 h-3.5 w-px bg-border/70" />
               </div>
-            ) : null}
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={isRefreshingStats}
-                    aria-label={isRefreshingStats ? "Refreshing stats" : "Refresh stats"}
-                    aria-busy={isRefreshingStats || undefined}
-                    className="h-8 w-8 px-0 text-xs text-muted-foreground hover:text-foreground sm:w-auto sm:px-2.5"
-                    onClick={handleRefreshStats}
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-disabled={isRefreshingStats || undefined}
+                      aria-label={isRefreshingStats ? "Refreshing stats" : "Refresh stats"}
+                      aria-busy={isRefreshingStats || undefined}
+                      className="text-xs text-muted-foreground hover:text-foreground aria-disabled:cursor-default aria-disabled:opacity-64 max-sm:h-8 max-sm:w-8 max-sm:px-0"
+                      onClick={handleRefreshStats}
+                    />
+                  }
+                >
+                  <RefreshCwIcon
+                    className={cn(
+                      "size-4 text-current sm:size-3.5",
+                      isRefreshingStats && "animate-spin motion-reduce:animate-none",
+                    )}
+                    aria-hidden="true"
                   />
-                }
-              >
-                <RefreshCwIcon
-                  className={cn(
-                    "size-3.5 text-current",
-                    isRefreshingStats && "animate-spin motion-reduce:animate-none",
-                  )}
-                  aria-hidden="true"
-                />
-                <span className="hidden sm:inline">Refresh</span>
-              </TooltipTrigger>
-              <TooltipPopup side="bottom">
-                {isRefreshingStats ? "Refreshing stats…" : "Refresh stats"}
-              </TooltipPopup>
-            </Tooltip>
-            <span role="status" aria-live="polite" className="sr-only">
-              {isRefreshingStats ? "Refreshing project stats…" : ""}
-            </span>
-          </div>
+                  <span className="hidden sm:inline">Refresh</span>
+                </TooltipTrigger>
+                <TooltipPopup side="bottom">
+                  {isRefreshingStats ? "Refreshing stats…" : "Refresh stats"}
+                </TooltipPopup>
+              </Tooltip>
+              <span role="status" aria-live="polite" className="sr-only">
+                {showRefreshStatus ? "Refreshing project stats…" : ""}
+              </span>
+            </div>
+          ) : null}
         </div>
       </header>
 

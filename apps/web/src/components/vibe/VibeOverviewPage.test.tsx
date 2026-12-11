@@ -85,6 +85,10 @@ vi.mock("../ProjectFavicon", () => ({
   ProjectFavicon: () => null,
 }));
 
+import {
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+} from "../../workspaceTitlebar";
 import { SidebarProvider } from "../ui/sidebar";
 import { VibeOverviewPage } from "./VibeOverviewPage";
 
@@ -177,7 +181,7 @@ describe("VibeOverviewPage", () => {
     document.body.append(container);
     const root = createRoot(container);
     try {
-      // Zero-project state omits both desktop and mobile summary strips.
+      // Zero-project state omits summary strips and the no-op Refresh action.
       await act(async () =>
         root.render(
           <SidebarProvider>
@@ -187,7 +191,9 @@ describe("VibeOverviewPage", () => {
       );
       expect(container.querySelector('[data-testid="vibe-overview-summary"]')).toBeNull();
       expect(container.querySelector('[data-testid="vibe-overview-mobile-summary"]')).toBeNull();
+      expect(container.querySelector('button[aria-label="Refresh stats"]')).toBeNull();
 
+      // Initial load with projects should not announce a user-initiated refresh.
       fixture.projects = [
         {
           environmentId: "env-1" as EnvironmentId,
@@ -202,6 +208,17 @@ describe("VibeOverviewPage", () => {
           statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 12_500 }] } },
         },
       ];
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toBe("");
+
+      fixture.isLoading = false;
       await act(async () =>
         root.render(
           <SidebarProvider>
@@ -219,6 +236,7 @@ describe("VibeOverviewPage", () => {
       expect(header).not.toBeNull();
       expect(scrollport).not.toBeNull();
       expect(main?.classList.contains("max-md:pb-safe")).toBe(true);
+      expect(main?.classList.contains("surface-grain")).toBe(true);
       expect(header?.parentElement).toBe(main);
       expect(scrollport?.parentElement).toBe(main);
       expect(header?.classList.contains("workspace-topbar")).toBe(true);
@@ -240,9 +258,11 @@ describe("VibeOverviewPage", () => {
       expect(refreshButton?.hasAttribute("title")).toBe(false);
       expect(refreshButton?.querySelector(".sr-only")).toBeNull();
       expect(refreshButton?.disabled).toBe(false);
+      expect(refreshButton?.getAttribute("aria-disabled")).toBeNull();
       expect(refreshButton?.getAttribute("aria-busy")).toBeNull();
 
       await act(async () => {
+        refreshButton?.focus();
         refreshButton?.click();
       });
       expect(fixture.refresh).toHaveBeenCalledTimes(1);
@@ -254,7 +274,8 @@ describe("VibeOverviewPage", () => {
         container.querySelector('[data-testid="vibe-overview-mobile-summary"]')?.textContent,
       ).toContain("12.5K tokens (30d)");
 
-      // Loading state disables the button, updates the accessible name & live status, and blocks duplicate clicks.
+      // Loading state uses aria-disabled (preserving keyboard focus & tooltip reachability),
+      // announces status for user-initiated refreshes, and blocks duplicate clicks.
       fixture.isLoading = true;
       await act(async () =>
         root.render(
@@ -267,8 +288,10 @@ describe("VibeOverviewPage", () => {
         'button[aria-label="Refreshing stats"]',
       );
       expect(loadingRefreshButton).not.toBeNull();
-      expect(loadingRefreshButton?.disabled).toBe(true);
+      expect(loadingRefreshButton?.disabled).toBe(false);
+      expect(loadingRefreshButton?.getAttribute("aria-disabled")).toBe("true");
       expect(loadingRefreshButton?.getAttribute("aria-busy")).toBe("true");
+      expect(document.activeElement).toBe(loadingRefreshButton);
       expect(header?.querySelector('[role="status"]')?.textContent).toContain(
         "Refreshing project stats",
       );
@@ -300,8 +323,8 @@ describe("VibeOverviewPage", () => {
       expect(header?.classList.contains("drag-region")).toBe(true);
       // Electron must not clamp narrow WCO windows to h-12 or apply collapsed inset below md.
       expect(header?.classList.contains("max-md:h-12")).toBe(false);
-      expect(header?.className).toContain("md:[[data-sidebar-state=collapsed]_&]:pl-");
-      expect(header?.className).not.toMatch(/(^|\s)\[\[data-sidebar-state=collapsed]_&]:pl-/);
+      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS)).toBe(true);
+      expect(header?.classList.contains(COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS)).toBe(false);
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -386,7 +409,25 @@ describe("VibeOverviewPage", () => {
         expect(getComputedStyle(desktopSummary).display).toBe("none");
         expect(getComputedStyle(mobileSummary).display).not.toBe("none");
 
-        // 2. Narrow desktop 1024x800 with 288px sidebar open (736px main pane): exact 52px height, no "Vi..." truncation.
+        // 2. Tablet / sm breakpoint 680x800: mobile SidebarTrigger and desktop summary + Refresh coexist on one row.
+        await act(async () => {
+          await page.viewport(680, 800);
+        });
+        const smHeaderRect = header.getBoundingClientRect();
+        const smToggleRect = sidebarToggle.getBoundingClientRect();
+        const smHeadingRect = heading.getBoundingClientRect();
+        const smRefreshRect = refreshButton.getBoundingClientRect();
+        expect(smHeaderRect.height).toBeCloseTo(48, 0);
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
+        expect(heading.scrollWidth).toBeLessThanOrEqual(heading.clientWidth);
+        expect(getComputedStyle(sidebarToggle).display).not.toBe("none");
+        expect(getComputedStyle(desktopSummary).display).not.toBe("none");
+        expect(getComputedStyle(mobileSummary).display).toBe("none");
+        expect(Math.abs(centerY(smToggleRect) - centerY(smHeadingRect))).toBeLessThanOrEqual(4);
+        expect(Math.abs(centerY(smRefreshRect) - centerY(smHeadingRect))).toBeLessThanOrEqual(4);
+        expect(smRefreshRect.height).toBeCloseTo(28, 0);
+
+        // 3. Narrow desktop 1024x800 with 288px sidebar open (736px main pane): exact 52px height, no "Vi..." truncation.
         await act(async () => {
           await page.viewport(1024, 800);
           container.style.width = "736px";
@@ -401,7 +442,7 @@ describe("VibeOverviewPage", () => {
         expect(Math.abs(centerY(lgRefreshRect) - centerY(lgHeadingRect))).toBeLessThanOrEqual(4);
         expect(lgRefreshRect.height).toBeCloseTo(28, 0);
 
-        // 3. Wide desktop 1600x900: full-width 52px header, visible xl subtitle without truncating <h1>.
+        // 4. Wide desktop 1600x900: full-width 52px header, visible xl subtitle without truncating <h1>.
         await act(async () => {
           container.style.width = "";
           await page.viewport(1600, 900);
@@ -421,6 +462,26 @@ describe("VibeOverviewPage", () => {
         expect(wideRefreshRect.height).toBeCloseTo(28, 0);
         expect(getComputedStyle(desktopSummary).display).not.toBe("none");
         expect(getComputedStyle(mobileSummary).display).toBe("none");
+
+        // 5. Collapsed desktop sidebar (1280x800): header shifts left padding to clear SidebarControl while staying full-width 52px.
+        await act(async () => {
+          await page.viewport(1280, 800);
+          root.render(
+            <SidebarProvider key="collapsed" open={false} className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          );
+        });
+        const collapsedHeader = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-overview-header"]',
+        )!;
+        const collapsedHeaderRect = collapsedHeader.getBoundingClientRect();
+        const collapsedContainerRect = container.getBoundingClientRect();
+        expect(collapsedHeaderRect.height).toBeCloseTo(52, 0);
+        expect(collapsedHeaderRect.width).toBeCloseTo(collapsedContainerRect.width, 0);
+        expect(Number.parseFloat(getComputedStyle(collapsedHeader).paddingLeft)).toBeGreaterThan(
+          80,
+        );
       } finally {
         await act(async () => root.unmount());
         container.remove();
