@@ -2906,17 +2906,20 @@ export function VibeBoardPage({
         <header
           ref={boardHeaderRef}
           tabIndex={-1}
-          className="flex flex-col gap-2 border-b border-border/80 bg-card/40 px-3 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-3 md:px-5 md:py-3"
+          className="flex flex-col gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-3 md:flex-row md:flex-wrap md:items-center md:gap-3 md:px-5 md:py-3"
         >
-          <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center">
-            <div className="flex min-w-0 items-center gap-1.5 md:gap-2.5">
-              <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
+          <div className="flex min-w-0 items-center justify-between gap-2 md:justify-start">
+            <div className="flex min-w-0 items-center gap-1 sm:gap-1.5 md:gap-2.5">
+              <SidebarTrigger
+                className="size-7 shrink-0 sm:size-7 md:hidden [&_svg]:size-4!"
+                aria-label="Toggle sidebar"
+              />
               <Link
                 to={"/vibe" as never}
                 aria-label="Projects"
-                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-md:min-h-8 md:px-2"
+                className="relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
               >
-                <ArrowLeftIcon className="size-3.5" />
+                <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
                 <span className="max-sm:hidden">Projects</span>
               </Link>
               <div className="h-4 w-px shrink-0 bg-border/80 max-sm:hidden" />
@@ -2925,10 +2928,13 @@ export function VibeBoardPage({
                   environmentId={environmentId}
                   cwd={project.workspaceRoot}
                   projectName={project.title}
-                  className="size-4 shrink-0"
+                  className="size-4 shrink-0 max-sm:ml-0.5"
                 />
               ) : null}
-              <h1 className="min-w-0 wrap-anywhere text-base font-semibold tracking-tight text-foreground md:text-sm">
+              <h1
+                title={project?.title ?? "Vibe board"}
+                className="min-w-0 text-sm font-semibold tracking-tight text-foreground max-md:truncate md:wrap-anywhere"
+              >
                 {project?.title ?? "Vibe board"}
               </h1>
               {snapshot ? (
@@ -2947,17 +2953,344 @@ export function VibeBoardPage({
                 </span>
               ) : null}
             </div>
+
             {board ? (
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <div className="mr-auto shrink-0 md:mr-0">
-                  <VibeBoardStatusBadge status={displayStatus} />
-                </div>
+              <div className="flex shrink-0 items-center gap-1.5 md:hidden">
                 <Button
                   type="button"
                   size="xs"
                   variant={isSchedulerEnabled ? "outline" : "default"}
                   aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                  className="h-8 px-2.5 text-xs md:hidden"
+                  className="h-7 shrink-0 gap-1 px-2 text-xs sm:h-7"
+                  onClick={() =>
+                    void updateBoard({
+                      environmentId,
+                      input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
+                    })
+                  }
+                >
+                  {isSchedulerEnabled ? (
+                    <PauseIcon className="size-3" aria-hidden="true" />
+                  ) : (
+                    <PlayIcon className="size-3" aria-hidden="true" />
+                  )}
+                  {isSchedulerEnabled ? "Pause" : "Resume"}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  className="h-7 shrink-0 gap-1 px-2 text-xs sm:h-7"
+                  onClick={() => setCreateOpen(true)}
+                >
+                  <PlusIcon className="size-3" aria-hidden="true" />
+                  New
+                </Button>
+              </div>
+            ) : null}
+          </div>
+
+          {board ? (
+            <div
+              data-slot="vibe-board-toolbar-row"
+              className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
+            >
+              <div className="flex shrink-0 items-center md:mr-auto">
+                <VibeBoardStatusBadge
+                  status={displayStatus}
+                  className="max-md:h-6.5 max-md:px-1.5 max-md:py-0"
+                />
+              </div>
+
+              <div className="contents md:hidden">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={
+                    readyToReleaseItems.length > 0 || failedDeployCount > 0
+                      ? "secondary"
+                      : "outline"
+                  }
+                  className={cn(
+                    "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
+                    (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:gap-1.5",
+                    (failedDeployCount > 0 ||
+                      activeDeployCount > 0 ||
+                      readyToReleaseItems.length > 0) &&
+                      "pr-1 sm:pr-1.5",
+                    failedDeployCount > 0
+                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
+                      : readyToReleaseItems.length > 0 &&
+                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
+                  )}
+                  onClick={() => openReleaseDialog()}
+                >
+                  <RocketIcon className="size-3" aria-hidden="true" />
+                  <span
+                    className={cn(
+                      (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:sr-only",
+                    )}
+                  >
+                    Release
+                  </span>
+                  {failedDeployCount > 0 ? (
+                    <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
+                      Deploy failed
+                    </span>
+                  ) : activeDeployCount > 0 ? (
+                    <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
+                      Deploying
+                    </span>
+                  ) : readyToReleaseItems.length > 0 ? (
+                    <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
+                      {readyToReleaseItems.length}
+                    </span>
+                  ) : null}
+                </Button>
+
+                {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
+                    className={cn(
+                      "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
+                      activeTagFilterCount > 0 &&
+                        "border-primary/40 bg-primary/12 pr-1 text-primary sm:pr-1.5",
+                    )}
+                    onClick={() => setMobileTagFilterOpen(true)}
+                  >
+                    <TagIcon className="size-3" aria-hidden="true" />
+                    Filter
+                    {activeTagFilterCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                        {activeTagFilterCount}
+                      </span>
+                    ) : null}
+                  </Button>
+                ) : null}
+
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
+                  className={cn(
+                    "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
+                    dirtyRoleCount > 0 && "pr-1 sm:pr-1.5",
+                    (mobileModelsOpen || dirtyRoleCount > 0) &&
+                      "border-primary/40 bg-primary/12 text-foreground",
+                  )}
+                  aria-label="Models and board settings"
+                  aria-expanded={mobileModelsOpen}
+                  aria-controls="vibe-board-model-settings"
+                  onClick={() => setMobileModelsOpen((prev) => !prev)}
+                >
+                  <SlidersHorizontalIcon className="size-3 shrink-0" aria-hidden="true" />
+                  <span className="tabular-nums">
+                    {board.maxConcurrentAgents}× · {board.targetGrade}
+                  </span>
+                  {dirtyRoleCount > 0 ? (
+                    <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                      {dirtyRoleCount}
+                    </span>
+                  ) : null}
+                </Button>
+              </div>
+
+              <div className="contents md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-2">
+                {/* Desktop inline concurrency & target grade selectors */}
+                <div className="hidden items-center gap-2 md:flex">
+                  <Select
+                    value={String(board.maxConcurrentAgents)}
+                    onValueChange={(value) => {
+                      if (value === CUSTOM_AGENTS_VALUE) {
+                        setCustomAgentsInput(String(board.maxConcurrentAgents));
+                        setCustomAgentsError(null);
+                        setCustomAgentsOpen(true);
+                        return;
+                      }
+                      const next = Number(value);
+                      if (
+                        Number.isInteger(next) &&
+                        next >= 1 &&
+                        next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                      ) {
+                        void updateBoard({
+                          environmentId,
+                          input: { projectId, maxConcurrentAgents: next },
+                        });
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      aria-label="Concurrent agents"
+                      className="h-8 w-28 shrink-0 text-xs"
+                    >
+                      {board.maxConcurrentAgents}{" "}
+                      {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {PRESET_AGENT_COUNTS.map((count) => (
+                        <SelectItem key={count} value={String(count)}>
+                          {count} {count === 1 ? "agent" : "agents"}
+                        </SelectItem>
+                      ))}
+                      {board.maxConcurrentAgents > 4 ? (
+                        <SelectItem value={String(board.maxConcurrentAgents)}>
+                          {board.maxConcurrentAgents} agents
+                        </SelectItem>
+                      ) : null}
+                      <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
+                    </SelectPopup>
+                  </Select>
+
+                  <Select
+                    value={board.targetGrade}
+                    onValueChange={(value) => {
+                      if (value) {
+                        void updateBoard({
+                          environmentId,
+                          input: { projectId, targetGrade: value as VibeGrade },
+                        });
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      aria-label="Target grade"
+                      className="h-8 w-28 shrink-0 text-xs"
+                    >
+                      Target {board.targetGrade}
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {VIBE_GRADES.map((grade) => (
+                        <SelectItem key={grade} value={grade}>
+                          Target {grade}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+
+                  <Select
+                    value={String(board.maxReviewRounds)}
+                    onValueChange={(value) => {
+                      const next = Number(value);
+                      if (
+                        Number.isInteger(next) &&
+                        next >= 1 &&
+                        next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT
+                      ) {
+                        void updateBoard({
+                          environmentId,
+                          input: { projectId, maxReviewRounds: next },
+                        });
+                      }
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      aria-label="Max review rounds"
+                      className="h-8 w-28 shrink-0 text-xs"
+                    >
+                      Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
+                        <SelectItem key={count} value={String(count)}>
+                          Max {count} rounds
+                        </SelectItem>
+                      ))}
+                      {!PRESET_REVIEW_ROUND_COUNTS.includes(
+                        board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
+                      ) ? (
+                        <SelectItem value={String(board.maxReviewRounds)}>
+                          Max {board.maxReviewRounds}{" "}
+                          {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                        </SelectItem>
+                      ) : null}
+                    </SelectPopup>
+                  </Select>
+                </div>
+
+                <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
+
+                {untaggedItemCount > 0 ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="outline"
+                          disabled={autoTaggingBoard || autoTagRunning}
+                          aria-label={
+                            autoTagRunning
+                              ? "Auto-apply tags is already running"
+                              : "Auto-apply tags to untagged items"
+                          }
+                          className="size-6.5 shrink-0 text-primary sm:size-6.5 md:size-8 md:rounded-lg md:before:rounded-[calc(var(--radius-lg)-1px)]"
+                          onClick={() => void handleAutoTagBoard()}
+                        />
+                      }
+                    >
+                      <SparklesIcon className="size-3 md:size-3.5" aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipPopup>
+                      {autoTagRunning
+                        ? "Auto-apply is already running…"
+                        : `Auto-apply tags (${untaggedItemCount} untagged)`}
+                    </TooltipPopup>
+                  </Tooltip>
+                ) : null}
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={
+                    readyToReleaseItems.length > 0 || failedDeployCount > 0
+                      ? "secondary"
+                      : "outline"
+                  }
+                  className={cn(
+                    "max-md:hidden",
+                    failedDeployCount > 0
+                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
+                      : readyToReleaseItems.length > 0 &&
+                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
+                  )}
+                  onClick={() => openReleaseDialog()}
+                >
+                  <RocketIcon className="size-3.5" />
+                  Release
+                  {failedDeployCount > 0 ? (
+                    <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
+                      Deploy failed
+                    </span>
+                  ) : activeDeployCount > 0 ? (
+                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                      Deploying
+                    </span>
+                  ) : readyToReleaseItems.length > 0 ? (
+                    <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                      {readyToReleaseItems.length}
+                    </span>
+                  ) : shippingItemsCount > 0 ? (
+                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                      {shippingItemsCount}
+                    </span>
+                  ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
+                    <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
+                      Auto
+                    </span>
+                  ) : null}
+                </Button>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={isSchedulerEnabled ? "outline" : "default"}
+                  aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
+                  className="max-md:hidden"
                   onClick={() =>
                     void updateBoard({
                       environmentId,
@@ -2972,321 +3305,17 @@ export function VibeBoardPage({
                   )}
                   {isSchedulerEnabled ? "Pause" : "Resume"}
                 </Button>
+
                 <Button
                   type="button"
-                  size="xs"
-                  className="h-8 px-2.5 text-xs md:hidden"
+                  size="sm"
+                  className="max-md:hidden"
                   onClick={() => setCreateOpen(true)}
                 >
                   <PlusIcon className="size-3.5" />
-                  New
+                  New item
                 </Button>
               </div>
-            ) : null}
-          </div>
-
-          {board ? (
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <div className="contents md:hidden">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={
-                    readyToReleaseItems.length > 0 || failedDeployCount > 0
-                      ? "secondary"
-                      : "outline"
-                  }
-                  className={cn(
-                    "h-8 shrink-0 px-2.5 text-xs",
-                    failedDeployCount > 0
-                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
-                      : readyToReleaseItems.length > 0 &&
-                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
-                  )}
-                  onClick={() => openReleaseDialog()}
-                >
-                  <RocketIcon className="size-3.5" />
-                  Release
-                  {failedDeployCount > 0 ? (
-                    <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                      Deploy failed
-                    </span>
-                  ) : activeDeployCount > 0 ? (
-                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
-                      Deploying
-                    </span>
-                  ) : readyToReleaseItems.length > 0 ? (
-                    <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                      {readyToReleaseItems.length}
-                    </span>
-                  ) : null}
-                </Button>
-
-                {hasAnyBoardTags || activeTagFilterCount > 0 ? (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
-                    className={cn(
-                      "h-8 shrink-0 px-2.5 text-xs",
-                      activeTagFilterCount > 0 && "border-primary/40 bg-primary/12 text-primary",
-                    )}
-                    onClick={() => setMobileTagFilterOpen(true)}
-                  >
-                    <TagIcon className="size-3.5" />
-                    Filter
-                    {activeTagFilterCount > 0 ? (
-                      <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">
-                        {activeTagFilterCount}
-                      </span>
-                    ) : null}
-                  </Button>
-                ) : null}
-              </div>
-
-              {/* Desktop inline concurrency & target grade selectors */}
-              <div className="hidden items-center gap-2 md:flex">
-                <Select
-                  value={String(board.maxConcurrentAgents)}
-                  onValueChange={(value) => {
-                    if (value === CUSTOM_AGENTS_VALUE) {
-                      setCustomAgentsInput(String(board.maxConcurrentAgents));
-                      setCustomAgentsError(null);
-                      setCustomAgentsOpen(true);
-                      return;
-                    }
-                    const next = Number(value);
-                    if (
-                      Number.isInteger(next) &&
-                      next >= 1 &&
-                      next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
-                    ) {
-                      void updateBoard({
-                        environmentId,
-                        input: { projectId, maxConcurrentAgents: next },
-                      });
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    size="sm"
-                    aria-label="Concurrent agents"
-                    className="h-8 w-28 shrink-0 text-xs"
-                  >
-                    {board.maxConcurrentAgents}{" "}
-                    {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {PRESET_AGENT_COUNTS.map((count) => (
-                      <SelectItem key={count} value={String(count)}>
-                        {count} {count === 1 ? "agent" : "agents"}
-                      </SelectItem>
-                    ))}
-                    {board.maxConcurrentAgents > 4 ? (
-                      <SelectItem value={String(board.maxConcurrentAgents)}>
-                        {board.maxConcurrentAgents} agents
-                      </SelectItem>
-                    ) : null}
-                    <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
-                  </SelectPopup>
-                </Select>
-
-                <Select
-                  value={board.targetGrade}
-                  onValueChange={(value) => {
-                    if (value) {
-                      void updateBoard({
-                        environmentId,
-                        input: { projectId, targetGrade: value as VibeGrade },
-                      });
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    size="sm"
-                    aria-label="Target grade"
-                    className="h-8 w-28 shrink-0 text-xs"
-                  >
-                    Target {board.targetGrade}
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {VIBE_GRADES.map((grade) => (
-                      <SelectItem key={grade} value={grade}>
-                        Target {grade}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-
-                <Select
-                  value={String(board.maxReviewRounds)}
-                  onValueChange={(value) => {
-                    const next = Number(value);
-                    if (
-                      Number.isInteger(next) &&
-                      next >= 1 &&
-                      next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT
-                    ) {
-                      void updateBoard({
-                        environmentId,
-                        input: { projectId, maxReviewRounds: next },
-                      });
-                    }
-                  }}
-                >
-                  <SelectTrigger
-                    size="sm"
-                    aria-label="Max review rounds"
-                    className="h-8 w-28 shrink-0 text-xs"
-                  >
-                    Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
-                      <SelectItem key={count} value={String(count)}>
-                        Max {count} rounds
-                      </SelectItem>
-                    ))}
-                    {!PRESET_REVIEW_ROUND_COUNTS.includes(
-                      board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
-                    ) ? (
-                      <SelectItem value={String(board.maxReviewRounds)}>
-                        Max {board.maxReviewRounds}{" "}
-                        {board.maxReviewRounds === 1 ? "round" : "rounds"}
-                      </SelectItem>
-                    ) : null}
-                  </SelectPopup>
-                </Select>
-              </div>
-
-              <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
-
-              <div
-                className={cn(
-                  "flex shrink-0 items-center gap-2",
-                  untaggedItemCount === 0 && "md:hidden",
-                )}
-              >
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
-                  className="h-8 shrink-0 px-2.5 text-xs md:hidden"
-                  aria-label="Models and board settings"
-                  aria-expanded={mobileModelsOpen}
-                  aria-controls="vibe-board-model-settings"
-                  onClick={() => setMobileModelsOpen((prev) => !prev)}
-                >
-                  <SlidersHorizontalIcon className="size-3.5 shrink-0" />
-                  <span>
-                    {board.maxConcurrentAgents}× · {board.targetGrade}
-                  </span>
-                  {dirtyRoleCount > 0 ? (
-                    <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">
-                      {dirtyRoleCount}
-                    </span>
-                  ) : null}
-                </Button>
-                {untaggedItemCount > 0 ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          type="button"
-                          size="icon-sm"
-                          variant="outline"
-                          disabled={autoTaggingBoard || autoTagRunning}
-                          aria-label={
-                            autoTagRunning
-                              ? "Auto-apply tags is already running"
-                              : "Auto-apply tags to untagged items"
-                          }
-                          className="h-8 w-8 shrink-0 text-primary"
-                          onClick={() => void handleAutoTagBoard()}
-                        />
-                      }
-                    >
-                      <SparklesIcon className="size-3.5" />
-                    </TooltipTrigger>
-                    <TooltipPopup>
-                      {autoTagRunning
-                        ? "Auto-apply is already running…"
-                        : `Auto-apply tags (${untaggedItemCount} untagged)`}
-                    </TooltipPopup>
-                  </Tooltip>
-                ) : null}
-              </div>
-
-              <Button
-                type="button"
-                size="sm"
-                variant={
-                  readyToReleaseItems.length > 0 || failedDeployCount > 0 ? "secondary" : "outline"
-                }
-                className={cn(
-                  "max-md:hidden",
-                  failedDeployCount > 0
-                    ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
-                    : readyToReleaseItems.length > 0 &&
-                        "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
-                )}
-                onClick={() => openReleaseDialog()}
-              >
-                <RocketIcon className="size-3.5" />
-                Release
-                {failedDeployCount > 0 ? (
-                  <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
-                    Deploy failed
-                  </span>
-                ) : activeDeployCount > 0 ? (
-                  <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
-                    Deploying
-                  </span>
-                ) : readyToReleaseItems.length > 0 ? (
-                  <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                    {readyToReleaseItems.length}
-                  </span>
-                ) : shippingItemsCount > 0 ? (
-                  <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
-                    {shippingItemsCount}
-                  </span>
-                ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
-                  <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
-                    Auto
-                  </span>
-                ) : null}
-              </Button>
-
-              <Button
-                type="button"
-                size="sm"
-                variant={isSchedulerEnabled ? "outline" : "default"}
-                aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                className="max-md:hidden"
-                onClick={() =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
-                  })
-                }
-              >
-                {isSchedulerEnabled ? (
-                  <PauseIcon className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <PlayIcon className="size-3.5" aria-hidden="true" />
-                )}
-                {isSchedulerEnabled ? "Pause" : "Resume"}
-              </Button>
-
-              <Button
-                type="button"
-                size="sm"
-                className="max-md:hidden"
-                onClick={() => setCreateOpen(true)}
-              >
-                <PlusIcon className="size-3.5" />
-                New item
-              </Button>
             </div>
           ) : null}
         </header>
