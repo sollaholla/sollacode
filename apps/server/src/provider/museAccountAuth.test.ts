@@ -377,7 +377,7 @@ it.effect.each(["live symlink", "dangling symlink"] as const)(
       }
       yield* fs.symlink(targetPath, hostCredential);
       expect(yield* readMuseAuthStatus({ environment: hostEnvironment, fs })).toEqual({
-        credential: "unreadable",
+        credential: "non-regular",
         loggedIn: false,
         accountLabel: null,
       });

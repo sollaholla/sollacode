@@ -32,8 +32,8 @@ the login panel.
 
 A sign-in keeps running on the host when you reload or reconnect. Opening **Settings → Providers**
 automatically rediscovers active Claude sign-ins on the primary host; for other providers, reopen
-that provider's configuration card. If you hid the panel, open the account chooser and select
-**Finish signing in** on that login’s row.
+that provider's configuration card. If you hid the panel, select **Finish signing in** on that
+provider's card in Settings, or open the account chooser and select **Finish signing in**.
 
 An active turn is not interrupted. After the provider confirms the new login, Solla Code refreshes
 the account status and quota information automatically. The current conversation remains selected,
@@ -67,7 +67,8 @@ the session, weekly and Fable limits Claude reports for that login. The login th
   use the chooser to add, select, sign in to, or remove secondary logins there.
 
 On a Vibe board, the header chooser names Builder and the board’s host before you act. A role's
-own chooser names that role. Select **Apply** on the role card to save the change. A Deep Code
+own chooser names that role; select **Apply** on the role card to save the draft, while **Auto-route**
+and **Release / Deploy** inside the Release dialog save directly for the project. A Deep Code
 key selection applies to new work on the provider instance and host named in its dialog.
 In **Settings → Providers**, the Claude card opens the same login list. Select
 **Open account settings** on another signed-in login to open its provider card.

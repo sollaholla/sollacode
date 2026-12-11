@@ -1328,6 +1328,38 @@ export function VibeBoardPage({
   const manageProviderAccounts =
     primaryEnvironmentId === environmentId ? openProviderSettings : undefined;
 
+  const applyingModelsRef = useRef(false);
+  const applyModelChanges = useCallback(
+    async (patch: {
+      readonly modelSelection?: ModelSelection | null;
+      readonly advisorModelSelection?: ModelSelection | null;
+      readonly reviewerModelSelection?: ModelSelection | null;
+      readonly releaseModelSelection?: ModelSelection | null;
+      readonly deployModelSelection?: ModelSelection | null;
+    }) => {
+      if (applyingModelsRef.current) return;
+      applyingModelsRef.current = true;
+      setApplyingModels(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: { projectId, ...patch },
+        });
+        if (result._tag === "Success") {
+          if ("modelSelection" in patch) setDraftBuilder(undefined);
+          if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
+          if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
+          if ("releaseModelSelection" in patch) setDraftRelease(undefined);
+          if ("deployModelSelection" in patch) setDraftDeploy(undefined);
+        }
+      } finally {
+        applyingModelsRef.current = false;
+        setApplyingModels(false);
+      }
+    },
+    [environmentId, projectId, updateBoard],
+  );
+
   const handleClaudeAccountAddedAndSignedIn = useCallback(
     (
       instanceId: ProviderInstanceId,
@@ -1389,6 +1421,7 @@ export function VibeBoardPage({
       }
     },
     [
+      applyModelChanges,
       board?.advisorModelSelection,
       board?.deployModelSelection,
       board?.releaseModelSelection,
@@ -1399,6 +1432,7 @@ export function VibeBoardPage({
       effectiveBuilderSelection,
       effectiveReviewerSelection,
       envProviders,
+      releaseOpen,
       updateAutoIntakeModel,
     ],
   );
@@ -1466,7 +1500,7 @@ export function VibeBoardPage({
             void accountSwitch.beginProviderAccountSwitch(instanceId)
           }
           onAddAccount={() => triggerAddClaudeAccount(target, selection.model)}
-          addingAccount={claudeAccounts.addedClaudeAccountId !== null}
+          addingAccount={claudeAccounts.addingClaudeAccount}
           selectionContext={
             target === "autoIntake" ||
             (releaseOpen && (target === "release" || target === "deploy"))
@@ -1487,7 +1521,7 @@ export function VibeBoardPage({
       board?.advisorModelSelection,
       board?.deployModelSelection,
       board?.releaseModelSelection,
-      claudeAccounts.addedClaudeAccountId,
+      claudeAccounts.addingClaudeAccount,
       claudeAccounts.removeClaudeAccount,
       boardEnvironmentLabel,
       draftAdvisor,
@@ -1500,6 +1534,7 @@ export function VibeBoardPage({
       environmentId,
       handleClaudeAccountAddedAndSignedIn,
       manageProviderAccounts,
+      releaseOpen,
       requestRoleProviderAccountSwitch,
       triggerAddClaudeAccount,
     ],
@@ -1580,29 +1615,6 @@ export function VibeBoardPage({
     Number(reviewerDirty) +
     Number(releaseDirty) +
     Number(deployDirty);
-
-  async function applyModelChanges(patch: {
-    readonly modelSelection?: ModelSelection | null;
-    readonly advisorModelSelection?: ModelSelection | null;
-    readonly reviewerModelSelection?: ModelSelection | null;
-    readonly releaseModelSelection?: ModelSelection | null;
-    readonly deployModelSelection?: ModelSelection | null;
-  }) {
-    if (applyingModels) return;
-    setApplyingModels(true);
-    const result = await updateBoard({
-      environmentId,
-      input: { projectId, ...patch },
-    });
-    setApplyingModels(false);
-    if (result._tag === "Success") {
-      if ("modelSelection" in patch) setDraftBuilder(undefined);
-      if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
-      if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
-      if ("releaseModelSelection" in patch) setDraftRelease(undefined);
-      if ("deployModelSelection" in patch) setDraftDeploy(undefined);
-    }
-  }
 
   function addDraftTag(raw: string) {
     const cleaned = raw.trim();
@@ -2655,7 +2667,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
+                addingAccount={claudeAccounts.addingClaudeAccount}
                 onAddAccount={(model) => triggerAddClaudeAccount("builder", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -2695,7 +2707,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
+                addingAccount={claudeAccounts.addingClaudeAccount}
                 onAddAccount={(model) => triggerAddClaudeAccount("advisor", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -2734,7 +2746,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
+                addingAccount={claudeAccounts.addingClaudeAccount}
                 onAddAccount={(model) => triggerAddClaudeAccount("reviewer", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -2773,7 +2785,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
+                addingAccount={claudeAccounts.addingClaudeAccount}
                 onAddAccount={(model) => triggerAddClaudeAccount("release", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -2814,7 +2826,7 @@ export function VibeBoardPage({
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                addingAccount={claudeAccounts.addedClaudeAccountId !== null}
+                addingAccount={claudeAccounts.addingClaudeAccount}
                 onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
@@ -3832,27 +3844,41 @@ export function VibeBoardPage({
         renderClaudeAccounts={renderDialogClaudeAccounts}
       />
       {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
-        <ProviderAccountSwitchOverlay
-          environmentLabel={boardEnvironmentLabel ?? undefined}
-          state={accountSwitch.providerAccountSwitch}
-          provider={
-            envProviders.find(
-              (provider) => provider.instanceId === accountSwitch.providerAccountSwitch?.instanceId,
-            ) ?? null
-          }
-          cancelling={accountSwitch.providerAccountSwitchCancelling}
-          submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
-          onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
-          onDismiss={accountSwitch.dismissProviderAccountSwitch}
-          onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
-          onOpenAuthLinkHere={
-            accountSwitch.providerAuthOpensHere
-              ? accountSwitch.openProviderAuthenticationLinkHere
-              : undefined
-          }
-          onRetry={accountSwitch.retryProviderAccountSwitch}
-          onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
-        />
+        <Dialog open onOpenChange={(next) => !next && accountSwitch.dismissProviderAccountSwitch()}>
+          <DialogContent className="max-h-[90dvh] max-w-xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Provider sign-in</DialogTitle>
+              <DialogDescription>
+                Authentication runs on {boardEnvironmentLabel ?? "the host machine"}.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="px-5 pb-5">
+              <ProviderAccountSwitchOverlay
+                embedded
+                environmentLabel={boardEnvironmentLabel ?? undefined}
+                state={accountSwitch.providerAccountSwitch}
+                provider={
+                  envProviders.find(
+                    (provider) =>
+                      provider.instanceId === accountSwitch.providerAccountSwitch?.instanceId,
+                  ) ?? null
+                }
+                cancelling={accountSwitch.providerAccountSwitchCancelling}
+                submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
+                onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
+                onDismiss={accountSwitch.dismissProviderAccountSwitch}
+                onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
+                onOpenAuthLinkHere={
+                  accountSwitch.providerAuthOpensHere
+                    ? accountSwitch.openProviderAuthenticationLinkHere
+                    : undefined
+                }
+                onRetry={accountSwitch.retryProviderAccountSwitch}
+                onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
+              />
+            </div>
+          </DialogContent>
+        </Dialog>
       ) : null}
 
       {/* New Vibe item dialog with Auto triage + Manual tabs, tags, and media paste */}
@@ -4034,7 +4060,7 @@ export function VibeBoardPage({
                         onSignInAccount={(instanceId) =>
                           void accountSwitch.beginProviderAccountSwitch(instanceId)
                         }
-                        addingAccount={claudeAccounts.addedClaudeAccountId !== null}
+                        addingAccount={claudeAccounts.addingClaudeAccount}
                         onAddAccount={() =>
                           triggerAddClaudeAccount("autoIntake", effectiveAutoIntakeSelection.model)
                         }

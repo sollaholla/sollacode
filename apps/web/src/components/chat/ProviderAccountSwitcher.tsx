@@ -13,7 +13,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
@@ -121,6 +121,7 @@ function ClaudeAccountRow(props: {
   readonly onCancelRemove: (() => void) | undefined;
 }) {
   const { provider } = props;
+  const confirmWarningId = useId();
   const removeButtonRef = useRef<HTMLButtonElement | null>(null);
   const cancelRemoveButtonRef = useRef<HTMLButtonElement | null>(null);
   const wasConfirmingRef = useRef(false);
@@ -251,10 +252,10 @@ function ClaudeAccountRow(props: {
         <div
           role="region"
           aria-label={`Confirm removing ${name}`}
-          aria-describedby={`remove-warning-${provider.instanceId}`}
+          aria-describedby={confirmWarningId}
           className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs"
         >
-          <p id={`remove-warning-${provider.instanceId}`} className="text-foreground">
+          <p id={confirmWarningId} className="text-foreground">
             Remove {name} from this environment’s provider list? Chats and Vibe roles that use it
             will need another account.
           </p>
@@ -263,7 +264,7 @@ function ClaudeAccountRow(props: {
               ref={cancelRemoveButtonRef}
               size="xs"
               variant="outline"
-              aria-describedby={`remove-warning-${provider.instanceId}`}
+              aria-describedby={confirmWarningId}
               disabled={props.removing}
               onClick={props.onCancelRemove}
             >
@@ -272,7 +273,7 @@ function ClaudeAccountRow(props: {
             <Button
               size="xs"
               variant="destructive"
-              aria-describedby={`remove-warning-${provider.instanceId}`}
+              aria-describedby={confirmWarningId}
               disabled={props.removing}
               onClick={props.onConfirmRemove}
             >

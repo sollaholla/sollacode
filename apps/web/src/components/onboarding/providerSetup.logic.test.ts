@@ -168,6 +168,16 @@ describe("provider setup", () => {
     ).toEqual({ kind: "sign-in-terminal", command: "grok login" });
     expect(
       deriveProviderSetupNeed(
+        option(claude, [
+          provider(claude, {
+            auth: { status: "unknown", recovery: "repair-required" },
+            supportsAccountSwitch: true,
+          }),
+        ]),
+      ),
+    ).toEqual({ kind: "sign-in-in-app" });
+    expect(
+      deriveProviderSetupNeed(
         option(codex, [provider(codex, { auth: { status: "authenticated", label: "Pro" } })]),
       ),
     ).toEqual({ kind: "ready", account: "Pro" });

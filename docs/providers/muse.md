@@ -17,8 +17,8 @@ After installing Muse, sign in from **Settings → Providers → Muse Code** (fo
 environment) and approve the device code in your browser. You can also run `muse login` in a
 terminal on the Muse host. If the primary environment reports a credential file that needs repair,
 choose **Repair sign-in** in Settings and confirm the replacement. On a connected peer project,
-choose **Repair sign-in** from that project's model picker — or run `muse login` on that peer
-host — to repair that peer's own credential.
+choose **Repair sign-in** from that project's model picker, Vibe board usage bar, or account
+switcher — or run `muse login` on that peer host — to repair that peer's own credential.
 
 Signing in is not enough on its own: **the account also needs a Muse plan.** Without one, `model/list` still returns Meta's whole catalogue, but every entry comes back `isActive: false` — the CLI's own picker calls this "model catalog has no visible models". Solla Code offers only active models, and says so on the provider card rather than showing an empty list with no reason. Add a plan at <https://developer.meta.com/ai/lp/muse-code/>. (Muse's CLI prints an Accounts Center deep link instead, but that one only resolves for a browser already signed in to Meta - signed out it bounces through an OIDC login that dead-ends in a 404.)
 

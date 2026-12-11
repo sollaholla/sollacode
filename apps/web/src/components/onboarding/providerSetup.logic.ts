@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 
+import { providerNeedsAccountRepair } from "../chat/providerAccountActions";
 import {
   buildProviderInstanceUpdatePatch,
   resolveDefaultProviderInstance,
@@ -190,7 +191,7 @@ export function deriveProviderSetupNeed(option: ProviderSetupOption): ProviderSe
   if (provider.auth.status === "authenticated") {
     return { kind: "ready", account: provider.auth.email ?? provider.auth.label ?? null };
   }
-  if (provider.auth.status === "unauthenticated") {
+  if (provider.auth.status === "unauthenticated" || providerNeedsAccountRepair(provider)) {
     if (provider.supportsAccountSwitch === true) return { kind: "sign-in-in-app" };
     if (provider.auth.signInCommand) {
       return { kind: "sign-in-terminal", command: provider.auth.signInCommand };

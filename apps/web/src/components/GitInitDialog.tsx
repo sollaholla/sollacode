@@ -39,13 +39,17 @@ export interface GitInitDialogAssistedInput {
 
 const EMPTY_PROVIDERS: ReadonlyArray<ServerProvider> = [];
 
-function useGitInitEnvironmentState(environmentId: EnvironmentId | undefined) {
-  const primarySettings = usePrimarySettings();
-  const primaryProviders = useAtomValue(primaryServerProvidersAtom);
-  if (environmentId === undefined) {
-    return { settings: primarySettings, serverProviders: primaryProviders };
-  }
-  return { environmentId };
+function GitInitDialogForPrimary(props: Parameters<typeof GitInitDialog>[0]) {
+  const settings = usePrimarySettings();
+  const serverProviders = useAtomValue(primaryServerProvidersAtom);
+  return (
+    <GitInitDialogContent
+      {...props}
+      effectiveEnvironmentId={undefined}
+      settings={settings}
+      serverProviders={serverProviders}
+    />
+  );
 }
 
 function GitInitDialogForEnvironment(
@@ -83,18 +87,10 @@ export function GitInitDialog(props: {
 }) {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const effectiveEnvironmentId = props.environmentId ?? primaryEnvironmentId ?? undefined;
-  const fallback = useGitInitEnvironmentState(effectiveEnvironmentId);
-  if ("environmentId" in fallback) {
-    return <GitInitDialogForEnvironment {...props} environmentId={fallback.environmentId} />;
+  if (effectiveEnvironmentId !== undefined) {
+    return <GitInitDialogForEnvironment {...props} environmentId={effectiveEnvironmentId} />;
   }
-  return (
-    <GitInitDialogContent
-      {...props}
-      effectiveEnvironmentId={undefined}
-      settings={fallback.settings}
-      serverProviders={fallback.serverProviders}
-    />
-  );
+  return <GitInitDialogForPrimary {...props} />;
 }
 
 function GitInitDialogContent(

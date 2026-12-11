@@ -147,7 +147,10 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
       const authStatus = yield* readMuseAuthStatus({ environment, fs });
       const authenticated = authStatus.loggedIn;
       const needsCredentialRepair =
-        authStatus.credential !== "missing" && authStatus.credential !== "present";
+        authStatus.credential === "empty" ||
+        authStatus.credential === "invalid" ||
+        authStatus.credential === "unreadable";
+      const hasNonRegularCredentialPath = authStatus.credential === "non-regular";
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
       // Muse's catalog is served by the signed-in account over MSP, so it is
       // read from the live host rather than baked into this build. A signed-out
@@ -195,11 +198,15 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
         enabled: input.enabled,
         installed,
         version,
-        status: !input.enabled ? "disabled" : available ? "ready" : "error",
+        status: !input.enabled
+          ? "disabled"
+          : available && !hasNonRegularCredentialPath
+            ? "ready"
+            : "error",
         auth: {
           status: authenticated
             ? "authenticated"
-            : installed && !needsCredentialRepair
+            : installed && !needsCredentialRepair && !hasNonRegularCredentialPath
               ? "unauthenticated"
               : "unknown",
           ...(authenticated ? { type: "Meta account" } : {}),
@@ -266,9 +273,11 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
               ? hasNoServedModels
                 ? "Signed in, but this account served no Muse models."
                 : "Ready."
-              : needsCredentialRepair
-                ? "Sign-in needs repair."
-                : "Not signed in."
+              : hasNonRegularCredentialPath
+                ? "The Muse credential path is not a regular file and cannot be repaired automatically."
+                : needsCredentialRepair
+                  ? "Sign-in needs repair."
+                  : "Not signed in."
             : installed
               ? "Installed, but `muse --version` failed."
               : "Not installed.",

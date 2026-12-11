@@ -582,6 +582,13 @@ export function useChatProviderAccountSwitch(
     if (finished.status === "succeeded") {
       toastManager.add({ type: "success", title: `${name} is signed in` });
     } else if (finished.status === "failed") {
+      if (
+        newClaudeAccountLoginRef.current?.environmentId === environmentId &&
+        newClaudeAccountLoginRef.current.instanceId === finished.instanceId &&
+        newClaudeAccountLoginRef.current.switchId === finished.id
+      ) {
+        newClaudeAccountLoginRef.current = null;
+      }
       toastManager.add({
         type: "error",
         title: `${name} could not sign in`,

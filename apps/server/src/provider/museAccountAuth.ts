@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Credential path inspection requires lstat so symlinks are never followed.
-import type * as NodeFS from "node:fs";
+// @effect-diagnostics nodeBuiltinImport:off - Credential path inspection requires lstat and O_NOFOLLOW so symlinks are never followed.
+import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
@@ -49,7 +49,7 @@ const decodeMuseAuthFile = Schema.decodeUnknownEffect(
 );
 
 type MuseAuthStatus = ProviderAccountAuthStatus & {
-  readonly credential: "missing" | "empty" | "invalid" | "unreadable" | "present";
+  readonly credential: "missing" | "empty" | "invalid" | "unreadable" | "non-regular" | "present";
 };
 
 const credentialRepairMessage =
@@ -108,20 +108,69 @@ function statsMatch(a: NodeFS.Stats, b: NodeFS.Stats): boolean {
   );
 }
 
+function readRegularFileNoFollow(filePath: string) {
+  return Effect.tryPromise({
+    try: async () => {
+      const flags = NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0);
+      const handle = await NodeFSP.open(filePath, flags);
+      try {
+        const info = await handle.stat();
+        if (!info.isFile()) {
+          const err = new Error("Not a regular file") as NodeJS.ErrnoException;
+          err.code = "EISDIR";
+          throw err;
+        }
+        return await handle.readFile("utf8");
+      } finally {
+        await handle.close();
+      }
+    },
+    catch: (cause) =>
+      new LstatError({
+        code:
+          typeof cause === "object" && cause !== null && "code" in cause
+            ? String((cause as { code?: unknown }).code)
+            : undefined,
+      }),
+  });
+}
+
 /** Muse has no status command. Read identity and credential state from its auth file. */
 export const readMuseAuthStatus = Effect.fn("readMuseAuthStatus")(function* (config: {
   readonly environment: NodeJS.ProcessEnv;
   readonly fs: FileSystem.FileSystem;
 }): Effect.fn.Return<MuseAuthStatus> {
   const credentialPath = museAuthFilePath(config.environment);
-  const lstatResult = yield* lstatFile(credentialPath).pipe(Effect.result);
-  if (lstatResult._tag === "Failure") {
-    const credential = lstatResult.failure.code === "ENOENT" ? "missing" : "unreadable";
+  const direct = yield* readRegularFileNoFollow(credentialPath).pipe(Effect.result);
+  if (direct._tag === "Success") {
+    return yield* parseMuseCredential(direct.success);
+  }
+  const code = direct.failure.code;
+  // ELOOP (symlink) or EISDIR / non-regular file: surface distinctly so UI does not
+  // offer an automatic repair flow that switchAccount will refuse.
+  if (code === "ELOOP" || code === "EISDIR") {
+    return { credential: "non-regular", loggedIn: false, accountLabel: null };
+  }
+  if (code !== "ENOENT") {
+    // Distinguish unreadable regular files from symlinks/directories on platforms
+    // that return EACCES before checking type.
+    const lstatResult = yield* lstatFile(credentialPath).pipe(Effect.result);
+    if (
+      lstatResult._tag === "Success" &&
+      (lstatResult.success.isSymbolicLink() || !lstatResult.success.isFile())
+    ) {
+      return { credential: "non-regular", loggedIn: false, accountLabel: null };
+    }
+    return { credential: "unreadable", loggedIn: false, accountLabel: null };
+  }
+  // Fallback to injected FileSystem for virtual/mock callers when the OS path is absent.
+  const virtualStat = yield* config.fs.stat(credentialPath).pipe(Effect.result);
+  if (virtualStat._tag === "Failure") {
+    const credential = virtualStat.failure.reason._tag === "NotFound" ? "missing" : "unreadable";
     return { credential, loggedIn: false, accountLabel: null };
   }
-  const info = lstatResult.success;
-  if (info.isSymbolicLink() || !info.isFile()) {
-    return { credential: "unreadable", loggedIn: false, accountLabel: null };
+  if (virtualStat.success.type !== "File") {
+    return { credential: "non-regular", loggedIn: false, accountLabel: null };
   }
   const result = yield* config.fs.readFileString(credentialPath).pipe(Effect.result);
   if (result._tag === "Failure") {

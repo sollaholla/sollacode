@@ -50,6 +50,7 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
   const createClaudeAccount = useAtomCommand(serverEnvironment.createClaudeAccount, {
     reportFailure: false,
   });
+  const [creatingClaudeAccount, setCreatingClaudeAccount] = useState(false);
   const [pendingAdd, setPendingAdd] = useState<PendingClaudeAccountLogin<Target> | null>(null);
   const pendingAddRef = useRef<object | null>(null);
   const [completion, setCompletion] = useState<{
@@ -60,6 +61,7 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
   const scopeRef = useRef<object | null>(null);
 
   useLayoutEffect(() => {
+    setCreatingClaudeAccount(false);
     setPendingAdd(null);
     setCompletion(null);
     scopeRef.current = {};
@@ -78,8 +80,10 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
       if (pendingAddRef.current !== null) return false;
       const request = {};
       pendingAddRef.current = request;
+      setCreatingClaudeAccount(true);
       const result = await createClaudeAccount({ environmentId, input: {} });
       if (pendingAddRef.current !== request) return false;
+      setCreatingClaudeAccount(false);
       if (result._tag !== "Success") {
         pendingAddRef.current = null;
         toastManager.add({
@@ -202,6 +206,7 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
 
   return {
     updateEnvironmentSettings,
+    addingClaudeAccount: creatingClaudeAccount || pendingAdd?.environmentId === environmentId,
     addedClaudeAccountId:
       pendingAdd?.environmentId === environmentId ? pendingAdd.instanceId : null,
     addClaudeAccount,

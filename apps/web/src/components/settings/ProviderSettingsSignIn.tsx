@@ -130,15 +130,16 @@ export function SettingsClaudeAccountsProvider(props: {
     consumeSignInRequests: false,
     newClaudeAccountLoginRef,
   });
-  const { addedClaudeAccountId, addClaudeAccount, removeClaudeAccount } =
-    useClaudeAccountManagement({
+  const { addingClaudeAccount, addClaudeAccount, removeClaudeAccount } = useClaudeAccountManagement(
+    {
       environmentId,
       providerStatuses: providers,
       newClaudeAccountLoginRef,
       providerAccountSwitch: accountSwitch.providerAccountSwitch,
       beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
       onAccountAddedAndSignedIn: (instanceId) => onSelectAccount(activeCardInstanceId, instanceId),
-    });
+    },
+  );
   const flow = accountSwitch.providerAccountSwitch;
   const showFlow = flow !== null && !accountSwitch.providerAccountSwitchHidden;
   const hiddenActiveInstanceId =
@@ -186,7 +187,7 @@ export function SettingsClaudeAccountsProvider(props: {
               onSelectAccount(activeCardInstanceId ?? target.instanceId, instanceId)
             }
             onAddAccount={addClaudeAccount}
-            addingAccount={addedClaudeAccountId !== null}
+            addingAccount={addingClaudeAccount}
             onRemoveAccount={removeClaudeAccount}
             onSignInAccount={accountSwitch.beginProviderAccountSwitch}
             onSwitchUser={accountSwitch.requestProviderAccountSwitch}

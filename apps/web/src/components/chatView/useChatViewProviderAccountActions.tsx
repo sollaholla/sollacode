@@ -178,17 +178,22 @@ export function useChatViewProviderAccountActions(
     ],
   );
 
-  const { updateEnvironmentSettings, addedClaudeAccountId, addClaudeAccount, removeClaudeAccount } =
-    useClaudeAccountManagement({
-      environmentId,
-      scopeKey: activeThread?.id,
-      providerStatuses,
-      providerAccountSwitch,
-      newClaudeAccountLoginRef,
-      beginProviderAccountSwitch,
-      onAccountAddedAndSignedIn: onProviderModelSelect,
-      activeModel: providerUsageModelSelection?.model ?? null,
-    });
+  const {
+    updateEnvironmentSettings,
+    addingClaudeAccount,
+    addedClaudeAccountId,
+    addClaudeAccount,
+    removeClaudeAccount,
+  } = useClaudeAccountManagement({
+    environmentId,
+    scopeKey: activeThread?.id,
+    providerStatuses,
+    providerAccountSwitch,
+    newClaudeAccountLoginRef,
+    beginProviderAccountSwitch,
+    onAccountAddedAndSignedIn: onProviderModelSelect,
+    activeModel: providerUsageModelSelection?.model ?? null,
+  });
 
   /**
    * Claude's account list for the paused card and the usage card: the same
@@ -217,7 +222,7 @@ export function useChatViewProviderAccountActions(
         onSwitchUser={renderOptions.onSwitchUser}
         onSignInAccount={(instanceId) => void beginProviderAccountSwitch(instanceId)}
         onAddAccount={addClaudeAccount}
-        addingAccount={addedClaudeAccountId !== null}
+        addingAccount={addingClaudeAccount}
         onRemoveAccount={removeClaudeAccount}
         onManageAccounts={
           primaryEnvironment?.environmentId === environmentId ? manageProviderAccounts : undefined
@@ -228,7 +233,7 @@ export function useChatViewProviderAccountActions(
     ),
     [
       addClaudeAccount,
-      addedClaudeAccountId,
+      addingClaudeAccount,
       beginProviderAccountSwitch,
       environmentId,
       manageProviderAccounts,
@@ -355,6 +360,7 @@ export function useChatViewProviderAccountActions(
 
   return {
     updateEnvironmentSettings,
+    addingClaudeAccount,
     addedClaudeAccountId,
     addClaudeAccount,
     removeClaudeAccount,
