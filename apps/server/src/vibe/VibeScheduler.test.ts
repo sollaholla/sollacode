@@ -1140,8 +1140,15 @@ describe("Vibe repository selection", () => {
         const scheduler = yield* VibeScheduler;
         const now = "2026-06-01T12:00:00.000Z";
         yield* TestClock.setTime(Date.parse(now));
-        yield* boards.ensureBoard(projectId);
-        yield* sql`UPDATE vibe_boards SET deploy_mode = 'auto', deploy_prompt = 'Deploy this release' WHERE project_id = ${projectId}`;
+        yield* sql`
+          INSERT INTO vibe_boards (
+            project_id, status, max_concurrent_agents, target_grade, max_review_rounds,
+            deploy_mode, deploy_prompt, created_at, updated_at
+          ) VALUES (
+            ${projectId}, 'running', 1, 'A', 6,
+            'auto', 'Deploy this release', ${now}, ${now}
+          )
+        `;
         const insertLegacy = (
           id: string,
           status: "shipping" | "shipped",
@@ -1204,6 +1211,7 @@ describe("Vibe repository selection", () => {
           [124, "VibeDeploySupersededIndexes"],
           [125, "VibeReleaseApprovalAutoDefault"],
           [126, "VibeReviewerEditDecisions"],
+          [127, "VibeAllowedTags"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
