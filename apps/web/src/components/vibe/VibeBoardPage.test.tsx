@@ -5,6 +5,7 @@ import {
   ProviderInstanceId,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
+  type ModelSelection,
   type ProjectId,
   type ThreadId,
   type VibeBoardSnapshot,
@@ -2034,6 +2035,73 @@ describe("VibeBoardPage", () => {
       expect(holdRegions[0]?.textContent).toContain(
         "Other board work is paused until the blocker is resolved.",
       );
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("prefers Builder model over Advisor model for Auto intake and renders Max review rounds controls", async () => {
+    const builderSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-builder",
+    };
+    const advisorSelection: ModelSelection = {
+      instanceId: ProviderInstanceId.make("codex"),
+      model: "gpt-advisor-heavy",
+    };
+    const baseSnapshot = makeSnapshot({ items: [] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      board: {
+        ...baseSnapshot.board,
+        maxReviewRounds: 4,
+        modelSelection: builderSelection,
+        advisorModelSelection: advisorSelection,
+      },
+    });
+    window.localStorage?.clear?.();
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      // Both desktop and mobile Max review rounds selectors render the board's cap.
+      const maxRoundTriggers = container.querySelectorAll('[aria-label="Max review rounds"]');
+      expect(maxRoundTriggers.length).toBeGreaterThanOrEqual(2);
+      expect(maxRoundTriggers[0]?.textContent).toContain("Max 4 rounds");
+
+      // Open the Auto intake dialog and submit a request -> must send Builder model, not Advisor model.
+      const newRequestButton = Array.from(container.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("New item"),
+      );
+      expect(newRequestButton).toBeTruthy();
+      await act(async () => {
+        newRequestButton!.click();
+      });
+      const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
+      expect(autoTextarea).toBeTruthy();
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        setter?.call(autoTextarea, "Tighten header padding");
+        autoTextarea!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const submitButton = Array.from(document.querySelectorAll("button")).find((button) =>
+        button.textContent?.includes("Auto-route"),
+      );
+      expect(submitButton).toBeTruthy();
+      await act(async () => {
+        submitButton!.click();
+      });
+      await vi.waitFor(() => {
+        expect(fixture.autoIntake).toHaveBeenCalledTimes(1);
+      });
+      const sentPayload = fixture.autoIntake.mock.calls[0]?.[0] as {
+        readonly input?: { readonly modelSelection?: ModelSelection };
+      };
+      expect(sentPayload?.input?.modelSelection?.model).toBe("gpt-builder");
     } finally {
       await unmount();
       container.remove();

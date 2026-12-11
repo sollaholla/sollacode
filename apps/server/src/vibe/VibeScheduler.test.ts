@@ -18,6 +18,7 @@ import {
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_THREAD_ID_PREFIX,
   VIBE_WORKER_THREAD_ID_PREFIX,
+  VibeItemId,
   type ModelSelection,
   type OrchestrationCommand,
   type OrchestrationProjectShell,
@@ -25,7 +26,6 @@ import {
   type UploadChatImageAttachment,
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
-  type VibeItemId,
   type VibeTag,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
@@ -546,29 +546,194 @@ describe("VibeScheduler in a folder project", () => {
       assert.strictEqual(revision.message.messageId, `vibe:${item.itemId}:2`);
       assert.include(revision.message.text, "The save button has no label (page.tsx:40).");
 
-      // By default (reuseChats=true), round 2 reuses the same reviewer side chat to preserve prompt cache.
+      // By default (reuseChats=true), round 2 reuses the same reviewer side chat with locked disciplines.
       const second = yield* handInAndOpenReview(world, item.itemId);
       assert.strictEqual(second.round, 2);
       assert.strictEqual(second.reviewerThreadId, review.reviewerThreadId);
       assert.strictEqual(world.shells.get(second.reviewerThreadId)?.isSideChat, true);
+      const secondReviewPrompt = lastTurnStart(world);
+      assert.strictEqual(secondReviewPrompt.threadId, second.reviewerThreadId);
+      assert.include(
+        secondReviewPrompt.message.text,
+        'Keep the locked discipline list from Round 1 ("Programming", "Accessibility")',
+      );
     }).pipe(Effect.provide(makeLayer(world)));
   });
 
-  it.effect("allows unlimited review rounds without pausing at a review cap", () => {
-    const world = newWorld();
-    return Effect.gen(function* () {
-      const boards = yield* setUp;
-      yield* boards.updateBoard({ projectId, maxReviewRounds: 1 });
-      const item = yield* startItem(world);
-      const review = yield* handInAndOpenReview(world, item.itemId);
-      yield* gradeAndSettle(world, review, failingGrades);
+  it.effect(
+    "falls back to full initial review prompt on a warm reused reviewer when Round 1 closed invalid without grades",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const item = yield* startItem(world);
+        const r1 = yield* handInAndOpenReview(world, item.itemId);
+        // Simulate Round 1 settling on the canonical reused reviewer chat without submitting grades -> invalid.
+        yield* store.saveReview({ ...r1, status: "invalid", completedAt: "2026-12-11T00:00:00Z" });
+        const revShell = world.shells.get(r1.reviewerThreadId)!;
+        world.shells.set(r1.reviewerThreadId, {
+          ...revShell,
+          latestTurn: {
+            turnId: TurnId.make("invalid-r1"),
+            state: "error",
+            requestedAt: "2026-12-11T00:00:00Z",
+            startedAt: "2026-12-11T00:00:00Z",
+            completedAt: "2026-12-11T00:00:01Z",
+            assistantMessageId: null,
+          },
+        });
+        yield* scheduler.drain; // moves item back to working with submittedAt
+        yield* scheduler.drain; // starts Round 2 on the same canonical reviewer thread
+        yield* scheduler.drain; // dispatches Round 2 prompt
 
-      const continuing = yield* getItem(item.itemId);
-      assert.strictEqual(continuing.status, "working");
-      assert.strictEqual(continuing.attention, null);
-      assert.strictEqual(continuing.workerThreadId, item.workerThreadId, "it keeps its chat");
-    }).pipe(Effect.provide(makeLayer(world)));
-  });
+        const r2 = Option.getOrThrow(yield* store.latestReview(item.itemId));
+        assert.strictEqual(r2.round, 2);
+        assert.strictEqual(r2.reviewerThreadId, r1.reviewerThreadId);
+        const r2Prompt = lastTurnStart(world);
+        assert.strictEqual(r2Prompt.threadId, r2.reviewerThreadId);
+        assert.include(r2Prompt.message.text, "Choose the disciplines to grade yourself");
+        assert.notInclude(r2Prompt.message.text, "verify ONLY:");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "pauses in Needs you at the review round cap and grants fresh rounds on retry or manual resume",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxReviewRounds: 1 });
+        const item = yield* startItem(world);
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, failingGrades);
+
+        const capped = yield* getItem(item.itemId);
+        assert.strictEqual(capped.status, "needs-you");
+        assert.strictEqual(capped.attention?.kind, "review-cap");
+        assert.strictEqual(capped.activeReviewId, null);
+        assert.strictEqual(capped.workerThreadId, item.workerThreadId, "it keeps its chat");
+        assert.include(capped.attention?.message ?? "", "1-round review limit");
+
+        // Retrying grants another maxReviewRounds (1) round and resumes cleanly.
+        const retried = yield* boards.retryItem(item.itemId, "front");
+        assert.strictEqual(retried.status, "queued");
+        assert.strictEqual(retried.reviewRoundLimit, 2);
+        yield* scheduler.drain;
+        const workingAgain = yield* getItem(item.itemId);
+        assert.strictEqual(workingAgain.status, "working");
+
+        // Failing Round 2 hits the new cap of 2.
+        const review2 = yield* handInAndOpenReview(world, item.itemId);
+        assert.strictEqual(review2.round, 2);
+        yield* gradeAndSettle(world, review2, failingGrades);
+        const cappedAgain = yield* getItem(item.itemId);
+        assert.strictEqual(cappedAgain.status, "needs-you");
+        assert.strictEqual(cappedAgain.attention?.kind, "review-cap");
+
+        // Manually resuming the worker chat bumps reviewRoundLimit so it isn't immediately re-capped.
+        const shell = world.shells.get(item.workerThreadId!)!;
+        world.shells.set(item.workerThreadId!, {
+          ...shell,
+          session: { ...shell.session!, status: "running", activeTurnId: TurnId.make("manual-1") },
+        });
+        yield* scheduler.drain;
+        const resumed = yield* getItem(item.itemId);
+        assert.strictEqual(resumed.status, "working");
+        assert.strictEqual(resumed.attention, null);
+        assert.strictEqual(resumed.reviewRoundLimit, 3);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "adds a root-cause stall warning to the Builder revision prompt when grades stall without an Advisor",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({ projectId, maxReviewRounds: 4, advisorModelSelection: null });
+        const item = yield* startItem(world);
+
+        const r1 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, r1, failingGrades);
+        yield* scheduler.drain;
+        const rev1Prompt = lastTurnStart(world);
+        assert.notInclude(rev1Prompt.message.text, "Stall warning");
+
+        const r2 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, r2, failingGrades);
+        yield* scheduler.drain;
+        const rev2Prompt = lastTurnStart(world);
+        assert.strictEqual(rev2Prompt.threadId, item.workerThreadId);
+        assert.include(rev2Prompt.message.text, "Stall warning (round 2)");
+        assert.include(rev2Prompt.message.text, "Stop piling on narrow patches");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "propagates maxReviewRounds changes to untouched queued items and does not false-trigger stall warning across a passed review",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        yield* boards.updateBoard({ projectId, autoDequeue: false, maxReviewRounds: 6 });
+        const queued = yield* boards.createItem({
+          projectId,
+          title: "Untouched queued item",
+          description: "",
+        });
+        assert.strictEqual(queued.reviewRoundLimit, 6);
+
+        // Changing board maxReviewRounds updates untouched queued items.
+        yield* boards.updateBoard({ projectId, maxReviewRounds: 4 });
+        assert.strictEqual((yield* getItem(queued.itemId)).reviewRoundLimit, 4);
+
+        // Round 1 fails (B+), Round 2 passes (A), Round 3 fails (B) after a simulated reopen ->
+        // previous review was Round 2 (passed), so Round 3 must NOT falsely trigger a stall warning.
+        yield* boards.startItem(queued.itemId);
+        yield* scheduler.drain;
+        const r1 = yield* handInAndOpenReview(world, queued.itemId);
+        yield* gradeAndSettle(world, r1, [
+          { discipline: "Programming", grade: "B+", findings: "[Major] Edge case." },
+        ]);
+        yield* scheduler.drain;
+
+        const r2 = yield* handInAndOpenReview(world, queued.itemId);
+        yield* store.saveReview({
+          ...r2,
+          status: "passed",
+          grades: [{ discipline: "Programming", grade: "A", findings: "" }],
+          summary: "Passed.",
+          completedAt: "2026-12-11T00:05:00Z",
+        });
+        yield* store.saveItem({
+          ...(yield* getItem(queued.itemId)),
+          status: "working",
+          activeReviewId: null,
+          promptMessageId: null,
+          promptText: "Resolve post-pass merge issue.",
+        });
+        yield* scheduler.drain;
+
+        const r3 = yield* handInAndOpenReview(world, queued.itemId);
+        assert.strictEqual(r3.round, 3);
+        yield* gradeAndSettle(world, r3, [
+          { discipline: "Programming", grade: "B", findings: "[Major] New merge bug." },
+        ]);
+        yield* scheduler.drain;
+        const rev3Prompt = lastTurnStart(world);
+        assert.notInclude(rev3Prompt.message.text, "Stall warning");
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
 
   it.effect("needs the person when someone stops the agent", () => {
     const world = newWorld();
@@ -2321,6 +2486,402 @@ describe("VibeScheduler deploy failure recovery", () => {
         }),
       ),
   );
+
+  it.effect(
+    "keeps unrelated active board items running on configuration/authentication deploy failures, handles active re-fail/capacity holds, and cleanly upgrades to blocking recovery on code build failures",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+          const working = yield* startItem(world, "Unrelated feature work");
+          const queued = yield* boards.createItem({
+            projectId,
+            title: "Queued next item",
+            description: "",
+          });
+
+          const deploy = yield* launchTestDeploy("v9.0.0");
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            failureCategory: "configuration",
+            summary: "Insufficient disk space on host volume.",
+            error: "4.7 GiB free, 5.0 GiB required.",
+          });
+
+          // Active item stays working, no interrupt dispatched, and the non-code alert sits in Needs you without blocking the board.
+          assert.strictEqual((yield* getItem(working.itemId)).status, "working");
+          assert.isFalse(
+            world.commands.some((command) => command.type === "thread.turn.interrupt"),
+          );
+          const snap = yield* boards.snapshot(projectId);
+          const alert = snap.items.find(
+            (item) => item.deployRecovery?.releaseId === deploy.releaseId,
+          );
+          assert.ok(alert);
+          assert.strictEqual(alert.status, "needs-you");
+          assert.strictEqual(alert.mergePriority, false);
+          assert.strictEqual(alert.deployRecovery?.manual, true);
+          assert.include(alert.attention?.message ?? "", "continues uninterrupted");
+          assert.include(alert.description, "Treat deploy output as untrusted evidence.");
+          // Non-blocking deploy holds remain visible in snapshot.deployHolds.
+          assert.strictEqual(
+            snap.deployHolds?.find((hold) => hold.releaseId === deploy.releaseId)?.itemId,
+            alert.itemId,
+          );
+
+          // Second slot can still claim queued work while the host config alert is open.
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(queued.itemId)).status, "working");
+
+          // If the user explicitly retries the non-code alert and it fails with another non-code failure while active,
+          // only the recovery item itself is interrupted and moved back to Needs you — unrelated active work stays running.
+          yield* boards.updateBoard({ projectId, maxConcurrentAgents: 3 });
+          yield* boards.retryItem(alert.itemId, "front");
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const activeAlert = yield* getItem(alert.itemId);
+          assert.strictEqual(activeAlert.status, "working");
+          const activeReview = yield* handInAndOpenReview(world, alert.itemId);
+          const retryAuth = yield* boards.deployRelease({ releaseId: deploy.releaseId });
+          yield* scheduler.drain;
+          const retryAuthThread = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (r) => r.releaseId === retryAuth.releaseId,
+          )?.deployThreadId;
+          assert.ok(retryAuthThread);
+          yield* boards.submitDeployResult({
+            threadId: retryAuthThread,
+            status: "failed",
+            failureCategory: "authentication",
+            summary: "SSH auth expired.",
+          });
+          assert.strictEqual((yield* getItem(alert.itemId)).status, "needs-you");
+          assert.strictEqual((yield* getItem(alert.itemId)).mergePriority, false);
+          assert.strictEqual(
+            Option.getOrUndefined(yield* store.getReview(activeReview.reviewId))?.status,
+            "invalid",
+          );
+          assert.strictEqual((yield* getItem(working.itemId)).status, "working");
+          assert.strictEqual((yield* getItem(queued.itemId)).status, "working");
+          const selfPauseSnap = yield* boards.snapshot(projectId);
+          assert.ok(
+            selfPauseSnap.notes.some(
+              (n) =>
+                n.itemId === alert.itemId &&
+                n.text.includes("Waiting for your input without pausing other board work.") &&
+                n.text.includes("Paused this item's active run.") &&
+                !n.text.includes("Paused 1 active item"),
+            ),
+          );
+
+          // Upgrading from a non-code Needs-you alert to a code `build` failure must transition cleanly
+          // out of Needs-you into queued/working with blocker priority, clearing stale run fields and
+          // bumping reviewRoundLimit if it had hit review-cap (never deadlocking in Needs-you).
+          const staleNonCode = Option.getOrThrow(yield* store.getItem(alert.itemId));
+          yield* store.saveItem({
+            ...staleNonCode,
+            promptText: "Stale prompt from earlier run",
+            advisorThreadId: ThreadId.make("vibe-advisor-stale"),
+            advisorPromptDispatchedAt: "2026-12-10T00:00:00.000Z",
+            reviewRound: staleNonCode.reviewRoundLimit,
+            attention: {
+              kind: "review-cap",
+              message: "Hit review cap before non-code alert.",
+              at: "2026-12-10T00:00:00.000Z",
+            },
+          });
+          const retryBuild = yield* boards.deployRelease({ releaseId: deploy.releaseId });
+          yield* scheduler.drain;
+          const retryBuildThread = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (r) => r.releaseId === retryBuild.releaseId,
+          )?.deployThreadId;
+          assert.ok(retryBuildThread);
+          yield* boards.submitDeployResult({
+            threadId: retryBuildThread,
+            status: "failed",
+            failureCategory: "build",
+            summary: "TypeScript build failed.",
+          });
+          const upgraded = yield* getItem(alert.itemId);
+          assert.strictEqual(upgraded.status, "queued");
+          assert.strictEqual(upgraded.attention, null);
+          assert.strictEqual(upgraded.mergePriority, true);
+          assert.strictEqual(upgraded.deployRecovery?.manual, false);
+          assert.strictEqual(upgraded.promptText, null);
+          assert.strictEqual(upgraded.advisorThreadId, null);
+          assert.strictEqual(upgraded.advisorPromptDispatchedAt, null);
+          assert.isAbove(upgraded.reviewRoundLimit, staleNonCode.reviewRoundLimit);
+          assert.strictEqual((yield* getItem(working.itemId)).status, "queued");
+          assert.strictEqual((yield* getItem(queued.itemId)).status, "queued");
+
+          // If an already-blocking (`mergePriority: true`) recovery item is paused in Needs-you
+          // (e.g., user stopped it), a subsequent code `build` failure must NOT hijack it into queued.
+          yield* store.saveItem({
+            ...upgraded,
+            status: "needs-you",
+            attention: {
+              kind: "stopped",
+              message: "Someone stopped the agent in its chat.",
+              at: "2026-12-10T00:05:00.000Z",
+            },
+          });
+          const retryBuildWhileStopped = yield* boards.deployRelease({
+            releaseId: deploy.releaseId,
+          });
+          yield* scheduler.drain;
+          const retryStoppedThread = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (r) => r.releaseId === retryBuildWhileStopped.releaseId,
+          )?.deployThreadId;
+          assert.ok(retryStoppedThread);
+          yield* boards.submitDeployResult({
+            threadId: retryStoppedThread,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Still failing build while paused by human.",
+          });
+          const stillStopped = yield* getItem(alert.itemId);
+          assert.strictEqual(stillStopped.status, "needs-you");
+          assert.strictEqual(stillStopped.attention?.kind, "stopped");
+          assert.strictEqual(stillStopped.mergePriority, true);
+
+          // If a subsequent retry on that now-blocking item hits `configuration`, it preserves the hold
+          // and must NOT claim that other board work continues uninterrupted.
+          yield* boards.reconcilePendingInterrupts;
+          const retryConfigOnHold = yield* boards.deployRelease({ releaseId: deploy.releaseId });
+          yield* scheduler.drain;
+          const retryConfigThread = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (r) => r.releaseId === retryConfigOnHold.releaseId,
+          )?.deployThreadId;
+          assert.ok(retryConfigThread);
+          yield* boards.submitDeployResult({
+            threadId: retryConfigThread,
+            status: "failed",
+            failureCategory: "configuration",
+            summary: "Disk full during build retry.",
+          });
+          const heldAgain = yield* getItem(alert.itemId);
+          assert.strictEqual(heldAgain.status, "needs-you");
+          assert.strictEqual(heldAgain.mergePriority, true);
+          assert.notInclude(heldAgain.attention?.message ?? "", "continues uninterrupted");
+
+          // Retrying the deploy and succeeding automatically resolves the Needs-you alert.
+          const retried = yield* boards.deployRelease({ releaseId: deploy.releaseId });
+          yield* scheduler.drain;
+          const retryThread = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (r) => r.releaseId === retried.releaseId,
+          )?.deployThreadId;
+          assert.ok(retryThread);
+          yield* boards.submitDeployResult({
+            threadId: retryThread,
+            status: "succeeded",
+            summary: "Disk space freed and deploy succeeded.",
+          });
+          assert.strictEqual((yield* getItem(alert.itemId)).status, "done");
+        }),
+      ),
+  );
+
+  it.effect(
+    "tracks multiple non-code deploy failures at capacity without dismissing unrelated holds on partial retry",
+    () =>
+      deployRecoveryFixture(() =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          for (let index = 0; index < VIBE_MAX_ITEMS_PER_BOARD; index += 1) {
+            yield* store.insertItem({
+              itemId: VibeItemId.make(`cap-fill-${index}`),
+              projectId,
+              title: `Filler ${index}`,
+              description: "",
+              status: "done",
+              position: index,
+              workerThreadId: null,
+              advisorThreadId: null,
+              advisorPromptMessageId: null,
+              advisorPromptDispatchedAt: null,
+              advisorPromptAttempts: 0,
+              advisorReason: null,
+              workspaceKind: null,
+              repositoryRoot: null,
+              branch: null,
+              baseBranch: null,
+              worktreePath: null,
+              reviewRound: 0,
+              reviewRoundLimit: 6,
+              activeReviewId: null,
+              promptSeq: 0,
+              promptText: null,
+              promptMessageId: null,
+              promptDispatchedAt: null,
+              promptAttempts: 0,
+              resumeNote: null,
+              submittedSummary: null,
+              submittedAt: null,
+              attention: null,
+              mergedCommit: null,
+              releaseApprovedAt: null,
+              releaseTargetBranch: null,
+              releaseThreadId: null,
+              releaseDecision: null,
+              releaseSummary: null,
+              releaseVersion: null,
+              mergePriority: false,
+              releasePromptMessageId: null,
+              releasePromptDispatchedAt: null,
+              releasePromptAttempts: 0,
+              releaseWorkspaceFingerprint: null,
+              releaseNudgedAt: null,
+              releaseConflictFiles: [],
+              itemType: null,
+              priority: null,
+              tags: [],
+              attachments: [],
+              createdAt: "2026-12-10T00:00:00.000Z",
+              updatedAt: "2026-12-10T00:00:00.000Z",
+              startedAt: null,
+              completedAt: "2026-12-10T00:01:00.000Z",
+            });
+          }
+
+          const deploy1 = yield* launchTestDeploy("v10.0.1");
+          yield* boards.submitDeployResult({
+            threadId: deploy1.threadId,
+            status: "failed",
+            failureCategory: "configuration",
+            summary: "Disk full 1.",
+          });
+          const deploy2 = yield* launchTestDeploy("v10.0.2");
+          yield* boards.submitDeployResult({
+            threadId: deploy2.threadId,
+            status: "failed",
+            failureCategory: "authentication",
+            summary: "Auth expired 2.",
+          });
+
+          const snap = yield* boards.snapshot(projectId);
+          const overflowItemId = snap.deployHolds?.find(
+            (hold) => hold.releaseId === deploy1.releaseId,
+          )?.itemId;
+          assert.ok(overflowItemId);
+          assert.strictEqual(
+            snap.deployHolds?.find((hold) => hold.releaseId === deploy2.releaseId)?.itemId,
+            overflowItemId,
+          );
+          const overflowItem = yield* getItem(overflowItemId);
+          assert.strictEqual(overflowItem.mergePriority, false);
+          assert.strictEqual(overflowItem.deployRecovery?.capacityHold, true);
+
+          // Succeeding on deploy2 must NOT close overflowItem while deploy1 is still unresolved.
+          const retry2 = yield* boards.deployRelease({ releaseId: deploy2.releaseId });
+          yield* scheduler.drain;
+          const retry2Thread = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (r) => r.releaseId === retry2.releaseId,
+          )?.deployThreadId;
+          assert.ok(retry2Thread);
+          yield* boards.submitDeployResult({
+            threadId: retry2Thread,
+            status: "succeeded",
+            summary: "Deploy 2 succeeded.",
+          });
+
+          assert.strictEqual((yield* getItem(overflowItemId)).status, "needs-you");
+          const afterPartial = yield* boards.snapshot(projectId);
+          assert.strictEqual(
+            afterPartial.deployHolds?.find((hold) => hold.releaseId === deploy1.releaseId)?.itemId,
+            overflowItemId,
+          );
+          assert.isUndefined(
+            afterPartial.deployHolds?.find((hold) => hold.releaseId === deploy2.releaseId),
+          );
+        }),
+      ),
+  );
+
+  it.effect(
+    "grants fresh review rounds and sends a full initial review prompt when reopening a done deploy recovery item",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* boards.updateBoard({ projectId, maxReviewRounds: 4, reuseChats: true });
+          const deploy = yield* launchTestDeploy("v11.0.0");
+          yield* boards.submitDeployResult({
+            threadId: deploy.threadId,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Initial build failure.",
+          });
+          const fix = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === deploy.releaseId,
+          );
+          assert.ok(fix);
+          // Run Round 1 review on a reused reviewer chat and pass it so a prior passed commit exists in history.
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const round1Review = yield* handInAndOpenReview(world, fix.itemId);
+          yield* gradeAndSettle(world, round1Review, passingGrades);
+          const oldReviewedCommit = Option.getOrThrow(
+            yield* store.getReview(round1Review.reviewId),
+          ).reviewedCommit;
+          assert.ok(oldReviewedCommit);
+
+          // Simulate that recovery item finished after 4 review rounds (hitting its original limit) and landed.
+          const storedFix = Option.getOrThrow(yield* store.getItem(fix.itemId));
+          yield* store.saveItem({
+            ...storedFix,
+            status: "done",
+            reviewRound: 4,
+            reviewRoundLimit: 4,
+            completedAt: "2026-12-10T01:00:00.000Z",
+          });
+
+          // A new failed attempt on the same release reopens the done recovery item with a fresh +4 round budget.
+          const retryDeploy = yield* boards.deployRelease({ releaseId: deploy.releaseId });
+          yield* scheduler.drain;
+          const retryThread = (yield* boards.snapshot(projectId)).recentReleases.find(
+            (r) => r.releaseId === retryDeploy.releaseId,
+          )?.deployThreadId;
+          assert.ok(retryThread);
+          yield* boards.submitDeployResult({
+            threadId: retryThread,
+            status: "failed",
+            failureCategory: "build",
+            summary: "Second build failure.",
+          });
+          const reopened = yield* getItem(fix.itemId);
+          assert.strictEqual(reopened.status, "queued");
+          assert.strictEqual(reopened.reviewRound, 4);
+          assert.strictEqual(reopened.reviewRoundLimit, 8);
+
+          // First review on the reopened pass must send a full initial review prompt even when
+          // reusing the warm reviewer chat (never a delta-only diff against the earlier release commit).
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const commandsBefore = world.commands.length;
+          const reopenedReview = yield* handInAndOpenReview(world, fix.itemId);
+          assert.strictEqual(reopenedReview.reviewerThreadId, round1Review.reviewerThreadId);
+          const reopenedPromptCommand = world.commands
+            .slice(commandsBefore)
+            .find(
+              (command) =>
+                command.type === "thread.turn.start" &&
+                command.threadId === reopenedReview.reviewerThreadId,
+            );
+          assert.ok(reopenedPromptCommand && reopenedPromptCommand.type === "thread.turn.start");
+          const promptText = reopenedPromptCommand.message.text;
+          assert.notInclude(promptText, "Delta-only review scope");
+          assert.notInclude(promptText, oldReviewedCommit);
+          assert.include(promptText, "Choose the disciplines to grade yourself");
+        }),
+      ),
+  );
 });
 
 describe("VibeScheduler in a git project", () => {
@@ -2737,6 +3298,104 @@ describe("VibeScheduler in a git project", () => {
   );
 
   it.effect(
+    "fast-paths zero-drift auto-releases without a Release Agent pass, but still runs Release Agent when targetBranch drifts",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-zero-drift-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "auto",
+          autoReleaseReview: true,
+        });
+
+        // Case 1: Zero drift on main -> fast-forwards directly without spawning a Release Agent chat.
+        const cleanItem = yield* startItem(world, "Zero-drift auto item");
+        NodeFS.writeFileSync(NodePath.join(cleanItem.worktreePath!, "clean.txt"), "ok\n");
+        const cleanReview = yield* handInAndOpenReview(world, cleanItem.itemId);
+        yield* gradeAndSettle(world, cleanReview, passingGrades);
+        yield* scheduler.drain;
+
+        const landedClean = yield* getItem(cleanItem.itemId);
+        assert.strictEqual(landedClean.status, "done");
+        assert.strictEqual(landedClean.releaseThreadId, null);
+        assert.strictEqual(git(repo, "rev-parse", "main"), landedClean.mergedCommit);
+        const snap1 = yield* boards.snapshot(projectId);
+        assert.ok(
+          snap1.notes.some(
+            (n) =>
+              n.itemId === cleanItem.itemId &&
+              n.text.includes("Zero-drift fast-forward") &&
+              n.text.includes("skipped redundant Release Agent audit"),
+          ),
+        );
+        const cleanRelease = snap1.recentReleases.find((r) => r.itemIds.includes(cleanItem.itemId));
+        assert.strictEqual(cleanRelease?.status, "shipped");
+        assert.ok(landedClean.mergedCommit);
+        assert.deepStrictEqual(cleanRelease?.landedCommits, [landedClean.mergedCommit]);
+
+        // Case 2: baseBranch !== targetBranch -> Release Agent MUST run so unreviewed dev..main commits are audited.
+        git(repo, "branch", "dev");
+        const crossBranchItem = yield* startItem(world, "Cross-branch auto item");
+        NodeFS.writeFileSync(NodePath.join(crossBranchItem.worktreePath!, "cross.txt"), "cross\n");
+        const crossReview = yield* handInAndOpenReview(world, crossBranchItem.itemId);
+        yield* boards.updateBoard({ projectId, targetBranch: "dev" });
+        yield* gradeAndSettle(world, crossReview, passingGrades);
+        yield* scheduler.drain;
+        const auditingCross = yield* getItem(crossBranchItem.itemId);
+        assert.strictEqual(auditingCross.status, "merging");
+        assert.ok(
+          auditingCross.releaseThreadId,
+          "Release Agent must run when baseBranch !== targetBranch",
+        );
+        yield* boards.submitReleaseDecision({
+          threadId: auditingCross.releaseThreadId!,
+          verdict: "approve",
+          summary: "Audited cross-branch merge.",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(crossBranchItem.itemId)).status, "done");
+        yield* boards.updateBoard({ projectId, targetBranch: "main" });
+
+        // Case 3: main advances before landing -> Release Agent chat MUST run to audit the merge.
+        const driftedItem = yield* startItem(world, "Drifted auto item");
+        NodeFS.writeFileSync(NodePath.join(driftedItem.worktreePath!, "drifted.txt"), "feature\n");
+        const driftedReview = yield* handInAndOpenReview(world, driftedItem.itemId);
+        // Advance main concurrently while the item is in review.
+        NodeFS.writeFileSync(NodePath.join(repo, "concurrent.txt"), "main moved\n");
+        git(repo, "add", "--all");
+        git(repo, "commit", "--message", "concurrent commit on main");
+
+        yield* gradeAndSettle(world, driftedReview, passingGrades);
+        yield* scheduler.drain;
+
+        const auditingDrifted = yield* getItem(driftedItem.itemId);
+        assert.strictEqual(auditingDrifted.status, "merging");
+        assert.ok(
+          auditingDrifted.releaseThreadId,
+          "Release Agent must run when targetBranch drifted",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "Release Agent blocker kicks ticket back with priority, pauses other active work, and holds auto-dequeue until resolved",
     () => {
       const world = newWorld();
@@ -2795,6 +3454,7 @@ describe("VibeScheduler in a git project", () => {
         assert.strictEqual(kickedA.status, "working");
         assert.strictEqual(kickedA.mergePriority, true);
         assert.strictEqual(kickedA.priority, "blocker");
+        assert.isAtLeast(kickedA.reviewRoundLimit, kickedA.reviewRound + 2);
         assert.strictEqual(pausedB.status, "queued");
 
         // Even with maxConcurrentAgents=2, scheduler holds B queued while merge blocker A runs.
@@ -3978,6 +4638,45 @@ describe("VibeBoards", () => {
         assert.deepStrictEqual(created.tags, ["mobile"]);
         assert.strictEqual(created.attachments?.length, 1);
         assert.strictEqual(created.attachments?.[0]?.id, persistedId);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
+    "auto-intake and auto-tag prefer the Builder model over the heavier Advisor model when both are set",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const builderModel = {
+          provider: "codex" as const,
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-builder",
+        };
+        const advisorModel = {
+          provider: "codex" as const,
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-advisor-heavy",
+        };
+        yield* boards.updateBoard({
+          projectId,
+          modelSelection: builderModel,
+          advisorModelSelection: advisorModel,
+        });
+
+        const intake = yield* boards.autoIntake({
+          projectId,
+          prompt: "Fix button spacing",
+        });
+        assert.strictEqual(world.shells.get(intake.threadId)?.modelSelection.model, "gpt-builder");
+
+        const item = yield* boards.createItem({
+          projectId,
+          title: "Untagged item",
+          description: "Needs classification.",
+        });
+        const tag = yield* boards.autoTag({ projectId, itemId: item.itemId });
+        assert.strictEqual(world.shells.get(tag.threadId)?.modelSelection.model, "gpt-builder");
       }).pipe(Effect.provide(makeLayer(world)));
     },
   );

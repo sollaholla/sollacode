@@ -32,6 +32,7 @@ import {
   VIBE_ITEM_TYPES,
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_ITEM_ATTACHMENTS,
+  VIBE_MAX_REVIEW_ROUNDS_LIMIT,
   VIBE_MAX_TAGS_PER_ITEM,
   type EnvironmentId,
   type ModelSelection,
@@ -196,6 +197,7 @@ const DEFAULT_DRIVER_KIND = ProviderDriverKind.make("codex");
 type MobileColumnKey = "queue" | "needs-you" | "in-progress" | "in-review" | "done";
 
 const PRESET_AGENT_COUNTS = [1, 2, 3, 4] as const;
+const PRESET_REVIEW_ROUND_COUNTS = [2, 3, 4, 6, 8, 10] as const;
 const CUSTOM_AGENTS_VALUE = "__custom__";
 const FRESH_CHAT_TRADEOFF =
   "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
@@ -1504,8 +1506,7 @@ export function VibeBoardPage({
   const effectiveReviewerSelection =
     (draftReviewer !== undefined ? draftReviewer : board?.reviewerModelSelection) ??
     effectiveBuilderSelection;
-  const effectiveAutoIntakeSelection =
-    rememberedAutoModel ?? board?.advisorModelSelection ?? effectiveBuilderSelection;
+  const effectiveAutoIntakeSelection = rememberedAutoModel ?? effectiveBuilderSelection;
   const autoIntakeModelOptionsByInstance = useMemo(
     () =>
       getCustomModelOptionsByInstance(
@@ -2413,6 +2414,46 @@ export function VibeBoardPage({
                     ))}
                   </SelectPopup>
                 </Select>
+
+                <Select
+                  value={String(board.maxReviewRounds)}
+                  onValueChange={(value) => {
+                    const next = Number(value);
+                    if (
+                      Number.isInteger(next) &&
+                      next >= 1 &&
+                      next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT
+                    ) {
+                      void updateBoard({
+                        environmentId,
+                        input: { projectId, maxReviewRounds: next },
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="Max review rounds"
+                    className="h-8 w-28 shrink-0 text-xs"
+                  >
+                    Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
+                      <SelectItem key={count} value={String(count)}>
+                        Max {count} rounds
+                      </SelectItem>
+                    ))}
+                    {!PRESET_REVIEW_ROUND_COUNTS.includes(
+                      board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
+                    ) ? (
+                      <SelectItem value={String(board.maxReviewRounds)}>
+                        Max {board.maxReviewRounds}{" "}
+                        {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                      </SelectItem>
+                    ) : null}
+                  </SelectPopup>
+                </Select>
               </div>
 
               <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
@@ -2745,6 +2786,41 @@ export function VibeBoardPage({
                       Target {grade}
                     </SelectItem>
                   ))}
+                </SelectPopup>
+              </Select>
+
+              <Select
+                value={String(board.maxReviewRounds)}
+                onValueChange={(value) => {
+                  const next = Number(value);
+                  if (Number.isInteger(next) && next >= 1 && next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT) {
+                    void updateBoard({
+                      environmentId,
+                      input: { projectId, maxReviewRounds: next },
+                    });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label="Max review rounds"
+                  className="col-span-2 h-9 w-full min-w-0 text-xs"
+                >
+                  Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                </SelectTrigger>
+                <SelectPopup>
+                  {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
+                    <SelectItem key={count} value={String(count)}>
+                      Max {count} rounds
+                    </SelectItem>
+                  ))}
+                  {!PRESET_REVIEW_ROUND_COUNTS.includes(
+                    board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
+                  ) ? (
+                    <SelectItem value={String(board.maxReviewRounds)}>
+                      Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                    </SelectItem>
+                  ) : null}
                 </SelectPopup>
               </Select>
 

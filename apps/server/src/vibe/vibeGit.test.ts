@@ -16,6 +16,7 @@ import {
   detectVibeWorkspace,
   fastForwardTargetToWorktree,
   inspectVibeItemChanges,
+  isCleanZeroDriftReviewedWorktree,
   itemWorkingDirectory,
   landVibeItem,
   parseWorktreeList,
@@ -494,6 +495,85 @@ describe("inspectVibeItemChanges", () => {
           ),
         ),
       ),
+  );
+
+  it.effect(
+    "detects clean zero-drift reviewed worktrees and rejects drifted, dirty, or changed heads",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        write(worktree, "feature.txt", "ready\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "feature commit");
+        const reviewedCommit = git(worktree, "rev-parse", "HEAD");
+
+        // Exact clean reviewed commit with no target drift -> true
+        expect(
+          yield* isCleanZeroDriftReviewedWorktree(runner, {
+            root: repo,
+            worktree,
+            targetBranch: "main",
+            reviewedCommit,
+          }),
+        ).toBe(true);
+
+        // Uncommitted file in worktree -> false
+        write(worktree, "untracked.txt", "dirty\n");
+        expect(
+          yield* isCleanZeroDriftReviewedWorktree(runner, {
+            root: repo,
+            worktree,
+            targetBranch: "main",
+            reviewedCommit,
+          }),
+        ).toBe(false);
+        NodeFS.rmSync(NodePath.join(worktree, "untracked.txt"));
+
+        // Mismatched HEAD commit -> false
+        write(worktree, "feature.txt", "ready-v2\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "post-review commit");
+        expect(
+          yield* isCleanZeroDriftReviewedWorktree(runner, {
+            root: repo,
+            worktree,
+            targetBranch: "main",
+            reviewedCommit,
+          }),
+        ).toBe(false);
+        const latestHead = git(worktree, "rev-parse", "HEAD");
+        expect(
+          yield* isCleanZeroDriftReviewedWorktree(runner, {
+            root: repo,
+            worktree,
+            targetBranch: "main",
+            reviewedCommit: latestHead,
+          }),
+        ).toBe(true);
+
+        // Target branch moves ahead -> false
+        write(repo, "other.txt", "concurrent main commit\n");
+        git(repo, "add", "--all");
+        git(repo, "commit", "--message", "main advanced");
+        expect(
+          yield* isCleanZeroDriftReviewedWorktree(runner, {
+            root: repo,
+            worktree,
+            targetBranch: "main",
+            reviewedCommit: latestHead,
+          }),
+        ).toBe(false);
+
+        // fastForwardTargetToWorktree refuses when expectedHead does not match worktree HEAD
+        const staleFastForward = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree,
+          targetBranch: "main",
+          expectedHead: reviewedCommit,
+        });
+        expect(staleFastForward.kind).toBe("target-moved");
+      }),
   );
 
   it.effect("marks diffTruncated when stdoutTruncated is reported for shorter UTF-8 output", () =>

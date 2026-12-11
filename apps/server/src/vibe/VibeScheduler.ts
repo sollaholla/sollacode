@@ -68,6 +68,7 @@ import {
   ensureLocalBranch,
   fastForwardTargetToWorktree,
   headCommit,
+  isCleanZeroDriftReviewedWorktree,
   itemWorkingDirectory,
   isVibeWorktreeOfRepository,
   landVibeItem,
@@ -1343,6 +1344,9 @@ export const make = Effect.gen(function* () {
       if (item.advisorReason === "stuck") {
         const failed = yield* failedReviewsForItem(item);
         const latestFailed = failed.at(-1) ?? null;
+        const previousFailed = failed.length >= 2 ? (failed.at(-2) ?? null) : null;
+        const latestGrade = latestFailed ? lowestVibeGrade(latestFailed.grades) : null;
+        const previousGrade = previousFailed ? lowestVibeGrade(previousFailed.grades) : null;
         promptText =
           latestFailed !== null
             ? vibeWorkerRevisionPrompt({
@@ -1350,6 +1354,15 @@ export const make = Effect.gen(function* () {
                 grades: latestFailed.grades,
                 summary: latestFailed.summary,
                 advisorGuidance: guidance,
+                ...(!guidance && previousGrade !== null && latestGrade !== null
+                  ? {
+                      stalled: {
+                        round: latestFailed.round,
+                        previousGrade,
+                        latestGrade,
+                      },
+                    }
+                  : {}),
               })
             : vibeWorkerResumePrompt({
                 item: brief,
@@ -2168,19 +2181,52 @@ export const make = Effect.gen(function* () {
         }
         return;
       }
+      const roundBudget = Math.max(1, board.maxReviewRounds);
+      // Enforce the item's review round cap before querying review history so
+      // non-converging tickets escalate to Needs you instead of looping forever.
+      const capped = yield* patchItem(item, (latest, now) =>
+        latest.status === "reviewing" &&
+        latest.reviewRoundLimit > 0 &&
+        review.round >= latest.reviewRoundLimit
+          ? {
+              ...latest,
+              status: "needs-you",
+              activeReviewId: null,
+              attention: {
+                kind: "review-cap",
+                message: `Reached the ${latest.reviewRoundLimit}-round review limit (lowest grade ${lowest}, target ${review.targetGrade}). Accept a reviewed snapshot, adjust the item or Builder model, or retry for another ${roundBudget} ${roundBudget === 1 ? "round" : "rounds"}.`,
+                at: now,
+              },
+              updatedAt: now,
+            }
+          : null,
+      );
+      if (capped !== null) {
+        yield* note(
+          capped,
+          `Needs you: Reached the ${capped.reviewRoundLimit}-round review limit (lowest grade ${lowest}, target ${review.targetGrade}).`,
+        );
+        return;
+      }
+
       const latestLowest = lowestVibeGrade(review.grades);
-      const previousFailed =
-        board.advisorModelSelection !== null
-          ? ((yield* failedReviewsForItem(item)).findLast((entry) => entry.round < review.round) ??
-            null)
-          : null;
+      const allItemReviews = yield* store.listReviews(item.projectId).pipe(
+        Effect.map((reviews) =>
+          reviews
+            .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
+            .toSorted((left, right) => left.round - right.round),
+        ),
+        Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []),
+      );
+      const previousReview = allItemReviews.findLast((entry) => entry.round < review.round) ?? null;
+      const previousFailed = previousReview?.status === "failed" ? previousReview : null;
       const previousLowest = previousFailed ? lowestVibeGrade(previousFailed.grades) : null;
       const gradeStalled =
-        board.advisorModelSelection !== null &&
         previousLowest !== null &&
         latestLowest !== null &&
         vibeGradeRank(latestLowest) >= vibeGradeRank(previousLowest);
-      if (gradeStalled) {
+
+      if (gradeStalled && board.advisorModelSelection !== null) {
         const advisorThreadId = yield* chooseAdvisorThreadId(item, board, "stuck", review.round);
         yield* patchItem(item, (latest, now) =>
           latest.status === "reviewing"
@@ -2209,8 +2255,17 @@ export const make = Effect.gen(function* () {
         item: itemBrief(item, board, context),
         grades: review.grades,
         summary: review.summary,
+        ...(gradeStalled && previousLowest !== null && latestLowest !== null
+          ? {
+              stalled: {
+                round: review.round,
+                previousGrade: previousLowest,
+                latestGrade: latestLowest,
+              },
+            }
+          : {}),
       });
-      yield* patchItem(item, (latest, now) =>
+      const revised = yield* patchItem(item, (latest, now) =>
         latest.status === "reviewing"
           ? {
               ...latest,
@@ -2222,11 +2277,71 @@ export const make = Effect.gen(function* () {
             }
           : null,
       );
-      yield* note(
-        item,
-        `Review round ${review.round} failed (lowest grade ${lowest}, target ${review.targetGrade}). Back to work on the findings.`,
-      );
+      if (revised !== null) {
+        yield* note(
+          revised,
+          gradeStalled && previousLowest !== null && latestLowest !== null
+            ? `Review round ${review.round} stalled (lowest grade ${previousLowest} → ${latestLowest}, target ${review.targetGrade}). Back to work with a root-cause reset.`
+            : `Review round ${review.round} failed (lowest grade ${lowest}, target ${review.targetGrade}). Back to work on the findings.`,
+        );
+      }
     });
+
+  const buildReviewerPromptText = Effect.fn("VibeScheduler.buildReviewerPromptText")(function* (
+    item: VibeItemRecord,
+    review: VibeReviewRecord,
+    board: VibeBoard,
+    context: VibeProjectContext,
+    isWarmReusedReviewer: boolean,
+  ) {
+    const brief = itemBrief(item, board, context);
+    if (!isWarmReusedReviewer) {
+      return vibeReviewerPrompt({
+        item: brief,
+        workerSummary: item.submittedSummary,
+      });
+    }
+    const priorReviews = yield* store.listReviews(item.projectId).pipe(
+      Effect.map((reviews) =>
+        reviews
+          .filter(
+            (entry) =>
+              entry.itemId === item.itemId &&
+              entry.round < review.round &&
+              entry.status !== "invalid" &&
+              entry.grades.length > 0,
+          )
+          .toSorted((left, right) => left.round - right.round),
+      ),
+      Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []),
+    );
+    const recoveryCutoff = item.deployRecovery?.failedAt ?? null;
+    const currentPassReviews =
+      recoveryCutoff !== null
+        ? priorReviews.filter((entry) => entry.createdAt >= recoveryCutoff)
+        : priorReviews;
+    // If no prior round in the current pass produced grades (e.g., Round 1
+    // errored/was interrupted and closed invalid, or a reopened deploy recovery
+    // pass has not been reviewed yet), send the full initial review prompt
+    // instead of a delta-only follow-up.
+    if (currentPassReviews.length === 0) {
+      return vibeReviewerPrompt({
+        item: brief,
+        workerSummary: item.submittedSummary,
+      });
+    }
+    const firstGraded = currentPassReviews[0] ?? null;
+    const previousGraded = currentPassReviews.at(-1) ?? null;
+    const latestPassed = currentPassReviews.findLast((entry) => entry.status === "passed") ?? null;
+    return vibeReviewerFollowUpPrompt({
+      item: brief,
+      round: review.round,
+      workerSummary: item.submittedSummary,
+      lockedDisciplines: firstGraded ? firstGraded.grades.map((entry) => entry.discipline) : [],
+      previousReviewedCommit: previousGraded?.reviewedCommit ?? null,
+      priorPassedCommit: latestPassed?.reviewedCommit ?? null,
+    });
+  });
 
   const stepReviewing = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
@@ -2363,20 +2478,18 @@ export const make = Effect.gen(function* () {
         }
         settleSeen.delete(review.reviewerThreadId);
         summarizedSettledThreads.delete(review.reviewerThreadId);
+        const reviewerPromptText = yield* buildReviewerPromptText(
+          item,
+          review,
+          board,
+          context,
+          isWarmReusedReviewer,
+        );
         yield* dispatchTurn({
           commandId: `vibe-review-turn:${review.reviewId}`,
           threadId: review.reviewerThreadId,
           messageId: saved.promptMessageId,
-          text: isWarmReusedReviewer
-            ? vibeReviewerFollowUpPrompt({
-                item: itemBrief(item, board, context),
-                round: review.round,
-                workerSummary: item.submittedSummary,
-              })
-            : vibeReviewerPrompt({
-                item: itemBrief(item, board, context),
-                workerSummary: item.submittedSummary,
-              }),
+          text: reviewerPromptText,
           ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
           ...(!isWarmReusedReviewer && item.attachments && item.attachments.length > 0
             ? { attachments: item.attachments }
@@ -2444,23 +2557,15 @@ export const make = Effect.gen(function* () {
           }));
           if (saved === null) return;
           const isWarmReusedReviewer = Option.isSome(shell) && shell.value.latestTurn !== null;
+          const retryText =
+            saved.nudgedAt !== null
+              ? vibeReviewerNudgePrompt()
+              : yield* buildReviewerPromptText(item, review, board, context, isWarmReusedReviewer);
           yield* dispatchTurn({
             commandId: `vibe-review-turn:${review.reviewId}:${saved.nudgedAt ? "nudge" : "prompt"}:retry:${attempt}`,
             threadId: review.reviewerThreadId,
             messageId: saved.promptMessageId,
-            text:
-              saved.nudgedAt !== null
-                ? vibeReviewerNudgePrompt()
-                : isWarmReusedReviewer
-                  ? vibeReviewerFollowUpPrompt({
-                      item: itemBrief(item, board, context),
-                      round: review.round,
-                      workerSummary: item.submittedSummary,
-                    })
-                  : vibeReviewerPrompt({
-                      item: itemBrief(item, board, context),
-                      workerSummary: item.submittedSummary,
-                    }),
+            text: retryText,
             ...(reviewerModel !== null ? { modelSelection: reviewerModel } : {}),
           }).pipe(Effect.ignoreCause({ log: true }));
           return;
@@ -2703,6 +2808,7 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   activeReviewId: null,
+                  reviewRoundLimit: Math.max(latest.reviewRoundLimit, latest.reviewRound + 2),
                   releaseDecision: null,
                   releaseThreadId: null,
                   releasePromptMessageId: null,
@@ -2883,6 +2989,62 @@ export const make = Effect.gen(function* () {
 
       // Phase 2: Reuse the project's Release Agent thread (when reuseChats is on) or spawn a fresh one.
       if (item.releaseThreadId === null) {
+        // Fast-path clean zero-drift auto-releases: when auto-approval is active,
+        // the item targets the same base branch the reviewer audited, its latest
+        // non-invalid review passed, and `targetBranch` has not moved since that
+        // exact reviewed commit, fast-forward directly without another LLM pass.
+        // If `targetBranch` or `HEAD` moves concurrently, fall through to the audit.
+        if (
+          (board.releaseApproval ?? "manual") === "auto" &&
+          !item.mergePriority &&
+          !item.deployRecovery &&
+          item.releaseVersion === null &&
+          item.baseBranch !== null &&
+          item.baseBranch === targetBranch
+        ) {
+          const allReviewsForFastPath = yield* store
+            .listReviews(item.projectId)
+            .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReviewRecord> => []));
+          const latestGradedReview =
+            allReviewsForFastPath
+              .filter((entry) => entry.itemId === item.itemId && entry.status !== "invalid")
+              .toSorted((left, right) => left.round - right.round)
+              .at(-1) ?? null;
+          const reviewedCommit =
+            latestGradedReview?.status === "passed"
+              ? (latestGradedReview.reviewedCommit ?? null)
+              : null;
+          if (reviewedCommit !== null) {
+            const zeroDrift = yield* isCleanZeroDriftReviewedWorktree(boards.git, {
+              root: repositoryRoot,
+              worktree: worktreePath,
+              targetBranch,
+              reviewedCommit,
+            }).pipe(Effect.orElseSucceed(() => false));
+            if (zeroDrift) {
+              const fastLanded = yield* fastForwardTargetToWorktree(boards.git, {
+                root: repositoryRoot,
+                worktree: worktreePath,
+                targetBranch,
+                expectedHead: reviewedCommit,
+              }).pipe(Effect.result);
+              if (fastLanded._tag === "Success") {
+                if (fastLanded.success.kind === "landed") {
+                  yield* note(
+                    item,
+                    `Zero-drift fast-forward into ${targetBranch} (matches passed review commit ${reviewedCommit.slice(0, 10)}); skipped redundant Release Agent audit.`,
+                  );
+                  return yield* finalizeLanded(fastLanded.success.commit);
+                }
+                if (fastLanded.success.kind === "blocked") {
+                  yield* needsYou(item, "merge-blocked", fastLanded.success.detail);
+                  return;
+                }
+              }
+            }
+          }
+        }
+
         let reuseReleaseThreadId: ThreadId | null = null;
         let reuseExistingReleaseShell: OrchestrationThreadShell | null = null;
         const original =
@@ -3565,6 +3727,13 @@ export const make = Effect.gen(function* () {
                   ...latest,
                   status: "working",
                   attention: null,
+                  reviewRoundLimit:
+                    latest.attention?.kind === "review-cap"
+                      ? Math.max(
+                          latest.reviewRoundLimit,
+                          latest.reviewRound + Math.max(1, board.maxReviewRounds),
+                        )
+                      : latest.reviewRoundLimit,
                   promptDispatchedAt: now,
                   updatedAt: now,
                 }
