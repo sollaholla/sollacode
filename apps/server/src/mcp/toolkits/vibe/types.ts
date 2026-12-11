@@ -2,11 +2,13 @@ import {
   IsoDateTime,
   ProjectId,
   ThreadId,
+  VIBE_DEFAULT_TAGS,
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
   VibeDeployFailureCategory,
   VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
   VIBE_ITEM_DESCRIPTION_MAX_LENGTH,
   VIBE_ITEM_TITLE_MAX_LENGTH,
+  VIBE_MAX_ALLOWED_TAGS,
   VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
   VIBE_MAX_ITEM_ATTACHMENTS,
@@ -245,8 +247,16 @@ export const VibeBoardToolInput = Schema.Struct({
   tags: Schema.optional(
     Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_TAGS_PER_ITEM))),
   ).annotate({
+    description: `Optional list of curated tags for create_item or update_item. Must be chosen strictly from the board's curated allowedTags list (defaults to: ${VIBE_DEFAULT_TAGS.join(", ")}; call get_board to inspect custom board tags). Do NOT invent free-form tags or repeat itemType/priority labels (such as 'perf'/'performance', 'bug', 'feature', 'high', 'blocker') as tags.`,
+  }),
+  retagLegacy: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
     description:
-      "Optional list of short labels/tags for create_item or update_item (e.g. ['ui', 'mobile', 'auth']).",
+      "For board-wide auto_tag (when itemId is omitted): pass true to also include items carrying legacy tags outside the board's curated allowedTags list.",
+  }),
+  allowedTags: Schema.optional(
+    Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_ALLOWED_TAGS))),
+  ).annotate({
+    description: `For update_board: set a board-specific curated list of allowed tags enforced for agent tagging (1-${VIBE_MAX_ALLOWED_TAGS} tags; cannot duplicate itemType or priority labels). Pass null to reset to the default canonical tags (${VIBE_DEFAULT_TAGS.join(", ")}).`,
   }),
   attachmentIds: Schema.optional(
     Schema.NullOr(Schema.Array(NonBlank(128)).check(Schema.isMaxLength(VIBE_MAX_ITEM_ATTACHMENTS))),
@@ -258,7 +268,8 @@ export const VibeBoardToolInput = Schema.Struct({
     description: "For rename_tag: existing custom tag name to rename.",
   }),
   toTag: Schema.optional(Schema.NullOr(VibeTag)).annotate({
-    description: "For rename_tag: new custom tag name.",
+    description:
+      "For rename_tag: target tag name, which must be in the board's curated allowedTags list.",
   }),
   color: Schema.optional(Schema.NullOr(VibeTagColor)).annotate({
     description: "For rename_tag: optional badge color (or null to reset to default color).",

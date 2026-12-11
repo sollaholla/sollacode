@@ -23,7 +23,6 @@ import {
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_MAX_NOTES_PER_ITEM,
   VIBE_MAX_REVIEW_DISCIPLINES,
-  VIBE_MAX_TAGS_PER_ITEM,
   VIBE_NOTE_MAX_LENGTH,
   VIBE_PROMPT_MESSAGE_ID_PREFIX,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
@@ -92,9 +91,15 @@ import {
   findSupersedingDeployedReleaseFromMap,
   hasVibeDeployConfig,
   lowestVibeGrade,
-  resolveVibeReleaseLegacyFallbackScope,
+  normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
+  normalizeVibeHumanTags,
+  resolveVibeAllowedTags,
+  resolveVibeReleaseLegacyFallbackScope,
+  validateVibeAgentTags,
+  VIBE_RESERVED_TAG_NAMES,
   vibeItemAwaitsReviewerEditDecision,
+  vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
   vibeCanActivate,
   vibeItemHasBlockedCheckoutCommit,
@@ -284,8 +289,14 @@ export interface VibeBoardsShape {
   readonly updateBoard: (
     input: VibeBoardUpdateInput,
   ) => Effect.Effect<VibeBoardSnapshot, VibeError>;
-  readonly createItem: (input: VibeItemCreateInput) => Effect.Effect<VibeItem, VibeError>;
-  readonly updateItem: (input: VibeItemUpdateInput) => Effect.Effect<VibeItem, VibeError>;
+  readonly createItem: (
+    input: VibeItemCreateInput,
+    options?: { readonly enforceAllowedTags?: boolean },
+  ) => Effect.Effect<VibeItem, VibeError>;
+  readonly updateItem: (
+    input: VibeItemUpdateInput,
+    options?: { readonly enforceAllowedTags?: boolean },
+  ) => Effect.Effect<VibeItem, VibeError>;
   readonly moveItem: (input: VibeItemMoveInput) => Effect.Effect<VibeItem, VibeError>;
   readonly deleteItem: (itemId: VibeItemId) => Effect.Effect<void, VibeError>;
   readonly inspectReviewerEdit: (
@@ -310,7 +321,10 @@ export interface VibeBoardsShape {
     input: VibeAutoIntakeInput,
   ) => Effect.Effect<VibeAutoIntakeResult, VibeError>;
   readonly autoTag: (input: VibeAutoTagInput) => Effect.Effect<VibeAutoTagResult, VibeError>;
-  readonly renameTag: (input: VibeTagRenameInput) => Effect.Effect<VibeBoardSnapshot, VibeError>;
+  readonly renameTag: (
+    input: VibeTagRenameInput,
+    options?: { readonly enforceAllowedTags?: boolean },
+  ) => Effect.Effect<VibeBoardSnapshot, VibeError>;
   /** Recently launched auto-tag thread IDs awaiting completion/settlement. */
   readonly listTrackedAutoTagThreads: () => Effect.Effect<ReadonlyArray<ThreadId>>;
   readonly untrackAutoTagThread: (threadId: ThreadId) => Effect.Effect<void>;
@@ -845,6 +859,7 @@ export const make = Effect.gen(function* () {
         autoDequeue: true,
         reuseChats: true,
         tagStyles: {},
+        allowedTags: null,
         createdAt: now,
         updatedAt: now,
       };
@@ -1552,6 +1567,18 @@ export const make = Effect.gen(function* () {
             nextDeployPrompt = trimmed.length > 0 ? trimmed : null;
           }
         }
+        let nextAllowedTags: VibeBoard["allowedTags"] | undefined;
+        if (input.allowedTags !== undefined) {
+          if (input.allowedTags === null) {
+            nextAllowedTags = null;
+          } else {
+            const normalizedAllowed = normalizeVibeAllowedTags(input.allowedTags);
+            if (!normalizedAllowed.ok) {
+              return yield* new VibeInvalidRequestError({ detail: normalizedAllowed.detail });
+            }
+            nextAllowedTags = normalizedAllowed.tags;
+          }
+        }
         const now = yield* nowIso;
         const next: VibeStoredBoard = {
           ...board,
@@ -1585,6 +1612,7 @@ export const make = Effect.gen(function* () {
           ...(input.autoDequeue !== undefined ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats !== undefined ? { reuseChats: input.reuseChats } : {}),
           ...(input.tagStyles !== undefined ? { tagStyles: input.tagStyles } : {}),
+          ...(nextAllowedTags !== undefined ? { allowedTags: nextAllowedTags } : {}),
           updatedAt: now,
         };
         const settings = new Map<string, VibeWorkspaceSettings>();
@@ -1848,20 +1876,18 @@ export const make = Effect.gen(function* () {
       Effect.andThen(snapshot(input.projectId)),
     );
 
-  const normalizeTags = (tags: ReadonlyArray<VibeTag> | undefined): ReadonlyArray<VibeTag> => {
-    if (!tags || tags.length === 0) return [];
-    const seen = new Set<string>();
-    const result: Array<VibeTag> = [];
-    for (const raw of tags) {
-      const trimmed = raw.trim();
-      if (!trimmed) continue;
-      const key = trimmed.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      result.push(trimmed as VibeTag);
-      if (result.length >= VIBE_MAX_TAGS_PER_ITEM) break;
+  const resolveItemTags = (
+    tags: ReadonlyArray<VibeTag> | undefined,
+    boardAllowedTags: ReadonlyArray<VibeTag> | null | undefined,
+    enforceAllowedTags: boolean | undefined,
+  ): Effect.Effect<ReadonlyArray<VibeTag>, VibeInvalidRequestError> => {
+    if (!enforceAllowedTags) {
+      return Effect.succeed(normalizeVibeHumanTags(tags, boardAllowedTags));
     }
-    return result;
+    const checked = validateVibeAgentTags(tags, boardAllowedTags);
+    return checked.ok
+      ? Effect.succeed(checked.tags)
+      : Effect.fail(new VibeInvalidRequestError({ detail: checked.detail }));
   };
 
   const attachmentsDirectory = () =>
@@ -1986,7 +2012,7 @@ export const make = Effect.gen(function* () {
     releaseConflictFiles: [],
   });
 
-  const createItem: VibeBoardsShape["createItem"] = (input) =>
+  const createItem: VibeBoardsShape["createItem"] = (input, options) =>
     withLock(
       Effect.gen(function* () {
         yield* requireProject(input.projectId);
@@ -1999,6 +2025,11 @@ export const make = Effect.gen(function* () {
             detail: `A board holds at most ${VIBE_MAX_ITEMS_PER_BOARD} items. Delete finished ones to add more.`,
           });
         }
+        const resolvedTags = yield* resolveItemTags(
+          input.tags,
+          board.allowedTags,
+          options?.enforceAllowedTags,
+        );
         const bounds = yield* store
           .queuePositionBounds(input.projectId)
           .pipe(Effect.mapError(storeFailure("reading the queue")));
@@ -2020,7 +2051,7 @@ export const make = Effect.gen(function* () {
           mergePriority: false,
           itemType: input.itemType ?? null,
           priority: input.priority ?? null,
-          tags: normalizeTags(input.tags),
+          tags: resolvedTags,
           attachments,
           createdAt: now,
           updatedAt: now,
@@ -2033,7 +2064,7 @@ export const make = Effect.gen(function* () {
       Effect.map(toVibeItem),
     );
 
-  const updateItem: VibeBoardsShape["updateItem"] = (input) =>
+  const updateItem: VibeBoardsShape["updateItem"] = (input, options) =>
     withLock(
       Effect.gen(function* () {
         const item = yield* requireItem(input.itemId);
@@ -2043,6 +2074,16 @@ export const make = Effect.gen(function* () {
             detail:
               "An agent is working on this item. Edit the brief once it is done or needs you.",
           });
+        }
+
+        let resolvedTags: ReadonlyArray<VibeTag> | undefined;
+        if (input.tags !== undefined) {
+          const board = yield* ensureBoard(item.projectId);
+          resolvedTags = yield* resolveItemTags(
+            input.tags,
+            board.allowedTags,
+            options?.enforceAllowedTags,
+          );
         }
 
         const existingAttachments = item.attachments ?? [];
@@ -2070,7 +2111,7 @@ export const make = Effect.gen(function* () {
           ...(input.description !== undefined ? { description: input.description.trim() } : {}),
           ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
           ...(input.priority !== undefined ? { priority: input.priority } : {}),
-          ...(input.tags !== undefined ? { tags: normalizeTags(input.tags) } : {}),
+          ...(resolvedTags !== undefined ? { tags: resolvedTags } : {}),
           attachments: nextAttachments,
           updatedAt: now,
         };
@@ -3364,6 +3405,7 @@ export const make = Effect.gen(function* () {
               projectTitle: context.title,
               prompt,
               attachments: attachments.map((entry) => ({ id: entry.id, name: entry.name })),
+              allowedTags: resolveVibeAllowedTags(board.allowedTags),
             }),
             inputOrigin: "agent-loop",
             attachments: [...attachments],
@@ -3433,11 +3475,15 @@ export const make = Effect.gen(function* () {
 
         const context = yield* requireProject(input.projectId);
         const board = yield* ensureBoard(input.projectId);
+        const allowedTags = resolveVibeAllowedTags(board.allowedTags);
         const allItems = yield* store
           .listItems(input.projectId)
           .pipe(Effect.mapError(storeFailure("listing items")));
         const needsTags = (item: VibeItemRecord) =>
-          item.itemType == null || item.priority == null || (item.tags?.length ?? 0) === 0;
+          item.itemType == null ||
+          item.priority == null ||
+          (item.tags?.length ?? 0) === 0 ||
+          (input.retagLegacy === true && vibeItemHasLegacyTags(item.tags, allowedTags));
         const targets =
           input.itemId !== undefined
             ? allItems.filter((item) => item.itemId === input.itemId)
@@ -3447,7 +3493,9 @@ export const make = Effect.gen(function* () {
             detail:
               input.itemId !== undefined
                 ? "That item no longer exists."
-                : "Every item on this board already has tags applied.",
+                : input.retagLegacy === true
+                  ? "Every item on this board already uses curated tags and metadata."
+                  : "Every item on this board already has tags applied.",
           });
         }
         const latestModel = yield* store
@@ -3509,6 +3557,7 @@ export const make = Effect.gen(function* () {
               role: "user",
               text: vibeAutoTagPrompt({
                 projectTitle: context.title,
+                allowedTags,
                 items: targets.map((item) => ({
                   itemId: item.itemId,
                   title: item.title,
@@ -3548,13 +3597,27 @@ export const make = Effect.gen(function* () {
       }),
     );
 
-  const renameTag: VibeBoardsShape["renameTag"] = (input) =>
+  const renameTag: VibeBoardsShape["renameTag"] = (input, options) =>
     withLock(
       Effect.gen(function* () {
         yield* requireProject(input.projectId);
         const board = yield* ensureBoard(input.projectId);
         const fromLower = input.fromTag.trim().toLowerCase();
-        const toTrimmed = input.toTag.trim() as VibeTag;
+        let toTrimmed = input.toTag.trim() as VibeTag;
+        if (options?.enforceAllowedTags) {
+          const checked = validateVibeAgentTags([toTrimmed], board.allowedTags);
+          if (!checked.ok || checked.tags.length === 0) {
+            return yield* new VibeInvalidRequestError({
+              detail: checked.ok ? "toTag cannot be empty." : checked.detail,
+            });
+          }
+          toTrimmed = checked.tags[0]!;
+        } else {
+          const normalizedSingle = normalizeVibeHumanTags([toTrimmed], board.allowedTags);
+          if (normalizedSingle.length > 0) {
+            toTrimmed = normalizedSingle[0]!;
+          }
+        }
         const toLower = toTrimmed.toLowerCase();
         const now = yield* nowIso;
 
@@ -3564,8 +3627,9 @@ export const make = Effect.gen(function* () {
         for (const item of items) {
           const currentTags = item.tags ?? [];
           if (!currentTags.some((tag) => tag.trim().toLowerCase() === fromLower)) continue;
-          const replaced = normalizeTags(
+          const replaced = normalizeVibeHumanTags(
             currentTags.map((tag) => (tag.trim().toLowerCase() === fromLower ? toTrimmed : tag)),
+            board.allowedTags,
           );
           yield* store
             .saveItem({
@@ -3593,10 +3657,26 @@ export const make = Effect.gen(function* () {
           delete nextStyles[toKey];
         }
 
+        let nextAllowedTags = board.allowedTags ?? null;
+        if (
+          nextAllowedTags !== null &&
+          fromLower !== toLower &&
+          !VIBE_RESERVED_TAG_NAMES.has(toLower) &&
+          nextAllowedTags.some((tag) => tag.trim().toLowerCase() === fromLower)
+        ) {
+          const updatedAllowed = normalizeVibeAllowedTags(
+            nextAllowedTags.map((tag) => (tag.trim().toLowerCase() === fromLower ? toLower : tag)),
+          );
+          if (updatedAllowed.ok) {
+            nextAllowedTags = updatedAllowed.tags;
+          }
+        }
+
         yield* store
           .saveBoard({
             ...board,
             tagStyles: nextStyles,
+            allowedTags: nextAllowedTags,
             updatedAt: now,
           })
           .pipe(Effect.mapError(storeFailure("saving tag styles")));

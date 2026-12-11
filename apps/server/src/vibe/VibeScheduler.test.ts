@@ -5835,6 +5835,146 @@ describe("VibeBoards", () => {
   });
 
   it.effect(
+    "enforces board curated allowed tags for agent writes while supporting custom board tags and legacy items",
+    () => {
+      const world = newWorld();
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+
+        // Agent create_item normalizes case and safe aliases onto canonical default tags.
+        const aliased = yield* boards.createItem(
+          {
+            projectId,
+            title: "Add E2E check for navbar",
+            description: "Cover responsive menu.",
+            itemType: "feature",
+            priority: "medium",
+            tags: ["UI" as VibeTag, "qa" as VibeTag, "frontend" as VibeTag],
+          },
+          { enforceAllowedTags: true },
+        );
+        assert.deepStrictEqual(aliased.tags, ["ui", "testing"]);
+
+        // Agent create_item rejects arbitrary tags and itemType/priority duplicates.
+        const rejectedCreate = yield* boards
+          .createItem(
+            {
+              projectId,
+              title: "Optimize terrain mesh",
+              description: "Reduce frame time.",
+              tags: ["performance" as VibeTag, "collision" as VibeTag],
+            },
+            { enforceAllowedTags: true },
+          )
+          .pipe(Effect.flip);
+        assert.strictEqual(rejectedCreate._tag, "VibeInvalidRequestError");
+        assert.include(rejectedCreate.message, '"performance"');
+        assert.include(rejectedCreate.message, '"collision"');
+        assert.include(rejectedCreate.message, "itemType or priority");
+
+        // Agent update_item rejects disallowed tags too.
+        const rejectedUpdate = yield* boards
+          .updateItem(
+            {
+              itemId: aliased.itemId,
+              tags: ["hygiene" as VibeTag],
+            },
+            { enforceAllowedTags: true },
+          )
+          .pipe(Effect.flip);
+        assert.strictEqual(rejectedUpdate._tag, "VibeInvalidRequestError");
+        assert.include(rejectedUpdate.message, '"hygiene"');
+
+        // Agent rename_tag rejects disallowed target tags, while allowing consolidation into curated tags.
+        const legacyItem = yield* boards.createItem({
+          projectId,
+          title: "Existing item with legacy tags",
+          description: "Created before curated tags.",
+          itemType: "bug",
+          priority: "high",
+          tags: ["collision" as VibeTag, "physics" as VibeTag],
+        });
+        const rejectedRename = yield* boards
+          .renameTag(
+            {
+              projectId,
+              fromTag: "collision" as VibeTag,
+              toTag: "arbitrary-new-tag" as VibeTag,
+            },
+            { enforceAllowedTags: true },
+          )
+          .pipe(Effect.flip);
+        assert.strictEqual(rejectedRename._tag, "VibeInvalidRequestError");
+
+        // Human (non-enforced) edits can remove one legacy tag while another legacy tag remains.
+        const humanEdited = yield* boards.updateItem({
+          itemId: legacyItem.itemId,
+          tags: ["physics" as VibeTag],
+        });
+        assert.deepStrictEqual(humanEdited.tags, ["physics"]);
+
+        // Board-wide autoTag with retagLegacy=true picks up items carrying legacy tags and includes allowed tags in the prompt.
+        const retagRun = yield* boards.autoTag({ projectId, retagLegacy: true });
+        assert.strictEqual(retagRun.itemCount, 1);
+        const retagTurn = lastTurnStart(world);
+        assert.include(retagTurn.message.text, legacyItem.itemId);
+        assert.include(retagTurn.message.text, "legacy tags to replace: physics");
+        assert.include(retagTurn.message.text, "`ui`, `ux`, `mobile`");
+        assert.notInclude(retagTurn.message.text, aliased.itemId);
+
+        // Board settings reject reserved itemType/priority tags in custom allowedTags.
+        const badBoardTags = yield* boards
+          .updateBoard({
+            projectId,
+            allowedTags: ["rendering" as VibeTag, "perf" as VibeTag],
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(badBoardTags._tag, "VibeInvalidRequestError");
+        assert.include(badBoardTags.message, "itemType or priority");
+
+        // Custom board allowedTags persist and govern agent create_item, rename_tag, and autoIntake prompts.
+        const configured = yield* boards.updateBoard({
+          projectId,
+          allowedTags: ["Rendering" as VibeTag, "Shaders" as VibeTag, "rendering" as VibeTag],
+        });
+        assert.deepStrictEqual(configured.board.allowedTags, ["rendering", "shaders"]);
+
+        const customTagged = yield* boards.createItem(
+          {
+            projectId,
+            title: "Fix cloud shader",
+            description: "Banding at horizon.",
+            tags: ["SHADERS" as VibeTag],
+          },
+          { enforceAllowedTags: true },
+        );
+        assert.deepStrictEqual(customTagged.tags, ["shaders"]);
+
+        // Renaming a curated tag keeps board.allowedTags in sync.
+        const renamedBoard = yield* boards.renameTag({
+          projectId,
+          fromTag: "shaders" as VibeTag,
+          toTag: "materials" as VibeTag,
+        });
+        assert.deepStrictEqual(renamedBoard.board.allowedTags, ["rendering", "materials"]);
+
+        // Auto-intake prompt lists the board's custom allowed tags.
+        const intake = yield* boards.autoIntake({
+          projectId,
+          prompt: "Fix specular artifacts on wet rock.",
+        });
+        const intakeTurn = lastTurnStart(world);
+        assert.strictEqual(intakeTurn.threadId, intake.threadId);
+        assert.include(intakeTurn.message.text, "`rendering`, `materials`");
+
+        // Passing null resets board.allowedTags back to default canonical tags.
+        const reset = yield* boards.updateBoard({ projectId, allowedTags: null });
+        assert.strictEqual(reset.board.allowedTags, null);
+      }).pipe(Effect.provide(makeLayer(world)));
+    },
+  );
+
+  it.effect(
     "clears needs-you automatically when the user resumes the chat or switches the Builder model",
     () => {
       const world = newWorld();

@@ -679,3 +679,216 @@ it.effect(
       );
     }),
 );
+
+it.effect(
+  "vibe_board enforces curated allowed tags on create_item, update_item, and rename_tag and surfaces allowedTags on get_board",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("item-1");
+      const calls: Array<{
+        readonly op: string;
+        readonly enforceAllowedTags: boolean | undefined;
+        readonly payload: unknown;
+      }> = [];
+      const baseItem: VibeItem = {
+        itemId,
+        projectId,
+        title: "Polish filter bar",
+        description: "",
+        status: "queued",
+        position: 0,
+        workerThreadId: null,
+        advisorThreadId: null,
+        workspaceKind: null,
+        branch: null,
+        baseBranch: null,
+        worktreePath: null,
+        reviewRound: 0,
+        reviewRoundLimit: 6,
+        submittedSummary: null,
+        attention: null,
+        mergedCommit: null,
+        releaseThreadId: null,
+        releaseDecision: null,
+        releaseSummary: null,
+        releaseVersion: null,
+        mergePriority: false,
+        tags: ["ui"],
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+        startedAt: null,
+        completedAt: null,
+      };
+      const baseBoard = {
+        projectId,
+        status: "running" as const,
+        maxConcurrentAgents: 1,
+        targetGrade: "A" as const,
+        maxReviewRounds: 6,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "auto" as const,
+        targetBranch: null,
+        autoReleaseReview: true,
+        deployMode: "manual" as const,
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        tagStyles: {},
+        allowedTags: ["rendering", "shaders"] as ReadonlyArray<
+          NonNullable<VibeItem["tags"]>[number]
+        >,
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      };
+
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("vibe-intake:project-acme:abc"),
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "history"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          snapshot: () =>
+            Effect.succeed({
+              board: baseBoard,
+              items: [baseItem],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            }),
+          createItem: (input, options) => {
+            calls.push({
+              op: "create_item",
+              enforceAllowedTags: options?.enforceAllowedTags,
+              payload: input,
+            });
+            if (input.tags?.includes("performance" as never)) {
+              return Effect.fail(
+                new VibeInvalidRequestError({
+                  detail:
+                    'Disallowed tag(s): "performance". Allowed tags for this board: rendering, shaders.',
+                }),
+              );
+            }
+            return Effect.succeed({ ...baseItem, tags: input.tags ?? [] });
+          },
+          updateItem: (input, options) => {
+            calls.push({
+              op: "update_item",
+              enforceAllowedTags: options?.enforceAllowedTags,
+              payload: input,
+            });
+            return Effect.succeed({ ...baseItem, tags: input.tags ?? baseItem.tags ?? [] });
+          },
+          renameTag: (input, options) => {
+            calls.push({
+              op: "rename_tag",
+              enforceAllowedTags: options?.enforceAllowedTags,
+              payload: input,
+            });
+            return Effect.succeed({
+              board: baseBoard,
+              items: [baseItem],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            });
+          },
+          autoTag: (input) => {
+            calls.push({ op: "auto_tag", enforceAllowedTags: undefined, payload: input });
+            return Effect.succeed({
+              threadId: ThreadId.make("vibe-tag:project-acme:1"),
+              itemCount: 1 as never,
+            });
+          },
+          updateBoard: (input) => {
+            calls.push({ op: "update_board", enforceAllowedTags: undefined, payload: input });
+            return Effect.succeed({
+              board: { ...baseBoard, allowedTags: input.allowedTags ?? null },
+              items: [baseItem],
+              notes: [],
+              reviews: [],
+              recentReleases: [],
+              usesWorktrees: true,
+              baseBranch: "main",
+              availableBranches: ["main"],
+            });
+          },
+        }),
+      );
+
+      const boardRes = yield* handleVibeBoard({ action: "get_board" }).pipe(Effect.provide(layer));
+      assert.include(boardRes.detail, "allowedTags=[rendering, shaders]");
+
+      yield* handleVibeBoard({
+        action: "create_item",
+        title: "Fix lighting",
+        tags: ["rendering" as never],
+      }).pipe(Effect.provide(layer));
+
+      const rejected = yield* handleVibeBoard({
+        action: "create_item",
+        title: "Speed up lighting",
+        tags: ["performance" as never],
+      }).pipe(Effect.provide(layer), Effect.flip);
+      assert.strictEqual(rejected._tag, "VibeToolError");
+      assert.include(rejected.message, 'Disallowed tag(s): "performance"');
+
+      yield* handleVibeBoard({
+        action: "update_item",
+        itemId,
+        tags: ["shaders" as never],
+      }).pipe(Effect.provide(layer));
+
+      yield* handleVibeBoard({
+        action: "rename_tag",
+        fromTag: "legacy-lighting" as never,
+        toTag: "rendering" as never,
+      }).pipe(Effect.provide(layer));
+
+      yield* handleVibeBoard({
+        action: "auto_tag",
+        retagLegacy: true,
+      }).pipe(Effect.provide(layer));
+
+      yield* handleVibeBoard({
+        action: "update_board",
+        allowedTags: ["rendering", "shaders", "ui"] as never,
+      }).pipe(Effect.provide(layer));
+
+      assert.strictEqual(calls[0]?.op, "create_item");
+      assert.strictEqual(calls[0]?.enforceAllowedTags, true);
+      assert.strictEqual(calls[2]?.op, "update_item");
+      assert.strictEqual(calls[2]?.enforceAllowedTags, true);
+      assert.strictEqual(calls[3]?.op, "rename_tag");
+      assert.strictEqual(calls[3]?.enforceAllowedTags, true);
+      assert.deepStrictEqual(calls[4]?.payload, { projectId, retagLegacy: true });
+      assert.deepStrictEqual(calls[5]?.payload, {
+        projectId,
+        allowedTags: ["rendering", "shaders", "ui"],
+      });
+    }),
+);

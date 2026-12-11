@@ -14,7 +14,15 @@ import {
   type VibeTagStyle,
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
-import { CheckIcon, PencilIcon, RotateCcwIcon, TagIcon, XIcon } from "lucide-react";
+import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
+import {
+  CheckIcon,
+  PencilIcon,
+  RotateCcwIcon,
+  SlidersHorizontalIcon,
+  TagIcon,
+  XIcon,
+} from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
@@ -104,8 +112,10 @@ export function VibeTagFilterBar({
   items,
   filteredCount,
   tagStyles,
+  allowedTags,
   filter,
   onChangeFilter,
+  onOpenManageTags,
   mobilePopupOpen,
   onMobilePopupOpenChange,
 }: {
@@ -114,8 +124,10 @@ export function VibeTagFilterBar({
   readonly items: ReadonlyArray<VibeItem>;
   readonly filteredCount: number;
   readonly tagStyles: VibeTagStylesMap | undefined;
+  readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly filter: VibeTagFilterState;
   readonly onChangeFilter: (next: VibeTagFilterState) => void;
+  readonly onOpenManageTags?: (() => void) | undefined;
   readonly mobilePopupOpen?: boolean;
   readonly onMobilePopupOpenChange?: (open: boolean) => void;
 }) {
@@ -130,6 +142,12 @@ export function VibeTagFilterBar({
   const [colorDraft, setColorDraft] = useState<VibeTagColor | null>(null);
   const [saving, setSaving] = useState(false);
   const [desktopShowAll, setDesktopShowAll] = useState(false);
+
+  const effectiveAllowedTags = useMemo(() => resolveVibeAllowedTags(allowedTags), [allowedTags]);
+  const allowedTagSet = useMemo(
+    () => new Set(effectiveAllowedTags.map((tag) => tag.toLowerCase())),
+    [effectiveAllowedTags],
+  );
 
   const counts = useMemo(() => {
     const priorities = new Map<VibeItemPriority, number>();
@@ -417,6 +435,7 @@ export function VibeTagFilterBar({
   ) => {
     const { lower, display, count, presentation } = entry;
     const selected = filter.tags.has(lower);
+    const isLegacy = !allowedTagSet.has(lower);
     const collapsedOnDesktop =
       !inPopup && !desktopShowAll && index >= DESKTOP_VISIBLE_CUSTOM_LIMIT && !selected;
     return (
@@ -425,6 +444,7 @@ export function VibeTagFilterBar({
         className={cn(
           "inline-flex min-w-0 max-w-full items-center rounded-full border text-[11px] font-medium transition-opacity",
           presentation.badgeClassName,
+          isLegacy && "border-dashed",
           selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
           activeFilter && !selected && "opacity-55 hover:opacity-95",
           collapsedOnDesktop && "hidden",
@@ -439,7 +459,12 @@ export function VibeTagFilterBar({
             inPopup ? "py-1" : "py-0.5",
           )}
         >
-          <span className="min-w-0 truncate" title={display}>
+          <span
+            className="min-w-0 truncate"
+            title={
+              isLegacy ? `${display} (legacy tag — not in this board's curated list)` : display
+            }
+          >
             {display}
           </span>
           <span className="shrink-0 rounded-full bg-background/55 px-1.5 text-[10px] font-semibold tabular-nums">
@@ -501,6 +526,18 @@ export function VibeTagFilterBar({
             className="inline-flex shrink-0 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             {desktopShowAll ? "Less" : `+${hiddenCustomCount} more`}
+          </button>
+        ) : null}
+
+        {onOpenManageTags ? (
+          <button
+            type="button"
+            aria-label="Manage curated tags"
+            onClick={onOpenManageTags}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <SlidersHorizontalIcon className="size-2.5" aria-hidden="true" />
+            <span>Manage</span>
           </button>
         ) : null}
 
@@ -602,21 +639,38 @@ export function VibeTagFilterBar({
             ) : null}
           </DialogPanel>
           <DialogFooter className="flex-row flex-wrap items-center justify-between gap-2">
-            {activeFilter ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => onChangeFilter(EMPTY_VIBE_TAG_FILTER)}
-              >
-                <XIcon className="size-3.5" />
-                Clear ({filteredCount}/{items.length})
-              </Button>
-            ) : (
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {items.length} {items.length === 1 ? "item" : "items"}
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeFilter ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => onChangeFilter(EMPTY_VIBE_TAG_FILTER)}
+                >
+                  <XIcon className="size-3.5" />
+                  Clear ({filteredCount}/{items.length})
+                </Button>
+              ) : (
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {items.length} {items.length === 1 ? "item" : "items"}
+                </span>
+              )}
+              {onOpenManageTags ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  aria-label="Manage curated tags"
+                  onClick={() => {
+                    onMobilePopupOpenChange?.(false);
+                    onOpenManageTags();
+                  }}
+                >
+                  <SlidersHorizontalIcon className="size-3" aria-hidden="true" />
+                  Manage tags
+                </Button>
+              ) : null}
+            </div>
             <Button
               ref={filterDoneRef}
               type="button"
@@ -682,6 +736,37 @@ export function VibeTagFilterBar({
                   }}
                 />
               </div>
+
+              {editing.kind === "tag" ? (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[11px] font-medium text-muted-foreground">
+                    Merge into curated tag
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {effectiveAllowedTags
+                      .filter((tag) => tag.toLowerCase() !== editing.key)
+                      .map((tag) => {
+                        const selected = nameDraft.trim().toLowerCase() === tag.toLowerCase();
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => setNameDraft(tag)}
+                            className={cn(
+                              "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition-opacity",
+                              resolveCustomTagPresentation(tag, tagStyles).badgeClassName,
+                              selected
+                                ? "ring-2 ring-primary/60 ring-offset-1 ring-offset-background"
+                                : "opacity-80 hover:opacity-100",
+                            )}
+                          >
+                            {tag}
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              ) : null}
 
               <div className="flex flex-col gap-1.5">
                 <span className="text-xs font-medium text-foreground">Color</span>

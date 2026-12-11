@@ -1,7 +1,14 @@
 import {
+  VIBE_DEFAULT_TAGS,
   VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH,
   VIBE_GRADES,
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
+  VIBE_MAX_ALLOWED_TAGS,
   VIBE_MAX_DEPLOY_WORKFLOW_FILES,
+  VIBE_MAX_TAGS_PER_ITEM,
+  VIBE_TAG_MAX_LENGTH,
+  type VibeDefaultTag,
   type VibeDeployWorkflowFile,
   type VibeDisciplineGrade,
   type VibeGrade,
@@ -9,6 +16,7 @@ import {
   type VibeItemId,
   type VibeItemStatus,
   type VibeReleaseHistoryEntry,
+  type VibeTag,
 } from "@t3tools/contracts";
 
 export function hasUnacknowledgedDeployFailure(
@@ -458,4 +466,271 @@ export function normalizeVibeDeployWorkflowFiles(
     }
   }
   return { ok: true, files: normalized };
+}
+
+/** Structured itemType and priority labels that must not be duplicated as board tags. */
+export const VIBE_RESERVED_TAG_NAMES: ReadonlySet<string> = new Set<string>([
+  ...VIBE_ITEM_TYPES,
+  ...VIBE_ITEM_PRIORITIES,
+]);
+
+/** Labels that duplicate structured `itemType` or `priority` fields when agents pass them as tags. */
+const VIBE_REDUNDANT_METADATA_TAG_NAMES: ReadonlySet<string> = new Set<string>([
+  ...VIBE_RESERVED_TAG_NAMES,
+  "performance",
+  "documentation",
+  "refactoring",
+  "bugfix",
+  "defect",
+  "enhancement",
+  "critical",
+  "urgent",
+  "p0",
+  "p1",
+  "p2",
+  "p3",
+]);
+
+/** Unambiguous aliases mapped onto default canonical tags when the target tag is enabled on the board. */
+export const VIBE_DEFAULT_TAG_ALIASES: Readonly<Record<string, VibeDefaultTag>> = {
+  frontend: "ui",
+  "front-end": "ui",
+  css: "ui",
+  layout: "ui",
+  a11y: "ux",
+  accessibility: "ux",
+  design: "ux",
+  usability: "ux",
+  ios: "mobile",
+  android: "mobile",
+  "react-native": "mobile",
+  server: "backend",
+  "back-end": "backend",
+  rpc: "api",
+  rest: "api",
+  graphql: "api",
+  mcp: "api",
+  websocket: "api",
+  ws: "api",
+  authentication: "auth",
+  authorization: "auth",
+  oauth: "auth",
+  login: "auth",
+  sso: "auth",
+  db: "data",
+  database: "data",
+  sql: "data",
+  sqlite: "data",
+  persistence: "data",
+  storage: "data",
+  devops: "infra",
+  infrastructure: "infra",
+  ci: "infra",
+  cd: "infra",
+  deploy: "infra",
+  deployment: "infra",
+  build: "infra",
+  packaging: "infra",
+  qa: "testing",
+  test: "testing",
+  tests: "testing",
+  e2e: "testing",
+  unit: "testing",
+  sec: "security",
+  privacy: "security",
+  permissions: "security",
+};
+
+/** Returns the board's effective curated tag list, falling back to `VIBE_DEFAULT_TAGS`. */
+export function resolveVibeAllowedTags(
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<VibeTag> {
+  if (!allowedTags || allowedTags.length === 0) {
+    return VIBE_DEFAULT_TAGS;
+  }
+  const seen = new Set<string>();
+  const resolved: Array<VibeTag> = [];
+  for (const raw of allowedTags) {
+    const cleaned = raw.trim().toLowerCase();
+    if (!cleaned || cleaned.length > VIBE_TAG_MAX_LENGTH || containsControlChar(cleaned)) continue;
+    if (seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    resolved.push(cleaned as VibeTag);
+    if (resolved.length >= VIBE_MAX_ALLOWED_TAGS) break;
+  }
+  return resolved.length > 0 ? resolved : VIBE_DEFAULT_TAGS;
+}
+
+/** True when `tag` matches one of the board's effective curated tags (case-insensitive). */
+export function isVibeTagAllowed(
+  tag: string,
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): boolean {
+  const key = tag.trim().toLowerCase();
+  if (!key) return false;
+  return resolveVibeAllowedTags(allowedTags).some((entry) => entry.toLowerCase() === key);
+}
+
+/** True when any tag in `tags` is outside the board's effective curated tag list. */
+export function vibeItemHasLegacyTags(
+  tags: ReadonlyArray<string> | null | undefined,
+  allowedTags: ReadonlyArray<string> | null | undefined,
+): boolean {
+  if (!tags || tags.length === 0) return false;
+  const allowedSet = new Set(
+    resolveVibeAllowedTags(allowedTags).map((entry) => entry.toLowerCase()),
+  );
+  return tags.some((tag) => {
+    const key = tag.trim().toLowerCase();
+    return key.length > 0 && !allowedSet.has(key);
+  });
+}
+
+/** Validates, lowercases, deduplicates, and bounds a board-level curated `allowedTags` list. */
+export function normalizeVibeAllowedTags(
+  tags: ReadonlyArray<string>,
+):
+  | { readonly ok: true; readonly tags: ReadonlyArray<VibeTag> }
+  | { readonly ok: false; readonly detail: string } {
+  const seen = new Set<string>();
+  const normalized: Array<VibeTag> = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      return { ok: false, detail: "Allowed tags cannot contain empty values." };
+    }
+    if (containsControlChar(trimmed)) {
+      return { ok: false, detail: `Tag "${trimmed}" cannot contain control characters.` };
+    }
+    if (trimmed.length > VIBE_TAG_MAX_LENGTH) {
+      return {
+        ok: false,
+        detail: `Tag "${trimmed.slice(0, 32)}…" exceeds the ${VIBE_TAG_MAX_LENGTH}-character limit.`,
+      };
+    }
+    const lower = trimmed.toLowerCase();
+    if (VIBE_RESERVED_TAG_NAMES.has(lower)) {
+      return {
+        ok: false,
+        detail: `Tag "${lower}" duplicates an itemType or priority label and cannot be added as a tag.`,
+      };
+    }
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    normalized.push(lower as VibeTag);
+    if (normalized.length > VIBE_MAX_ALLOWED_TAGS) {
+      return {
+        ok: false,
+        detail: `At most ${VIBE_MAX_ALLOWED_TAGS} allowed tags can be configured per board.`,
+      };
+    }
+  }
+  if (normalized.length === 0) {
+    return {
+      ok: false,
+      detail: "At least one allowed tag is required (or pass null to reset to defaults).",
+    };
+  }
+  return { ok: true, tags: normalized };
+}
+
+/**
+ * Validates and normalizes agent-supplied tags against the board's effective allowed tag list.
+ * Case-insensitive matches and safe aliases (when their canonical target is allowed) map cleanly;
+ * unknown tags or itemType/priority duplicates are rejected with an actionable error listing the allowed tags.
+ */
+export function validateVibeAgentTags(
+  tags: ReadonlyArray<string> | undefined,
+  boardAllowedTags: ReadonlyArray<string> | null | undefined,
+):
+  | { readonly ok: true; readonly tags: ReadonlyArray<VibeTag> }
+  | {
+      readonly ok: false;
+      readonly invalidTags: ReadonlyArray<string>;
+      readonly redundantTags: ReadonlyArray<string>;
+      readonly allowedTags: ReadonlyArray<VibeTag>;
+      readonly detail: string;
+    } {
+  const effectiveAllowed = resolveVibeAllowedTags(boardAllowedTags);
+  if (!tags || tags.length === 0) {
+    return { ok: true, tags: [] };
+  }
+  const allowedByLower = new Map<string, VibeTag>(
+    effectiveAllowed.map((entry) => [entry.toLowerCase(), entry]),
+  );
+  const seenAccepted = new Set<string>();
+  const accepted: Array<VibeTag> = [];
+  const seenInvalid = new Set<string>();
+  const invalidTags: Array<string> = [];
+  const redundantTags: Array<string> = [];
+
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    const direct = allowedByLower.get(key);
+    const aliasTarget = direct ? undefined : VIBE_DEFAULT_TAG_ALIASES[key];
+    const resolved = direct ?? (aliasTarget ? allowedByLower.get(aliasTarget) : undefined);
+
+    if (resolved) {
+      const resolvedKey = resolved.toLowerCase();
+      if (!seenAccepted.has(resolvedKey) && accepted.length < VIBE_MAX_TAGS_PER_ITEM) {
+        seenAccepted.add(resolvedKey);
+        accepted.push(resolved);
+      }
+      continue;
+    }
+
+    if (!seenInvalid.has(key)) {
+      seenInvalid.add(key);
+      invalidTags.push(trimmed);
+      if (VIBE_REDUNDANT_METADATA_TAG_NAMES.has(key)) {
+        redundantTags.push(trimmed);
+      }
+    }
+  }
+
+  if (invalidTags.length > 0) {
+    const invalidList = invalidTags.map((tag) => `"${tag}"`).join(", ");
+    const allowedList = effectiveAllowed.join(", ");
+    const redundantHint =
+      redundantTags.length > 0
+        ? ` Use the structured itemType or priority fields instead of duplicating them as tags (${redundantTags.map((tag) => `"${tag}"`).join(", ")}).`
+        : "";
+    return {
+      ok: false,
+      invalidTags,
+      redundantTags,
+      allowedTags: effectiveAllowed,
+      detail: `Disallowed tag(s): ${invalidList}. Allowed tags for this board: ${allowedList}.${redundantHint}`,
+    };
+  }
+
+  return { ok: true, tags: accepted };
+}
+
+/**
+ * Normalizes human-edited item tags: trims, deduplicates case-insensitively, canonicalizes
+ * casing when a tag matches the board's curated list, and preserves legacy tags without error.
+ */
+export function normalizeVibeHumanTags(
+  tags: ReadonlyArray<string> | undefined,
+  boardAllowedTags?: ReadonlyArray<string> | null | undefined,
+): ReadonlyArray<VibeTag> {
+  if (!tags || tags.length === 0) return [];
+  const allowedByLower = new Map<string, VibeTag>(
+    resolveVibeAllowedTags(boardAllowedTags).map((entry) => [entry.toLowerCase(), entry]),
+  );
+  const seen = new Set<string>();
+  const result: Array<VibeTag> = [];
+  for (const raw of tags) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push((allowedByLower.get(key) ?? trimmed) as VibeTag);
+    if (result.length >= VIBE_MAX_TAGS_PER_ITEM) break;
+  }
+  return result;
 }

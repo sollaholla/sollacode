@@ -21,8 +21,10 @@ import {
 } from "@t3tools/contracts";
 import {
   lowestVibeGrade,
+  resolveVibeAllowedTags,
   vibeGradeMeetsTarget,
   vibeItemAwaitsReviewerEditDecision,
+  vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
   vibeItemHasBlockedCheckoutCommit,
   vibeReviewPasses,
@@ -509,6 +511,7 @@ export function VibeItemDetailPanel({
   notes,
   reviews,
   tagStyles,
+  allowedTags,
   autoTagRunning,
   mobileLayoutOverride,
   onOpenRelease,
@@ -524,6 +527,7 @@ export function VibeItemDetailPanel({
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
   readonly tagStyles?: VibeTagStylesMap | undefined;
+  readonly allowedTags?: ReadonlyArray<VibeTag> | null | undefined;
   readonly autoTagRunning?: boolean | undefined;
   /** Keeps the detail surface in place while Release is above it. */
   readonly mobileLayoutOverride?: boolean | undefined;
@@ -944,6 +948,19 @@ export function VibeItemDetailPanel({
   const badge = statusMeta(item);
   const itemAttachments = item.attachments ?? [];
   const itemTags = item.tags ?? [];
+  const effectiveAllowedTags = useMemo(() => resolveVibeAllowedTags(allowedTags), [allowedTags]);
+  const allowedTagByLower = useMemo(
+    () => new Map(effectiveAllowedTags.map((tag) => [tag.toLowerCase(), tag])),
+    [effectiveAllowedTags],
+  );
+  const hasLegacyTags = useMemo(
+    () => vibeItemHasLegacyTags(itemTags, effectiveAllowedTags),
+    [effectiveAllowedTags, itemTags],
+  );
+  const availableCuratedTags = useMemo(() => {
+    const present = new Set(itemTags.map((tag) => tag.trim().toLowerCase()));
+    return effectiveAllowedTags.filter((tag) => !present.has(tag.toLowerCase()));
+  }, [effectiveAllowedTags, itemTags]);
   const markdownCwd = item.worktreePath ?? workspaceRoot;
   const activeThreadRef = useMemo(
     () => (item.workerThreadId ? scopeThreadRef(environmentId, item.workerThreadId) : undefined),
@@ -995,12 +1012,13 @@ export function VibeItemDetailPanel({
   async function handleAddTag(raw: string) {
     const cleaned = raw.trim();
     if (!cleaned || itemTags.length >= VIBE_MAX_TAGS_PER_ITEM) return;
-    if (itemTags.some((existing) => existing.toLowerCase() === cleaned.toLowerCase())) {
+    const canonical = allowedTagByLower.get(cleaned.toLowerCase()) ?? (cleaned as VibeTag);
+    if (itemTags.some((existing) => existing.toLowerCase() === canonical.toLowerCase())) {
       setTagDraft("");
       return;
     }
     setTagDraft("");
-    await handleUpdateMetadata({ tags: [...itemTags, cleaned as VibeTag] });
+    await handleUpdateMetadata({ tags: [...itemTags, canonical] });
   }
 
   async function handleAddAttachmentFiles(files: ReadonlyArray<File>) {
@@ -1826,7 +1844,7 @@ export function VibeItemDetailPanel({
                   Tags
                 </h3>
               </div>
-              {!item.itemType || !item.priority || itemTags.length === 0 ? (
+              {!item.itemType || !item.priority || itemTags.length === 0 || hasLegacyTags ? (
                 <Tooltip>
                   <TooltipTrigger
                     render={
@@ -1868,7 +1886,11 @@ export function VibeItemDetailPanel({
                     <SparklesIcon className="size-3.5" />
                   </TooltipTrigger>
                   <TooltipPopup>
-                    {autoTagRunning ? "Auto-apply is already running…" : "Auto-apply"}
+                    {autoTagRunning
+                      ? "Auto-apply is already running…"
+                      : hasLegacyTags && item.itemType && item.priority
+                        ? "Normalize legacy tags with AI"
+                        : "Auto-apply"}
                   </TooltipPopup>
                 </Tooltip>
               ) : null}
@@ -1954,29 +1976,34 @@ export function VibeItemDetailPanel({
                   {resolveItemTypePresentation(item.itemType, tagStyles).label}
                 </span>
               ) : null}
-              {itemTags.map((tag) => (
-                <span
-                  key={tag}
-                  className={cn(
-                    "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                    vibeCustomTagClassName(tag, tagStyles),
-                  )}
-                >
-                  <span className="min-w-0 truncate">{tag}</span>
-                  <button
-                    type="button"
-                    aria-label={`Remove tag ${tag}`}
-                    onClick={() =>
-                      void handleUpdateMetadata({
-                        tags: itemTags.filter((entry) => entry !== tag),
-                      })
-                    }
-                    className="grid size-4 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100"
+              {itemTags.map((tag) => {
+                const isLegacy = !allowedTagByLower.has(tag.trim().toLowerCase());
+                return (
+                  <span
+                    key={tag}
+                    title={isLegacy ? "Legacy tag — not in this board's curated list" : undefined}
+                    className={cn(
+                      "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                      vibeCustomTagClassName(tag, tagStyles),
+                      isLegacy && "border-dashed",
+                    )}
                   >
-                    <XIcon className="size-2.5" />
-                  </button>
-                </span>
-              ))}
+                    <span className="min-w-0 truncate">{tag}</span>
+                    <button
+                      type="button"
+                      aria-label={`Remove tag ${tag}`}
+                      onClick={() =>
+                        void handleUpdateMetadata({
+                          tags: itemTags.filter((entry) => entry !== tag),
+                        })
+                      }
+                      className="grid size-4 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100"
+                    >
+                      <XIcon className="size-2.5" />
+                    </button>
+                  </span>
+                );
+              })}
               {itemTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
                 <input
                   type="text"
@@ -1997,6 +2024,26 @@ export function VibeItemDetailPanel({
                 />
               ) : null}
             </div>
+            {availableCuratedTags.length > 0 && itemTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
+              <div
+                role="group"
+                aria-label="Curated tags"
+                className="flex flex-wrap items-center gap-1"
+              >
+                {availableCuratedTags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    aria-label={`Add tag ${tag}`}
+                    onClick={() => void handleAddTag(tag)}
+                    className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
+                  >
+                    <PlusIcon className="size-2.5 opacity-70" aria-hidden="true" />
+                    <span>{tag}</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </section>
 
           {/* Brief (Markdown rendered) */}

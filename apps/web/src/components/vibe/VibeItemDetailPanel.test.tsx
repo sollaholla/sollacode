@@ -207,6 +207,7 @@ async function renderPanel({
   onOpenDeployHistory,
   activationHold,
   tagStyles,
+  allowedTags,
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
@@ -217,6 +218,7 @@ async function renderPanel({
   readonly onOpenDeployHistory?: ComponentProps<typeof VibeItemDetailPanel>["onOpenDeployHistory"];
   readonly activationHold?: string | null;
   readonly tagStyles?: VibeTagStylesMap;
+  readonly allowedTags?: ReadonlyArray<VibeTag> | null;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -241,6 +243,7 @@ async function renderPanel({
             onOpenDeployHistory={onOpenDeployHistory}
             activationHold={activationHold ?? null}
             tagStyles={tagStyles}
+            allowedTags={allowedTags}
           />
         </TooltipProvider>,
       );
@@ -2180,6 +2183,74 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       expect(clampedBody?.className).toContain("line-clamp-3");
     } finally {
       await longAttentionPanel.unmount();
+    }
+  });
+
+  it("displays curated tag quick-picks, marks legacy tags gracefully, and keeps tag pills compact", async () => {
+    const item = makeItem({
+      itemType: "bug",
+      priority: "high",
+      tags: ["collision", "ui"] as ReadonlyArray<VibeTag>,
+    });
+    const { container, unmount } = await renderPanel({
+      item,
+      allowedTags: ["ui", "backend", "testing"] as ReadonlyArray<VibeTag>,
+    });
+    try {
+      // Legacy tag renders with dashed border and remains removable.
+      const legacyChip = Array.from(container.querySelectorAll("span")).find(
+        (el) =>
+          el.getAttribute("title")?.includes("Legacy tag") && el.textContent?.includes("collision"),
+      );
+      expect(legacyChip).toBeDefined();
+      expect(legacyChip?.classList.contains("border-dashed")).toBe(true);
+      expect(container.querySelector('button[aria-label="Remove tag collision"]')).not.toBeNull();
+
+      // Auto-apply sparkle button stays available when legacy tags are present.
+      expect(container.querySelector('button[aria-label="Auto-apply tags"]')).not.toBeNull();
+
+      // Curated quick-pick strip lists remaining allowed tags (excluding already-applied "ui") without 44px bloat.
+      const curatedGroup = container.querySelector('[role="group"][aria-label="Curated tags"]');
+      expect(curatedGroup).not.toBeNull();
+      const quickButtons = Array.from(curatedGroup!.querySelectorAll<HTMLButtonElement>("button"));
+      expect(quickButtons.map((btn) => btn.getAttribute("aria-label"))).toEqual([
+        "Add tag backend",
+        "Add tag testing",
+      ]);
+      for (const btn of quickButtons) {
+        expect(btn.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      }
+
+      // Clicking a curated quick-pick chip adds it immediately.
+      await act(async () => {
+        quickButtons[0]!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, tags: ["collision", "ui", "backend"] },
+      });
+
+      // Typing uppercase curated tag normalizes to canonical lowercase casing.
+      fixture.noopCommand.mockClear();
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Add custom tag"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          "TESTING",
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, tags: ["collision", "ui", "testing"] },
+      });
+    } finally {
+      await unmount();
     }
   });
 });

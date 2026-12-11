@@ -2219,4 +2219,168 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("manages curated board tags, preserves legacy tag filtering/editing, and consolidates legacy tags", async () => {
+    const legacyItem = {
+      ...makeItem("item-legacy", "queued"),
+      title: "Fix terrain collision seam",
+      itemType: "bug" as const,
+      priority: "high" as const,
+      tags: ["collision", "ui"] as ReadonlyArray<VibeTag>,
+    };
+    const curatedItem = {
+      ...makeItem("item-curated", "queued"),
+      title: "Tighten auth token refresh",
+      itemType: "feature" as const,
+      priority: "medium" as const,
+      tags: ["auth"] as ReadonlyArray<VibeTag>,
+    };
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [legacyItem, curatedItem] }));
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+
+      // Legacy tag renders with dashed border in the filter bar and still filters board items.
+      const filterBar = container.querySelector('[role="group"][aria-label="Tag filters"]')!;
+      const collisionBtn = Array.from(filterBar.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("collision") && btn.hasAttribute("aria-pressed"),
+      );
+      expect(collisionBtn).toBeDefined();
+      expect(collisionBtn?.parentElement?.classList.contains("border-dashed")).toBe(true);
+
+      await act(async () => {
+        collisionBtn!.click();
+      });
+      expect(container.textContent).toContain("Fix terrain collision seam");
+      expect(container.textContent).not.toContain("Tighten auth token refresh");
+
+      // Clear filter so both items are visible again.
+      const clearBtn = Array.from(filterBar.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Clear"),
+      );
+      await act(async () => {
+        clearBtn!.click();
+      });
+
+      // Open Edit tag dialog on legacy "collision" tag and verify 1-click curated merge chip.
+      const editCollisionBtn = filterBar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Edit collision tag"]',
+      )!;
+      await act(async () => {
+        editCollisionBtn.click();
+      });
+      const editDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Merge into curated tag"),
+      );
+      expect(editDialog).toBeDefined();
+      const backendMergeChip = Array.from(
+        editDialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "backend");
+      expect(backendMergeChip).toBeDefined();
+      await act(async () => {
+        backendMergeChip!.click();
+      });
+      const editNameInput = editDialog!.querySelector<HTMLInputElement>("#vibe-edit-tag-name")!;
+      expect(editNameInput.value).toBe("backend");
+      const cancelEditBtn = Array.from(
+        editDialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Cancel")!;
+      await act(async () => {
+        cancelEditBtn.click();
+      });
+
+      // Open Curated agent tags dialog from the filter bar Manage button.
+      const manageBtn = filterBar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Manage curated tags"]',
+      )!;
+      expect(manageBtn.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      await act(async () => {
+        manageBtn.click();
+      });
+
+      const manageDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Curated agent tags"),
+      )!;
+      expect(manageDialog).toBeDefined();
+      expect(manageDialog.textContent).toContain("Legacy tags on existing items (1)");
+
+      // Rejects reserved itemType/priority tags inline.
+      const addCuratedInput = manageDialog.querySelector<HTMLInputElement>(
+        'input[aria-label="Add curated tag"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          addCuratedInput,
+          "perf",
+        );
+        addCuratedInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        addCuratedInput.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+        );
+      });
+      expect(manageDialog.querySelector('[role="alert"]')?.textContent).toContain(
+        "itemType or priority",
+      );
+
+      // Consolidate legacy tags triggers autoTag with retagLegacy: true.
+      const consolidateBtn = Array.from(
+        manageDialog.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Consolidate (1)"))!;
+      await act(async () => {
+        consolidateBtn.click();
+      });
+      expect(fixture.autoTag).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, retagLegacy: true },
+      });
+
+      // Reopen dialog, promote legacy tag "collision", and save custom board allowedTags.
+      await act(async () => {
+        manageBtn.click();
+      });
+      const reopened = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Curated agent tags"),
+      )!;
+      const allowLegacyBtn = reopened.querySelector<HTMLButtonElement>(
+        'button[aria-label="Allow legacy tag collision"]',
+      )!;
+      await act(async () => {
+        allowLegacyBtn.click();
+      });
+      const saveBtn = Array.from(reopened.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Save",
+      )!;
+      await act(async () => {
+        saveBtn.click();
+      });
+      expect(fixture.updateBoard).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          allowedTags: [
+            "ui",
+            "ux",
+            "mobile",
+            "backend",
+            "api",
+            "auth",
+            "data",
+            "infra",
+            "testing",
+            "security",
+            "collision",
+          ],
+        },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });

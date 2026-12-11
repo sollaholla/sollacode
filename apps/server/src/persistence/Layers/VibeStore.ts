@@ -98,6 +98,7 @@ const BoardDbRow = Schema.Struct({
   autoDequeue: Schema.Number,
   reuseChats: Schema.Number,
   tagStyles: Schema.fromJsonString(VibeTagStylesMap),
+  allowedTags: Schema.NullOr(Schema.fromJsonString(Schema.Array(VibeTag))),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -456,6 +457,7 @@ const BOARD_COLUMNS = `
   auto_dequeue AS "autoDequeue",
   reuse_chats AS "reuseChats",
   tag_styles_json AS "tagStyles",
+  allowed_tags_json AS "allowedTags",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
 `;
@@ -573,7 +575,7 @@ const makeVibeStore = Effect.gen(function* () {
         model_selection_json, advisor_model_selection_json, reviewer_model_selection_json,
         release_model_selection_json, release_approval, target_branch, auto_release_review,
         deploy_mode, deploy_workflow_files_json, deploy_prompt, deploy_model_selection_json,
-        auto_dequeue, reuse_chats, tag_styles_json, created_at, updated_at
+        auto_dequeue, reuse_chats, tag_styles_json, allowed_tags_json, created_at, updated_at
       ) VALUES (
         ${board.gitRepoPath ?? null}, ${board.projectId}, ${board.status}, ${board.maxConcurrentAgents}, ${board.targetGrade},
         ${board.maxReviewRounds}, ${encodeModel(board.modelSelection)},
@@ -585,6 +587,7 @@ const makeVibeStore = Effect.gen(function* () {
         ${board.deployPrompt ?? null}, ${encodeModel(board.deployModelSelection ?? null)},
         ${board.autoDequeue === false ? 0 : 1},
         ${board.reuseChats === false ? 0 : 1}, ${JSON.stringify(board.tagStyles ?? {})},
+        ${board.allowedTags == null ? null : JSON.stringify(board.allowedTags)},
         ${board.createdAt}, ${board.updatedAt}
       )
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.insertBoardIfMissing")));
@@ -613,6 +616,7 @@ const makeVibeStore = Effect.gen(function* () {
         auto_dequeue = ${board.autoDequeue === false ? 0 : 1},
         reuse_chats = ${board.reuseChats === false ? 0 : 1},
         tag_styles_json = ${JSON.stringify(board.tagStyles ?? {})},
+        allowed_tags_json = ${board.allowedTags == null ? null : JSON.stringify(board.allowedTags)},
         updated_at = ${board.updatedAt}
       WHERE project_id = ${board.projectId}
     `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.saveBoard")));

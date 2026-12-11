@@ -1,3 +1,9 @@
+import {
+  VIBE_DEFAULT_TAGS,
+  VIBE_ITEM_PRIORITIES,
+  VIBE_ITEM_TYPES,
+  VIBE_MAX_ALLOWED_TAGS,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -11,13 +17,19 @@ import {
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
   isVibeReleaseSupersededByDeploy,
+  isVibeTagAllowed,
   lowestVibeGrade,
+  normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
+  normalizeVibeHumanTags,
   normalizeVibeReleaseBranch,
+  resolveVibeAllowedTags,
   resolveVibeReleaseLegacyFallbackScope,
+  validateVibeAgentTags,
   validateVibeDeployWorkflowPath,
   vibeColumnForStatus,
   vibeGradeMeetsTarget,
+  vibeItemHasLegacyTags,
   vibeItemHoldsAgentSlot,
   vibeReleaseDeployScopeKey,
   vibeReviewPasses,
@@ -354,5 +366,85 @@ describe("vibe deploy helpers", () => {
       fallbackWorkspaceRoot: "/Users/me/site",
       fallbackBranch: null,
     });
+  });
+});
+
+describe("vibe curated tags", () => {
+  it("defines default canonical tags without overlapping itemType or priority labels", () => {
+    const metadataLabels = new Set<string>([...VIBE_ITEM_TYPES, ...VIBE_ITEM_PRIORITIES]);
+    expect(VIBE_DEFAULT_TAGS.length).toBeGreaterThanOrEqual(8);
+    expect(VIBE_DEFAULT_TAGS.length).toBeLessThanOrEqual(12);
+    for (const tag of VIBE_DEFAULT_TAGS) {
+      expect(metadataLabels.has(tag)).toBe(false);
+    }
+    expect(resolveVibeAllowedTags(null)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveVibeAllowedTags(undefined)).toEqual(VIBE_DEFAULT_TAGS);
+    expect(resolveVibeAllowedTags([])).toEqual(VIBE_DEFAULT_TAGS);
+  });
+
+  it("validates and normalizes board-level curated allowedTags", () => {
+    expect(normalizeVibeAllowedTags([" Rendering ", "SHADERS", "rendering"])).toEqual({
+      ok: true,
+      tags: ["rendering", "shaders"],
+    });
+    expect(normalizeVibeAllowedTags([])).toMatchObject({ ok: false });
+    expect(normalizeVibeAllowedTags(["  "])).toMatchObject({ ok: false });
+    expect(normalizeVibeAllowedTags(["perf"])).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("itemType or priority"),
+    });
+    expect(normalizeVibeAllowedTags(["high"])).toMatchObject({
+      ok: false,
+      detail: expect.stringContaining("itemType or priority"),
+    });
+    expect(
+      normalizeVibeAllowedTags(
+        Array.from({ length: VIBE_MAX_ALLOWED_TAGS + 1 }, (_, i) => `t${i}`),
+      ),
+    ).toMatchObject({ ok: false });
+  });
+
+  it("maps case and safe aliases for agent tags while rejecting arbitrary or redundant tags", () => {
+    expect(validateVibeAgentTags(["UI", "qa", "testing", "frontend"], null)).toEqual({
+      ok: true,
+      tags: ["ui", "testing"],
+    });
+
+    const rejectedRedundant = validateVibeAgentTags(["ui", "performance", "high"], null);
+    expect(rejectedRedundant.ok).toBe(false);
+    if (!rejectedRedundant.ok) {
+      expect(rejectedRedundant.invalidTags).toEqual(["performance", "high"]);
+      expect(rejectedRedundant.redundantTags).toEqual(["performance", "high"]);
+      expect(rejectedRedundant.detail).toContain("itemType or priority");
+      expect(rejectedRedundant.detail).toContain("ui, ux, mobile");
+    }
+
+    const rejectedArbitrary = validateVibeAgentTags(["collision", "hygiene"], null);
+    expect(rejectedArbitrary.ok).toBe(false);
+    if (!rejectedArbitrary.ok) {
+      expect(rejectedArbitrary.invalidTags).toEqual(["collision", "hygiene"]);
+      expect(rejectedArbitrary.redundantTags).toEqual([]);
+    }
+
+    // Custom board vocabulary only allows its own tags and does not alias to disabled default tags.
+    expect(validateVibeAgentTags(["Rendering", "SHADERS"], ["rendering", "shaders"])).toEqual({
+      ok: true,
+      tags: ["rendering", "shaders"],
+    });
+    expect(validateVibeAgentTags(["qa"], ["rendering", "shaders"]).ok).toBe(false);
+    // Explicit custom tag matching an alias key keeps its own identity.
+    expect(validateVibeAgentTags(["qa"], ["qa", "rendering"])).toEqual({
+      ok: true,
+      tags: ["qa"],
+    });
+  });
+
+  it("preserves legacy tags for human edits and accurately flags legacy tags", () => {
+    expect(normalizeVibeHumanTags(["UI", "rendering", "ui"], null)).toEqual(["ui", "rendering"]);
+    expect(isVibeTagAllowed("UI", null)).toBe(true);
+    expect(isVibeTagAllowed("rendering", null)).toBe(false);
+    expect(isVibeTagAllowed("rendering", ["rendering", "shaders"])).toBe(true);
+    expect(vibeItemHasLegacyTags(["ui", "mobile"], null)).toBe(false);
+    expect(vibeItemHasLegacyTags(["ui", "collision"], null)).toBe(true);
   });
 });

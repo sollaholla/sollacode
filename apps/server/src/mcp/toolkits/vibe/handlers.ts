@@ -10,6 +10,7 @@ import {
   type VibeItemId,
 } from "@t3tools/contracts";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
+import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -256,9 +257,10 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     case "get_board": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const board = yield* boards.snapshot(projectId).pipe(Effect.mapError(mapErr));
+      const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       return {
         action: input.action,
-        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}).`,
+        detail: `Loaded Vibe board (${board.board.status}, ${board.items.length} ${board.items.length === 1 ? "item" : "items"}, releaseApproval=${board.board.releaseApproval}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
       };
     }
@@ -299,15 +301,18 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         });
       }
       const item = yield* boards
-        .createItem({
-          projectId,
-          title,
-          description: input.description ?? "",
-          ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
-          ...(input.priority !== undefined ? { priority: input.priority } : {}),
-          ...(input.tags != null ? { tags: input.tags } : {}),
-          ...(input.attachmentIds != null ? { attachmentIds: input.attachmentIds } : {}),
-        })
+        .createItem(
+          {
+            projectId,
+            title,
+            description: input.description ?? "",
+            ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+            ...(input.priority !== undefined ? { priority: input.priority } : {}),
+            ...(input.tags != null ? { tags: input.tags } : {}),
+            ...(input.attachmentIds != null ? { attachmentIds: input.attachmentIds } : {}),
+          },
+          { enforceAllowedTags: true },
+        )
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
@@ -319,15 +324,18 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
       const title = input.title?.trim();
       const item = yield* boards
-        .updateItem({
-          itemId,
-          ...(title ? { title } : {}),
-          ...(input.description != null ? { description: input.description } : {}),
-          ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
-          ...(input.priority !== undefined ? { priority: input.priority } : {}),
-          ...(input.tags != null ? { tags: input.tags } : {}),
-          ...(input.attachmentIds != null ? { addAttachmentIds: input.attachmentIds } : {}),
-        })
+        .updateItem(
+          {
+            itemId,
+            ...(title ? { title } : {}),
+            ...(input.description != null ? { description: input.description } : {}),
+            ...(input.itemType !== undefined ? { itemType: input.itemType } : {}),
+            ...(input.priority !== undefined ? { priority: input.priority } : {}),
+            ...(input.tags != null ? { tags: input.tags } : {}),
+            ...(input.attachmentIds != null ? { addAttachmentIds: input.attachmentIds } : {}),
+          },
+          { enforceAllowedTags: true },
+        )
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
@@ -499,6 +507,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(input.deployPrompt !== undefined ? { deployPrompt: input.deployPrompt } : {}),
           ...(input.autoDequeue != null ? { autoDequeue: input.autoDequeue } : {}),
           ...(input.reuseChats != null ? { reuseChats: input.reuseChats } : {}),
+          ...(input.allowedTags !== undefined ? { allowedTags: input.allowedTags } : {}),
           ...(modelSelection !== undefined ? { modelSelection } : {}),
           ...(advisorModelSelection !== undefined ? { advisorModelSelection } : {}),
           ...(reviewerModelSelection !== undefined ? { reviewerModelSelection } : {}),
@@ -627,6 +636,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         .autoTag({
           projectId,
           ...(input.itemId != null ? { itemId: input.itemId } : {}),
+          ...(input.retagLegacy != null ? { retagLegacy: input.retagLegacy } : {}),
         })
         .pipe(Effect.mapError(mapErr));
       return {
@@ -649,12 +659,15 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         });
       }
       const board = yield* boards
-        .renameTag({
-          projectId,
-          fromTag: fromTag as NonNullable<VibeBoardToolInput["fromTag"]>,
-          toTag: toTag as NonNullable<VibeBoardToolInput["toTag"]>,
-          ...(input.color !== undefined ? { color: input.color } : {}),
-        })
+        .renameTag(
+          {
+            projectId,
+            fromTag: fromTag as NonNullable<VibeBoardToolInput["fromTag"]>,
+            toTag: toTag as NonNullable<VibeBoardToolInput["toTag"]>,
+            ...(input.color !== undefined ? { color: input.color } : {}),
+          },
+          { enforceAllowedTags: true },
+        )
         .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,

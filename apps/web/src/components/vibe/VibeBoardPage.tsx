@@ -59,6 +59,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import {
   hasUnacknowledgedDeployFailure,
   lowestVibeGrade,
+  resolveVibeAllowedTags,
   vibeActivationBlocker,
   vibeCanActivate,
   vibeColumnForStatus,
@@ -177,6 +178,7 @@ import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFi
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
+import { VibeManageTagsDialog } from "./VibeManageTagsDialog";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
 import {
   activeVibeTagFilterCount,
@@ -1372,6 +1374,7 @@ export function VibeBoardPage({
   const [acceptingDoneDrop, setAcceptingDoneDrop] = useState(false);
   const [tagFilter, setTagFilter] = useState<VibeTagFilterState>(EMPTY_VIBE_TAG_FILTER);
   const [mobileTagFilterOpen, setMobileTagFilterOpen] = useState(false);
+  const [manageTagsOpen, setManageTagsOpen] = useState(false);
   const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
   const [mobileModelsOpen, setMobileModelsOpen] = useState(false);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
@@ -1708,14 +1711,27 @@ export function VibeBoardPage({
     }
   }
 
+  const effectiveAllowedTags = useMemo(
+    () => resolveVibeAllowedTags(board?.allowedTags),
+    [board?.allowedTags],
+  );
+  const availableManualCuratedTags = useMemo(() => {
+    const selected = new Set(newTags.map((tag) => tag.toLowerCase()));
+    return effectiveAllowedTags.filter((tag) => !selected.has(tag.toLowerCase()));
+  }, [effectiveAllowedTags, newTags]);
+
   function addDraftTag(raw: string) {
     const cleaned = raw.trim();
     if (!cleaned || newTags.length >= VIBE_MAX_TAGS_PER_ITEM) return;
-    if (newTags.some((existing) => existing.toLowerCase() === cleaned.toLowerCase())) {
+    const matchedCanonical = effectiveAllowedTags.find(
+      (tag) => tag.toLowerCase() === cleaned.toLowerCase(),
+    );
+    const nextTag = matchedCanonical ?? (cleaned as VibeTag);
+    if (newTags.some((existing) => existing.toLowerCase() === nextTag.toLowerCase())) {
       setNewTagDraft("");
       return;
     }
-    setNewTags((prev) => [...prev, cleaned as VibeTag]);
+    setNewTags((prev) => [...prev, nextTag]);
     setNewTagDraft("");
   }
 
@@ -3213,6 +3229,33 @@ export function VibeBoardPage({
               projectId={projectId}
               settingsScrollRef={settingsScrollRef}
             />
+
+            <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs font-semibold text-foreground">Curated agent tags</span>
+                  <span className="rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                    {board.allowedTags != null
+                      ? `Custom (${effectiveAllowedTags.length})`
+                      : `Default (${effectiveAllowedTags.length})`}
+                  </span>
+                </div>
+                <p className="truncate text-[11px] leading-snug text-muted-foreground">
+                  {effectiveAllowedTags.join(", ")}
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                aria-label="Manage curated tags"
+                className="self-start shrink-0 text-xs sm:self-center"
+                onClick={() => setManageTagsOpen(true)}
+              >
+                <TagIcon className="size-3" aria-hidden="true" />
+                Manage tags
+              </Button>
+            </div>
           </div>
         ) : null}
 
@@ -3298,8 +3341,10 @@ export function VibeBoardPage({
             items={snapshot.items}
             filteredCount={filteredItems.length}
             tagStyles={board?.tagStyles}
+            allowedTags={board?.allowedTags}
             filter={tagFilter}
             onChangeFilter={setTagFilter}
+            onOpenManageTags={() => setManageTagsOpen(true)}
             mobilePopupOpen={mobileTagFilterOpen}
             onMobilePopupOpenChange={setMobileTagFilterOpen}
           />
@@ -3975,6 +4020,7 @@ export function VibeBoardPage({
           notes={notesByItem.get(selectedItem.itemId) ?? []}
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
           tagStyles={board?.tagStyles}
+          allowedTags={board?.allowedTags}
           autoTagRunning={autoTagRunning}
           mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
           onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
@@ -4009,6 +4055,19 @@ export function VibeBoardPage({
             );
           }}
           onClose={() => setSelectedItemId(null)}
+        />
+      ) : null}
+
+      {snapshot ? (
+        <VibeManageTagsDialog
+          open={manageTagsOpen}
+          onOpenChange={setManageTagsOpen}
+          environmentId={environmentId}
+          projectId={projectId}
+          allowedTags={board?.allowedTags}
+          tagStyles={board?.tagStyles}
+          items={snapshot.items}
+          autoTagRunning={autoTagRunning}
         />
       ) : null}
 
@@ -4615,7 +4674,7 @@ export function VibeBoardPage({
                         key={tag}
                         className={cn(
                           "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
-                          vibeCustomTagClassName(tag),
+                          vibeCustomTagClassName(tag, board?.tagStyles),
                         )}
                       >
                         <span className="min-w-0 truncate">{tag}</span>
@@ -4652,6 +4711,27 @@ export function VibeBoardPage({
                       />
                     ) : null}
                   </div>
+                  {availableManualCuratedTags.length > 0 &&
+                  newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
+                    <div
+                      role="group"
+                      aria-label="Curated tags"
+                      className="flex flex-wrap items-center gap-1"
+                    >
+                      {availableManualCuratedTags.map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          aria-label={`Add tag ${tag}`}
+                          onClick={() => addDraftTag(tag)}
+                          className="inline-flex items-center gap-0.5 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/45 hover:bg-accent hover:text-foreground"
+                        >
+                          <PlusIcon className="size-2.5 opacity-70" aria-hidden="true" />
+                          <span>{tag}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               </div>
             )}

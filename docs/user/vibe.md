@@ -4,7 +4,11 @@ Open **Vibe** in the sidebar and select a project. The board keeps its project n
 
 Tap a column tab to see its items, or tap a card to open the full item. Long branch names wrap in the **Ready to release** banner inside item details, and wide Markdown tables and unwrapped code scroll inside the item.
 
-Tap **Filter** to narrow the board by type, priority, or custom tag. The pencil beside a label opens its editor. Saving a new name for an active custom tag keeps that filter selected. Close the editor to return to the filter sheet.
+Tap **Filter** to narrow the board by type, priority, or tag. The pencil beside a label opens its editor, where you can also merge a legacy tag into one of the board's curated tags. Saving a new name for an active tag keeps that filter selected. Close the editor to return to the filter sheet.
+
+## Curated agent tags
+
+Vibe agents (Auto intake, Auto-tag, and `vibe_board` MCP calls) pick tags strictly from the board's curated tag list, which defaults to `ui`, `ux`, `mobile`, `backend`, `api`, `auth`, `data`, `infra`, `testing`, and `security` (separate from **Type** and **Priority**). Open **Manage** in the tag filter bar or **Manage tags** in board settings to customize the allowed tags for domain-specific projects, promote legacy tags into the curated list, or consolidate legacy tags with AI. Existing items with legacy tags continue to render, filter, and edit normally.
 
 The sliders button in the board toolbar opens **Models and board settings**. Its label shows the concurrent-agent limit and target grade, and its badge counts roles with unapplied changes.
 

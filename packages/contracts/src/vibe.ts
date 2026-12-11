@@ -37,6 +37,7 @@ export const VIBE_NOTE_MAX_LENGTH = 2_000;
 export const VIBE_FINDINGS_MAX_LENGTH = 6_000;
 export const VIBE_MAX_TAGS_PER_ITEM = 12;
 export const VIBE_TAG_MAX_LENGTH = 32;
+export const VIBE_MAX_ALLOWED_TAGS = 24;
 export const VIBE_MAX_ITEM_ATTACHMENTS = 10;
 export const VIBE_MAX_DEPLOY_WORKFLOW_FILES = 16;
 export const VIBE_DEPLOY_WORKFLOW_FILE_MAX_LENGTH = 512;
@@ -53,6 +54,22 @@ export type VibeItemPriority = typeof VibeItemPriority.Type;
 
 export const VibeTag = TrimmedNonEmptyString.check(Schema.isMaxLength(VIBE_TAG_MAX_LENGTH));
 export type VibeTag = typeof VibeTag.Type;
+
+/** Default canonical area tags enforced for agent tagging (orthogonal to itemType and priority). */
+export const VIBE_DEFAULT_TAGS = [
+  "ui",
+  "ux",
+  "mobile",
+  "backend",
+  "api",
+  "auth",
+  "data",
+  "infra",
+  "testing",
+  "security",
+] as const;
+export const VibeDefaultTag = Schema.Literals(VIBE_DEFAULT_TAGS);
+export type VibeDefaultTag = typeof VibeDefaultTag.Type;
 
 export const VIBE_TAG_COLORS = [
   "rose",
@@ -269,6 +286,8 @@ export const VibeBoard = Schema.Struct({
   reuseChats: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Custom display labels and colors keyed by `priority:<p>`, `type:<t>`, or `tag:<lowercase>`. */
   tagStyles: Schema.optionalKey(VibeTagStylesMap),
+  /** Board-level curated tag list enforced for agent tagging; `null` uses `VIBE_DEFAULT_TAGS`. */
+  allowedTags: Schema.optionalKey(Schema.NullOr(Schema.Array(VibeTag))),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -698,6 +717,9 @@ export const VibeBoardUpdateInput = Schema.Struct({
   autoDequeue: Schema.optional(Schema.Boolean),
   reuseChats: Schema.optional(Schema.Boolean),
   tagStyles: Schema.optional(VibeTagStylesMap),
+  allowedTags: Schema.optional(
+    Schema.NullOr(Schema.Array(VibeTag).check(Schema.isMaxLength(VIBE_MAX_ALLOWED_TAGS))),
+  ),
 });
 export type VibeBoardUpdateInput = typeof VibeBoardUpdateInput.Type;
 
@@ -754,6 +776,8 @@ export const VibeAutoTagInput = Schema.Struct({
   projectId: ProjectId,
   /** When omitted, auto-tags all items on the board missing type, priority, or tags. */
   itemId: Schema.optional(VibeItemId),
+  /** When true (and `itemId` is omitted), also includes items whose tags fall outside the board's curated list. */
+  retagLegacy: Schema.optional(Schema.Boolean),
 });
 export type VibeAutoTagInput = typeof VibeAutoTagInput.Type;
 

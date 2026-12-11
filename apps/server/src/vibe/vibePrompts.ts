@@ -1,5 +1,6 @@
 import type { VibeDisciplineGrade, VibeGrade } from "@t3tools/contracts";
 import { PERFECT_REVIEW_DISCIPLINES_GUIDANCE } from "@t3tools/shared/perfect";
+import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
 
 /**
  * Calibrated Vibe reviewer persona: demanding staff-level specialist who hunts
@@ -506,13 +507,20 @@ export function vibeWorkerReleaseKickbackPrompt(input: {
   ].join("\n");
 }
 
+const formatAllowedTagsList = (allowedTags?: ReadonlyArray<string> | null): string =>
+  resolveVibeAllowedTags(allowedTags)
+    .map((tag) => `\`${tag.replace(/[`\r\n]/gu, "")}\``)
+    .join(", ");
+
 /** Prompt for a Vibe Auto intake thread that triages a raw request + media onto the board or active chat. */
 export function vibeAutoIntakePrompt(input: {
   readonly projectTitle: string;
   readonly prompt: string;
   readonly attachments: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly allowedTags?: ReadonlyArray<string> | null;
 }): string {
   const trimmed = input.prompt.trim();
+  const allowedTagsFormatted = formatAllowedTagsList(input.allowedTags);
   return [
     `You are handling a Vibe Auto intake request for project "${input.projectTitle}".`,
     "",
@@ -534,7 +542,8 @@ export function vibeAutoIntakePrompt(input: {
     '3. Otherwise, if no existing item or thread fits, create a new Vibe item via `vibe_board` (`action: "create_item"`) with:',
     "   - A crisp, specific `title`.",
     "   - A self-contained Markdown `description` (clear goal, observed issue/context, and concrete acceptance criteria).",
-    "   - The right `itemType` (`bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`), `priority` (`blocker`, `high`, `medium`, or `low`), and 1–4 concise `tags`.",
+    "   - The right `itemType` (`bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`) and `priority` (`blocker`, `high`, `medium`, or `low`).",
+    `   - 1–3 \`tags\` chosen STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}. Do NOT invent new tags or repeat \`itemType\`/\`priority\` values (such as \`perf\`/\`performance\`, \`bug\`, \`feature\`, \`high\`) as tags — \`vibe_board\` rejects disallowed tags.`,
     "   - `attachmentIds` for any attached media above.",
     "   - For urgent blockers, optionally move it to the front of the queue with `move_item`.",
     "",
@@ -545,6 +554,7 @@ export function vibeAutoIntakePrompt(input: {
 /** Prompt for an AI pass that assigns missing type, priority, and concise tags on Vibe items. */
 export function vibeAutoTagPrompt(input: {
   readonly projectTitle: string;
+  readonly allowedTags?: ReadonlyArray<string> | null;
   readonly items: ReadonlyArray<{
     readonly itemId: string;
     readonly title: string;
@@ -554,13 +564,17 @@ export function vibeAutoTagPrompt(input: {
     readonly tags: ReadonlyArray<string>;
   }>;
 }): string {
+  const effectiveAllowed = resolveVibeAllowedTags(input.allowedTags);
+  const allowedSet = new Set(effectiveAllowed.map((tag) => tag.toLowerCase()));
+  const allowedTagsFormatted = formatAllowedTagsList(effectiveAllowed);
   const itemLines = input.items.flatMap((entry, index) => {
     const snippet = entry.description.trim().slice(0, 600);
+    const legacyTags = entry.tags.filter((tag) => !allowedSet.has(tag.trim().toLowerCase()));
     return [
       `${index + 1}. itemId: \`${entry.itemId}\``,
       `   Title: ${entry.title}`,
       ...(snippet.length > 0 ? [`   Brief: ${snippet.replace(/\s+/gu, " ")}`] : []),
-      `   Current: itemType=${entry.itemType ?? "(unset)"}, priority=${entry.priority ?? "(unset)"}, tags=${entry.tags.length > 0 ? entry.tags.join(", ") : "(none)"}`,
+      `   Current: itemType=${entry.itemType ?? "(unset)"}, priority=${entry.priority ?? "(unset)"}, tags=${entry.tags.length > 0 ? entry.tags.join(", ") : "(none)"}${legacyTags.length > 0 ? ` (legacy tags to replace: ${legacyTags.join(", ")})` : ""}`,
     ];
   });
   return [
@@ -570,10 +584,10 @@ export function vibeAutoTagPrompt(input: {
     "",
     "Instructions:",
     '- For each item above, call the `vibe_board` MCP tool with `action: "update_item"` and `itemId` set to that item\'s exact `itemId`.',
-    "- Only fill in missing fields (keep any `itemType`, `priority`, or existing `tags` that are already set).",
+    "- Keep any `itemType` or `priority` that is already set; only fill in missing fields (and update `tags` when missing or when an item has legacy tags outside the allowed list).",
     "- `itemType`: choose the best fit from `bug`, `feature`, `perf`, `refactor`, `chore`, or `docs`.",
     "- `priority`: choose from `blocker`, `high`, `medium`, or `low` based on user impact and urgency.",
-    "- `tags`: provide 1–3 concise lowercase domain tags (e.g. `ui`, `mobile`, `auth`, `shader`, `git`, `perf`).",
+    `- \`tags\`: choose 1–3 tags STRICTLY from this board's allowed tag list: ${allowedTagsFormatted}. Keep existing tags that are already in this list, and replace any legacy tags outside this list with the closest allowed tags. Do NOT invent new tags or repeat \`itemType\`/\`priority\` labels (such as \`perf\`/\`performance\`, \`bug\`, \`feature\`, \`high\`) as tags — \`vibe_board\` rejects disallowed tags.`,
     "- Do NOT edit code, create files, or run commands — only call `vibe_board` `update_item`.",
     "- Once all items are updated, reply with a one-line summary and end with AGENT_STOP on its own line.",
   ].join("\n");
