@@ -1,6 +1,13 @@
 import type { VcsStatusResult } from "@t3tools/contracts";
-import { CloudDownloadIcon, CloudUploadIcon, GitCommitIcon, InfoIcon } from "lucide-react";
-import { MenuItem, MenuPopup } from "~/components/ui/menu";
+import {
+  CloudDownloadIcon,
+  CloudUploadIcon,
+  GitBranchIcon,
+  GitCommitIcon,
+  InfoIcon,
+} from "lucide-react";
+import { RedactedInlineText } from "~/components/settings/RedactedSensitiveText";
+import { MenuItem, MenuPopup, MenuSeparator } from "~/components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { getSourceControlPresentation } from "~/sourceControlPresentation";
 import type {
@@ -121,6 +128,7 @@ export interface GitActionsMenuPopupProps {
   readonly hasPrimaryRemote: boolean;
   readonly canPublishRepository: boolean;
   readonly SourceControlIcon: SourceControlIconComponent;
+  readonly showStatusSummary?: boolean;
   readonly onRunQuickAction: () => void;
   readonly onSelectMenuItem: (item: GitActionMenuItem) => void;
   readonly onOpenPublishDialog: () => void;
@@ -135,12 +143,59 @@ export function GitActionsMenuPopup({
   hasPrimaryRemote,
   canPublishRepository,
   SourceControlIcon,
+  showStatusSummary = false,
   onRunQuickAction,
   onSelectMenuItem,
   onOpenPublishDialog,
 }: GitActionsMenuPopupProps) {
+  const changedFileCount = gitStatus?.workingTree.files.length ?? 0;
+  const aheadCount = gitStatus?.aheadCount ?? 0;
+  const behindCount = gitStatus?.behindCount ?? 0;
   return (
-    <MenuPopup align="end" className="w-full">
+    <MenuPopup align="end" className="w-full min-w-48">
+      {showStatusSummary && gitStatus?.isRepo ? (
+        <>
+          <div
+            data-slot="git-actions-menu-summary"
+            className="flex flex-col gap-0.5 px-2 py-1.5 text-xs"
+          >
+            <div className="flex items-center gap-1.5 font-medium text-foreground">
+              <GitBranchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="min-w-0 truncate">
+                {gitStatus.refName ? (
+                  <RedactedInlineText text={gitStatus.refName} />
+                ) : (
+                  "Detached HEAD"
+                )}
+              </span>
+              {aheadCount > 0 ? (
+                <span className="shrink-0 text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
+                  ↑{aheadCount}
+                </span>
+              ) : null}
+              {behindCount > 0 ? (
+                <span className="shrink-0 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-400">
+                  ↓{behindCount}
+                </span>
+              ) : null}
+            </div>
+            <div className="text-[11px] text-muted-foreground">
+              {gitStatus.hasWorkingTreeChanges
+                ? changedFileCount > 0
+                  ? `${changedFileCount} changed ${changedFileCount === 1 ? "file" : "files"}`
+                  : "Uncommitted changes"
+                : gitStatus.hasUpstream
+                  ? aheadCount === 0 && behindCount === 0
+                    ? "Clean · up to date"
+                    : "Working tree clean"
+                  : hasPrimaryRemote
+                    ? "Clean · no upstream"
+                    : "Clean · local only"}
+            </div>
+          </div>
+          <MenuSeparator />
+        </>
+      ) : null}
       {quickAction.kind === "run_pull" && !quickAction.disabled ? (
         <MenuItem
           disabled={isGitActionRunning}

@@ -160,6 +160,8 @@ interface ProjectScriptsControlProps {
   onDeleteScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   /** Offers the AI tab when given and there is a chat to ask. */
   agentRequest?: ProjectActionAgentRequest | undefined;
+  /** Compact sizing for dense headers (28px mobile trigger, icon-only desktop below 2xl). */
+  compact?: boolean;
 }
 
 /** The same saved actions and t3.json imports in every workspace header. */
@@ -192,6 +194,7 @@ export default function ProjectScriptsControl({
   onUpdateScript,
   onDeleteScript,
   agentRequest,
+  compact = false,
 }: ProjectScriptsControlProps) {
   const isMobile = useIsMobile();
   const addScriptFormId = React.useId();
@@ -490,18 +493,27 @@ export default function ProjectScriptsControl({
               render={
                 <ToolbarControl
                   aria-label={`Run ${primaryScript.name}`}
+                  className={compact ? "max-2xl:w-7 max-2xl:px-0" : undefined}
                   onClick={() => onRunScript(primaryScript)}
                 />
               }
             >
               <ScriptIcon icon={primaryScript.icon} />
-              <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
+              <span
+                className={
+                  compact
+                    ? "sr-only 2xl:not-sr-only 2xl:ml-0.5"
+                    : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
+                }
+              >
                 {primaryScript.name}
               </span>
             </TooltipTrigger>
-            <TooltipPopup side="top">Run {primaryScript.name}</TooltipPopup>
+            <TooltipPopup side="bottom">Run {primaryScript.name}</TooltipPopup>
           </Tooltip>
-          <ToolbarControlSeparator className="hidden @3xl/header-actions:block" />
+          <ToolbarControlSeparator
+            className={compact ? "hidden 2xl:block" : "hidden @3xl/header-actions:block"}
+          />
           <Menu
             highlightItemOnHover={false}
             open={actionsMenuOpen.scripts}
@@ -515,7 +527,7 @@ export default function ProjectScriptsControl({
         </Group>
       ) : primaryScript ? (
         // On mobile widths, collapse the split run + chevron group into one
-        // 32px square menu trigger matching Git, overflow, and panel controls.
+        // square menu trigger matching Git, overflow, and panel controls.
         <Menu
           highlightItemOnHover={false}
           open={actionsMenuOpen.scripts}
@@ -525,14 +537,24 @@ export default function ProjectScriptsControl({
             render={
               <ToolbarControl
                 aria-label="Actions"
-                className={cn(
-                  TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
-                  "max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
-                )}
+                className={
+                  compact
+                    ? "h-7 w-7 min-h-7 min-w-7 max-md:h-7 max-md:w-7 max-md:min-w-7 max-sm:h-7 max-sm:w-7 max-sm:min-w-7 pointer-coarse:min-h-7 pointer-coarse:min-w-7 border-0 bg-transparent px-0"
+                    : cn(
+                        TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+                        "max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+                      )
+                }
               />
             }
           >
-            <span className="max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents">
+            <span
+              className={
+                compact
+                  ? "inline-flex size-7 items-center justify-center rounded-[8px] border border-[var(--line-strong)]"
+                  : "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents"
+              }
+            >
               <ScriptIcon icon={primaryScript.icon} />
             </span>
           </MenuTrigger>
@@ -548,18 +570,37 @@ export default function ProjectScriptsControl({
             render={
               <ToolbarControl
                 aria-label="Actions"
-                className={cn(
-                  "max-md:w-8 max-md:px-0 max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
-                )}
+                title={compact ? "Project actions" : undefined}
+                className={
+                  compact
+                    ? "max-md:h-7 max-md:w-7 max-md:min-h-7 max-md:min-w-7 max-md:border-0 max-md:bg-transparent max-md:px-0 max-2xl:w-7 max-2xl:px-0 pointer-coarse:max-md:min-h-7 pointer-coarse:max-md:min-w-7"
+                    : cn(
+                        "max-md:w-8 max-md:px-0 max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+                      )
+                }
               />
             }
           >
-            <span className="max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents">
+            <span
+              className={
+                compact
+                  ? "max-md:inline-flex max-md:size-7 max-md:items-center max-md:justify-center max-md:rounded-[8px] max-md:border max-md:border-[var(--line-strong)] md:contents"
+                  : "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents"
+              }
+            >
               <ZapIcon className="size-3.5" />
-              <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
+              <span
+                className={
+                  compact
+                    ? "sr-only 2xl:not-sr-only 2xl:ml-0.5"
+                    : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5"
+                }
+              >
                 Actions
               </span>
-              <ChevronDownIcon className="size-3.5 max-md:hidden" />
+              <ChevronDownIcon
+                className={cn("size-3.5", compact ? "hidden 2xl:block" : "max-md:hidden")}
+              />
             </span>
           </MenuTrigger>
           <MenuPopup align="end">

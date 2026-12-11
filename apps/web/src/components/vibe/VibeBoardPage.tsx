@@ -17,9 +17,14 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { isBuiltInProject } from "@t3tools/client-runtime/state/project-statistics";
 import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { selectRunningSubprocessTerminalIds } from "@t3tools/client-runtime/state/terminal";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
 import {
   countActiveVibeAgentsFromItems,
@@ -39,6 +44,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
+  type ProjectScript,
   type ProviderAccountSwitchState,
   type ProviderInstanceId,
   type ServerProvider,
@@ -56,7 +62,9 @@ import {
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
+import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
 import {
   hasUnacknowledgedDeployFailure,
   isVibeItemInShippedArchive,
@@ -124,10 +132,12 @@ import {
   type RefObject,
 } from "react";
 
+import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
+import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
 import {
   getCustomModelOptionsByInstance,
   resolveAppModelSelectionState,
@@ -142,10 +152,19 @@ import {
 import { useProviderUsageStore } from "../../providerUsageStore";
 import { useProjects, useThreadShellsForProjectRefs } from "../../state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
+import { terminalEnvironment } from "../../state/terminal";
+import { useKnownTerminalSessions } from "../../state/terminalSessions";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { requestTerminalGeometryActivation } from "../../terminalGeometryActivation";
+import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
+import { DEFAULT_THREAD_TERMINAL_ID } from "../../types";
 import { useVibeNavigationStore } from "../../vibeStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import {
+  LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
+  LastInvokedScriptByProjectSchema,
+} from "../ChatView.logic";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
@@ -188,7 +207,9 @@ import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
+import { VibeBoardProjectControls, vibeBoardTerminalThreadId } from "./VibeBoardProjectControls";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
+import { VibeBoardTerminalDrawer } from "./VibeBoardTerminalDrawer";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
@@ -1544,6 +1565,141 @@ export function VibeBoardPage({
   const consumeProviderUsageReset = useAtomCommand(serverEnvironment.consumeProviderUsageReset, {
     reportFailure: false,
   });
+  const openTerminal = useAtomCommand(terminalEnvironment.open, { reportFailure: false });
+  const writeTerminal = useAtomCommand(terminalEnvironment.write, { reportFailure: false });
+
+  const boardKeybindings = config?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
+  const boardTerminalThreadId = useMemo(() => vibeBoardTerminalThreadId(projectId), [projectId]);
+  const boardTerminalRef = useMemo(
+    () => scopeThreadRef(environmentId, boardTerminalThreadId),
+    [boardTerminalThreadId, environmentId],
+  );
+  const [terminalDrawerOpen, setTerminalDrawerOpen] = useState(false);
+  const [terminalFocusRequestId, setTerminalFocusRequestId] = useState(0);
+  const [lastInvokedScriptByProjectId, setLastInvokedScriptByProjectId] = useLocalStorage(
+    LAST_INVOKED_SCRIPT_BY_PROJECT_KEY,
+    {},
+    LastInvokedScriptByProjectSchema,
+  );
+  const knownBoardTerminals = useKnownTerminalSessions({
+    environmentId,
+    threadId: boardTerminalThreadId,
+  });
+  const boardRunningTerminalIds = useMemo(
+    () => selectRunningSubprocessTerminalIds(knownBoardTerminals),
+    [knownBoardTerminals],
+  );
+  const boardTerminalWorking = useMemo(
+    () =>
+      knownBoardTerminals.some(
+        (session) => session.state.hasRunningSubprocess || session.state.working === true,
+      ),
+    [knownBoardTerminals],
+  );
+
+  const handleRunProjectScript = useCallback(
+    async (script: ProjectScript) => {
+      if (!project || isBuiltInProject(project)) return;
+      if (!scriptsForThread([script], project.id, null).length) return;
+      setLastInvokedScriptByProjectId((current) =>
+        current[project.id] === script.id ? current : { ...current, [project.id]: script.id },
+      );
+
+      const uiState = selectThreadTerminalUiState(
+        useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+        boardTerminalRef,
+      );
+      const knownIds = Array.from(
+        new Set([
+          ...uiState.terminalIds,
+          ...knownBoardTerminals.map((session) => session.target.terminalId),
+        ]),
+      );
+      const { terminalId: targetTerminalId, shouldCreateNewTerminal } =
+        resolveProjectScriptTerminalTarget({
+          panelActiveTerminalId: null,
+          fallbackActiveTerminalId: uiState.activeTerminalId || null,
+          knownTerminalIds: knownIds,
+          panelTerminalIds: [],
+          runningTerminalIds: boardRunningTerminalIds,
+          defaultTerminalId: DEFAULT_THREAD_TERMINAL_ID,
+        });
+
+      const cwd = project.workspaceRoot;
+      const runtimeEnv = projectScriptRuntimeEnv({ project: { cwd } });
+      requestTerminalGeometryActivation(boardTerminalRef, targetTerminalId, "drawer");
+      if (shouldCreateNewTerminal) {
+        useTerminalUiStateStore.getState().newTerminal(boardTerminalRef, targetTerminalId);
+      } else {
+        useTerminalUiStateStore.getState().ensureTerminal(boardTerminalRef, targetTerminalId);
+      }
+      setTerminalDrawerOpen(true);
+      setTerminalFocusRequestId((value) => value + 1);
+
+      const openResult = await openTerminal({
+        environmentId,
+        input: shouldCreateNewTerminal
+          ? {
+              threadId: boardTerminalThreadId,
+              terminalId: targetTerminalId,
+              cwd,
+              env: runtimeEnv,
+              cols: 120,
+              rows: 30,
+            }
+          : {
+              threadId: boardTerminalThreadId,
+              terminalId: targetTerminalId,
+              cwd,
+              env: runtimeEnv,
+            },
+      });
+      if (openResult._tag === "Failure") {
+        if (shouldCreateNewTerminal) {
+          useTerminalUiStateStore
+            .getState()
+            .rejectPendingTerminalOpen(boardTerminalRef, targetTerminalId);
+        }
+        if (!isAtomCommandInterrupted(openResult)) {
+          const error = squashAtomCommandFailure(openResult);
+          toastManager.add({
+            type: "error",
+            title: `Failed to run "${script.name}"`,
+            description: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+
+      const writeResult = await writeTerminal({
+        environmentId,
+        input: {
+          threadId: boardTerminalThreadId,
+          terminalId: targetTerminalId,
+          data: `${script.command}\r`,
+        },
+      });
+      if (writeResult._tag === "Failure" && !isAtomCommandInterrupted(writeResult)) {
+        const error = squashAtomCommandFailure(writeResult);
+        toastManager.add({
+          type: "error",
+          title: `Failed to run "${script.name}"`,
+          description: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+    [
+      boardRunningTerminalIds,
+      boardTerminalRef,
+      boardTerminalThreadId,
+      environmentId,
+      knownBoardTerminals,
+      openTerminal,
+      project,
+      setLastInvokedScriptByProjectId,
+      writeTerminal,
+    ],
+  );
 
   const mobileLayout = useIsMobile();
   const settingsScrollRef = useRef<HTMLDivElement>(null);
@@ -1738,6 +1894,7 @@ export function VibeBoardPage({
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
     setDesktopFilterOpen(false);
     setModelsSettingsOpen(false);
+    setTerminalDrawerOpen(false);
   }, [environmentId, projectId]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -3038,815 +3195,610 @@ export function VibeBoardPage({
     }
   };
 
+  const showProjectControls = project !== null && !isBuiltInProject(project);
+  const projectControls = showProjectControls ? (
+    <VibeBoardProjectControls
+      environmentId={environmentId}
+      project={project}
+      snapshot={snapshot}
+      board={board}
+      keybindings={boardKeybindings}
+      preferredScriptId={lastInvokedScriptByProjectId[project.id] ?? null}
+      onRunScript={(script) => void handleRunProjectScript(script)}
+      terminalSessionCount={knownBoardTerminals.length}
+      terminalWorking={boardTerminalWorking}
+      terminalDrawerOpen={terminalDrawerOpen}
+      onToggleTerminalDrawer={() => setTerminalDrawerOpen((open) => !open)}
+      showGitInfoChip={!mobileLayout}
+    />
+  ) : null;
+
   return (
-    <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background max-md:pb-safe">
-      <div
-        data-slot="vibe-board-scrollport"
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
-      >
-        {/* Top bar */}
-        <header
-          ref={boardHeaderRef}
-          tabIndex={-1}
-          className="flex flex-col gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-3 md:flex-row md:flex-wrap md:items-center md:gap-3 md:px-5 md:py-3"
+    <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
+        <div
+          data-slot="vibe-board-scrollport"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
         >
-          <div className="flex min-w-0 items-center justify-between gap-2 md:justify-start">
-            <div className="flex min-w-0 items-center gap-1 sm:gap-1.5 md:gap-2.5">
-              <SidebarTrigger
-                className="size-7 shrink-0 sm:size-7 md:hidden [&_svg]:size-4!"
-                aria-label="Toggle sidebar"
-              />
-              <Link
-                to={"/vibe" as never}
-                aria-label="Projects"
-                className="relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
-              >
-                <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
-                <span className="max-sm:hidden">Projects</span>
-              </Link>
-              <div className="h-4 w-px shrink-0 bg-border/80 max-sm:hidden" />
-              {project ? (
-                <ProjectFavicon
-                  environmentId={environmentId}
-                  cwd={project.workspaceRoot}
-                  projectName={project.title}
-                  className="size-4 shrink-0 max-sm:ml-0.5"
+          {/* Top bar */}
+          <header
+            ref={boardHeaderRef}
+            tabIndex={-1}
+            className="@container/header-actions flex flex-col gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-3 md:flex-row md:flex-wrap md:items-center md:gap-x-2.5 md:gap-y-2 md:px-5 md:py-3"
+          >
+            <div className="flex min-w-0 items-center justify-between gap-1.5 md:justify-start md:gap-2">
+              <div className="flex min-w-0 items-center gap-1 sm:gap-1.5 md:gap-2">
+                <SidebarTrigger
+                  className="size-7 shrink-0 sm:size-7 md:hidden [&_svg]:size-4!"
+                  aria-label="Toggle sidebar"
                 />
-              ) : null}
-              <h1
-                title={project?.title ?? "Vibe board"}
-                className="min-w-0 text-sm font-semibold tracking-tight text-foreground max-md:truncate md:wrap-anywhere"
-              >
-                {project?.title ?? "Vibe board"}
-              </h1>
-              {snapshot ? (
-                <span className="hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground lg:inline-flex">
-                  {snapshot.usesWorktrees ? (
+                <Link
+                  to={"/vibe" as never}
+                  aria-label="Projects"
+                  className="relative inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:size-7 sm:h-7 sm:px-2 md:h-auto md:rounded-lg md:py-1 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
+                >
+                  <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
+                  <span className="max-sm:hidden">Projects</span>
+                </Link>
+                <div className="h-4 w-px shrink-0 bg-border/80 max-sm:hidden" />
+                {project ? (
+                  <ProjectFavicon
+                    environmentId={environmentId}
+                    cwd={project.workspaceRoot}
+                    projectName={project.title}
+                    className="size-4 shrink-0 max-sm:ml-0.5"
+                  />
+                ) : null}
+                <h1
+                  title={project?.title ?? "Vibe board"}
+                  className="min-w-0 text-sm font-semibold tracking-tight text-foreground max-md:truncate md:wrap-anywhere"
+                >
+                  {project?.title ?? "Vibe board"}
+                </h1>
+                {snapshot ? (
+                  <span className="hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground lg:inline-flex">
+                    {snapshot.usesWorktrees ? (
+                      <>
+                        <GitBranchIcon className="size-3" />
+                        Worktrees
+                      </>
+                    ) : (
+                      <>
+                        <FolderIcon className="size-3" />
+                        Shared folder
+                      </>
+                    )}
+                  </span>
+                ) : null}
+              </div>
+
+              {board || showProjectControls ? (
+                <div className="flex shrink-0 items-center gap-1 md:hidden">
+                  {mobileLayout ? projectControls : null}
+                  {board ? (
                     <>
-                      <GitBranchIcon className="size-3" />
-                      Worktrees
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant={isSchedulerEnabled ? "outline" : "default"}
+                        aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
+                        className="h-7 shrink-0 gap-1 px-2 text-xs sm:h-7"
+                        onClick={() =>
+                          void updateBoard({
+                            environmentId,
+                            input: {
+                              projectId,
+                              status: isSchedulerEnabled ? "paused" : "running",
+                            },
+                          })
+                        }
+                      >
+                        {isSchedulerEnabled ? (
+                          <PauseIcon className="size-3" aria-hidden="true" />
+                        ) : (
+                          <PlayIcon className="size-3" aria-hidden="true" />
+                        )}
+                        {isSchedulerEnabled ? "Pause" : "Resume"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        className="h-7 shrink-0 gap-1 px-2 text-xs sm:h-7"
+                        onClick={() => setCreateOpen(true)}
+                      >
+                        <PlusIcon className="size-3" aria-hidden="true" />
+                        New
+                      </Button>
                     </>
-                  ) : (
-                    <>
-                      <FolderIcon className="size-3" />
-                      Shared folder
-                    </>
-                  )}
-                </span>
+                  ) : null}
+                </div>
               ) : null}
             </div>
 
-            {board ? (
-              <div className="flex shrink-0 items-center gap-1.5 md:hidden">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={isSchedulerEnabled ? "outline" : "default"}
-                  aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                  className="h-7 shrink-0 gap-1 px-2 text-xs sm:h-7"
-                  onClick={() =>
-                    void updateBoard({
-                      environmentId,
-                      input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
-                    })
-                  }
-                >
-                  {isSchedulerEnabled ? (
-                    <PauseIcon className="size-3" aria-hidden="true" />
-                  ) : (
-                    <PlayIcon className="size-3" aria-hidden="true" />
-                  )}
-                  {isSchedulerEnabled ? "Pause" : "Resume"}
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  className="h-7 shrink-0 gap-1 px-2 text-xs sm:h-7"
-                  onClick={() => setCreateOpen(true)}
-                >
-                  <PlusIcon className="size-3" aria-hidden="true" />
-                  New
-                </Button>
-              </div>
+            {!board && !mobileLayout && projectControls ? (
+              <div className="hidden md:ml-auto md:flex md:items-center">{projectControls}</div>
             ) : null}
-          </div>
 
-          {board ? (
-            <div
-              data-slot="vibe-board-toolbar-row"
-              className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
-            >
-              <div className="flex shrink-0 items-center md:mr-auto">
-                <VibeBoardStatusBadge
-                  status={displayStatus}
-                  className="max-md:h-6.5 max-md:px-1.5 max-md:py-0"
-                />
-              </div>
+            {board ? (
+              <div
+                data-slot="vibe-board-toolbar-row"
+                className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
+              >
+                <div className="flex shrink-0 items-center md:mr-auto">
+                  <VibeBoardStatusBadge
+                    status={displayStatus}
+                    className="max-md:h-6.5 max-md:px-1.5 max-md:py-0"
+                  />
+                </div>
 
-              <div className="contents md:hidden">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={
-                    readyToReleaseItems.length > 0 || failedDeployCount > 0
-                      ? "secondary"
-                      : "outline"
-                  }
-                  className={cn(
-                    "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
-                    (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:gap-1.5",
-                    (failedDeployCount > 0 ||
-                      activeDeployCount > 0 ||
-                      readyToReleaseItems.length > 0) &&
-                      "pr-1 sm:pr-1.5",
-                    failedDeployCount > 0
-                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
-                      : readyToReleaseItems.length > 0 &&
-                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
-                  )}
-                  onClick={() => openReleaseDialog()}
-                >
-                  <RocketIcon className="size-3" aria-hidden="true" />
-                  <span
-                    className={cn(
-                      (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:sr-only",
-                    )}
-                  >
-                    Release
-                  </span>
-                  {failedDeployCount > 0 ? (
-                    <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
-                      Deploy failed
-                    </span>
-                  ) : activeDeployCount > 0 ? (
-                    <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
-                      Deploying
-                    </span>
-                  ) : readyToReleaseItems.length > 0 ? (
-                    <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
-                      {readyToReleaseItems.length}
-                    </span>
-                  ) : null}
-                </Button>
-
-                {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                <div className="contents md:hidden">
                   <Button
                     type="button"
                     size="xs"
-                    variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
+                    variant={
+                      readyToReleaseItems.length > 0 || failedDeployCount > 0
+                        ? "secondary"
+                        : "outline"
+                    }
                     className={cn(
                       "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
-                      activeTagFilterCount > 0 &&
-                        "border-primary/40 bg-primary/12 pr-1 text-primary sm:pr-1.5",
+                      (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:gap-1.5",
+                      (failedDeployCount > 0 ||
+                        activeDeployCount > 0 ||
+                        readyToReleaseItems.length > 0) &&
+                        "pr-1 sm:pr-1.5",
+                      failedDeployCount > 0
+                        ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
+                        : readyToReleaseItems.length > 0 &&
+                            "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
                     )}
-                    onClick={() => setMobileTagFilterOpen(true)}
+                    onClick={() => openReleaseDialog()}
                   >
-                    <TagIcon className="size-3" aria-hidden="true" />
-                    Filter
-                    {activeTagFilterCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                        {activeTagFilterCount}
+                    <RocketIcon className="size-3" aria-hidden="true" />
+                    <span
+                      className={cn(
+                        (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:sr-only",
+                      )}
+                    >
+                      Release
+                    </span>
+                    {failedDeployCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
+                        Deploy failed
+                      </span>
+                    ) : activeDeployCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
+                        Deploying
+                      </span>
+                    ) : readyToReleaseItems.length > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
+                        {readyToReleaseItems.length}
                       </span>
                     ) : null}
                   </Button>
-                ) : null}
 
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={modelsSettingsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
-                  className={cn(
-                    "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
-                    dirtyRoleCount > 0 && "pr-1 sm:pr-1.5",
-                    (modelsSettingsOpen || dirtyRoleCount > 0) &&
-                      "border-primary/40 bg-primary/12 text-foreground",
-                  )}
-                  aria-label="Models and board settings"
-                  aria-expanded={modelsSettingsOpen}
-                  aria-controls="vibe-board-model-settings"
-                  onClick={() => setModelsSettingsOpen((prev) => !prev)}
-                >
-                  <SlidersHorizontalIcon className="size-3 shrink-0" aria-hidden="true" />
-                  <span className="tabular-nums">
-                    {board.maxConcurrentAgents}× · {board.targetGrade}
-                  </span>
-                  {dirtyRoleCount > 0 ? (
-                    <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                      {dirtyRoleCount}
-                    </span>
-                  ) : null}
-                </Button>
-              </div>
-
-              <div className="contents md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-2">
-                {/* Desktop inline concurrency & target grade selectors */}
-                <div className="hidden items-center gap-2 md:flex">
-                  <Select
-                    value={String(board.maxConcurrentAgents)}
-                    onValueChange={(value) => {
-                      if (value === CUSTOM_AGENTS_VALUE) {
-                        setCustomAgentsInput(String(board.maxConcurrentAgents));
-                        setCustomAgentsError(null);
-                        setCustomAgentsOpen(true);
-                        return;
-                      }
-                      const next = Number(value);
-                      if (
-                        Number.isInteger(next) &&
-                        next >= 1 &&
-                        next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
-                      ) {
-                        void updateBoard({
-                          environmentId,
-                          input: { projectId, maxConcurrentAgents: next },
-                        });
-                      }
-                    }}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      aria-label="Concurrent agents"
-                      className="h-8 w-28 shrink-0 text-xs"
-                    >
-                      {board.maxConcurrentAgents}{" "}
-                      {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {PRESET_AGENT_COUNTS.map((count) => (
-                        <SelectItem key={count} value={String(count)}>
-                          {count} {count === 1 ? "agent" : "agents"}
-                        </SelectItem>
-                      ))}
-                      {board.maxConcurrentAgents > 4 ? (
-                        <SelectItem value={String(board.maxConcurrentAgents)}>
-                          {board.maxConcurrentAgents} agents
-                        </SelectItem>
-                      ) : null}
-                      <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
-                    </SelectPopup>
-                  </Select>
-
-                  <Select
-                    value={board.targetGrade}
-                    onValueChange={(value) => {
-                      if (value) {
-                        void updateBoard({
-                          environmentId,
-                          input: { projectId, targetGrade: value as VibeGrade },
-                        });
-                      }
-                    }}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      aria-label="Target grade"
-                      className="h-8 w-28 shrink-0 text-xs"
-                    >
-                      Target {board.targetGrade}
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {VIBE_GRADES.map((grade) => (
-                        <SelectItem key={grade} value={grade}>
-                          Target {grade}
-                        </SelectItem>
-                      ))}
-                    </SelectPopup>
-                  </Select>
-
-                  <Select
-                    value={String(board.maxReviewRounds)}
-                    onValueChange={(value) => {
-                      const next = Number(value);
-                      if (
-                        Number.isInteger(next) &&
-                        next >= 1 &&
-                        next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT
-                      ) {
-                        void updateBoard({
-                          environmentId,
-                          input: { projectId, maxReviewRounds: next },
-                        });
-                      }
-                    }}
-                  >
-                    <SelectTrigger
-                      size="sm"
-                      aria-label="Max review rounds"
-                      className="h-8 w-28 shrink-0 text-xs"
-                    >
-                      Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
-                    </SelectTrigger>
-                    <SelectPopup>
-                      {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
-                        <SelectItem key={count} value={String(count)}>
-                          Max {count} rounds
-                        </SelectItem>
-                      ))}
-                      {!PRESET_REVIEW_ROUND_COUNTS.includes(
-                        board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
-                      ) ? (
-                        <SelectItem value={String(board.maxReviewRounds)}>
-                          Max {board.maxReviewRounds}{" "}
-                          {board.maxReviewRounds === 1 ? "round" : "rounds"}
-                        </SelectItem>
-                      ) : null}
-                    </SelectPopup>
-                  </Select>
-                </div>
-
-                <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
-
-                {untaggedItemCount > 0 ? (
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          type="button"
-                          size="icon-xs"
-                          variant="outline"
-                          disabled={autoTaggingBoard || autoTagRunning}
-                          aria-label={
-                            autoTagRunning
-                              ? "Auto-apply tags is already running"
-                              : "Auto-apply tags to untagged items"
-                          }
-                          className="size-6.5 shrink-0 text-primary sm:size-6.5 md:size-8 md:rounded-lg md:before:rounded-[calc(var(--radius-lg)-1px)]"
-                          onClick={() => void handleAutoTagBoard()}
-                        />
-                      }
-                    >
-                      <SparklesIcon className="size-3 md:size-3.5" aria-hidden="true" />
-                    </TooltipTrigger>
-                    <TooltipPopup>
-                      {autoTagRunning
-                        ? "Auto-apply is already running…"
-                        : `Auto-apply tags (${untaggedItemCount} untagged)`}
-                    </TooltipPopup>
-                  </Tooltip>
-                ) : null}
-
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={
-                    readyToReleaseItems.length > 0 || failedDeployCount > 0
-                      ? "secondary"
-                      : "outline"
-                  }
-                  className={cn(
-                    "max-md:hidden",
-                    failedDeployCount > 0
-                      ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
-                      : readyToReleaseItems.length > 0 &&
-                          "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
-                  )}
-                  onClick={() => openReleaseDialog()}
-                >
-                  <RocketIcon className="size-3.5" />
-                  Release
-                  {failedDeployCount > 0 ? (
-                    <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
-                      Deploy failed
-                    </span>
-                  ) : activeDeployCount > 0 ? (
-                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
-                      Deploying
-                    </span>
-                  ) : readyToReleaseItems.length > 0 ? (
-                    <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
-                      {readyToReleaseItems.length}
-                    </span>
-                  ) : shippingItemsCount > 0 ? (
-                    <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
-                      {shippingItemsCount}
-                    </span>
-                  ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
-                    <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
-                      Auto
-                    </span>
-                  ) : null}
-                </Button>
-
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={isSchedulerEnabled ? "outline" : "default"}
-                  aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                  className="max-md:hidden"
-                  onClick={() =>
-                    void updateBoard({
-                      environmentId,
-                      input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
-                    })
-                  }
-                >
-                  {isSchedulerEnabled ? (
-                    <PauseIcon className="size-3.5" aria-hidden="true" />
-                  ) : (
-                    <PlayIcon className="size-3.5" aria-hidden="true" />
-                  )}
-                  {isSchedulerEnabled ? "Pause" : "Resume"}
-                </Button>
-
-                <Button
-                  type="button"
-                  size="sm"
-                  className="max-md:hidden"
-                  onClick={() => setCreateOpen(true)}
-                >
-                  <PlusIcon className="size-3.5" />
-                  New item
-                </Button>
-              </div>
-            </div>
-          ) : null}
-        </header>
-
-        {/* Compact desktop summary & utility bar (collapsed models summary, live usage, and filter toggle) */}
-        {board ? (
-          <div
-            data-slot="vibe-board-summary-bar"
-            className="hidden shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/70 bg-muted/20 px-5 py-1.5 md:flex"
-          >
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <Tooltip disabled={modelsSettingsOpen}>
-                <TooltipTrigger
-                  render={
-                    <button
-                      ref={desktopSettingsToggleRef}
+                  {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                    <Button
                       type="button"
-                      data-testid="vibe-board-models-toggle"
-                      aria-expanded={modelsSettingsOpen}
-                      aria-controls="vibe-board-model-settings"
-                      onClick={() => setModelsSettingsOpen((prev) => !prev)}
+                      size="xs"
+                      variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
                       className={cn(
-                        "inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                        modelsSettingsOpen || dirtyRoleCount > 0
-                          ? "border-primary/45 bg-primary/[0.08] text-foreground"
-                          : "border-border/75 bg-background/80 text-foreground hover:border-border hover:bg-background",
+                        "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
+                        activeTagFilterCount > 0 &&
+                          "border-primary/40 bg-primary/12 pr-1 text-primary sm:pr-1.5",
                       )}
-                    />
-                  }
-                >
-                  <SlidersHorizontalIcon
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <span className="shrink-0 font-medium">Models</span>
-                  <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
-                    ·
-                  </span>
-                  {BuilderSummaryIcon ? (
-                    <BuilderSummaryIcon aria-hidden="true" className="size-3 shrink-0" />
+                      onClick={() => setMobileTagFilterOpen(true)}
+                    >
+                      <TagIcon className="size-3" aria-hidden="true" />
+                      Filter
+                      {activeTagFilterCount > 0 ? (
+                        <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                          {activeTagFilterCount}
+                        </span>
+                      ) : null}
+                    </Button>
                   ) : null}
-                  <span className="min-w-0 truncate text-muted-foreground">
-                    {matchingRolePreset
-                      ? `${matchingRolePreset.label} · ${builderSummaryLabel}`
-                      : builderSummaryLabel}
-                  </span>
-                  {reviewerDiffersFromBuilder ? (
-                    <span className="hidden min-w-0 truncate text-muted-foreground xl:inline">
-                      · Rev {reviewerSummaryLabel}
+
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={modelsSettingsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
+                    className={cn(
+                      "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
+                      dirtyRoleCount > 0 && "pr-1 sm:pr-1.5",
+                      (modelsSettingsOpen || dirtyRoleCount > 0) &&
+                        "border-primary/40 bg-primary/12 text-foreground",
+                    )}
+                    aria-label="Models and board settings"
+                    aria-expanded={modelsSettingsOpen}
+                    aria-controls="vibe-board-model-settings"
+                    onClick={() => setModelsSettingsOpen((prev) => !prev)}
+                  >
+                    <SlidersHorizontalIcon className="size-3 shrink-0" aria-hidden="true" />
+                    <span className="tabular-nums">
+                      {board.maxConcurrentAgents}× · {board.targetGrade}
                     </span>
-                  ) : null}
-                  {effectiveAdvisorSelection !== null ? (
-                    <span className="hidden shrink-0 rounded-full bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300 lg:inline-flex">
-                      +Advisor
-                    </span>
-                  ) : null}
-                  {!board.reuseChats ? (
-                    <span className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
-                      Fresh chats
-                    </span>
-                  ) : null}
-                  {roleProblemCount > 0 ? (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
-                      <AlertTriangleIcon className="size-2.5 shrink-0" aria-hidden="true" />
-                      <span>
-                        {roleProblemCount === 1 ? "1 issue" : `${roleProblemCount} issues`}
+                    {dirtyRoleCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                        {dirtyRoleCount}
                       </span>
-                    </span>
-                  ) : null}
-                  {dirtyRoleCount > 0 ? (
-                    <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                      {dirtyRoleCount} unsaved
-                    </span>
-                  ) : null}
-                  <ChevronDownIcon
-                    className={cn(
-                      "size-3.5 shrink-0 text-muted-foreground transition-transform",
-                      modelsSettingsOpen && "rotate-180",
-                    )}
-                    aria-hidden="true"
-                  />
-                </TooltipTrigger>
-                <TooltipPopup
-                  align="start"
-                  side="bottom"
-                  className="max-w-xs space-y-0.5 text-[11px] leading-snug"
-                >
-                  <div>
-                    <span className="font-medium">Builder:</span> {builderSummaryLabel}
-                  </div>
-                  <div>
-                    <span className="font-medium">Advisor:</span>{" "}
-                    {effectiveAdvisorSelection
-                      ? formatCompactRoleModel(effectiveAdvisorSelection, instanceEntries)
-                      : "Off"}
-                  </div>
-                  <div>
-                    <span className="font-medium">Reviewer:</span>{" "}
-                    {reviewerDiffersFromBuilder ? reviewerSummaryLabel : "Same as Builder"}
-                  </div>
-                  <div>
-                    <span className="font-medium">Release:</span>{" "}
-                    {formatCompactRoleModel(effectiveReleaseSelection, instanceEntries)}
-                  </div>
-                  <div>
-                    <span className="font-medium">Deploy:</span>{" "}
-                    {formatCompactRoleModel(effectiveDeploySelection, instanceEntries)}
-                  </div>
-                  <div>
-                    <span className="font-medium">Chat mode:</span>{" "}
-                    {board.reuseChats
-                      ? "Reuse chats (cache-friendly)"
-                      : "Fresh per round (higher usage)"}
-                  </div>
-                </TooltipPopup>
-              </Tooltip>
-
-              {!modelsSettingsOpen && dirtyRoleCount > 0 ? (
-                <div className="flex shrink-0 items-center gap-1">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    disabled={applyingModels}
-                    className="h-6 px-2 text-[11px]"
-                    onClick={revertAllModelDrafts}
-                  >
-                    <Undo2Icon className="size-3" aria-hidden="true" />
-                    Revert
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    disabled={applyingModels}
-                    className="h-6 px-2 text-[11px]"
-                    onClick={applyAllModelDrafts}
-                  >
-                    <CheckIcon className="size-3" aria-hidden="true" />
-                    {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
+                    ) : null}
                   </Button>
                 </div>
-              ) : null}
 
-              {!mobileLayout && envProviders.length > 0 ? (
-                <div className="min-w-0 max-w-full shrink-0">
-                  <ProviderUsageBar
-                    environmentId={environmentId}
-                    providers={envProviders}
-                    activities={[]}
-                    selectedModelSelection={fallbackUsageHeaderTarget.selection}
-                    detailsSide="bottom"
-                    onRefreshProvider={handleRefreshProvider}
-                    onSwitchUser={handleUsageSwitchUser}
-                    onUseReset={handleUseProviderReset}
-                    renderAccounts={renderUsageClaudeAccounts}
-                    activeSwitch={accountSwitch.providerAccountSwitch}
-                    onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-                  />
-                </div>
-              ) : null}
-            </div>
+                <div className="contents md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-1.5">
+                  {/* Desktop inline concurrency & target grade selectors */}
+                  <div className="hidden items-center gap-1.5 md:flex">
+                    <Select
+                      value={String(board.maxConcurrentAgents)}
+                      onValueChange={(value) => {
+                        if (value === CUSTOM_AGENTS_VALUE) {
+                          setCustomAgentsInput(String(board.maxConcurrentAgents));
+                          setCustomAgentsError(null);
+                          setCustomAgentsOpen(true);
+                          return;
+                        }
+                        const next = Number(value);
+                        if (
+                          Number.isInteger(next) &&
+                          next >= 1 &&
+                          next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                        ) {
+                          void updateBoard({
+                            environmentId,
+                            input: { projectId, maxConcurrentAgents: next },
+                          });
+                        }
+                      }}
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        aria-label="Concurrent agents"
+                        className="h-8 w-auto min-w-0 shrink-0 text-xs"
+                      >
+                        {board.maxConcurrentAgents}{" "}
+                        {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {PRESET_AGENT_COUNTS.map((count) => (
+                          <SelectItem key={count} value={String(count)}>
+                            {count} {count === 1 ? "agent" : "agents"}
+                          </SelectItem>
+                        ))}
+                        {board.maxConcurrentAgents > 4 ? (
+                          <SelectItem value={String(board.maxConcurrentAgents)}>
+                            {board.maxConcurrentAgents} agents
+                          </SelectItem>
+                        ) : null}
+                        <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
+                      </SelectPopup>
+                    </Select>
 
-            {hasAnyBoardTags || activeTagFilterCount > 0 ? (
-              <div className="flex shrink-0 items-center gap-1.5">
-                <button
-                  ref={desktopFilterToggleRef}
-                  type="button"
-                  data-testid="vibe-board-filter-toggle"
-                  aria-expanded={desktopFilterOpen}
-                  aria-controls="vibe-board-tag-filters"
-                  onClick={() => setDesktopFilterOpen((prev) => !prev)}
-                  className={cn(
-                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                    desktopFilterOpen || activeTagFilterCount > 0
-                      ? "border-primary/45 bg-primary/[0.08] text-foreground"
-                      : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
-                  )}
-                >
-                  <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                  <span>Filter</span>
-                  {activeTagFilterCount > 0 ? (
-                    <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
-                      {activeTagFilterCount}
-                    </span>
+                    <Select
+                      value={board.targetGrade}
+                      onValueChange={(value) => {
+                        if (value) {
+                          void updateBoard({
+                            environmentId,
+                            input: { projectId, targetGrade: value as VibeGrade },
+                          });
+                        }
+                      }}
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        aria-label="Target grade"
+                        className="h-8 w-auto min-w-0 shrink-0 text-xs"
+                      >
+                        Target {board.targetGrade}
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {VIBE_GRADES.map((grade) => (
+                          <SelectItem key={grade} value={grade}>
+                            Target {grade}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+
+                    <Select
+                      value={String(board.maxReviewRounds)}
+                      onValueChange={(value) => {
+                        const next = Number(value);
+                        if (
+                          Number.isInteger(next) &&
+                          next >= 1 &&
+                          next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT
+                        ) {
+                          void updateBoard({
+                            environmentId,
+                            input: { projectId, maxReviewRounds: next },
+                          });
+                        }
+                      }}
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        aria-label="Max review rounds"
+                        className="h-8 w-auto min-w-0 shrink-0 text-xs"
+                      >
+                        Max {board.maxReviewRounds}{" "}
+                        {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
+                          <SelectItem key={count} value={String(count)}>
+                            Max {count} rounds
+                          </SelectItem>
+                        ))}
+                        {!PRESET_REVIEW_ROUND_COUNTS.includes(
+                          board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
+                        ) ? (
+                          <SelectItem value={String(board.maxReviewRounds)}>
+                            Max {board.maxReviewRounds}{" "}
+                            {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                          </SelectItem>
+                        ) : null}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+
+                  {!mobileLayout && projectControls ? (
+                    <>
+                      <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
+                      <div className="hidden items-center md:flex">{projectControls}</div>
+                    </>
                   ) : null}
-                  <ChevronDownIcon
+
+                  <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
+
+                  {untaggedItemCount > 0 ? (
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            type="button"
+                            size="icon-xs"
+                            variant="outline"
+                            disabled={autoTaggingBoard || autoTagRunning}
+                            aria-label={
+                              autoTagRunning
+                                ? "Auto-apply tags is already running"
+                                : "Auto-apply tags to untagged items"
+                            }
+                            className="size-6.5 shrink-0 text-primary sm:size-6.5 md:size-8 md:rounded-lg md:before:rounded-[calc(var(--radius-lg)-1px)]"
+                            onClick={() => void handleAutoTagBoard()}
+                          />
+                        }
+                      >
+                        <SparklesIcon className="size-3 md:size-3.5" aria-hidden="true" />
+                      </TooltipTrigger>
+                      <TooltipPopup>
+                        {autoTagRunning
+                          ? "Auto-apply is already running…"
+                          : `Auto-apply tags (${untaggedItemCount} untagged)`}
+                      </TooltipPopup>
+                    </Tooltip>
+                  ) : null}
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={
+                      readyToReleaseItems.length > 0 || failedDeployCount > 0
+                        ? "secondary"
+                        : "outline"
+                    }
                     className={cn(
-                      "size-3.5 shrink-0 text-muted-foreground transition-transform",
-                      desktopFilterOpen && "rotate-180",
+                      "max-md:hidden",
+                      failedDeployCount > 0
+                        ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
+                        : readyToReleaseItems.length > 0 &&
+                            "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
                     )}
-                    aria-hidden="true"
-                  />
-                </button>
+                    onClick={() => openReleaseDialog()}
+                  >
+                    <RocketIcon className="size-3.5" />
+                    Release
+                    {failedDeployCount > 0 ? (
+                      <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
+                        Deploy failed
+                      </span>
+                    ) : activeDeployCount > 0 ? (
+                      <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                        Deploying
+                      </span>
+                    ) : readyToReleaseItems.length > 0 ? (
+                      <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
+                        {readyToReleaseItems.length}
+                      </span>
+                    ) : shippingItemsCount > 0 ? (
+                      <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                        {shippingItemsCount}
+                      </span>
+                    ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
+                      <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
+                        Auto
+                      </span>
+                    ) : null}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={isSchedulerEnabled ? "outline" : "default"}
+                    aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
+                    className="max-md:hidden"
+                    onClick={() =>
+                      void updateBoard({
+                        environmentId,
+                        input: { projectId, status: isSchedulerEnabled ? "paused" : "running" },
+                      })
+                    }
+                  >
+                    {isSchedulerEnabled ? (
+                      <PauseIcon className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <PlayIcon className="size-3.5" aria-hidden="true" />
+                    )}
+                    {isSchedulerEnabled ? "Pause" : "Resume"}
+                  </Button>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="max-md:hidden"
+                    onClick={() => setCreateOpen(true)}
+                  >
+                    <PlusIcon className="size-3.5" />
+                    New item
+                  </Button>
+                </div>
               </div>
             ) : null}
-          </div>
-        ) : null}
+          </header>
 
-        {/* Collapsible role model & board settings drawer (collapsed by default on desktop and mobile) */}
-        {board && modelsSettingsOpen ? (
-          <div
-            id="vibe-board-model-settings"
-            ref={settingsScrollRef}
-            className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 max-h-[36dvh] overflow-y-auto md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:px-5"
-          >
-            {/* Mobile board concurrency & target grade controls inside the collapsible drawer */}
-            <div className="grid grid-cols-2 gap-2 md:hidden">
-              <Select
-                value={String(board.maxConcurrentAgents)}
-                onValueChange={(value) => {
-                  if (value === CUSTOM_AGENTS_VALUE) {
-                    setCustomAgentsInput(String(board.maxConcurrentAgents));
-                    setCustomAgentsError(null);
-                    setCustomAgentsOpen(true);
-                    return;
-                  }
-                  const next = Number(value);
-                  if (
-                    Number.isInteger(next) &&
-                    next >= 1 &&
-                    next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
-                  ) {
-                    void updateBoard({
-                      environmentId,
-                      input: { projectId, maxConcurrentAgents: next },
-                    });
-                  }
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label="Concurrent agents"
-                  className="h-9 w-full min-w-0 text-xs"
-                >
-                  {board.maxConcurrentAgents} {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
-                </SelectTrigger>
-                <SelectPopup>
-                  {PRESET_AGENT_COUNTS.map((count) => (
-                    <SelectItem key={count} value={String(count)}>
-                      {count} {count === 1 ? "agent" : "agents"}
-                    </SelectItem>
-                  ))}
-                  {board.maxConcurrentAgents > 4 ? (
-                    <SelectItem value={String(board.maxConcurrentAgents)}>
-                      {board.maxConcurrentAgents} agents
-                    </SelectItem>
-                  ) : null}
-                  <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
-                </SelectPopup>
-              </Select>
-
-              <Select
-                value={board.targetGrade}
-                onValueChange={(value) => {
-                  if (value) {
-                    void updateBoard({
-                      environmentId,
-                      input: { projectId, targetGrade: value as VibeGrade },
-                    });
-                  }
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label="Target grade"
-                  className="h-9 w-full min-w-0 text-xs"
-                >
-                  Target {board.targetGrade}
-                </SelectTrigger>
-                <SelectPopup>
-                  {VIBE_GRADES.map((grade) => (
-                    <SelectItem key={grade} value={grade}>
-                      Target {grade}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-
-              <Select
-                value={String(board.maxReviewRounds)}
-                onValueChange={(value) => {
-                  const next = Number(value);
-                  if (Number.isInteger(next) && next >= 1 && next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT) {
-                    void updateBoard({
-                      environmentId,
-                      input: { projectId, maxReviewRounds: next },
-                    });
-                  }
-                }}
-              >
-                <SelectTrigger
-                  size="sm"
-                  aria-label="Max review rounds"
-                  className="col-span-2 h-9 w-full min-w-0 text-xs"
-                >
-                  Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
-                </SelectTrigger>
-                <SelectPopup>
-                  {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
-                    <SelectItem key={count} value={String(count)}>
-                      Max {count} rounds
-                    </SelectItem>
-                  ))}
-                  {!PRESET_REVIEW_ROUND_COUNTS.includes(
-                    board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
-                  ) ? (
-                    <SelectItem value={String(board.maxReviewRounds)}>
-                      Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
-                    </SelectItem>
-                  ) : null}
-                </SelectPopup>
-              </Select>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autoDequeue}
-                onClick={() =>
-                  void updateBoard({
-                    environmentId,
-                    input: { projectId, autoDequeue: !autoDequeue },
-                  })
-                }
-                className="col-span-2 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
-              >
-                <span className="font-medium text-foreground">Auto-dequeue queue</span>
-                <span
-                  className={cn(
-                    "rounded-full px-2 py-0.5 text-[11px] font-medium",
-                    autoDequeue
-                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                      : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
-                  )}
-                >
-                  {autoDequeue ? "Auto" : "Manual"}
-                </span>
-              </button>
-            </div>
-
-            {rolePresets.length > 0 ||
-            (mobileLayout && envProviders.length > 0) ||
-            dirtyRoleCount > 0 ||
-            !mobileLayout ? (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  {rolePresets.length > 0 ? (
-                    <div className="flex min-w-0 flex-wrap items-center gap-1">
-                      <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
-                        Presets
+          {/* Compact desktop summary & utility bar (collapsed models summary, live usage, and filter toggle) */}
+          {board ? (
+            <div
+              data-slot="vibe-board-summary-bar"
+              className="hidden shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/70 bg-muted/20 px-5 py-1.5 md:flex"
+            >
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <Tooltip disabled={modelsSettingsOpen}>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        ref={desktopSettingsToggleRef}
+                        type="button"
+                        data-testid="vibe-board-models-toggle"
+                        aria-expanded={modelsSettingsOpen}
+                        aria-controls="vibe-board-model-settings"
+                        onClick={() => setModelsSettingsOpen((prev) => !prev)}
+                        className={cn(
+                          "inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                          modelsSettingsOpen || dirtyRoleCount > 0
+                            ? "border-primary/45 bg-primary/[0.08] text-foreground"
+                            : "border-border/75 bg-background/80 text-foreground hover:border-border hover:bg-background",
+                        )}
+                      />
+                    }
+                  >
+                    <SlidersHorizontalIcon
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="shrink-0 font-medium">Models</span>
+                    <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+                      ·
+                    </span>
+                    {BuilderSummaryIcon ? (
+                      <BuilderSummaryIcon aria-hidden="true" className="size-3 shrink-0" />
+                    ) : null}
+                    <span className="min-w-0 truncate text-muted-foreground">
+                      {matchingRolePreset
+                        ? `${matchingRolePreset.label} · ${builderSummaryLabel}`
+                        : builderSummaryLabel}
+                    </span>
+                    {reviewerDiffersFromBuilder ? (
+                      <span className="hidden min-w-0 truncate text-muted-foreground xl:inline">
+                        · Rev {reviewerSummaryLabel}
                       </span>
-                      {rolePresets.map((preset) => {
-                        const matches = matchingRolePreset?.id === preset.id;
-                        const ProviderIcon = PROVIDER_ICON_BY_PROVIDER[preset.driverKind];
-                        return (
-                          <Tooltip key={preset.id}>
-                            <TooltipTrigger
-                              render={
-                                <button
-                                  type="button"
-                                  aria-pressed={matches}
-                                  onClick={() => {
-                                    setDraftBuilder(preset.builder);
-                                    setDraftAdvisor(preset.advisor);
-                                    setDraftReviewer(preset.reviewer);
-                                    setDraftRelease(preset.release);
-                                    setDraftDeploy(null);
-                                  }}
-                                  className={cn(
-                                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
-                                    matches
-                                      ? "border-primary/60 bg-primary/12 text-foreground"
-                                      : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
-                                  )}
-                                />
-                              }
-                            >
-                              {ProviderIcon ? (
-                                <ProviderIcon aria-hidden className="size-3 shrink-0" />
-                              ) : null}
-                              <span>{preset.label}</span>
-                            </TooltipTrigger>
-                            <TooltipPopup>{preset.description}</TooltipPopup>
-                          </Tooltip>
-                        );
-                      })}
+                    ) : null}
+                    {effectiveAdvisorSelection !== null ? (
+                      <span className="hidden shrink-0 rounded-full bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300 lg:inline-flex">
+                        +Advisor
+                      </span>
+                    ) : null}
+                    {!board.reuseChats ? (
+                      <span className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                        Fresh chats
+                      </span>
+                    ) : null}
+                    {roleProblemCount > 0 ? (
+                      <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                        <AlertTriangleIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {roleProblemCount === 1 ? "1 issue" : `${roleProblemCount} issues`}
+                        </span>
+                      </span>
+                    ) : null}
+                    {dirtyRoleCount > 0 ? (
+                      <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                        {dirtyRoleCount} unsaved
+                      </span>
+                    ) : null}
+                    <ChevronDownIcon
+                      className={cn(
+                        "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                        modelsSettingsOpen && "rotate-180",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </TooltipTrigger>
+                  <TooltipPopup
+                    align="start"
+                    side="bottom"
+                    className="max-w-xs space-y-0.5 text-[11px] leading-snug"
+                  >
+                    <div>
+                      <span className="font-medium">Builder:</span> {builderSummaryLabel}
                     </div>
-                  ) : null}
+                    <div>
+                      <span className="font-medium">Advisor:</span>{" "}
+                      {effectiveAdvisorSelection
+                        ? formatCompactRoleModel(effectiveAdvisorSelection, instanceEntries)
+                        : "Off"}
+                    </div>
+                    <div>
+                      <span className="font-medium">Reviewer:</span>{" "}
+                      {reviewerDiffersFromBuilder ? reviewerSummaryLabel : "Same as Builder"}
+                    </div>
+                    <div>
+                      <span className="font-medium">Release:</span>{" "}
+                      {formatCompactRoleModel(effectiveReleaseSelection, instanceEntries)}
+                    </div>
+                    <div>
+                      <span className="font-medium">Deploy:</span>{" "}
+                      {formatCompactRoleModel(effectiveDeploySelection, instanceEntries)}
+                    </div>
+                    <div>
+                      <span className="font-medium">Chat mode:</span>{" "}
+                      {board.reuseChats
+                        ? "Reuse chats (cache-friendly)"
+                        : "Fresh per round (higher usage)"}
+                    </div>
+                  </TooltipPopup>
+                </Tooltip>
 
-                  {mobileLayout && envProviders.length > 0 ? (
+                {!modelsSettingsOpen && dirtyRoleCount > 0 ? (
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      disabled={applyingModels}
+                      className="h-6 px-2 text-[11px]"
+                      onClick={revertAllModelDrafts}
+                    >
+                      <Undo2Icon className="size-3" aria-hidden="true" />
+                      Revert
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={applyingModels}
+                      className="h-6 px-2 text-[11px]"
+                      onClick={applyAllModelDrafts}
+                    >
+                      <CheckIcon className="size-3" aria-hidden="true" />
+                      {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
+                    </Button>
+                  </div>
+                ) : null}
+
+                {!mobileLayout && envProviders.length > 0 ? (
+                  <div className="min-w-0 max-w-full shrink-0">
                     <ProviderUsageBar
                       environmentId={environmentId}
                       providers={envProviders}
@@ -3860,1044 +3812,1235 @@ export function VibeBoardPage({
                       activeSwitch={accountSwitch.providerAccountSwitch}
                       onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                     />
-                  ) : null}
-                </div>
-
-                <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
-                  {dirtyRoleCount > 0 ? (
-                    <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
-                      <span className="font-medium text-foreground">
-                        {dirtyRoleCount === 1
-                          ? "1 role modified"
-                          : `${dirtyRoleCount} roles modified`}
-                      </span>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        disabled={applyingModels}
-                        className="h-6 px-2 text-[11px]"
-                        onClick={revertAllModelDrafts}
-                      >
-                        <Undo2Icon className="size-3" />
-                        Revert
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        disabled={applyingModels}
-                        className="h-6 px-2.5 text-[11px]"
-                        onClick={applyAllModelDrafts}
-                      >
-                        <CheckIcon className="size-3" />
-                        {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
-                      </Button>
-                    </div>
-                  ) : null}
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="ghost"
-                    aria-label="Collapse models and board settings"
-                    className="hidden h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground md:inline-flex"
-                    onClick={() => {
-                      setModelsSettingsOpen(false);
-                      queueMicrotask(() => {
-                        desktopSettingsToggleRef.current?.focus();
-                      });
-                    }}
-                  >
-                    <ChevronUpIcon className="size-3.5" aria-hidden="true" />
-                    <span>Hide</span>
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-
-            <div
-              data-slot="vibe-role-model-grid"
-              className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4"
-            >
-              <RoleModelCard
-                environmentId={environmentId}
-                environmentLabel={boardEnvironmentLabel ?? undefined}
-                role="Builder"
-                subtitle="Writes code and implements each item"
-                icon={<HammerIcon className="size-3.5" />}
-                accentClassName="border-sky-500/25 bg-sky-500/10 text-sky-600 dark:text-sky-400"
-                savedSelection={board.modelSelection}
-                draftSelection={draftBuilder}
-                fallbackSelection={projectDefaultSelection}
-                defaultTag="Project default"
-                resetLabel="Reset Builder to project default model"
-                resetIcon="reset"
-                applying={applyingModels}
-                instanceEntries={instanceEntries}
-                envProviders={envProviders}
-                environmentSettings={environmentSettings}
-                activeAccountSwitch={accountSwitch.providerAccountSwitch}
-                onChangeDraft={setDraftBuilder}
-                onApply={() =>
-                  void applyModelChanges({
-                    modelSelection:
-                      draftBuilder !== undefined ? draftBuilder : board.modelSelection,
-                  })
-                }
-                onRevert={() => setDraftBuilder(undefined)}
-                onSwitchProviderAccount={requestRoleProviderAccountSwitch("builder")}
-                onSignInAccount={(instanceId) =>
-                  void accountSwitch.beginProviderAccountSwitch(instanceId)
-                }
-                addingAccount={claudeAccounts.addingClaudeAccount}
-                onAddAccount={(model) => triggerAddClaudeAccount("builder", model)}
-                onRemoveAccount={claudeAccounts.removeClaudeAccount}
-                onManageAccounts={manageProviderAccounts}
-                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-              />
-
-              <RoleModelCard
-                environmentId={environmentId}
-                environmentLabel={boardEnvironmentLabel ?? undefined}
-                role="Advisor"
-                subtitle="Guides Builder on start & when grades stall"
-                icon={<CompassIcon className="size-3.5" />}
-                accentClassName="border-violet-500/25 bg-violet-500/10 text-violet-600 dark:text-violet-400"
-                savedSelection={board.advisorModelSelection ?? null}
-                draftSelection={draftAdvisor}
-                fallbackSelection={effectiveBuilderSelection}
-                placeholderLabel="Off — choose advisor model"
-                defaultTag="Off"
-                resetLabel="Turn Advisor off"
-                resetIcon="off"
-                applying={applyingModels}
-                instanceEntries={instanceEntries}
-                envProviders={envProviders}
-                environmentSettings={environmentSettings}
-                activeAccountSwitch={accountSwitch.providerAccountSwitch}
-                onChangeDraft={setDraftAdvisor}
-                onApply={() =>
-                  void applyModelChanges({
-                    advisorModelSelection:
-                      draftAdvisor !== undefined
-                        ? draftAdvisor
-                        : (board.advisorModelSelection ?? null),
-                  })
-                }
-                onRevert={() => setDraftAdvisor(undefined)}
-                onSwitchProviderAccount={requestRoleProviderAccountSwitch("advisor")}
-                onSignInAccount={(instanceId) =>
-                  void accountSwitch.beginProviderAccountSwitch(instanceId)
-                }
-                addingAccount={claudeAccounts.addingClaudeAccount}
-                onAddAccount={(model) => triggerAddClaudeAccount("advisor", model)}
-                onRemoveAccount={claudeAccounts.removeClaudeAccount}
-                onManageAccounts={manageProviderAccounts}
-                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-              />
-
-              <RoleModelCard
-                environmentId={environmentId}
-                environmentLabel={boardEnvironmentLabel ?? undefined}
-                role="Reviewer"
-                subtitle="Independently grades every submitted round"
-                icon={<ShieldCheckIcon className="size-3.5" />}
-                accentClassName="border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                savedSelection={board.reviewerModelSelection ?? null}
-                draftSelection={draftReviewer}
-                fallbackSelection={effectiveBuilderSelection}
-                defaultTag="Same as Builder"
-                resetLabel="Reset Reviewer to match Builder model"
-                resetIcon="reset"
-                applying={applyingModels}
-                instanceEntries={instanceEntries}
-                envProviders={envProviders}
-                environmentSettings={environmentSettings}
-                activeAccountSwitch={accountSwitch.providerAccountSwitch}
-                onChangeDraft={setDraftReviewer}
-                onApply={() =>
-                  void applyModelChanges({
-                    reviewerModelSelection:
-                      draftReviewer !== undefined
-                        ? draftReviewer
-                        : (board.reviewerModelSelection ?? null),
-                  })
-                }
-                onRevert={() => setDraftReviewer(undefined)}
-                onSwitchProviderAccount={requestRoleProviderAccountSwitch("reviewer")}
-                onSignInAccount={(instanceId) =>
-                  void accountSwitch.beginProviderAccountSwitch(instanceId)
-                }
-                addingAccount={claudeAccounts.addingClaudeAccount}
-                onAddAccount={(model) => triggerAddClaudeAccount("reviewer", model)}
-                onRemoveAccount={claudeAccounts.removeClaudeAccount}
-                onManageAccounts={manageProviderAccounts}
-                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-              />
-
-              <RoleModelCard
-                environmentId={environmentId}
-                environmentLabel={boardEnvironmentLabel ?? undefined}
-                role="Release"
-                subtitle="Audits final merges, conflicts & version tags"
-                icon={<RocketIcon className="size-3.5" />}
-                accentClassName="border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400"
-                savedSelection={board.releaseModelSelection ?? null}
-                draftSelection={draftRelease}
-                fallbackSelection={effectiveReviewerSelection}
-                defaultTag="Same as Reviewer"
-                resetLabel="Reset Release Agent to match Reviewer model"
-                resetIcon="reset"
-                applying={applyingModels}
-                instanceEntries={instanceEntries}
-                envProviders={envProviders}
-                environmentSettings={environmentSettings}
-                activeAccountSwitch={accountSwitch.providerAccountSwitch}
-                onChangeDraft={setDraftRelease}
-                onApply={() =>
-                  void applyModelChanges({
-                    releaseModelSelection:
-                      draftRelease !== undefined
-                        ? draftRelease
-                        : (board.releaseModelSelection ?? null),
-                  })
-                }
-                onRevert={() => setDraftRelease(undefined)}
-                onSwitchProviderAccount={requestRoleProviderAccountSwitch("release")}
-                onSignInAccount={(instanceId) =>
-                  void accountSwitch.beginProviderAccountSwitch(instanceId)
-                }
-                addingAccount={claudeAccounts.addingClaudeAccount}
-                onAddAccount={(model) => triggerAddClaudeAccount("release", model)}
-                onRemoveAccount={claudeAccounts.removeClaudeAccount}
-                onManageAccounts={manageProviderAccounts}
-                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-              />
-
-              <RoleModelCard
-                environmentId={environmentId}
-                environmentLabel={boardEnvironmentLabel ?? undefined}
-                role="Deploy"
-                subtitle="Runs workspace and release deployments"
-                icon={<CloudUploadIcon className="size-3.5" />}
-                accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
-                savedSelection={board.deployModelSelection ?? null}
-                draftSelection={draftDeploy}
-                fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
-                defaultTag="Same as Release"
-                resetLabel="Reset Deploy Agent to match Release model"
-                resetIcon="reset"
-                applying={applyingModels}
-                instanceEntries={instanceEntries}
-                envProviders={envProviders}
-                environmentSettings={environmentSettings}
-                activeAccountSwitch={accountSwitch.providerAccountSwitch}
-                onChangeDraft={setDraftDeploy}
-                onApply={() =>
-                  void applyModelChanges({
-                    deployModelSelection:
-                      draftDeploy !== undefined
-                        ? draftDeploy
-                        : (board.deployModelSelection ?? null),
-                  })
-                }
-                onRevert={() => setDraftDeploy(undefined)}
-                onSwitchProviderAccount={requestRoleProviderAccountSwitch("deploy")}
-                onSignInAccount={(instanceId) =>
-                  void accountSwitch.beginProviderAccountSwitch(instanceId)
-                }
-                addingAccount={claudeAccounts.addingClaudeAccount}
-                onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
-                onRemoveAccount={claudeAccounts.removeClaudeAccount}
-                onManageAccounts={manageProviderAccounts}
-                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-              />
-            </div>
-
-            <TicketChatModeSetting
-              key={JSON.stringify([environmentId, projectId])}
-              board={board}
-              environmentId={environmentId}
-              projectId={projectId}
-              settingsScrollRef={settingsScrollRef}
-              trailingSlot={
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold text-foreground">Curated tags</span>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <span
-                          tabIndex={0}
-                          className="cursor-default rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                        />
-                      }
-                    >
-                      {board.allowedTags != null
-                        ? `Custom (${effectiveAllowedTags.length})`
-                        : `Default (${effectiveAllowedTags.length})`}
-                    </TooltipTrigger>
-                    <TooltipPopup className="max-w-72 leading-snug">
-                      {effectiveAllowedTags.join(", ")}
-                    </TooltipPopup>
-                  </Tooltip>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    aria-label="Manage curated tags"
-                    className="h-6.5 shrink-0 text-xs"
-                    onClick={() => setManageTagsOpen(true)}
-                  >
-                    <TagIcon className="size-3" aria-hidden="true" />
-                    Manage tags
-                  </Button>
-                </div>
-              }
-            />
-          </div>
-        ) : null}
-
-        {/* Unified board-level alerts and status banners, ordered by severity */}
-        {hasBoardAlerts ? (
-          <section
-            aria-label="Board alerts"
-            data-slot="vibe-board-alerts"
-            data-testid="vibe-board-alerts"
-            className="flex shrink-0 flex-col"
-          >
-            {/* Priority 1: Queue hold / merge blocker banner */}
-            {showQueueHoldBanner ? (
-              <div
-                data-testid="vibe-queue-hold-banner"
-                className={cn(
-                  "flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-3 py-2 text-xs md:px-5",
-                  isPriorityMergeBlocker
-                    ? "border-rose-500/35 bg-rose-500/10 text-rose-950 dark:text-rose-100"
-                    : "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100",
-                )}
-              >
-                <div className="flex min-w-0 max-w-full flex-[1_1_12rem] flex-col gap-1.5">
-                  <div
-                    role="status"
-                    aria-label="Queue hold"
-                    className="flex min-w-0 items-start gap-2"
-                  >
-                    <AlertTriangleIcon
-                      aria-hidden="true"
-                      className={cn(
-                        "mt-0.5 size-4 shrink-0",
-                        isPriorityMergeBlocker
-                          ? "text-rose-600 dark:text-rose-400"
-                          : "text-amber-600 dark:text-amber-400",
-                      )}
-                    />
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="line-clamp-2 font-semibold wrap-anywhere">
-                        {blocker
-                          ? isPriorityMergeBlocker
-                            ? `Priority merge blocker · ${blocker.title}`
-                            : `Queue held for ${blocker.title}`
-                          : "Queue held while chats stop"}
-                      </div>
-                      <div
-                        className={cn(
-                          isPriorityMergeBlocker
-                            ? "text-rose-900/80 dark:text-rose-200/85"
-                            : "text-amber-900/80 dark:text-amber-200/85",
-                        )}
-                      >
-                        {queueHoldMessage}
-                      </div>
-                    </div>
-                  </div>
-                  {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
-                    <div
-                      role="group"
-                      aria-label="Interrupted chats"
-                      className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 md:pl-6"
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "shrink-0 text-[11px] font-medium",
-                          isPriorityMergeBlocker
-                            ? "text-rose-900/75 dark:text-rose-200/80"
-                            : "text-amber-900/75 dark:text-amber-200/80",
-                        )}
-                      >
-                        Interrupted chats:
-                      </span>
-                      {unconfirmedInterruptThreads.map(({ threadId, title, roleSuffix }) => (
-                        <Link
-                          key={threadId}
-                          to="/$environmentId/$threadId"
-                          params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
-                          className={cn(
-                            "relative inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
-                            isPriorityMergeBlocker
-                              ? "border-rose-500/35 bg-rose-500/10 text-rose-950 hover:bg-rose-500/20 dark:border-rose-400/35 dark:bg-rose-400/15 dark:text-rose-100 dark:hover:bg-rose-400/25"
-                              : "border-amber-500/35 bg-amber-500/10 text-amber-950 hover:bg-amber-500/20 dark:border-amber-400/35 dark:bg-amber-400/15 dark:text-amber-100 dark:hover:bg-amber-400/25",
-                          )}
-                        >
-                          <span className="min-w-0 truncate">{title}</span>
-                          {roleSuffix ? (
-                            <span className="shrink-0 opacity-80">{roleSuffix}</span>
-                          ) : null}
-                          <ExternalLinkIcon
-                            aria-hidden="true"
-                            className="size-3 shrink-0 opacity-75"
-                          />
-                        </Link>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-                {interruptStopUnconfirmed || blocker ? (
-                  <div
-                    data-testid="vibe-queue-hold-actions"
-                    className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
-                  >
-                    {interruptStopUnconfirmed ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        disabled={clearingInterruptHold}
-                        className={cn(
-                          "bg-background/80 text-xs",
-                          isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
-                        )}
-                        onClick={() => void handleClearInterruptHold()}
-                      >
-                        Confirm stopped & release hold
-                      </Button>
-                    ) : null}
-                    {blocker ? (
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        className={cn(
-                          "bg-background/80 text-xs",
-                          isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
-                        )}
-                        onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
-                      >
-                        Open blocker
-                      </Button>
-                    ) : null}
                   </div>
                 ) : null}
               </div>
-            ) : null}
 
-            {/* Priority 2: Actionable board alert banner when items need attention */}
-            {showAttentionBanner && leadAttention?.attention ? (
-              <div
-                data-testid="vibe-board-attention-banner"
-                className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100 md:px-5"
-              >
-                <div
-                  role="status"
-                  aria-label="Board attention"
-                  className="flex min-w-0 max-w-full flex-[1_1_12rem] items-start gap-2"
-                >
-                  <AlertTriangleIcon
-                    aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
-                  />
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="line-clamp-2 font-semibold leading-snug wrap-anywhere">
-                      <RedactedInlineText text={leadAttention.attention.message} />
-                    </div>
-                    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-amber-900/80 dark:text-amber-200/85">
-                      {attentionItems.length > 1 ? (
-                        <span className="shrink-0">
-                          {attentionItems.length} items need attention
-                        </span>
-                      ) : null}
-                      <span className="min-w-0 flex-1 truncate" title={leadAttention.title}>
-                        {leadAttention.title}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                  <Button
+              {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    ref={desktopFilterToggleRef}
                     type="button"
-                    size="xs"
-                    variant="outline"
-                    className="border-amber-500/40 bg-background/80 text-xs"
-                    onClick={(event) => openItem(leadAttention.itemId, event.currentTarget)}
+                    data-testid="vibe-board-filter-toggle"
+                    aria-expanded={desktopFilterOpen}
+                    aria-controls="vibe-board-tag-filters"
+                    onClick={() => setDesktopFilterOpen((prev) => !prev)}
+                    className={cn(
+                      "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                      desktopFilterOpen || activeTagFilterCount > 0
+                        ? "border-primary/45 bg-primary/[0.08] text-foreground"
+                        : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                    )}
                   >
-                    Inspect item
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-
-            {/* Priority 3: Actionable release banner when passed worktree items await approval */}
-            {showReleaseBanner ? (
-              <div
-                data-testid="vibe-board-release-banner"
-                className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-100 md:px-5"
-              >
-                <div
-                  role="status"
-                  aria-label="Ready to release"
-                  className="flex min-w-0 max-w-full flex-[1_1_24rem] items-start gap-2 md:items-center"
-                >
-                  <RocketIcon
-                    aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-emerald-600 md:mt-0 dark:text-emerald-400"
-                  />
-                  <div className="flex min-w-0 flex-col gap-0.5 md:flex-row md:items-center md:gap-2">
-                    <span className="shrink-0 font-semibold">
-                      {readyToReleaseItems.length === 1
-                        ? "Passed review and ready to ship."
-                        : `${readyToReleaseItems.length} items passed review and are ready to ship.`}
-                    </span>
-                    {readyToReleaseItems.length === 1 ? (
-                      <span
-                        className="min-w-0 truncate text-emerald-900/80 dark:text-emerald-200/85"
-                        title={readyToReleaseItems[0]?.title}
-                      >
-                        {readyToReleaseItems[0]?.title}
+                    <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>Filter</span>
+                    {activeTagFilterCount > 0 ? (
+                      <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                        {activeTagFilterCount}
                       </span>
                     ) : null}
-                  </div>
+                    <ChevronDownIcon
+                      className={cn(
+                        "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                        desktopFilterOpen && "rotate-180",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </button>
                 </div>
-                <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    className="border-emerald-500/40 bg-background/80 text-xs"
-                    onClick={() => openReleaseDialog("current")}
-                  >
-                    Review changes
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    disabled={quickShipping}
-                    onClick={() => void handleQuickShipAll()}
-                  >
-                    <RocketIcon aria-hidden="true" className="size-3" />
-                    {quickShipping ? "Shipping…" : "Approve & Ship"}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </section>
-        ) : null}
+              ) : null}
+            </div>
+          ) : null}
 
-        {/* Filterable & editable tag bar (collapsible drawer + active strip on desktop, popup dialog on mobile) */}
-        {snapshot ? (
-          <VibeTagFilterBar
-            environmentId={environmentId}
-            projectId={projectId}
-            items={snapshot.items}
-            filteredCount={filteredItems.length}
-            tagStyles={board?.tagStyles}
-            allowedTags={board?.allowedTags}
-            filter={tagFilter}
-            onChangeFilter={setTagFilter}
-            onOpenManageTags={() => setManageTagsOpen(true)}
-            desktopOpen={desktopFilterOpen}
-            onDesktopOpenChange={setDesktopFilterOpen}
-            desktopToggleRef={desktopFilterToggleRef}
-            mobilePopupOpen={mobileTagFilterOpen}
-            onMobilePopupOpenChange={setMobileTagFilterOpen}
-          />
-        ) : null}
-
-        {/* Mobile column switcher */}
-        {snapshot ? (
-          <div
-            role="tablist"
-            aria-label="Board columns"
-            onKeyDown={(event) => {
-              const keys = mobileColumnTabs.map((tab) => tab.key);
-              const current = keys.indexOf(effectiveMobileColumn);
-              let next: MobileColumnKey | undefined;
-              switch (event.key) {
-                case "ArrowRight":
-                case "ArrowLeft": {
-                  const direction = event.key === "ArrowRight" ? 1 : -1;
-                  next = keys[(current + direction + keys.length) % keys.length];
-                  break;
-                }
-                case "Home":
-                  next = keys[0];
-                  break;
-                case "End":
-                  next = keys.at(-1);
-                  break;
-              }
-              if (!next) return;
-              event.preventDefault();
-              setMobileColumn(next);
-              document.getElementById(`${columnId}-tab-${next}`)?.focus();
-            }}
-            className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/80 bg-background px-3 py-2 md:hidden"
-          >
-            {mobileColumnTabs.map((tab) => {
-              const active = effectiveMobileColumn === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  ref={active ? activeColumnFocus : undefined}
-                  type="button"
-                  role="tab"
-                  id={`${columnId}-tab-${tab.key}`}
-                  aria-selected={active}
-                  aria-controls={`${columnId}-panel-${tab.key}`}
-                  tabIndex={active ? 0 : -1}
-                  onClick={() => setMobileColumn(tab.key)}
-                  className={cn(
-                    "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
-                    active
-                      ? tab.warn
-                        ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
-                        : "bg-primary text-primary-foreground"
-                      : tab.warn
-                        ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
-                        : "bg-muted/60 text-muted-foreground hover:text-foreground",
-                  )}
+          {/* Collapsible role model & board settings drawer (collapsed by default on desktop and mobile) */}
+          {board && modelsSettingsOpen ? (
+            <div
+              id="vibe-board-model-settings"
+              ref={settingsScrollRef}
+              className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 max-h-[36dvh] overflow-y-auto md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:px-5"
+            >
+              {/* Mobile board concurrency & target grade controls inside the collapsible drawer */}
+              <div className="grid grid-cols-2 gap-2 md:hidden">
+                <Select
+                  value={String(board.maxConcurrentAgents)}
+                  onValueChange={(value) => {
+                    if (value === CUSTOM_AGENTS_VALUE) {
+                      setCustomAgentsInput(String(board.maxConcurrentAgents));
+                      setCustomAgentsError(null);
+                      setCustomAgentsOpen(true);
+                      return;
+                    }
+                    const next = Number(value);
+                    if (
+                      Number.isInteger(next) &&
+                      next >= 1 &&
+                      next <= VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD
+                    ) {
+                      void updateBoard({
+                        environmentId,
+                        input: { projectId, maxConcurrentAgents: next },
+                      });
+                    }
+                  }}
                 >
-                  <span>{tab.label}</span>
-                  <span
-                    className={cn("tabular-nums text-[11px]", active ? "opacity-90" : "opacity-70")}
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="Concurrent agents"
+                    className="h-9 w-full min-w-0 text-xs"
                   >
-                    {tab.count}
+                    {board.maxConcurrentAgents}{" "}
+                    {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {PRESET_AGENT_COUNTS.map((count) => (
+                      <SelectItem key={count} value={String(count)}>
+                        {count} {count === 1 ? "agent" : "agents"}
+                      </SelectItem>
+                    ))}
+                    {board.maxConcurrentAgents > 4 ? (
+                      <SelectItem value={String(board.maxConcurrentAgents)}>
+                        {board.maxConcurrentAgents} agents
+                      </SelectItem>
+                    ) : null}
+                    <SelectItem value={CUSTOM_AGENTS_VALUE}>Custom…</SelectItem>
+                  </SelectPopup>
+                </Select>
+
+                <Select
+                  value={board.targetGrade}
+                  onValueChange={(value) => {
+                    if (value) {
+                      void updateBoard({
+                        environmentId,
+                        input: { projectId, targetGrade: value as VibeGrade },
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="Target grade"
+                    className="h-9 w-full min-w-0 text-xs"
+                  >
+                    Target {board.targetGrade}
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {VIBE_GRADES.map((grade) => (
+                      <SelectItem key={grade} value={grade}>
+                        Target {grade}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+
+                <Select
+                  value={String(board.maxReviewRounds)}
+                  onValueChange={(value) => {
+                    const next = Number(value);
+                    if (
+                      Number.isInteger(next) &&
+                      next >= 1 &&
+                      next <= VIBE_MAX_REVIEW_ROUNDS_LIMIT
+                    ) {
+                      void updateBoard({
+                        environmentId,
+                        input: { projectId, maxReviewRounds: next },
+                      });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="Max review rounds"
+                    className="col-span-2 h-9 w-full min-w-0 text-xs"
+                  >
+                    Max {board.maxReviewRounds} {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {PRESET_REVIEW_ROUND_COUNTS.map((count) => (
+                      <SelectItem key={count} value={String(count)}>
+                        Max {count} rounds
+                      </SelectItem>
+                    ))}
+                    {!PRESET_REVIEW_ROUND_COUNTS.includes(
+                      board.maxReviewRounds as (typeof PRESET_REVIEW_ROUND_COUNTS)[number],
+                    ) ? (
+                      <SelectItem value={String(board.maxReviewRounds)}>
+                        Max {board.maxReviewRounds}{" "}
+                        {board.maxReviewRounds === 1 ? "round" : "rounds"}
+                      </SelectItem>
+                    ) : null}
+                  </SelectPopup>
+                </Select>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoDequeue}
+                  onClick={() =>
+                    void updateBoard({
+                      environmentId,
+                      input: { projectId, autoDequeue: !autoDequeue },
+                    })
+                  }
+                  className="col-span-2 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
+                >
+                  <span className="font-medium text-foreground">Auto-dequeue queue</span>
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-[11px] font-medium",
+                      autoDequeue
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : "bg-amber-500/15 text-amber-800 dark:text-amber-300",
+                    )}
+                  >
+                    {autoDequeue ? "Auto" : "Manual"}
                   </span>
                 </button>
-              );
-            })}
-          </div>
-        ) : null}
+              </div>
 
-        {/* Board columns wrapped in shared DndContext so in-progress & in-review items can be dragged back to Queue */}
-        <DndContext
-          sensors={sensors}
-          collisionDetection={collisionDetection}
-          onDragStart={handleDragStart}
-          onDragCancel={() => setDraggingItemId(null)}
-          onDragEnd={handleBoardDragEnd}
-        >
-          <div className="flex min-h-0 min-w-0 flex-1 gap-3 bg-muted/[0.14] max-md:flex-[1_0_auto] max-md:p-0 md:min-h-64 md:overflow-x-auto dark:bg-background md:gap-4 md:p-5">
-            {!snapshot ? (
-              boardLoadError ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
-                  <div className="flex size-10 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
-                    <AlertTriangleIcon className="size-5" />
-                  </div>
-                  <div className="w-full min-w-0 max-w-md space-y-1">
-                    <p className="text-sm font-semibold text-foreground">
-                      Could not load Vibe board
-                    </p>
-                    <p className="wrap-anywhere text-xs leading-relaxed text-muted-foreground">
-                      {boardLoadError}. If this project is hosted on another computer, make sure
-                      Solla Code on that machine is updated and connected.
-                    </p>
-                  </div>
-                  <Button type="button" size="sm" variant="outline" onClick={() => refreshBoard()}>
-                    <RotateCcwIcon className="size-3.5" />
-                    Retry
-                  </Button>
-                </div>
-              ) : (
-                <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
-                  Loading Vibe board…
-                </div>
-              )
-            ) : (
-              <>
-                {/* Queue column (sortable + droppable target for active items) */}
-                <QueueDropColumn
-                  hidden={effectiveMobileColumn !== "queue"}
-                  panelProps={columnPanelProps("queue")}
-                  draggingActiveItem={draggingActiveItem}
-                  header={
-                    <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
-                      <div className="flex items-center gap-2">
-                        <span className="size-2 rounded-full bg-muted-foreground/60" />
-                        <span className="text-xs font-semibold tracking-tight text-foreground">
-                          Queue
+              {rolePresets.length > 0 ||
+              (mobileLayout && envProviders.length > 0) ||
+              dirtyRoleCount > 0 ||
+              !mobileLayout ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    {rolePresets.length > 0 ? (
+                      <div className="flex min-w-0 flex-wrap items-center gap-1">
+                        <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                          Presets
                         </span>
-                        <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                          {columns.queued.length}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={autoDequeue}
-                                aria-label="Toggle automatic dequeue"
-                                onClick={() =>
-                                  void updateBoard({
-                                    environmentId,
-                                    input: { projectId, autoDequeue: !autoDequeue },
-                                  })
+                        {rolePresets.map((preset) => {
+                          const matches = matchingRolePreset?.id === preset.id;
+                          const ProviderIcon = PROVIDER_ICON_BY_PROVIDER[preset.driverKind];
+                          return (
+                            <Tooltip key={preset.id}>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    aria-pressed={matches}
+                                    onClick={() => {
+                                      setDraftBuilder(preset.builder);
+                                      setDraftAdvisor(preset.advisor);
+                                      setDraftReviewer(preset.reviewer);
+                                      setDraftRelease(preset.release);
+                                      setDraftDeploy(null);
+                                    }}
+                                    className={cn(
+                                      "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                                      matches
+                                        ? "border-primary/60 bg-primary/12 text-foreground"
+                                        : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
+                                    )}
+                                  />
                                 }
-                                className={cn(
-                                  "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
-                                  autoDequeue
-                                    ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                                    : "border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300",
-                                )}
-                              />
-                            }
-                          >
-                            {autoDequeue ? "Auto" : "Manual"}
-                          </TooltipTrigger>
-                          <TooltipPopup>
-                            {autoDequeue
-                              ? "Auto-dequeue is on: queued items start automatically as agent slots open. Click for manual dequeue."
-                              : "Manual dequeue: queued items wait until you click Start or drag them into In progress. Click to re-enable auto-dequeue."}
-                          </TooltipPopup>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label="Add item to queue"
-                                className="text-muted-foreground hover:text-foreground"
-                                onClick={() => setCreateOpen(true)}
-                              />
-                            }
-                          >
-                            <PlusIcon className="size-3.5" />
-                          </TooltipTrigger>
-                          <TooltipPopup>Add item to queue</TooltipPopup>
-                        </Tooltip>
+                              >
+                                {ProviderIcon ? (
+                                  <ProviderIcon aria-hidden className="size-3 shrink-0" />
+                                ) : null}
+                                <span>{preset.label}</span>
+                              </TooltipTrigger>
+                              <TooltipPopup>{preset.description}</TooltipPopup>
+                            </Tooltip>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+
+                    {mobileLayout && envProviders.length > 0 ? (
+                      <ProviderUsageBar
+                        environmentId={environmentId}
+                        providers={envProviders}
+                        activities={[]}
+                        selectedModelSelection={fallbackUsageHeaderTarget.selection}
+                        detailsSide="bottom"
+                        onRefreshProvider={handleRefreshProvider}
+                        onSwitchUser={handleUsageSwitchUser}
+                        onUseReset={handleUseProviderReset}
+                        renderAccounts={renderUsageClaudeAccounts}
+                        activeSwitch={accountSwitch.providerAccountSwitch}
+                        onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                      />
+                    ) : null}
+                  </div>
+
+                  <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
+                    {dirtyRoleCount > 0 ? (
+                      <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
+                        <span className="font-medium text-foreground">
+                          {dirtyRoleCount === 1
+                            ? "1 role modified"
+                            : `${dirtyRoleCount} roles modified`}
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          disabled={applyingModels}
+                          className="h-6 px-2 text-[11px]"
+                          onClick={revertAllModelDrafts}
+                        >
+                          <Undo2Icon className="size-3" />
+                          Revert
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          disabled={applyingModels}
+                          className="h-6 px-2.5 text-[11px]"
+                          onClick={applyAllModelDrafts}
+                        >
+                          <CheckIcon className="size-3" />
+                          {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
+                        </Button>
+                      </div>
+                    ) : null}
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      aria-label="Collapse models and board settings"
+                      className="hidden h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground md:inline-flex"
+                      onClick={() => {
+                        setModelsSettingsOpen(false);
+                        queueMicrotask(() => {
+                          desktopSettingsToggleRef.current?.focus();
+                        });
+                      }}
+                    >
+                      <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                      <span>Hide</span>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div
+                data-slot="vibe-role-model-grid"
+                className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4"
+              >
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Builder"
+                  subtitle="Writes code and implements each item"
+                  icon={<HammerIcon className="size-3.5" />}
+                  accentClassName="border-sky-500/25 bg-sky-500/10 text-sky-600 dark:text-sky-400"
+                  savedSelection={board.modelSelection}
+                  draftSelection={draftBuilder}
+                  fallbackSelection={projectDefaultSelection}
+                  defaultTag="Project default"
+                  resetLabel="Reset Builder to project default model"
+                  resetIcon="reset"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftBuilder}
+                  onApply={() =>
+                    void applyModelChanges({
+                      modelSelection:
+                        draftBuilder !== undefined ? draftBuilder : board.modelSelection,
+                    })
+                  }
+                  onRevert={() => setDraftBuilder(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("builder")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("builder", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Advisor"
+                  subtitle="Guides Builder on start & when grades stall"
+                  icon={<CompassIcon className="size-3.5" />}
+                  accentClassName="border-violet-500/25 bg-violet-500/10 text-violet-600 dark:text-violet-400"
+                  savedSelection={board.advisorModelSelection ?? null}
+                  draftSelection={draftAdvisor}
+                  fallbackSelection={effectiveBuilderSelection}
+                  placeholderLabel="Off — choose advisor model"
+                  defaultTag="Off"
+                  resetLabel="Turn Advisor off"
+                  resetIcon="off"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftAdvisor}
+                  onApply={() =>
+                    void applyModelChanges({
+                      advisorModelSelection:
+                        draftAdvisor !== undefined
+                          ? draftAdvisor
+                          : (board.advisorModelSelection ?? null),
+                    })
+                  }
+                  onRevert={() => setDraftAdvisor(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("advisor")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("advisor", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Reviewer"
+                  subtitle="Independently grades every submitted round"
+                  icon={<ShieldCheckIcon className="size-3.5" />}
+                  accentClassName="border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                  savedSelection={board.reviewerModelSelection ?? null}
+                  draftSelection={draftReviewer}
+                  fallbackSelection={effectiveBuilderSelection}
+                  defaultTag="Same as Builder"
+                  resetLabel="Reset Reviewer to match Builder model"
+                  resetIcon="reset"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftReviewer}
+                  onApply={() =>
+                    void applyModelChanges({
+                      reviewerModelSelection:
+                        draftReviewer !== undefined
+                          ? draftReviewer
+                          : (board.reviewerModelSelection ?? null),
+                    })
+                  }
+                  onRevert={() => setDraftReviewer(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("reviewer")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("reviewer", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Release"
+                  subtitle="Audits final merges, conflicts & version tags"
+                  icon={<RocketIcon className="size-3.5" />}
+                  accentClassName="border-amber-500/25 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                  savedSelection={board.releaseModelSelection ?? null}
+                  draftSelection={draftRelease}
+                  fallbackSelection={effectiveReviewerSelection}
+                  defaultTag="Same as Reviewer"
+                  resetLabel="Reset Release Agent to match Reviewer model"
+                  resetIcon="reset"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftRelease}
+                  onApply={() =>
+                    void applyModelChanges({
+                      releaseModelSelection:
+                        draftRelease !== undefined
+                          ? draftRelease
+                          : (board.releaseModelSelection ?? null),
+                    })
+                  }
+                  onRevert={() => setDraftRelease(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("release")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("release", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+
+                <RoleModelCard
+                  environmentId={environmentId}
+                  environmentLabel={boardEnvironmentLabel ?? undefined}
+                  role="Deploy"
+                  subtitle="Runs workspace and release deployments"
+                  icon={<CloudUploadIcon className="size-3.5" />}
+                  accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
+                  savedSelection={board.deployModelSelection ?? null}
+                  draftSelection={draftDeploy}
+                  fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
+                  defaultTag="Same as Release"
+                  resetLabel="Reset Deploy Agent to match Release model"
+                  resetIcon="reset"
+                  applying={applyingModels}
+                  instanceEntries={instanceEntries}
+                  envProviders={envProviders}
+                  environmentSettings={environmentSettings}
+                  activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                  onChangeDraft={setDraftDeploy}
+                  onApply={() =>
+                    void applyModelChanges({
+                      deployModelSelection:
+                        draftDeploy !== undefined
+                          ? draftDeploy
+                          : (board.deployModelSelection ?? null),
+                    })
+                  }
+                  onRevert={() => setDraftDeploy(undefined)}
+                  onSwitchProviderAccount={requestRoleProviderAccountSwitch("deploy")}
+                  onSignInAccount={(instanceId) =>
+                    void accountSwitch.beginProviderAccountSwitch(instanceId)
+                  }
+                  addingAccount={claudeAccounts.addingClaudeAccount}
+                  onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
+                  onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                  onManageAccounts={manageProviderAccounts}
+                  onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                />
+              </div>
+
+              <TicketChatModeSetting
+                key={JSON.stringify([environmentId, projectId])}
+                board={board}
+                environmentId={environmentId}
+                projectId={projectId}
+                settingsScrollRef={settingsScrollRef}
+                trailingSlot={
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-foreground">Curated tags</span>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <span
+                            tabIndex={0}
+                            className="cursor-default rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                          />
+                        }
+                      >
+                        {board.allowedTags != null
+                          ? `Custom (${effectiveAllowedTags.length})`
+                          : `Default (${effectiveAllowedTags.length})`}
+                      </TooltipTrigger>
+                      <TooltipPopup className="max-w-72 leading-snug">
+                        {effectiveAllowedTags.join(", ")}
+                      </TooltipPopup>
+                    </Tooltip>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      aria-label="Manage curated tags"
+                      className="h-6.5 shrink-0 text-xs"
+                      onClick={() => setManageTagsOpen(true)}
+                    >
+                      <TagIcon className="size-3" aria-hidden="true" />
+                      Manage tags
+                    </Button>
+                  </div>
+                }
+              />
+            </div>
+          ) : null}
+
+          {/* Unified board-level alerts and status banners, ordered by severity */}
+          {hasBoardAlerts ? (
+            <section
+              aria-label="Board alerts"
+              data-slot="vibe-board-alerts"
+              data-testid="vibe-board-alerts"
+              className="flex shrink-0 flex-col"
+            >
+              {/* Priority 1: Queue hold / merge blocker banner */}
+              {showQueueHoldBanner ? (
+                <div
+                  data-testid="vibe-queue-hold-banner"
+                  className={cn(
+                    "flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b px-3 py-2 text-xs md:px-5",
+                    isPriorityMergeBlocker
+                      ? "border-rose-500/35 bg-rose-500/10 text-rose-950 dark:text-rose-100"
+                      : "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100",
+                  )}
+                >
+                  <div className="flex min-w-0 max-w-full flex-[1_1_12rem] flex-col gap-1.5">
+                    <div
+                      role="status"
+                      aria-label="Queue hold"
+                      className="flex min-w-0 items-start gap-2"
+                    >
+                      <AlertTriangleIcon
+                        aria-hidden="true"
+                        className={cn(
+                          "mt-0.5 size-4 shrink-0",
+                          isPriorityMergeBlocker
+                            ? "text-rose-600 dark:text-rose-400"
+                            : "text-amber-600 dark:text-amber-400",
+                        )}
+                      />
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="line-clamp-2 font-semibold wrap-anywhere">
+                          {blocker
+                            ? isPriorityMergeBlocker
+                              ? `Priority merge blocker · ${blocker.title}`
+                              : `Queue held for ${blocker.title}`
+                            : "Queue held while chats stop"}
+                        </div>
+                        <div
+                          className={cn(
+                            isPriorityMergeBlocker
+                              ? "text-rose-900/80 dark:text-rose-200/85"
+                              : "text-amber-900/80 dark:text-amber-200/85",
+                          )}
+                        >
+                          {queueHoldMessage}
+                        </div>
                       </div>
                     </div>
-                  }
-                >
-                  {!autoDequeue ? (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 md:hidden">
-                      <span>
-                        {blocker || pendingInterrupts
-                          ? "Manual dequeue is on"
-                          : "Manual dequeue — tap Start on an item"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void updateBoard({
-                            environmentId,
-                            input: { projectId, autoDequeue: true },
-                          })
-                        }
-                        className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
+                    {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
+                      <div
+                        role="group"
+                        aria-label="Interrupted chats"
+                        className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 md:pl-6"
                       >
-                        Auto
-                      </button>
-                    </div>
-                  ) : null}
-                  <SortableContext
-                    items={columns.queued.map((item) => item.itemId)}
-                    strategy={verticalListSortingStrategy}
-                  >
-                    {columns.queued.map((item, index) => {
-                      const isFirst = index === 0;
-                      const isLast = index === columns.queued.length - 1;
-                      const topTargetId = columns.queued[0]?.itemId ?? null;
-                      const prevTargetId =
-                        index > 0 ? (columns.queued[index - 1]?.itemId ?? null) : null;
-                      const afterNextTargetId =
-                        index + 2 < columns.queued.length
-                          ? (columns.queued[index + 2]?.itemId ?? null)
-                          : null;
-                      const queuedMobileActions: ReadonlyArray<MobileCardAction> = [
-                        {
-                          id: "move-top",
-                          label: "Move to top",
-                          icon: <ArrowUpToLineIcon className="size-4" />,
-                          disabled: isFirst,
-                          onSelect: () => {
-                            if (isFirst || !topTargetId || topTargetId === item.itemId) return;
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: topTargetId },
-                            });
-                          },
-                        },
-                        {
-                          id: "move-up",
-                          label: "Move up",
-                          icon: <ArrowUpIcon className="size-4" />,
-                          disabled: isFirst,
-                          onSelect: () => {
-                            if (isFirst || !prevTargetId) return;
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: prevTargetId },
-                            });
-                          },
-                        },
-                        {
-                          id: "move-down",
-                          label: "Move down",
-                          icon: <ArrowDownIcon className="size-4" />,
-                          disabled: isLast,
-                          onSelect: () => {
-                            if (isLast) return;
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: afterNextTargetId },
-                            });
-                          },
-                        },
-                        {
-                          id: "move-bottom",
-                          label: "Move to bottom",
-                          icon: <ArrowDownToLineIcon className="size-4" />,
-                          disabled: isLast,
-                          onSelect: () => {
-                            if (isLast) return;
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: null },
-                            });
-                          },
-                        },
-                        {
-                          id: "start-now",
-                          label: "Start now",
-                          icon: <PlayIcon className="size-4" />,
-                          separatorBefore: true,
-                          disabled: heldByBlocker(item),
-                          onSelect: () => void handleStartQueuedItem(item),
-                        },
-                      ];
-                      return (
-                        <SortableQueuedCard
-                          key={item.itemId}
-                          item={item}
-                          latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                          latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                          tagStyles={board?.tagStyles}
-                          selected={selectedItemId === item.itemId}
-                          onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                          onStart={
-                            !autoDequeue ? () => void handleStartQueuedItem(item) : undefined
-                          }
-                          startDisabled={heldByBlocker(item)}
-                          mobileActions={queuedMobileActions}
-                        />
-                      );
-                    })}
-                  </SortableContext>
-                  {columns.queued.length === 0 ? (
-                    <ColumnEmptyState
-                      icon={<InboxIcon className="size-4" />}
-                      title="Queue is empty"
-                      description="Add tasks here or drag an active item back to reprioritize."
-                      action={
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            "shrink-0 text-[11px] font-medium",
+                            isPriorityMergeBlocker
+                              ? "text-rose-900/75 dark:text-rose-200/80"
+                              : "text-amber-900/75 dark:text-amber-200/80",
+                          )}
+                        >
+                          Interrupted chats:
+                        </span>
+                        {unconfirmedInterruptThreads.map(({ threadId, title, roleSuffix }) => (
+                          <Link
+                            key={threadId}
+                            to="/$environmentId/$threadId"
+                            params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
+                            className={cn(
+                              "relative inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+                              isPriorityMergeBlocker
+                                ? "border-rose-500/35 bg-rose-500/10 text-rose-950 hover:bg-rose-500/20 dark:border-rose-400/35 dark:bg-rose-400/15 dark:text-rose-100 dark:hover:bg-rose-400/25"
+                                : "border-amber-500/35 bg-amber-500/10 text-amber-950 hover:bg-amber-500/20 dark:border-amber-400/35 dark:bg-amber-400/15 dark:text-amber-100 dark:hover:bg-amber-400/25",
+                            )}
+                          >
+                            <span className="min-w-0 truncate">{title}</span>
+                            {roleSuffix ? (
+                              <span className="shrink-0 opacity-80">{roleSuffix}</span>
+                            ) : null}
+                            <ExternalLinkIcon
+                              aria-hidden="true"
+                              className="size-3 shrink-0 opacity-75"
+                            />
+                          </Link>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                  {interruptStopUnconfirmed || blocker ? (
+                    <div
+                      data-testid="vibe-queue-hold-actions"
+                      className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+                    >
+                      {interruptStopUnconfirmed ? (
                         <Button
                           type="button"
                           size="xs"
                           variant="outline"
-                          onClick={() => setCreateOpen(true)}
+                          disabled={clearingInterruptHold}
+                          className={cn(
+                            "bg-background/80 text-xs",
+                            isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                          )}
+                          onClick={() => void handleClearInterruptHold()}
                         >
-                          <PlusIcon className="size-3" />
-                          New item
+                          Confirm stopped & release hold
                         </Button>
-                      }
-                    />
+                      ) : null}
+                      {blocker ? (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className={cn(
+                            "bg-background/80 text-xs",
+                            isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                          )}
+                          onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
+                        >
+                          Open blocker
+                        </Button>
+                      ) : null}
+                    </div>
                   ) : null}
-                </QueueDropColumn>
+                </div>
+              ) : null}
 
-                {/* Needs you / Cancelled column (only when non-empty) */}
-                {columns.needsYou.length > 0 ? (
+              {/* Priority 2: Actionable board alert banner when items need attention */}
+              {showAttentionBanner && leadAttention?.attention ? (
+                <div
+                  data-testid="vibe-board-attention-banner"
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-950 dark:text-amber-100 md:px-5"
+                >
                   <div
-                    {...columnPanelProps("needs-you")}
-                    className={cn(
-                      "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:shadow-2xs",
-                      attentionItems.length > 0
-                        ? "md:border-amber-500/35 md:bg-amber-500/[0.04]"
-                        : "md:border-border/70 md:bg-muted/20",
-                      effectiveMobileColumn !== "needs-you" && "max-md:hidden",
-                    )}
+                    role="status"
+                    aria-label="Board attention"
+                    className="flex min-w-0 max-w-full flex-[1_1_12rem] items-start gap-2"
                   >
-                    <div
-                      className={cn(
-                        "hidden items-center justify-between border-b px-3.5 py-2.5 md:flex",
-                        attentionItems.length > 0 ? "border-amber-500/25" : "border-border/70",
-                      )}
-                    >
-                      <div className="flex items-center gap-2">
-                        {attentionItems.length > 0 ? (
-                          <span className="size-2 rounded-full bg-amber-500" />
+                    <AlertTriangleIcon
+                      aria-hidden="true"
+                      className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400"
+                    />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="line-clamp-2 font-semibold leading-snug wrap-anywhere">
+                        <RedactedInlineText text={leadAttention.attention.message} />
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-amber-900/80 dark:text-amber-200/85">
+                        {attentionItems.length > 1 ? (
+                          <span className="shrink-0">
+                            {attentionItems.length} items need attention
+                          </span>
                         ) : null}
-                        <span
-                          className={cn(
-                            "text-xs font-semibold tracking-tight",
-                            attentionItems.length > 0
-                              ? "text-amber-800 dark:text-amber-300"
-                              : "text-muted-foreground",
-                          )}
-                        >
-                          {attentionItems.length > 0 ? "Needs you" : "Cancelled"}
-                        </span>
-                        <span
-                          className={cn(
-                            "rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
-                            attentionItems.length > 0
-                              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
-                              : "bg-muted text-muted-foreground",
-                          )}
-                        >
-                          {attentionItems.length > 0
-                            ? attentionItems.length
-                            : cancelledItems.length}
+                        <span className="min-w-0 flex-1 truncate" title={leadAttention.title}>
+                          {leadAttention.title}
                         </span>
                       </div>
                     </div>
-                    <div className={COLUMN_BODY_CLASS}>
-                      {attentionItems.map((item) => (
-                        <DraggableActiveCard
-                          key={item.itemId}
-                          item={item}
-                          latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                          latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                          tagStyles={board?.tagStyles}
-                          selected={selectedItemId === item.itemId}
-                          onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                          mobileActions={
-                            canAcceptNeedsYouItem(item)
-                              ? [
-                                  {
-                                    id: "accept-done",
-                                    label: "Accept as Done…",
-                                    icon: <CheckCircle2Icon className="size-4" />,
-                                    onSelect: () => setPendingDoneDropItem(item),
-                                  },
-                                ]
-                              : undefined
-                          }
-                        />
-                      ))}
-                      {cancelledItems.length > 0 ? (
-                        <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
-                          {attentionItems.length > 0 ? (
-                            <h3 className="text-xs font-medium text-muted-foreground">
-                              Cancelled ({cancelledItems.length})
-                            </h3>
-                          ) : null}
-                          {cancelledItems.map((item) => (
-                            <VibeItemCard
-                              key={item.itemId}
-                              item={item}
-                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                              latestReview={undefined}
-                              tagStyles={board?.tagStyles}
-                              selected={selectedItemId === item.itemId}
-                              onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                            />
-                          ))}
-                        </section>
+                  </div>
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="border-amber-500/40 bg-background/80 text-xs"
+                      onClick={(event) => openItem(leadAttention.itemId, event.currentTarget)}
+                    >
+                      Inspect item
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* Priority 3: Actionable release banner when passed worktree items await approval */}
+              {showReleaseBanner ? (
+                <div
+                  data-testid="vibe-board-release-banner"
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-100 md:px-5"
+                >
+                  <div
+                    role="status"
+                    aria-label="Ready to release"
+                    className="flex min-w-0 max-w-full flex-[1_1_24rem] items-start gap-2 md:items-center"
+                  >
+                    <RocketIcon
+                      aria-hidden="true"
+                      className="mt-0.5 size-4 shrink-0 text-emerald-600 md:mt-0 dark:text-emerald-400"
+                    />
+                    <div className="flex min-w-0 flex-col gap-0.5 md:flex-row md:items-center md:gap-2">
+                      <span className="shrink-0 font-semibold">
+                        {readyToReleaseItems.length === 1
+                          ? "Passed review and ready to ship."
+                          : `${readyToReleaseItems.length} items passed review and are ready to ship.`}
+                      </span>
+                      {readyToReleaseItems.length === 1 ? (
+                        <span
+                          className="min-w-0 truncate text-emerald-900/80 dark:text-emerald-200/85"
+                          title={readyToReleaseItems[0]?.title}
+                        >
+                          {readyToReleaseItems[0]?.title}
+                        </span>
                       ) : null}
                     </div>
                   </div>
-                ) : null}
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      className="border-emerald-500/40 bg-background/80 text-xs"
+                      onClick={() => openReleaseDialog("current")}
+                    >
+                      Review changes
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={quickShipping}
+                      onClick={() => void handleQuickShipAll()}
+                    >
+                      <RocketIcon aria-hidden="true" className="size-3" />
+                      {quickShipping ? "Shipping…" : "Approve & Ship"}
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
 
-                {/* In progress (draggable back to Queue; droppable from Queue to start manually) */}
-                <InProgressDropColumn
-                  hidden={effectiveMobileColumn !== "in-progress"}
-                  panelProps={columnPanelProps("in-progress")}
-                  draggingQueuedItem={draggingQueuedItem && !heldByBlocker(draggingItem)}
-                  header={
-                    <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
-                      <div className="flex items-center gap-2">
-                        <span className="size-2 rounded-full bg-sky-500" />
-                        <span className="text-xs font-semibold tracking-tight text-foreground">
-                          In progress
+          {/* Filterable & editable tag bar (collapsible drawer + active strip on desktop, popup dialog on mobile) */}
+          {snapshot ? (
+            <VibeTagFilterBar
+              environmentId={environmentId}
+              projectId={projectId}
+              items={snapshot.items}
+              filteredCount={filteredItems.length}
+              tagStyles={board?.tagStyles}
+              allowedTags={board?.allowedTags}
+              filter={tagFilter}
+              onChangeFilter={setTagFilter}
+              onOpenManageTags={() => setManageTagsOpen(true)}
+              desktopOpen={desktopFilterOpen}
+              onDesktopOpenChange={setDesktopFilterOpen}
+              desktopToggleRef={desktopFilterToggleRef}
+              mobilePopupOpen={mobileTagFilterOpen}
+              onMobilePopupOpenChange={setMobileTagFilterOpen}
+            />
+          ) : null}
+
+          {/* Mobile column switcher */}
+          {snapshot ? (
+            <div
+              role="tablist"
+              aria-label="Board columns"
+              onKeyDown={(event) => {
+                const keys = mobileColumnTabs.map((tab) => tab.key);
+                const current = keys.indexOf(effectiveMobileColumn);
+                let next: MobileColumnKey | undefined;
+                switch (event.key) {
+                  case "ArrowRight":
+                  case "ArrowLeft": {
+                    const direction = event.key === "ArrowRight" ? 1 : -1;
+                    next = keys[(current + direction + keys.length) % keys.length];
+                    break;
+                  }
+                  case "Home":
+                    next = keys[0];
+                    break;
+                  case "End":
+                    next = keys.at(-1);
+                    break;
+                }
+                if (!next) return;
+                event.preventDefault();
+                setMobileColumn(next);
+                document.getElementById(`${columnId}-tab-${next}`)?.focus();
+              }}
+              className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/80 bg-background px-3 py-2 md:hidden"
+            >
+              {mobileColumnTabs.map((tab) => {
+                const active = effectiveMobileColumn === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    ref={active ? activeColumnFocus : undefined}
+                    type="button"
+                    role="tab"
+                    id={`${columnId}-tab-${tab.key}`}
+                    aria-selected={active}
+                    aria-controls={`${columnId}-panel-${tab.key}`}
+                    tabIndex={active ? 0 : -1}
+                    onClick={() => setMobileColumn(tab.key)}
+                    className={cn(
+                      "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
+                      active
+                        ? tab.warn
+                          ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
+                          : "bg-primary text-primary-foreground"
+                        : tab.warn
+                          ? "bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                          : "bg-muted/60 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    <span>{tab.label}</span>
+                    <span
+                      className={cn(
+                        "tabular-nums text-[11px]",
+                        active ? "opacity-90" : "opacity-70",
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+
+          {/* Board columns wrapped in shared DndContext so in-progress & in-review items can be dragged back to Queue */}
+          <DndContext
+            sensors={sensors}
+            collisionDetection={collisionDetection}
+            onDragStart={handleDragStart}
+            onDragCancel={() => setDraggingItemId(null)}
+            onDragEnd={handleBoardDragEnd}
+          >
+            <div className="flex min-h-0 min-w-0 flex-1 gap-3 bg-muted/[0.14] max-md:flex-[1_0_auto] max-md:p-0 md:min-h-64 md:overflow-x-auto dark:bg-background md:gap-4 md:p-5">
+              {!snapshot ? (
+                boardLoadError ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
+                    <div className="flex size-10 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                      <AlertTriangleIcon className="size-5" />
+                    </div>
+                    <div className="w-full min-w-0 max-w-md space-y-1">
+                      <p className="text-sm font-semibold text-foreground">
+                        Could not load Vibe board
+                      </p>
+                      <p className="wrap-anywhere text-xs leading-relaxed text-muted-foreground">
+                        {boardLoadError}. If this project is hosted on another computer, make sure
+                        Solla Code on that machine is updated and connected.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => refreshBoard()}
+                    >
+                      <RotateCcwIcon className="size-3.5" />
+                      Retry
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+                    Loading Vibe board…
+                  </div>
+                )
+              ) : (
+                <>
+                  {/* Queue column (sortable + droppable target for active items) */}
+                  <QueueDropColumn
+                    hidden={effectiveMobileColumn !== "queue"}
+                    panelProps={columnPanelProps("queue")}
+                    draggingActiveItem={draggingActiveItem}
+                    header={
+                      <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
+                        <div className="flex items-center gap-2">
+                          <span className="size-2 rounded-full bg-muted-foreground/60" />
+                          <span className="text-xs font-semibold tracking-tight text-foreground">
+                            Queue
+                          </span>
+                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                            {columns.queued.length}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={autoDequeue}
+                                  aria-label="Toggle automatic dequeue"
+                                  onClick={() =>
+                                    void updateBoard({
+                                      environmentId,
+                                      input: { projectId, autoDequeue: !autoDequeue },
+                                    })
+                                  }
+                                  className={cn(
+                                    "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                    autoDequeue
+                                      ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                                      : "border-amber-500/35 bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300",
+                                  )}
+                                />
+                              }
+                            >
+                              {autoDequeue ? "Auto" : "Manual"}
+                            </TooltipTrigger>
+                            <TooltipPopup>
+                              {autoDequeue
+                                ? "Auto-dequeue is on: queued items start automatically as agent slots open. Click for manual dequeue."
+                                : "Manual dequeue: queued items wait until you click Start or drag them into In progress. Click to re-enable auto-dequeue."}
+                            </TooltipPopup>
+                          </Tooltip>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label="Add item to queue"
+                                  className="text-muted-foreground hover:text-foreground"
+                                  onClick={() => setCreateOpen(true)}
+                                />
+                              }
+                            >
+                              <PlusIcon className="size-3.5" />
+                            </TooltipTrigger>
+                            <TooltipPopup>Add item to queue</TooltipPopup>
+                          </Tooltip>
+                        </div>
+                      </div>
+                    }
+                  >
+                    {!autoDequeue ? (
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 md:hidden">
+                        <span>
+                          {blocker || pendingInterrupts
+                            ? "Manual dequeue is on"
+                            : "Manual dequeue — tap Start on an item"}
                         </span>
-                        <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                          {columns.inProgress.length}
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updateBoard({
+                              environmentId,
+                              input: { projectId, autoDequeue: true },
+                            })
+                          }
+                          className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
+                        >
+                          Auto
+                        </button>
+                      </div>
+                    ) : null}
+                    <SortableContext
+                      items={columns.queued.map((item) => item.itemId)}
+                      strategy={verticalListSortingStrategy}
+                    >
+                      {columns.queued.map((item, index) => {
+                        const isFirst = index === 0;
+                        const isLast = index === columns.queued.length - 1;
+                        const topTargetId = columns.queued[0]?.itemId ?? null;
+                        const prevTargetId =
+                          index > 0 ? (columns.queued[index - 1]?.itemId ?? null) : null;
+                        const afterNextTargetId =
+                          index + 2 < columns.queued.length
+                            ? (columns.queued[index + 2]?.itemId ?? null)
+                            : null;
+                        const queuedMobileActions: ReadonlyArray<MobileCardAction> = [
+                          {
+                            id: "move-top",
+                            label: "Move to top",
+                            icon: <ArrowUpToLineIcon className="size-4" />,
+                            disabled: isFirst,
+                            onSelect: () => {
+                              if (isFirst || !topTargetId || topTargetId === item.itemId) return;
+                              void moveItem({
+                                environmentId,
+                                input: { itemId: item.itemId, beforeItemId: topTargetId },
+                              });
+                            },
+                          },
+                          {
+                            id: "move-up",
+                            label: "Move up",
+                            icon: <ArrowUpIcon className="size-4" />,
+                            disabled: isFirst,
+                            onSelect: () => {
+                              if (isFirst || !prevTargetId) return;
+                              void moveItem({
+                                environmentId,
+                                input: { itemId: item.itemId, beforeItemId: prevTargetId },
+                              });
+                            },
+                          },
+                          {
+                            id: "move-down",
+                            label: "Move down",
+                            icon: <ArrowDownIcon className="size-4" />,
+                            disabled: isLast,
+                            onSelect: () => {
+                              if (isLast) return;
+                              void moveItem({
+                                environmentId,
+                                input: { itemId: item.itemId, beforeItemId: afterNextTargetId },
+                              });
+                            },
+                          },
+                          {
+                            id: "move-bottom",
+                            label: "Move to bottom",
+                            icon: <ArrowDownToLineIcon className="size-4" />,
+                            disabled: isLast,
+                            onSelect: () => {
+                              if (isLast) return;
+                              void moveItem({
+                                environmentId,
+                                input: { itemId: item.itemId, beforeItemId: null },
+                              });
+                            },
+                          },
+                          {
+                            id: "start-now",
+                            label: "Start now",
+                            icon: <PlayIcon className="size-4" />,
+                            separatorBefore: true,
+                            disabled: heldByBlocker(item),
+                            onSelect: () => void handleStartQueuedItem(item),
+                          },
+                        ];
+                        return (
+                          <SortableQueuedCard
+                            key={item.itemId}
+                            item={item}
+                            latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                            latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                            tagStyles={board?.tagStyles}
+                            selected={selectedItemId === item.itemId}
+                            onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                            onStart={
+                              !autoDequeue ? () => void handleStartQueuedItem(item) : undefined
+                            }
+                            startDisabled={heldByBlocker(item)}
+                            mobileActions={queuedMobileActions}
+                          />
+                        );
+                      })}
+                    </SortableContext>
+                    {columns.queued.length === 0 ? (
+                      <ColumnEmptyState
+                        icon={<InboxIcon className="size-4" />}
+                        title="Queue is empty"
+                        description="Add tasks here or drag an active item back to reprioritize."
+                        action={
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setCreateOpen(true)}
+                          >
+                            <PlusIcon className="size-3" />
+                            New item
+                          </Button>
+                        }
+                      />
+                    ) : null}
+                  </QueueDropColumn>
+
+                  {/* Needs you / Cancelled column (only when non-empty) */}
+                  {columns.needsYou.length > 0 ? (
+                    <div
+                      {...columnPanelProps("needs-you")}
+                      className={cn(
+                        "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:shadow-2xs",
+                        attentionItems.length > 0
+                          ? "md:border-amber-500/35 md:bg-amber-500/[0.04]"
+                          : "md:border-border/70 md:bg-muted/20",
+                        effectiveMobileColumn !== "needs-you" && "max-md:hidden",
+                      )}
+                    >
+                      <div
+                        className={cn(
+                          "hidden items-center justify-between border-b px-3.5 py-2.5 md:flex",
+                          attentionItems.length > 0 ? "border-amber-500/25" : "border-border/70",
+                        )}
+                      >
+                        <div className="flex items-center gap-2">
+                          {attentionItems.length > 0 ? (
+                            <span className="size-2 rounded-full bg-amber-500" />
+                          ) : null}
+                          <span
+                            className={cn(
+                              "text-xs font-semibold tracking-tight",
+                              attentionItems.length > 0
+                                ? "text-amber-800 dark:text-amber-300"
+                                : "text-muted-foreground",
+                            )}
+                          >
+                            {attentionItems.length > 0 ? "Needs you" : "Cancelled"}
+                          </span>
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
+                              attentionItems.length > 0
+                                ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                                : "bg-muted text-muted-foreground",
+                            )}
+                          >
+                            {attentionItems.length > 0
+                              ? attentionItems.length
+                              : cancelledItems.length}
+                          </span>
+                        </div>
+                      </div>
+                      <div className={COLUMN_BODY_CLASS}>
+                        {attentionItems.map((item) => (
+                          <DraggableActiveCard
+                            key={item.itemId}
+                            item={item}
+                            latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                            latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                            tagStyles={board?.tagStyles}
+                            selected={selectedItemId === item.itemId}
+                            onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                            mobileActions={
+                              canAcceptNeedsYouItem(item)
+                                ? [
+                                    {
+                                      id: "accept-done",
+                                      label: "Accept as Done…",
+                                      icon: <CheckCircle2Icon className="size-4" />,
+                                      onSelect: () => setPendingDoneDropItem(item),
+                                    },
+                                  ]
+                                : undefined
+                            }
+                          />
+                        ))}
+                        {cancelledItems.length > 0 ? (
+                          <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
+                            {attentionItems.length > 0 ? (
+                              <h3 className="text-xs font-medium text-muted-foreground">
+                                Cancelled ({cancelledItems.length})
+                              </h3>
+                            ) : null}
+                            {cancelledItems.map((item) => (
+                              <VibeItemCard
+                                key={item.itemId}
+                                item={item}
+                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                                latestReview={undefined}
+                                tagStyles={board?.tagStyles}
+                                selected={selectedItemId === item.itemId}
+                                onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              />
+                            ))}
+                          </section>
+                        ) : null}
                       </div>
                     </div>
-                  }
-                >
-                  {columns.inProgress.map((item) => (
-                    <DraggableActiveCard
-                      key={item.itemId}
-                      item={item}
-                      latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                      latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                      tagStyles={board?.tagStyles}
-                      selected={selectedItemId === item.itemId}
-                      onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                      mobileActions={[
-                        {
-                          id: "return-queue",
-                          label: "Return to queue",
-                          icon: <Undo2Icon className="size-4" />,
-                          onSelect: () =>
-                            void moveItem({
-                              environmentId,
-                              input: { itemId: item.itemId, beforeItemId: null },
-                            }),
-                        },
-                        {
-                          id: "accept-done",
-                          label: "Accept as Done…",
-                          icon: <CheckCircle2Icon className="size-4" />,
-                          separatorBefore: true,
-                          onSelect: () => setPendingDoneDropItem(item),
-                        },
-                      ]}
-                    />
-                  ))}
-                  {columns.inProgress.length === 0 ? (
-                    <ColumnEmptyState
-                      icon={<HammerIcon className="size-4" />}
-                      title="No active builders"
-                      description={
-                        blocker || pendingInterrupts
-                          ? queueHoldMessage
-                          : !isSchedulerEnabled
-                            ? "Board is paused. Resume the board to start queued items automatically."
-                            : autoDequeue
-                              ? "Queued items start automatically while the board is enabled."
-                              : "Manual dequeue is on — click Start on a queued item or drag it here."
-                      }
-                    />
                   ) : null}
-                </InProgressDropColumn>
 
-                {/* In review (draggable back to Queue) */}
-                <div
-                  {...columnPanelProps("in-review")}
-                  className={cn(
-                    "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-border/75 md:bg-card/60 md:shadow-2xs md:dark:bg-card/45",
-                    effectiveMobileColumn !== "in-review" && "max-md:hidden",
-                  )}
-                >
-                  <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
-                    <div className="flex items-center gap-2">
-                      <span className="size-2 rounded-full bg-violet-500" />
-                      <span className="text-xs font-semibold tracking-tight text-foreground">
-                        In review
-                      </span>
-                      <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                        {columns.inReview.length}
-                      </span>
-                    </div>
-                  </div>
-                  <div className={COLUMN_BODY_CLASS}>
-                    {columns.inReview.map((item) => (
+                  {/* In progress (draggable back to Queue; droppable from Queue to start manually) */}
+                  <InProgressDropColumn
+                    hidden={effectiveMobileColumn !== "in-progress"}
+                    panelProps={columnPanelProps("in-progress")}
+                    draggingQueuedItem={draggingQueuedItem && !heldByBlocker(draggingItem)}
+                    header={
+                      <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
+                        <div className="flex items-center gap-2">
+                          <span className="size-2 rounded-full bg-sky-500" />
+                          <span className="text-xs font-semibold tracking-tight text-foreground">
+                            In progress
+                          </span>
+                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                            {columns.inProgress.length}
+                          </span>
+                        </div>
+                      </div>
+                    }
+                  >
+                    {columns.inProgress.map((item) => (
                       <DraggableActiveCard
                         key={item.itemId}
                         item={item}
@@ -4927,193 +5070,272 @@ export function VibeBoardPage({
                         ]}
                       />
                     ))}
-                    {columns.inReview.length === 0 ? (
+                    {columns.inProgress.length === 0 ? (
                       <ColumnEmptyState
-                        icon={<ShieldCheckIcon className="size-4" />}
-                        title="Nothing in review"
-                        description="Each submitted item gets a fresh independent reviewer."
+                        icon={<HammerIcon className="size-4" />}
+                        title="No active builders"
+                        description={
+                          blocker || pendingInterrupts
+                            ? queueHoldMessage
+                            : !isSchedulerEnabled
+                              ? "Board is paused. Resume the board to start queued items automatically."
+                              : autoDequeue
+                                ? "Queued items start automatically while the board is enabled."
+                                : "Manual dequeue is on — click Start on a queued item or drag it here."
+                        }
                       />
                     ) : null}
-                  </div>
-                </div>
+                  </InProgressDropColumn>
 
-                {/* Done (also droppable to accept an in-progress / in-review / needs-you item as-is) */}
-                <DoneDropColumn
-                  hidden={effectiveMobileColumn !== "done"}
-                  panelProps={columnPanelProps("done")}
-                  draggingAcceptableItem={draggingAcceptableItem}
-                  header={
-                    <div className="hidden items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5 md:flex">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
+                  {/* In review (draggable back to Queue) */}
+                  <div
+                    {...columnPanelProps("in-review")}
+                    className={cn(
+                      "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-border/75 md:bg-card/60 md:shadow-2xs md:dark:bg-card/45",
+                      effectiveMobileColumn !== "in-review" && "max-md:hidden",
+                    )}
+                  >
+                    <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
+                      <div className="flex items-center gap-2">
+                        <span className="size-2 rounded-full bg-violet-500" />
                         <span className="text-xs font-semibold tracking-tight text-foreground">
-                          Done
+                          In review
                         </span>
                         <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
-                          {columns.done.length}
+                          {columns.inReview.length}
                         </span>
                       </div>
-                      {snapshot?.usesWorktrees && board ? (
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={releaseApproval === "auto"}
-                                  aria-label="Toggle automatic merge"
-                                  onClick={() =>
-                                    void updateBoard({
-                                      environmentId,
-                                      input: {
-                                        projectId,
-                                        releaseApproval:
-                                          releaseApproval === "auto" ? "manual" : "auto",
-                                      },
-                                    })
-                                  }
-                                  className={cn(
-                                    "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
-                                    releaseApproval === "auto"
-                                      ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
-                                      : "border-border/80 bg-background/70 text-muted-foreground hover:text-foreground",
-                                  )}
-                                />
-                              }
-                            >
-                              {releaseApproval === "auto" ? "Auto-merge" : "Manual"}
-                            </TooltipTrigger>
-                            <TooltipPopup>
-                              {releaseApproval === "auto"
-                                ? "Auto-merge (default): Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
-                                : "Manual release: Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
-                            </TooltipPopup>
-                          </Tooltip>
-                          <button
-                            type="button"
-                            onClick={() => openReleaseDialog("current")}
-                            title="Configure target merge branch and ship Release"
-                            className="inline-flex h-5 max-w-[7rem] items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
-                          >
-                            <GitBranchIcon className="size-2.5 shrink-0" />
-                            <span className="truncate">
-                              <RedactedInlineText
-                                text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
-                              />
-                            </span>
-                          </button>
-                        </div>
+                    </div>
+                    <div className={COLUMN_BODY_CLASS}>
+                      {columns.inReview.map((item) => (
+                        <DraggableActiveCard
+                          key={item.itemId}
+                          item={item}
+                          latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                          latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                          tagStyles={board?.tagStyles}
+                          selected={selectedItemId === item.itemId}
+                          onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                          mobileActions={[
+                            {
+                              id: "return-queue",
+                              label: "Return to queue",
+                              icon: <Undo2Icon className="size-4" />,
+                              onSelect: () =>
+                                void moveItem({
+                                  environmentId,
+                                  input: { itemId: item.itemId, beforeItemId: null },
+                                }),
+                            },
+                            {
+                              id: "accept-done",
+                              label: "Accept as Done…",
+                              icon: <CheckCircle2Icon className="size-4" />,
+                              separatorBefore: true,
+                              onSelect: () => setPendingDoneDropItem(item),
+                            },
+                          ]}
+                        />
+                      ))}
+                      {columns.inReview.length === 0 ? (
+                        <ColumnEmptyState
+                          icon={<ShieldCheckIcon className="size-4" />}
+                          title="Nothing in review"
+                          description="Each submitted item gets a fresh independent reviewer."
+                        />
                       ) : null}
                     </div>
-                  }
-                >
-                  {columns.done.map((item) => (
-                    <VibeItemCard
-                      key={item.itemId}
-                      item={item}
-                      latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                      latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                      tagStyles={board?.tagStyles}
-                      selected={selectedItemId === item.itemId}
-                      onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                    />
-                  ))}
-                  {columns.done.length === 0 ? (
-                    <ColumnEmptyState
-                      icon={<LayersIcon className="size-4" />}
-                      title={
-                        columns.shippedArchive.length > 0
-                          ? "All Done items shipped"
-                          : "Nothing done yet"
-                      }
-                      description={
-                        snapshot?.usesWorktrees
-                          ? "Passed items stay here on their worktrees until Release merges and archives them."
-                          : "Items land here after meeting your target grade or being accepted."
-                      }
-                    />
-                  ) : null}
-                  {keptWorktreeCount > 0 ? (
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px]">
-                      <span className="min-w-0 truncate text-amber-800 dark:text-amber-200">
-                        {keptWorktreeCount} kept{" "}
-                        {keptWorktreeCount === 1 ? "worktree" : "worktrees"}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={cleaningStorage}
-                        onClick={() => void handleCleanupStorage()}
-                        className="inline-flex h-5 shrink-0 items-center rounded-full border border-amber-500/40 bg-background/80 px-2 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-200"
-                      >
-                        {cleaningStorage ? "Cleaning…" : "Clean up"}
-                      </button>
-                    </div>
-                  ) : null}
-                  {doneItemsCount > 0 && columns.shippedArchive.length === 0 ? (
-                    <div className="flex items-center justify-end">
-                      <button
-                        type="button"
-                        onClick={() => setConfirmClearDoneOpen(true)}
-                        className="inline-flex h-5 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 text-[10px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive"
-                      >
-                        <Trash2Icon className="size-2.5 shrink-0" />
-                        Clear done ({doneItemsCount})
-                      </button>
-                    </div>
-                  ) : null}
-                  {columns.shippedArchive.length > 0 ? (
-                    <div className="mt-1 border-t border-border/60 pt-2">
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => setShowShippedArchive((prev) => !prev)}
-                          className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-1.5">
-                            <RocketIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                            <span className="truncate">
-                              Shipped archive ({columns.shippedArchive.length})
-                            </span>
+                  </div>
+
+                  {/* Done (also droppable to accept an in-progress / in-review / needs-you item as-is) */}
+                  <DoneDropColumn
+                    hidden={effectiveMobileColumn !== "done"}
+                    panelProps={columnPanelProps("done")}
+                    draggingAcceptableItem={draggingAcceptableItem}
+                    header={
+                      <div className="hidden items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5 md:flex">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
+                          <span className="text-xs font-semibold tracking-tight text-foreground">
+                            Done
                           </span>
-                          <span className="shrink-0 text-[10px]">
-                            {showShippedArchive ? "Hide" : "View"}
+                          <span className="rounded-full bg-muted/80 px-2 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                            {columns.done.length}
                           </span>
-                        </button>
-                        {doneItemsCount > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => setConfirmClearDoneOpen(true)}
-                            title="Clear finished Done items from this board"
-                            className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 text-[10px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive"
-                          >
-                            <Trash2Icon className="size-2.5 shrink-0" />
-                            Clear
-                          </button>
+                        </div>
+                        {snapshot?.usesWorktrees && board ? (
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <button
+                                    type="button"
+                                    role="switch"
+                                    aria-checked={releaseApproval === "auto"}
+                                    aria-label="Toggle automatic merge"
+                                    onClick={() =>
+                                      void updateBoard({
+                                        environmentId,
+                                        input: {
+                                          projectId,
+                                          releaseApproval:
+                                            releaseApproval === "auto" ? "manual" : "auto",
+                                        },
+                                      })
+                                    }
+                                    className={cn(
+                                      "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                      releaseApproval === "auto"
+                                        ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
+                                        : "border-border/80 bg-background/70 text-muted-foreground hover:text-foreground",
+                                    )}
+                                  />
+                                }
+                              >
+                                {releaseApproval === "auto" ? "Auto-merge" : "Manual"}
+                              </TooltipTrigger>
+                              <TooltipPopup>
+                                {releaseApproval === "auto"
+                                  ? "Auto-merge (default): Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
+                                  : "Manual release: Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                              </TooltipPopup>
+                            </Tooltip>
+                            <button
+                              type="button"
+                              onClick={() => openReleaseDialog("current")}
+                              title="Configure target merge branch and ship Release"
+                              className="inline-flex h-5 max-w-[7rem] items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                            >
+                              <GitBranchIcon className="size-2.5 shrink-0" />
+                              <span className="truncate">
+                                <RedactedInlineText
+                                  text={board.targetBranch ?? snapshot.baseBranch ?? "main"}
+                                />
+                              </span>
+                            </button>
+                          </div>
                         ) : null}
                       </div>
-                      {showShippedArchive ? (
-                        <div className="mt-1.5 flex flex-col gap-2">
-                          {columns.shippedArchive.map((item) => (
-                            <VibeItemCard
-                              key={item.itemId}
-                              item={item}
-                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
-                              latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
-                              tagStyles={board?.tagStyles}
-                              selected={selectedItemId === item.itemId}
-                              onSelect={(event) => openItem(item.itemId, event.currentTarget)}
-                            />
-                          ))}
+                    }
+                  >
+                    {columns.done.map((item) => (
+                      <VibeItemCard
+                        key={item.itemId}
+                        item={item}
+                        latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                        latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                        tagStyles={board?.tagStyles}
+                        selected={selectedItemId === item.itemId}
+                        onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                      />
+                    ))}
+                    {columns.done.length === 0 ? (
+                      <ColumnEmptyState
+                        icon={<LayersIcon className="size-4" />}
+                        title={
+                          columns.shippedArchive.length > 0
+                            ? "All Done items shipped"
+                            : "Nothing done yet"
+                        }
+                        description={
+                          snapshot?.usesWorktrees
+                            ? "Passed items stay here on their worktrees until Release merges and archives them."
+                            : "Items land here after meeting your target grade or being accepted."
+                        }
+                      />
+                    ) : null}
+                    {keptWorktreeCount > 0 ? (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px]">
+                        <span className="min-w-0 truncate text-amber-800 dark:text-amber-200">
+                          {keptWorktreeCount} kept{" "}
+                          {keptWorktreeCount === 1 ? "worktree" : "worktrees"}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={cleaningStorage}
+                          onClick={() => void handleCleanupStorage()}
+                          className="inline-flex h-5 shrink-0 items-center rounded-full border border-amber-500/40 bg-background/80 px-2 text-[10px] font-medium text-amber-800 transition-colors hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-200"
+                        >
+                          {cleaningStorage ? "Cleaning…" : "Clean up"}
+                        </button>
+                      </div>
+                    ) : null}
+                    {doneItemsCount > 0 && columns.shippedArchive.length === 0 ? (
+                      <div className="flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmClearDoneOpen(true)}
+                          className="inline-flex h-5 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 text-[10px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive"
+                        >
+                          <Trash2Icon className="size-2.5 shrink-0" />
+                          Clear done ({doneItemsCount})
+                        </button>
+                      </div>
+                    ) : null}
+                    {columns.shippedArchive.length > 0 ? (
+                      <div className="mt-1 border-t border-border/60 pt-2">
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setShowShippedArchive((prev) => !prev)}
+                            className="flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                          >
+                            <span className="inline-flex min-w-0 items-center gap-1.5">
+                              <RocketIcon className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                              <span className="truncate">
+                                Shipped archive ({columns.shippedArchive.length})
+                              </span>
+                            </span>
+                            <span className="shrink-0 text-[10px]">
+                              {showShippedArchive ? "Hide" : "View"}
+                            </span>
+                          </button>
+                          {doneItemsCount > 0 ? (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmClearDoneOpen(true)}
+                              title="Clear finished Done items from this board"
+                              className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 text-[10px] font-medium text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive"
+                            >
+                              <Trash2Icon className="size-2.5 shrink-0" />
+                              Clear
+                            </button>
+                          ) : null}
                         </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </DoneDropColumn>
-              </>
-            )}
-          </div>
-        </DndContext>
+                        {showShippedArchive ? (
+                          <div className="mt-1.5 flex flex-col gap-2">
+                            {columns.shippedArchive.map((item) => (
+                              <VibeItemCard
+                                key={item.itemId}
+                                item={item}
+                                latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                                latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
+                                tagStyles={board?.tagStyles}
+                                selected={selectedItemId === item.itemId}
+                                onSelect={(event) => openItem(item.itemId, event.currentTarget)}
+                              />
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                  </DoneDropColumn>
+                </>
+              )}
+            </div>
+          </DndContext>
+        </div>
+        {terminalDrawerOpen && project ? (
+          <VibeBoardTerminalDrawer
+            environmentId={environmentId}
+            projectId={projectId}
+            threadId={boardTerminalThreadId}
+            cwd={project.workspaceRoot}
+            keybindings={boardKeybindings}
+            focusRequestId={terminalFocusRequestId}
+            onHide={() => setTerminalDrawerOpen(false)}
+          />
+        ) : null}
       </div>
 
       {selectedItem ? (

@@ -4,6 +4,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type {
+  EnvironmentId,
   GitActionProgressEvent,
   GitRunStackedActionResult,
   GitStackedAction,
@@ -21,6 +22,7 @@ import {
   ToolbarControl,
   ToolbarControlSeparator,
 } from "~/components/ui/toolbar-control";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { useOpenInPreferredEditor } from "~/editorPreferences";
 import { useIsMobile } from "~/hooks/useMediaQuery";
@@ -75,7 +77,20 @@ import {
 interface GitActionsControlProps {
   gitCwd: string | null;
   activeThreadRef: ScopedThreadRef | null;
+  /**
+   * Explicit environment for project-level views without an active thread
+   * (e.g., Vibe board). Falls back to `activeThreadRef?.environmentId`.
+   */
+  environmentId?: EnvironmentId | null;
   draftId?: DraftId;
+  /** Hide completely instead of showing "Initialize Git" when not a Git repo. */
+  hideWhenNotRepo?: boolean;
+  /** Hint from caller that `gitCwd` is already known to be a Git repo while status loads. */
+  assumeRepo?: boolean;
+  /** Compact sizing for dense headers (28px mobile icon trigger, icon-only desktop below 2xl). */
+  compact?: boolean;
+  /** Render a branch/sync/working-tree status summary header inside the dropdown menu. */
+  showStatusSummary?: boolean;
 }
 
 interface PendingDefaultBranchAction {
@@ -120,14 +135,19 @@ function requestVcsStatusRefresh(
 export default function GitActionsControl({
   gitCwd,
   activeThreadRef,
+  environmentId,
   draftId,
+  hideWhenNotRepo = false,
+  assumeRepo = false,
+  compact = false,
+  showStatusSummary = false,
 }: GitActionsControlProps) {
   const isMobile = useIsMobile();
   const updateThreadMetadata = useAtomCommand(
     threadEnvironment.updateMetadata,
     "thread branch metadata update",
   );
-  const activeEnvironmentId = activeThreadRef?.environmentId ?? null;
+  const activeEnvironmentId = environmentId ?? activeThreadRef?.environmentId ?? null;
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(activeEnvironmentId));
   const openInPreferredEditor = useOpenInPreferredEditor(
     activeEnvironmentId,
@@ -238,8 +258,9 @@ export default function GitActionsControl({
   );
   const changeRequestTerminology = sourceControlPresentation.terminology;
   const SourceControlIcon = sourceControlPresentation.Icon;
-  // Default to true while loading so we don't flash init controls.
-  const isRepo = gitStatus?.isRepo ?? true;
+  // Default to true while loading in chat headers so we don't flash init controls;
+  // when hidden for non-repos, only render optimistically if caller knows it's a repo.
+  const isRepo = gitStatus?.isRepo ?? (hideWhenNotRepo ? assumeRepo : true);
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
   const gitStatusForActions = gitStatus;
 
@@ -670,7 +691,8 @@ export default function GitActionsControl({
 
   const canPublishRepository = isRepo && gitStatusForActions !== null && !hasPrimaryRemote;
 
-  if (!gitCwd) return null;
+  if (!gitCwd || activeEnvironmentId === null) return null;
+  if (hideWhenNotRepo && !isRepo) return null;
 
   const gitActionsMenuPopup = (
     <GitActionsMenuPopup
@@ -682,6 +704,7 @@ export default function GitActionsControl({
       hasPrimaryRemote={hasPrimaryRemote}
       canPublishRepository={canPublishRepository}
       SourceControlIcon={SourceControlIcon}
+      showStatusSummary={showStatusSummary}
       onRunQuickAction={runQuickAction}
       onSelectMenuItem={openDialogForMenuItem}
       onOpenPublishDialog={() => setIsPublishDialogOpen(true)}
@@ -693,6 +716,13 @@ export default function GitActionsControl({
       requestVcsStatusRefresh(refreshVcsStatus, activeEnvironmentId, gitCwd);
     }
   };
+
+  const quickActionButtonClassName = compact
+    ? "max-2xl:w-7 max-2xl:px-0"
+    : TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL;
+  const quickActionLabelClassName = compact
+    ? "sr-only 2xl:not-sr-only 2xl:ml-0.5"
+    : "sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5";
 
   return (
     <>
@@ -751,15 +781,25 @@ export default function GitActionsControl({
             render={
               <ToolbarControl
                 aria-label="Git actions"
-                className={cn(
-                  TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
-                  "max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
-                )}
+                className={
+                  compact
+                    ? "h-7 w-7 min-h-7 min-w-7 max-md:h-7 max-md:w-7 max-md:min-w-7 max-sm:h-7 max-sm:w-7 max-sm:min-w-7 pointer-coarse:min-h-7 pointer-coarse:min-w-7 border-0 bg-transparent px-0"
+                    : cn(
+                        TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+                        "max-sm:h-8 max-sm:w-8 max-sm:border-0 max-sm:bg-transparent max-sm:px-0",
+                      )
+                }
               />
             }
             disabled={isGitActionRunning}
           >
-            <span className="max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents">
+            <span
+              className={
+                compact
+                  ? "inline-flex size-7 items-center justify-center rounded-[8px] border border-[var(--line-strong)]"
+                  : "max-sm:inline-flex max-sm:size-8 max-sm:items-center max-sm:justify-center max-sm:rounded-[9px] max-sm:border max-sm:border-[var(--line-strong)] sm:contents"
+              }
+            >
               <GitQuickActionIcon quickAction={quickAction} SourceControlIcon={SourceControlIcon} />
             </span>
           </MenuTrigger>
@@ -775,7 +815,7 @@ export default function GitActionsControl({
                   <ToolbarControl
                     aria-disabled="true"
                     className={cn(
-                      TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL,
+                      quickActionButtonClassName,
                       "cursor-not-allowed rounded-e-none border-e-0 opacity-64 before:rounded-e-none",
                     )}
                   />
@@ -785,27 +825,42 @@ export default function GitActionsControl({
                   quickAction={quickAction}
                   SourceControlIcon={SourceControlIcon}
                 />
-                <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
-                  {quickAction.label}
-                </span>
+                <span className={quickActionLabelClassName}>{quickAction.label}</span>
               </PopoverTrigger>
               <PopoverPopup tooltipStyle side="bottom" align="start">
                 {quickActionDisabledReason}
               </PopoverPopup>
             </Popover>
+          ) : compact ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <ToolbarControl
+                    className={quickActionButtonClassName}
+                    disabled={isGitActionRunning || quickAction.disabled}
+                    onClick={runQuickAction}
+                  />
+                }
+              >
+                <GitQuickActionIcon
+                  quickAction={quickAction}
+                  SourceControlIcon={SourceControlIcon}
+                />
+                <span className={quickActionLabelClassName}>{quickAction.label}</span>
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{quickAction.label}</TooltipPopup>
+            </Tooltip>
           ) : (
             <ToolbarControl
-              className={TOOLBAR_CONTROL_SQUARE_UNTIL_LABEL}
+              className={quickActionButtonClassName}
               disabled={isGitActionRunning || quickAction.disabled}
               onClick={runQuickAction}
             >
               <GitQuickActionIcon quickAction={quickAction} SourceControlIcon={SourceControlIcon} />
-              <span className="sr-only @3xl/header-actions:not-sr-only @3xl/header-actions:ml-0.5">
-                {quickAction.label}
-              </span>
+              <span className={quickActionLabelClassName}>{quickAction.label}</span>
             </ToolbarControl>
           )}
-          <ToolbarControlSeparator />
+          <ToolbarControlSeparator {...(compact ? { className: "hidden 2xl:block" } : {})} />
           <Menu onOpenChange={handleGitMenuOpenChange}>
             <MenuTrigger
               render={<ToolbarControl aria-label="Git action options" size="icon-xs" />}
