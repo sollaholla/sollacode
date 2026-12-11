@@ -58,6 +58,7 @@ function EnvironmentVibeNotificationWatcher({
     for (const board of overview.boards) {
       const projectTitle = projectTitles.get(board.projectId) ?? "Vibe board";
       for (const item of board.attentionItems ?? []) {
+        if (item.kind === "reviewer-edit-cancelled") continue;
         allNotices.push({
           key: `${environmentId}:${item.itemId}:${item.at}`,
           environmentId,

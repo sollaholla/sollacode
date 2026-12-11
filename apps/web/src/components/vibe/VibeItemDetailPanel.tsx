@@ -159,13 +159,13 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
 function VibeDetailSurface({
   narrow,
   initialFocus,
-  returnFocus,
+  finalFocus,
   onClose,
   ...asideProps
 }: Pick<ComponentProps<"aside">, "children" | "onPaste" | "onDragOver" | "onDrop"> & {
   readonly narrow: boolean;
   readonly initialFocus: RefObject<HTMLHeadingElement | null>;
-  readonly returnFocus: RefObject<HTMLElement | null>;
+  readonly finalFocus: () => HTMLElement | false;
   readonly onClose: () => void;
 }) {
   const panel = (
@@ -187,7 +187,7 @@ function VibeDetailSurface({
         side="right"
         showCloseButton={false}
         initialFocus={initialFocus}
-        finalFocus={returnFocus}
+        finalFocus={finalFocus}
         className="h-full w-full max-w-none border-0"
       >
         <SheetTitle className="sr-only">Item details</SheetTitle>
@@ -545,6 +545,7 @@ export function VibeItemDetailPanel({
   const [saving, setSaving] = useState(false);
   const decisionInFlight = useRef<string | null>(null);
   const pendingDecision = useRef<{ pauseId: string } | null>(null);
+  const diffRequestSeq = useRef(0);
   const [decisionStatus, setDecisionStatus] = useState("");
   const [expandedDiff, setExpandedDiff] = useState<string | null>(null);
   const [diff, setDiff] = useState<{
@@ -558,31 +559,35 @@ export function VibeItemDetailPanel({
   const titleFocus = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const narrow = useIsMobile();
+  const resolveFinalFocus = useCallback((): HTMLElement | false => {
+    const candidates = [
+      returnFocus.current,
+      document.getElementById(vibeItemCardFocusId(item.itemId)),
+      fallbackFocus?.current,
+    ];
+    return (
+      candidates.find(
+        (element): element is HTMLElement =>
+          element instanceof HTMLElement &&
+          element.isConnected &&
+          !element.closest("[hidden]") &&
+          element.getClientRects().length > 0,
+      ) ?? false
+    );
+  }, [fallbackFocus, item.itemId]);
   useEffect(() => {
     if (!narrow) return;
     returnFocus.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     return () => {
-      const opener = returnFocus.current;
-      // The popup and the background's inert state both clear during unmount.
+      // Fallback only when the panel is unmounted directly without Sheet's finalFocus hook.
       queueMicrotask(() => {
         if (document.activeElement !== document.body) return;
-        const candidates = [
-          opener,
-          document.getElementById(vibeItemCardFocusId(item.itemId)),
-          fallbackFocus?.current,
-        ];
-        candidates
-          .find(
-            (element) =>
-              element?.isConnected &&
-              !element.closest("[hidden]") &&
-              element.getClientRects().length,
-          )
-          ?.focus();
+        const target = resolveFinalFocus();
+        if (target) target.focus();
       });
     };
-  }, [fallbackFocus, item.itemId, narrow]);
+  }, [narrow, resolveFinalFocus]);
   const [decisionError, setDecisionError] = useState<{ pauseId: string; message: string } | null>(
     null,
   );
@@ -935,6 +940,7 @@ export function VibeItemDetailPanel({
   async function handleInspectReviewerEdit() {
     if (!editPause) return;
     const pauseId = editPause.id;
+    const requestSeq = ++diffRequestSeq.current;
     setDecisionError(null);
     setExpandedDiff(pauseId);
     setDiff({ pauseId });
@@ -942,6 +948,7 @@ export function VibeItemDetailPanel({
       environmentId,
       input: { itemId: item.itemId, pauseId },
     });
+    if (requestSeq !== diffRequestSeq.current || !mountedRef.current) return;
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
       setDiff({
@@ -976,6 +983,7 @@ export function VibeItemDetailPanel({
         const failure = squashAtomCommandFailure(result);
         const stale = isReviewerEditStaleError(failure);
         if (stale) {
+          diffRequestSeq.current += 1;
           setDiff({ pauseId, stale: true });
           setExpandedDiff(pauseId);
         }
@@ -1002,7 +1010,12 @@ export function VibeItemDetailPanel({
     const result = await retryItem({ environmentId, input: { itemId: item.itemId } });
     setSaving(false);
     if (result._tag === "Failure") {
-      setError("Could not retry this item.");
+      const failure = squashAtomCommandFailure(result);
+      setError(
+        failure instanceof Error && failure.message.trim().length > 0
+          ? failure.message
+          : "Could not retry this item.",
+      );
     }
   }
 
@@ -1063,7 +1076,7 @@ export function VibeItemDetailPanel({
       <VibeDetailSurface
         narrow={narrow}
         initialFocus={titleFocus}
-        returnFocus={returnFocus}
+        finalFocus={resolveFinalFocus}
         onClose={onClose}
         onPaste={handlePaste}
         onDragOver={(event) => {
@@ -1219,10 +1232,12 @@ export function VibeItemDetailPanel({
                             ? "The checkout could not be verified after the check."
                             : "The checkout changed or could not be verified."}
                       </p>
-                      <p className="text-foreground">
-                        Resume anyway accepts the version shown by Inspect. If the checkout changes,
-                        refresh the diff and confirm again. Cancel keeps the checkout and frees the
-                        slot.
+                      <p id={`vibe-resume-hint-${item.itemId}`} className="text-foreground">
+                        {currentDiff?.stale
+                          ? "The checkout changed since inspection. Refresh changes to review the latest diff before resuming. Cancel keeps the checkout and frees the slot."
+                          : currentDiff?.result
+                            ? "Resume anyway accepts the inspected checkout. Cancel keeps the checkout and frees the slot."
+                            : "Inspect checkout changes first to enable Resume anyway. Cancel keeps the checkout and frees the slot."}
                       </p>
                     </>
                   ) : (
@@ -1236,12 +1251,11 @@ export function VibeItemDetailPanel({
                     <Button
                       type="button"
                       size="xs"
-                      variant="ghost"
-                      className="max-md:min-h-11"
+                      variant="outline"
                       aria-expanded={diffExpanded}
                       onClick={() => {
                         if (diffExpanded) setExpandedDiff(null);
-                        else if (currentDiff) setExpandedDiff(editPause.id);
+                        else if (currentDiff?.result) setExpandedDiff(editPause.id);
                         else void handleInspectReviewerEdit();
                       }}
                     >
@@ -1252,7 +1266,6 @@ export function VibeItemDetailPanel({
                         type="button"
                         size="xs"
                         variant="outline"
-                        className="max-md:min-h-11"
                         ref={refreshButton}
                         disabled={diffPending || saving}
                         onClick={() => void handleInspectReviewerEdit()}
@@ -1288,6 +1301,7 @@ export function VibeItemDetailPanel({
                         </p>
                         {currentDiff.result.diff ? (
                           <pre
+                            role="region"
                             tabIndex={0}
                             aria-label="Checkout diff"
                             className="max-h-64 overflow-auto rounded-md border border-border bg-background p-2 text-foreground"
@@ -1313,7 +1327,9 @@ export function VibeItemDetailPanel({
                     <Button
                       type="button"
                       size="xs"
-                      className="max-md:min-h-11 max-md:px-3"
+                      aria-describedby={
+                        !currentDiff?.result ? `vibe-resume-hint-${item.itemId}` : undefined
+                      }
                       disabled={
                         !currentDiff?.result ||
                         saving ||
@@ -1328,7 +1344,6 @@ export function VibeItemDetailPanel({
                       type="button"
                       size="xs"
                       variant="outline"
-                      className="max-md:min-h-11 max-md:px-3"
                       disabled={
                         saving || editPause.cancelling || decisionInFlight.current === editPause.id
                       }

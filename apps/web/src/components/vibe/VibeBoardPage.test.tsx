@@ -110,6 +110,7 @@ vi.mock("../ProjectFavicon", () => ({
 
 vi.mock("./VibeItemDetailPanel", () => ({
   VibeItemDetailPanel: () => null,
+  vibeItemCardFocusId: (itemId: string) => `vibe-item-card-${itemId}`,
 }));
 
 vi.mock("./VibeReleaseDialog", () => ({

@@ -940,6 +940,7 @@ const makeVibeStore = Effect.gen(function* () {
     execute: () => sql`
       SELECT project_id AS "projectId", status, COUNT(*) AS count
       FROM vibe_items
+      WHERE NOT (status = 'needs-you' AND COALESCE(attention_kind, '') = 'reviewer-edit-cancelled')
       GROUP BY project_id, status
     `,
   });
@@ -987,6 +988,7 @@ const makeVibeStore = Effect.gen(function* () {
       FROM vibe_items
       WHERE status = 'needs-you'
         AND attention_kind IS NOT NULL
+        AND attention_kind != 'reviewer-edit-cancelled'
         AND attention_message IS NOT NULL
         AND attention_at IS NOT NULL
       ORDER BY updated_at DESC

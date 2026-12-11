@@ -1715,8 +1715,8 @@ export function VibeBoardPage({
       ? [
           {
             key: "needs-you" as const,
-            label: "Needs you",
-            count: attentionItems.length,
+            label: attentionItems.length > 0 ? "Needs you" : "Cancelled",
+            count: attentionItems.length > 0 ? attentionItems.length : cancelledItems.length,
             warn: attentionItems.length > 0,
           },
         ]
@@ -3090,22 +3090,48 @@ export function VibeBoardPage({
                   ) : null}
                 </QueueDropColumn>
 
-                {/* Needs you column (only when non-empty) */}
+                {/* Needs you / Cancelled column (only when non-empty) */}
                 {columns.needsYou.length > 0 ? (
                   <div
                     className={cn(
-                      "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-amber-500/35 md:bg-amber-500/[0.04] md:shadow-2xs",
+                      "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:shadow-2xs",
+                      attentionItems.length > 0
+                        ? "md:border-amber-500/35 md:bg-amber-500/[0.04]"
+                        : "md:border-border/70 md:bg-muted/20",
                       effectiveMobileColumn !== "needs-you" && "max-md:hidden",
                     )}
                   >
-                    <div className="hidden items-center justify-between border-b border-amber-500/25 px-3.5 py-2.5 md:flex">
+                    <div
+                      className={cn(
+                        "hidden items-center justify-between border-b px-3.5 py-2.5 md:flex",
+                        attentionItems.length > 0 ? "border-amber-500/25" : "border-border/70",
+                      )}
+                    >
                       <div className="flex items-center gap-2">
-                        <span className="size-2 rounded-full bg-amber-500" />
-                        <span className="text-xs font-semibold tracking-tight text-amber-800 dark:text-amber-300">
-                          Needs you
+                        {attentionItems.length > 0 ? (
+                          <span className="size-2 rounded-full bg-amber-500" />
+                        ) : null}
+                        <span
+                          className={cn(
+                            "text-xs font-semibold tracking-tight",
+                            attentionItems.length > 0
+                              ? "text-amber-800 dark:text-amber-300"
+                              : "text-muted-foreground",
+                          )}
+                        >
+                          {attentionItems.length > 0 ? "Needs you" : "Cancelled"}
                         </span>
-                        <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-800 dark:text-amber-300">
-                          {attentionItems.length}
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums",
+                            attentionItems.length > 0
+                              ? "bg-amber-500/15 text-amber-800 dark:text-amber-300"
+                              : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {attentionItems.length > 0
+                            ? attentionItems.length
+                            : cancelledItems.length}
                         </span>
                       </div>
                     </div>
@@ -3135,7 +3161,9 @@ export function VibeBoardPage({
                       ))}
                       {cancelledItems.length > 0 ? (
                         <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
-                          <h3 className="text-xs font-medium text-muted-foreground">Cancelled</h3>
+                          {attentionItems.length > 0 ? (
+                            <h3 className="text-xs font-medium text-muted-foreground">Cancelled</h3>
+                          ) : null}
                           {cancelledItems.map((item) => (
                             <VibeItemCard
                               key={item.itemId}

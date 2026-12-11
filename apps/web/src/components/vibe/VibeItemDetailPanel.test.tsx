@@ -24,6 +24,7 @@ const fixture = vi.hoisted(() => ({
   itemImagesAtom: { _tag: "vibe-item-images" },
   narrow: false,
   inspectReviewerEdit: vi.fn(),
+  retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   itemImages: [] as ReadonlyArray<VibeItemImage>,
   assetUrls: new Map<string, string>(),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
@@ -102,7 +103,9 @@ vi.mock("../../state/use-atom-command", () => ({
       ? fixture.decideReviewerEdit
       : command._tag === "inspectReviewerEdit"
         ? fixture.inspectReviewerEdit
-        : fixture.noopCommand,
+        : command._tag === "retryItem"
+          ? fixture.retryItem
+          : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => ({
@@ -373,9 +376,87 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, pauseId: "pause-1" },
       });
-      expect(container.querySelector('pre[aria-label="Checkout diff"]')?.textContent).toContain(
-        "+after",
+      expect(
+        container.querySelector('pre[role="region"][aria-label="Checkout diff"]')?.textContent,
+      ).toContain("+after");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("ignores out-of-order inspect responses and exposes disabled Resume guidance", async () => {
+    const tokenA = checkoutToken.replace(/3/gu, "a");
+    const tokenB = checkoutToken.replace(/3/gu, "b");
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    fixture.inspectReviewerEdit
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveFirst = resolve;
+        }),
+      )
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
       );
+    const { container, unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      const resume = button(container, "Resume anyway");
+      expect(resume.disabled).toBe(true);
+      const hintId = resume.getAttribute("aria-describedby");
+      expect(hintId).toBeTruthy();
+      expect(container.querySelector(`#${hintId}`)?.textContent).toContain(
+        "Inspect checkout changes",
+      );
+      expect(resume.className).not.toContain("max-md:min-h-11");
+
+      await act(async () => button(container, "Inspect checkout changes").click());
+      await act(async () => button(container, "Hide changes").click());
+      await act(async () => button(container, "Inspect checkout changes").click());
+      await act(async () =>
+        resolveSecond({
+          _tag: "Success",
+          value: { ...inspection, checkoutToken: tokenB, diff: "+newer diff" },
+        }),
+      );
+      expect(container.querySelector('pre[role="region"]')?.textContent).toBe("+newer diff");
+      // Late first response must not overwrite the newer diff or checkoutToken.
+      await act(async () =>
+        resolveFirst({
+          _tag: "Success",
+          value: { ...inspection, checkoutToken: tokenA, diff: "+stale diff" },
+        }),
+      );
+      expect(container.querySelector('pre[role="region"]')?.textContent).toBe("+newer diff");
+      await act(async () => resume.click());
+      expect(fixture.decideReviewerEdit).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "resume", checkoutToken: tokenB },
+      });
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("surfaces server capacity error details when Retry fails", async () => {
+    fixture.retryItem.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("All 1 agent slot is currently busy on this board.")),
+    });
+    const { container, unmount } = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "review-commit-blocked",
+          at: "2026-12-10T10:06:00.000Z",
+          message: "Could not save the reviewed checkout.",
+        },
+      }),
+    });
+    try {
+      await act(async () => button(container, "Retry now").click());
+      expect(container.textContent).toContain("All 1 agent slot is currently busy on this board.");
     } finally {
       await unmount();
     }

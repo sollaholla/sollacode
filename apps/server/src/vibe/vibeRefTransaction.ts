@@ -4,14 +4,40 @@ import * as NodeReadline from "node:readline";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 
-class VibeRefUpdateError extends Data.TaggedError("VibeRefUpdateError")<{
+export class VibeRefUpdateError extends Data.TaggedError("VibeRefUpdateError")<{
   readonly message: string;
   readonly cause: unknown;
 }> {}
 
-interface VibeRefTransaction {
+export interface VibeRefTransaction {
   readonly prepare: Effect.Effect<void, VibeRefUpdateError>;
   readonly commit: Effect.Effect<void, VibeRefUpdateError>;
+}
+
+const OBJECT_ID_PATTERN = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+
+function isValidLocalBranchRef(ref: string): boolean {
+  if (!ref.startsWith("refs/heads/")) return false;
+  const branch = ref.slice("refs/heads/".length);
+  if (
+    branch.length === 0 ||
+    branch.startsWith("/") ||
+    branch.endsWith("/") ||
+    branch.endsWith(".") ||
+    branch.endsWith(".lock") ||
+    branch.includes("..") ||
+    branch.includes("@{") ||
+    branch.includes("//") ||
+    branch.includes("\\") ||
+    /[\s~^:?*[\]]/u.test(branch)
+  ) {
+    return false;
+  }
+  for (let index = 0; index < branch.length; index += 1) {
+    const code = branch.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
 }
 
 export const openVibeRefTransaction = (
@@ -20,69 +46,101 @@ export const openVibeRefTransaction = (
   oldCommit: string,
   newCommit: string,
 ) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      const git = NodeChildProcess.spawn("git", ["update-ref", "--stdin"], {
-        cwd,
-        stdio: "pipe",
-        windowsHide: true,
-        timeout: 120_000,
+  Effect.gen(function* () {
+    if (!isValidLocalBranchRef(ref)) {
+      return yield* new VibeRefUpdateError({
+        message: `Invalid local branch ref for transaction: ${ref}`,
+        cause: ref,
       });
-      const lines = NodeReadline.createInterface({ input: git.stdout })[Symbol.asyncIterator]();
-      let stderr = "";
-      let processError: Error | undefined;
-      let committed = false;
-      git.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-        stderr = (stderr + chunk).slice(-4096);
+    }
+    if (!OBJECT_ID_PATTERN.test(oldCommit) || !OBJECT_ID_PATTERN.test(newCommit)) {
+      return yield* new VibeRefUpdateError({
+        message: "Invalid commit object ID for ref transaction.",
+        cause: { oldCommit, newCommit },
       });
-      git.on("error", (error) => {
-        processError = error;
-      });
-      git.stdin.on("error", (error) => {
-        processError ??= error;
-      });
-      const exited = new Promise<void>((resolve) => {
-        git.once("close", () => resolve());
-      });
-      const command = (text: string, expected: string) =>
-        Effect.tryPromise({
-          try: async () => {
-            git.stdin.write(text);
-            const response = await lines.next();
-            if (response.value === expected) return;
-            if (response.done) await exited;
-            throw processError ?? new Error(stderr.trim() || "Git did not confirm the ref update.");
-          },
-          catch: (cause) =>
-            new VibeRefUpdateError({
-              message: cause instanceof Error ? cause.message : String(cause),
-              cause,
-            }),
+    }
+    return yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        const git = NodeChildProcess.spawn("git", ["update-ref", "--stdin", "-z"], {
+          cwd,
+          env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" },
+          stdio: "pipe",
+          windowsHide: true,
+          timeout: 120_000,
         });
-      const transaction: VibeRefTransaction = {
-        prepare: command("start\n", "start: ok").pipe(
-          Effect.andThen(
-            command(
-              `option no-deref\nupdate ${ref} ${newCommit} ${oldCommit}\nprepare\n`,
-              "prepare: ok",
+        const rl = NodeReadline.createInterface({ input: git.stdout });
+        const lines = rl[Symbol.asyncIterator]();
+        let stderr = "";
+        let processError: Error | undefined;
+        let committed = false;
+        let closed = false;
+        git.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+          stderr = (stderr + chunk).slice(-4096);
+        });
+        const exited = new Promise<void>((resolve) => {
+          const done = () => {
+            if (closed) return;
+            closed = true;
+            resolve();
+          };
+          git.once("close", done);
+          git.once("error", (error) => {
+            processError ??= error;
+            done();
+          });
+        });
+        git.stdin.on("error", (error) => {
+          processError ??= error;
+        });
+        const command = (text: string, expected: string) =>
+          Effect.tryPromise({
+            try: async () => {
+              if (processError) throw processError;
+              if (closed || git.stdin.destroyed || !git.stdin.writable) {
+                throw new Error(stderr.trim() || "Git stdin is closed.");
+              }
+              git.stdin.write(text);
+              const response = await lines.next();
+              if (response.value === expected) return;
+              if (response.done) await exited;
+              throw (
+                processError ?? new Error(stderr.trim() || "Git did not confirm the ref update.")
+              );
+            },
+            catch: (cause) =>
+              new VibeRefUpdateError({
+                message: cause instanceof Error ? cause.message : String(cause),
+                cause,
+              }),
+          });
+        const transaction: VibeRefTransaction = {
+          prepare: command("start\0", "start: ok").pipe(
+            Effect.andThen(
+              command(
+                `option no-deref\0update ${ref}\0${newCommit}\0${oldCommit}\0prepare\0`,
+                "prepare: ok",
+              ),
             ),
           ),
-        ),
-        commit: command("commit\n", "commit: ok").pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              committed = true;
-            }),
+          commit: command("commit\0", "commit: ok").pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                committed = true;
+              }),
+            ),
           ),
-        ),
-      };
-      return {
-        transaction,
-        close: async () => {
-          if (!git.stdin.destroyed) git.stdin.end(committed ? undefined : "abort\n");
-          await exited;
-        },
-      };
-    }),
-    ({ close }) => Effect.promise(close),
-  ).pipe(Effect.map(({ transaction }) => transaction));
+        };
+        return {
+          transaction,
+          close: async () => {
+            rl.close();
+            if (!closed && !git.stdin.destroyed && git.stdin.writable) {
+              git.stdin.end(committed ? undefined : "abort\0");
+            }
+            await exited;
+          },
+        };
+      }),
+      ({ close }) => Effect.promise(close),
+    ).pipe(Effect.map(({ transaction }) => transaction));
+  });

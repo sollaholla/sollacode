@@ -34,6 +34,7 @@ Solla Code is an independent fork. Start with [fork identity and compatibility n
   - [Solla skills and project checks: verified work by default](./user/claude-skills-and-checks.md)
   - [Project actions](./user/project-actions.md)
   - [Paused threads](./user/paused-threads.md)
+  - [Vibe pauses when a checkout changes](./user/vibe-review-pauses.md)
   - [Menu bar and tray](./user/mac-menu-bar.md)
   - [Model restrictions](./user/model-restrictions.md)
   - [Managing projects: rename, delete, storage, and token usage](./user/projects.md)

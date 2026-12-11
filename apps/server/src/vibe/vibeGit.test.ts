@@ -279,7 +279,7 @@ describe("workspaceFingerprint", () => {
     Effect.gen(function* () {
       initRepo();
       write(repo, "untracked.txt", "before\n");
-      const before = yield* workspaceFingerprint(runner, repo);
+      const before = yield* workspaceFingerprint(runner, repo, { persistObjects: true });
       write(repo, "untracked.txt", "after!\n");
       expect(yield* workspaceFingerprint(runner, repo)).not.toBe(before);
       const diff = yield* inspectReviewerEdit(runner, repo, before);
@@ -294,7 +294,7 @@ describe("workspaceFingerprint", () => {
     Effect.gen(function* () {
       initRepo();
       write(repo, "untracked.txt", "temporary baseline\n");
-      const baseline = yield* workspaceFingerprint(runner, repo);
+      const baseline = yield* workspaceFingerprint(runner, repo, { persistObjects: true });
       write(repo, "untracked.txt", "current contents\n");
       git(repo, "prune", "--expire=now");
       const diff = yield* inspectReviewerEdit(runner, repo, baseline);
@@ -307,7 +307,8 @@ describe("workspaceFingerprint", () => {
   it.effect("fails closed when a Git snapshot command returns an error", () =>
     Effect.gen(function* () {
       initRepo();
-      const broken: VibeGitRunner = {
+      write(repo, "dirty.txt", "trigger dirty snapshot\n");
+      const brokenWriteTree: VibeGitRunner = {
         ...runner,
         run: (cwd, args, options) =>
           args[0] === "write-tree"
@@ -318,8 +319,65 @@ describe("workspaceFingerprint", () => {
               })
             : runner.run(cwd, args, options),
       };
-      const result = yield* Effect.result(workspaceFingerprint(broken, repo));
-      expect(result._tag).toBe("Failure");
+      expect((yield* Effect.result(workspaceFingerprint(brokenWriteTree, repo)))._tag).toBe(
+        "Failure",
+      );
+      const brokenStatus: VibeGitRunner = {
+        ...runner,
+        run: (cwd, args, options) =>
+          args[0] === "status"
+            ? Effect.succeed({ exitCode: 128, stdout: "", stderr: "status failed" })
+            : runner.run(cwd, args, options),
+      };
+      expect((yield* Effect.result(workspaceFingerprint(brokenStatus, repo)))._tag).toBe("Failure");
+    }),
+  );
+
+  it.effect("detects same-size tracked edits made in the same second as git add (racy-git)", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const target = NodePath.join(repo, "app.txt");
+      // Stage a 20-byte file, then immediately overwrite it with a different 20-byte
+      // payload at the exact same mtime (racily clean in .git/index).
+      write(repo, "app.txt", "staged audit change\n");
+      git(repo, "add", "app.txt");
+      const stagedStat = NodeFS.statSync(target);
+      const before = yield* workspaceFingerprint(runner, repo, { persistObjects: true });
+
+      write(repo, "app.txt", "unseen tracked edit\n");
+      NodeFS.utimesSync(target, stagedStat.atime, stagedStat.mtime);
+      // Cross the next whole-second boundary so a non-timestamp-preserving index copy
+      // would get a newer mtime than ce_mtime and silently skip the edit.
+      const waitMs = 1050 - (Date.now() % 1000);
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, waitMs)));
+
+      const after = yield* workspaceFingerprint(runner, repo);
+      expect(after).not.toBe(before);
+      const diff = yield* inspectReviewerEdit(runner, repo, before);
+      expect(diff.diff).toContain("-staged audit change");
+      expect(diff.diff).toContain("+unseen tracked edit");
+    }),
+  );
+
+  it.effect("does not leave loose objects in the repo during repeated dirty inspections", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const countLoose = () => {
+        const objectsDir = NodePath.join(repo, ".git", "objects");
+        let count = 0;
+        for (const entry of NodeFS.readdirSync(objectsDir)) {
+          if (/^[0-9a-f]{2}$/u.test(entry)) {
+            count += NodeFS.readdirSync(NodePath.join(objectsDir, entry)).length;
+          }
+        }
+        return count;
+      };
+      const beforeCount = countLoose();
+      write(repo, "scratch-a.txt", "untracked payload one\n");
+      yield* workspaceFingerprint(runner, repo);
+      write(repo, "scratch-b.txt", "untracked payload two\n");
+      yield* inspectReviewerEdit(runner, repo, null);
+      expect(countLoose()).toBe(beforeCount);
     }),
   );
 });

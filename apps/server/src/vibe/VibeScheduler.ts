@@ -1165,7 +1165,9 @@ export const make = Effect.gen(function* () {
       }
       const fingerprint =
         context.detection.kind === "worktree"
-          ? yield* workspaceFingerprint(boards.git, checkout).pipe(Effect.orElseSucceed(() => null))
+          ? yield* workspaceFingerprint(boards.git, checkout, { persistObjects: true }).pipe(
+              Effect.orElseSucceed(() => null),
+            )
           : null;
       if (context.detection.kind === "worktree" && fingerprint === null) {
         yield* needsYou(
@@ -1847,10 +1849,11 @@ export const make = Effect.gen(function* () {
     context: VibeProjectContext,
   ) =>
     Effect.gen(function* () {
-      const closed = yield* closeReview(
-        review,
-        vibeReviewPasses(review.grades, review.targetGrade) ? "passed" : "failed",
-      );
+      if (vibeReviewPasses(review.grades, review.targetGrade)) {
+        yield* applyVerdict(item, review, board, context);
+        return;
+      }
+      const closed = yield* closeReview(review, "failed");
       if (closed === null) return;
       yield* applyVerdict(item, closed, board, context);
     });
@@ -1863,7 +1866,9 @@ export const make = Effect.gen(function* () {
     context: VibeProjectContext,
   ) =>
     Effect.gen(function* () {
-      const passed = review.status === "passed";
+      const passed =
+        review.status === "passed" ||
+        (review.status === "running" && vibeReviewPasses(review.grades, review.targetGrade));
       const lowest = lowestVibeGrade(review.grades) ?? "no grade";
       if (passed) {
         const isWorktree = item.workspaceKind === "worktree";
@@ -1877,7 +1882,15 @@ export const make = Effect.gen(function* () {
             accepted,
             commit: isWorktree,
           }).pipe(Effect.result);
+          if (checked._tag === "Failure" && item.reviewAcknowledgment === null) {
+            yield* pauseForReviewerEdit(item, "review", false);
+            return;
+          }
           if (checked._tag === "Failure" || checked.success.kind === "blocked") {
+            if (review.status === "running") {
+              const closed = yield* closeReview(review, "passed");
+              if (closed === null) return;
+            }
             const detail =
               checked._tag === "Failure" ? checked.failure.detail : checked.success.detail;
             yield* needsYou(
@@ -1895,6 +1908,10 @@ export const make = Effect.gen(function* () {
           // Saved verdicts from older releases need an explicit snapshot before landing.
           yield* pauseForReviewerEdit(item, "review", false);
           return;
+        }
+        if (review.status === "running") {
+          const closed = yield* closeReview(review, "passed");
+          if (closed === null) return;
         }
         if (!isWorktree) {
           const saved = yield* patchItem(item, (latest, now) =>
@@ -2693,6 +2710,7 @@ export const make = Effect.gen(function* () {
         const fingerprint = yield* workspaceFingerprint(
           boards.git,
           workingDirectory(item, context),
+          { persistObjects: true },
         ).pipe(Effect.orElseSucceed(() => null));
         if (fingerprint === null) {
           yield* needsYou(
@@ -3275,18 +3293,28 @@ export const make = Effect.gen(function* () {
     board: VibeBoard,
     context: VibeProjectContext,
     targetBranch: string | null,
-  ) =>
-    vibeDeployAgentPrompt({
+  ) => {
+    const excluded = new Set(
+      (release.memberOutcomes ?? [])
+        .filter((entry) => entry.status === "cancelled" || entry.status === "removed")
+        .map((entry) => entry.itemId),
+    );
+    const landedItemTitles = release.itemTitles.filter((_title, index) => {
+      const id = release.itemIds[index];
+      return id === undefined || !excluded.has(id);
+    });
+    return vibeDeployAgentPrompt({
       projectTitle: context.title,
       workspaceRoot: context.workspaceRoot,
       releaseId: release.releaseId,
       releaseVersion: release.releaseVersion ?? null,
       targetBranch,
-      itemTitles: release.itemTitles,
+      itemTitles: landedItemTitles,
       landedCommits: release.landedCommits,
       workflowFiles: board.deployWorkflowFiles ?? [],
       customPrompt: board.deployPrompt ?? null,
     });
+  };
 
   const stepDeploy = (release: VibeReleaseRecord, runningDeployProjects: Set<string>) =>
     Effect.gen(function* () {

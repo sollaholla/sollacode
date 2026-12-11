@@ -935,6 +935,10 @@ describe("VibeScheduler reviewer-edited decisions", () => {
               Option.getOrThrow(yield* store.getReview(review.reviewId)).status,
               "invalid",
             );
+            const overview = yield* boards.overview;
+            const boardOverview = overview.boards.find((b) => b.projectId === projectId);
+            assert.strictEqual(boardOverview?.counts.needsYou ?? 0, 0);
+            assert.lengthOf(boardOverview?.attentionItems ?? [], 0);
             assert.strictEqual((yield* getItem(next.itemId)).status, "working");
             assert.strictEqual(
               NodeFS.readFileSync(NodePath.join(item.worktreePath, "app.txt"), "utf8"),

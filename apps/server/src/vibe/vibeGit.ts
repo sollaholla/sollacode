@@ -14,7 +14,11 @@ import {
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import { openVibeRefTransaction } from "./vibeRefTransaction.ts";
+import {
+  openVibeRefTransaction,
+  type VibeRefTransaction,
+  type VibeRefUpdateError,
+} from "./vibeRefTransaction.ts";
 import type { VibeCheckoutSnapshot } from "../persistence/Services/VibeStore.ts";
 
 /**
@@ -52,6 +56,13 @@ export interface VibeGitRunner {
     readonly baseBranch: string;
     readonly branch: string;
   }) => Effect.Effect<string, VibeGitError>;
+  /** Opens a locked Git ref transaction for atomic checked-out branch updates. */
+  readonly openRefTransaction?: (input: {
+    readonly cwd: string;
+    readonly ref: string;
+    readonly oldCommit: string;
+    readonly newCommit: string;
+  }) => Effect.Effect<VibeRefTransaction, VibeRefUpdateError, Scope.Scope>;
 }
 
 export class VibeGitError extends Schema.TaggedErrorClass<VibeGitError>()("VibeGitError", {
@@ -234,10 +245,30 @@ export const checkoutFingerprint = ({ head, indexTree, worktreeTree }: VibeCheck
   `tree-v1:${head}:${indexTree}:${worktreeTree}`;
 
 /** Captures the commit, staged tree and full git-visible checkout, including untracked file contents. */
-export const workspaceFingerprint = (git: VibeGitRunner, cwd: string) =>
-  snapshotVibeCheckout(git, cwd).pipe(Effect.map(checkoutFingerprint));
+export const workspaceFingerprint = (
+  git: VibeGitRunner,
+  cwd: string,
+  options?: { readonly persistObjects?: boolean },
+) => snapshotVibeCheckout(git, cwd, options).pipe(Effect.map(checkoutFingerprint));
 
 const objectId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+
+async function copyGitIndexPreservingTimestamps(source: string, destination: string) {
+  const stat = await NodeFSP.stat(source);
+  await NodeFSP.copyFile(source, destination);
+  // Floor to whole seconds (>= 1) so destination mtime is never newer than the source
+  // index (avoiding sub-ms rounding defeating Git's `istate->timestamp <= ce_mtime`
+  // racy-git check, and never writing epoch 0 which disables the check).
+  const atime = stat.atimeMs >= 1000 ? Math.floor(stat.atimeMs / 1000) : stat.atime;
+  const mtime = stat.mtimeMs >= 1000 ? Math.floor(stat.mtimeMs / 1000) : stat.mtime;
+  await NodeFSP.utimes(destination, atime, mtime);
+}
+
+function gitAlternateObjectDirectories(realObjectsDir: string): string {
+  const quoted = `"${realObjectsDir.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"')}"`;
+  const existing = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES;
+  return existing ? `${quoted}${NodePath.delimiter}${existing}` : quoted;
+}
 
 export function checkoutFromFingerprint(value: string | null): VibeCheckoutSnapshot | null {
   const [version, head, indexTree, worktreeTree, extra] = value?.split(":") ?? [];
@@ -251,43 +282,175 @@ export function checkoutFromFingerprint(value: string | null): VibeCheckoutSnaps
     : null;
 }
 
+const snapshotVibeCheckoutInScope = (
+  git: VibeGitRunner,
+  worktree: string,
+  options?: { readonly persistObjects?: boolean },
+): Effect.Effect<
+  { readonly snapshot: VibeCheckoutSnapshot; readonly objectEnv?: NodeJS.ProcessEnv },
+  VibeGitError,
+  Scope.Scope
+> =>
+  Effect.gen(function* () {
+    const status = yield* git.run(
+      worktree,
+      ["status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"],
+      { env: { GIT_OPTIONAL_LOCKS: "0" } },
+    );
+    if (status.exitCode !== 0) {
+      return yield* new VibeGitError({
+        operation: "Check checkout status",
+        detail: brief(status),
+      });
+    }
+    if (status.stdout.length === 0) {
+      const rev = yield* git.run(worktree, ["rev-parse", "HEAD", "HEAD^{tree}"]);
+      const lines = rev.stdout.trimEnd().split(/\r?\n/u);
+      const [head, headTree] = lines;
+      if (
+        rev.exitCode !== 0 ||
+        lines.length !== 2 ||
+        !head ||
+        !headTree ||
+        !objectId.test(head) ||
+        !objectId.test(headTree)
+      ) {
+        return yield* new VibeGitError({ operation: "Read checkout refs", detail: brief(rev) });
+      }
+      return { snapshot: { head, indexTree: headTree, worktreeTree: headTree } };
+    }
+
+    const directory = yield* Effect.acquireRelease(
+      Effect.tryPromise({
+        try: () => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "vibe-index-")),
+        catch: (error) =>
+          new VibeGitError({ operation: "Create temporary Git index", detail: String(error) }),
+      }),
+      (dir) => Effect.promise(() => NodeFSP.rm(dir, { recursive: true, force: true })),
+    );
+
+    const info = yield* git.run(worktree, [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-path",
+      "index",
+      "--git-path",
+      "objects",
+      "HEAD",
+    ]);
+    const infoLines = info.stdout.trimEnd().split(/\r?\n/u);
+    const [indexPath, realObjectsDir, head] = infoLines;
+    if (
+      info.exitCode !== 0 ||
+      infoLines.length !== 3 ||
+      !indexPath ||
+      !realObjectsDir ||
+      !head ||
+      !NodePath.isAbsolute(indexPath) ||
+      !NodePath.isAbsolute(realObjectsDir) ||
+      !objectId.test(head)
+    ) {
+      return yield* new VibeGitError({ operation: "Read checkout refs", detail: brief(info) });
+    }
+
+    const tempIndex = NodePath.join(directory, "index");
+    yield* Effect.tryPromise({
+      try: () => copyGitIndexPreservingTimestamps(indexPath, tempIndex),
+      catch: (error) => new VibeGitError({ operation: "Copy Git index", detail: String(error) }),
+    });
+
+    let objectEnv: NodeJS.ProcessEnv | undefined;
+    if (!options?.persistObjects) {
+      const tempObjects = NodePath.join(directory, "objects");
+      yield* Effect.tryPromise({
+        try: () => NodeFSP.mkdir(tempObjects),
+        catch: (error) =>
+          new VibeGitError({ operation: "Create temporary Git objects", detail: String(error) }),
+      });
+      objectEnv = {
+        GIT_OBJECT_DIRECTORY: tempObjects,
+        GIT_ALTERNATE_OBJECT_DIRECTORIES: gitAlternateObjectDirectories(realObjectsDir),
+      };
+    }
+
+    const env: NodeJS.ProcessEnv = { ...objectEnv, GIT_INDEX_FILE: tempIndex };
+    const read = (args: ReadonlyArray<string>) =>
+      git
+        .run(worktree, args, { env })
+        .pipe(
+          Effect.flatMap((result) =>
+            result.exitCode === 0
+              ? Effect.succeed(firstLine(result.stdout))
+              : Effect.fail(
+                  new VibeGitError({ operation: "Snapshot worktree", detail: brief(result) }),
+                ),
+          ),
+        );
+
+    const indexTree = yield* read(["write-tree"]);
+    yield* read(["add", "--all"]);
+    const worktreeTree = yield* read(["write-tree"]);
+    return {
+      snapshot: { head, indexTree, worktreeTree },
+      ...(objectEnv ? { objectEnv } : {}),
+    };
+  });
+
 export const inspectReviewerEdit = Effect.fn("inspectReviewerEdit")(function* (
   git: VibeGitRunner,
   checkout: string,
   baseline: string | null,
 ): Effect.fn.Return<VibeReviewerEditDiff, VibeGitError> {
-  const current = yield* snapshotVibeCheckout(git, checkout);
-  const original = checkoutFromFingerprint(baseline);
-  const maxOutputBytes = 256 * 1024;
-  const compare = (from: string) =>
-    git.run(
-      checkout,
-      ["diff", "--no-ext-diff", "--no-textconv", "--no-color", from, current.worktreeTree, "--"],
-      { maxOutputBytes },
-    );
-  let against: VibeReviewerEditDiff["against"] = original === null ? "head" : "check-start";
-  let diff = yield* compare(original?.worktreeTree ?? current.head);
-  // Git retains committed trees through the repository's refs and reflogs. A
-  // temporary dirty baseline can be pruned, so fall back to its start commit.
-  if (
-    diff.exitCode !== 0 &&
-    original !== null &&
-    (yield* git.run(checkout, ["cat-file", "-e", `${original.worktreeTree}^{tree}`])).exitCode !== 0
-  ) {
-    const startAvailable =
-      (yield* git.run(checkout, ["cat-file", "-e", `${original.head}^{commit}`])).exitCode === 0;
-    against = startAvailable ? "check-start-commit" : "head";
-    diff = yield* compare(startAvailable ? original.head : current.head);
-  }
-  if (diff.exitCode !== 0) {
-    return yield* new VibeGitError({ operation: "Read checkout diff", detail: brief(diff) });
-  }
-  return {
-    diff: diff.stdout,
-    truncated: diff.stdoutTruncated ?? Buffer.byteLength(diff.stdout) >= maxOutputBytes,
-    against,
-    checkoutToken: checkoutFingerprint(current),
-  };
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const { snapshot: current, objectEnv } = yield* snapshotVibeCheckoutInScope(git, checkout);
+      const original = checkoutFromFingerprint(baseline);
+      const maxOutputBytes = 256 * 1024;
+      const runOptions = objectEnv ? { env: objectEnv } : undefined;
+      const compare = (from: string) =>
+        git.run(
+          checkout,
+          [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            from,
+            current.worktreeTree,
+            "--",
+          ],
+          { maxOutputBytes, ...(objectEnv ? { env: objectEnv } : {}) },
+        );
+      let against: VibeReviewerEditDiff["against"] = original === null ? "head" : "check-start";
+      let diff = yield* compare(original?.worktreeTree ?? current.head);
+      // Git retains committed trees through the repository's refs and reflogs. A
+      // temporary dirty baseline can be pruned, so fall back to its start commit.
+      if (
+        diff.exitCode !== 0 &&
+        original !== null &&
+        (yield* git.run(
+          checkout,
+          ["cat-file", "-e", `${original.worktreeTree}^{tree}`],
+          runOptions,
+        )).exitCode !== 0
+      ) {
+        const startAvailable =
+          (yield* git.run(checkout, ["cat-file", "-e", `${original.head}^{commit}`], runOptions))
+            .exitCode === 0;
+        against = startAvailable ? "check-start-commit" : "head";
+        diff = yield* compare(startAvailable ? original.head : current.head);
+      }
+      if (diff.exitCode !== 0) {
+        return yield* new VibeGitError({ operation: "Read checkout diff", detail: brief(diff) });
+      }
+      return {
+        diff: diff.stdout,
+        truncated: diff.stdoutTruncated ?? Buffer.byteLength(diff.stdout) >= maxOutputBytes,
+        against,
+        checkoutToken: checkoutFingerprint(current),
+      };
+    }),
+  );
 });
 
 /** Returns the worktree's current HEAD commit SHA, or `null` if unavailable. */
@@ -302,59 +465,12 @@ export const headCommit = (git: VibeGitRunner, worktree: string) =>
 export const snapshotVibeCheckout = Effect.fn("snapshotVibeCheckout")(function* (
   git: VibeGitRunner,
   worktree: string,
+  options?: { readonly persistObjects?: boolean },
 ): Effect.fn.Return<VibeCheckoutSnapshot, VibeGitError> {
-  const read = (args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
-    git
-      .run(worktree, args, env ? { env } : undefined)
-      .pipe(
-        Effect.flatMap((result) =>
-          result.exitCode === 0
-            ? Effect.succeed(firstLine(result.stdout))
-            : Effect.fail(
-                new VibeGitError({ operation: "Snapshot worktree", detail: brief(result) }),
-              ),
-        ),
-      );
-
-  return yield* Effect.acquireUseRelease(
-    Effect.tryPromise({
-      try: () => NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "vibe-index-")),
-      catch: (error) =>
-        new VibeGitError({ operation: "Create temporary Git index", detail: String(error) }),
-    }),
-    (directory) =>
-      Effect.gen(function* () {
-        const info = yield* git.run(worktree, [
-          "rev-parse",
-          "--path-format=absolute",
-          "--git-path",
-          "index",
-          "HEAD",
-        ]);
-        const output = info.stdout.trimEnd();
-        const separator = output.lastIndexOf("\n");
-        const indexPath = output.slice(0, separator).replace(/\r$/u, "");
-        const head = output.slice(separator + 1);
-        if (
-          info.exitCode !== 0 ||
-          separator < 1 ||
-          !NodePath.isAbsolute(indexPath) ||
-          !objectId.test(head)
-        ) {
-          return yield* new VibeGitError({ operation: "Read checkout refs", detail: brief(info) });
-        }
-        const env = { GIT_INDEX_FILE: NodePath.join(directory, "index") };
-        yield* Effect.tryPromise({
-          try: () => NodeFSP.copyFile(indexPath, env.GIT_INDEX_FILE),
-          catch: (error) =>
-            new VibeGitError({ operation: "Copy Git index", detail: String(error) }),
-        });
-        const indexTree = yield* read(["write-tree"], env);
-        yield* read(["add", "--all"], env);
-        const worktreeTree = yield* read(["write-tree"], env);
-        return { head, indexTree, worktreeTree };
-      }),
-    (directory) => Effect.promise(() => NodeFSP.rm(directory, { recursive: true, force: true })),
+  return yield* Effect.scoped(
+    snapshotVibeCheckoutInScope(git, worktree, options).pipe(
+      Effect.map(({ snapshot }) => snapshot),
+    ),
   );
 });
 
@@ -834,7 +950,15 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
       if (symbolicHead.trimEnd() !== `ref: ${ref}`) return moved;
       yield* lockGitFile(indexPath);
 
-      const transaction = yield* openVibeRefTransaction(source, ref, oldCommit, newCommit);
+      const opened = yield* (
+        git.openRefTransaction
+          ? git.openRefTransaction({ cwd: source, ref, oldCommit, newCommit })
+          : openVibeRefTransaction(source, ref, oldCommit, newCommit)
+      ).pipe(Effect.result);
+      if (opened._tag === "Failure") {
+        return { kind: "blocked", detail: opened.failure.message };
+      }
+      const transaction = opened.success;
       const prepared = yield* transaction.prepare.pipe(Effect.result);
       if (prepared._tag === "Failure") {
         const current = yield* localBranchHead(git, source, ref.slice("refs/heads/".length));
@@ -853,8 +977,8 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
       const original = NodePath.join(directory, "original-index");
       const staged = NodePath.join(directory, "index");
       yield* gitFileOperation("Copy target index", async () => {
-        await NodeFSP.copyFile(indexPath, original);
-        await NodeFSP.copyFile(original, staged);
+        await copyGitIndexPreservingTimestamps(indexPath, original);
+        await copyGitIndexPreservingTimestamps(original, staged);
       });
       const useIndex = { env: { GIT_INDEX_FILE: staged } };
 
@@ -888,7 +1012,7 @@ const advanceCheckedOutRef = Effect.fn("advanceCheckedOutRef")(function* (
             // update, using Git's same local-change checks in the opposite direction.
             if (installed._tag === "Success") {
               yield* gitFileOperation("Read updated target index", () =>
-                NodeFSP.copyFile(indexPath, staged),
+                copyGitIndexPreservingTimestamps(indexPath, staged),
               );
             }
             const restored = yield* git.run(

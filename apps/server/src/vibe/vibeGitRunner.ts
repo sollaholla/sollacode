@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import type { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { VibeGitError, type VibeGitRunner } from "./vibeGit.ts";
+import { openVibeRefTransaction } from "./vibeRefTransaction.ts";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
@@ -57,5 +58,7 @@ export function makeVibeGitRunner(driver: GitVcsDriver["Service"]): VibeGitRunne
             }),
         ),
       ),
+    openRefTransaction: ({ cwd, ref, oldCommit, newCommit }) =>
+      openVibeRefTransaction(cwd, ref, oldCommit, newCommit),
   };
 }
