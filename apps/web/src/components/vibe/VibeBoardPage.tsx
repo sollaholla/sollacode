@@ -56,7 +56,7 @@ import {
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
-import { createModelSelection } from "@t3tools/shared/model";
+import { createModelSelection, EFFORT_OPTION_DESCRIPTOR_IDS } from "@t3tools/shared/model";
 import {
   hasUnacknowledgedDeployFailure,
   isVibeItemInShippedArchive,
@@ -83,6 +83,8 @@ import {
   ArrowUpToLineIcon,
   CheckCircle2Icon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   CloudUploadIcon,
   CompassIcon,
   ExternalLinkIcon,
@@ -335,6 +337,41 @@ function sameNullableSelection(left: ModelSelection | null, right: ModelSelectio
   return selectionSignature(left) === selectionSignature(right);
 }
 
+function formatCompactEffort(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  switch (value.toLowerCase()) {
+    case "minimal":
+      return "Min";
+    case "low":
+      return "Low";
+    case "medium":
+      return "Med";
+    case "high":
+      return "High";
+    case "xhigh":
+      return "XHigh";
+    case "max":
+      return "Max";
+    default:
+      return value.length > 0 ? value : null;
+  }
+}
+
+function formatCompactRoleModel(
+  selection: ModelSelection,
+  instanceEntries: ReadonlyArray<ProviderInstanceEntry>,
+): string {
+  const entry = instanceEntries.find((candidate) => candidate.instanceId === selection.instanceId);
+  const lower = selection.model.toLowerCase();
+  const model = entry?.models.find((candidate) => candidate.slug.toLowerCase() === lower);
+  const name = model?.shortName ?? model?.name ?? selection.model;
+  const effortOption = selection.options?.find((opt) =>
+    EFFORT_OPTION_DESCRIPTOR_IDS.includes(opt.id),
+  );
+  const effort = formatCompactEffort(effortOption?.value);
+  return effort ? `${name} (${effort})` : name;
+}
+
 type VibeClaudeAccountTarget =
   | "builder"
   | "advisor"
@@ -355,11 +392,13 @@ function TicketChatModeSetting({
   environmentId,
   projectId,
   settingsScrollRef,
+  trailingSlot,
 }: {
   readonly board: Pick<VibeBoard, "reuseChats" | "updatedAt">;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly settingsScrollRef: RefObject<HTMLDivElement | null>;
+  readonly trailingSlot?: ReactNode;
 }) {
   const updateBoard = useAtomCommand(vibeEnvironment.updateBoard, { reportFailure: false });
   const showInlineHelp = useMediaQuery("max-sm");
@@ -408,11 +447,14 @@ function TicketChatModeSetting({
   }
 
   return (
-    <div className="flex flex-col gap-2.5">
-      <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="min-w-0 space-y-0.5">
+    <div
+      data-slot="vibe-board-secondary-settings"
+      className="flex flex-col gap-2 rounded-xl border border-border/65 bg-background/65 px-3 py-2"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-xs font-semibold text-foreground">Ticket chat mode</span>
+            <span className="text-xs font-semibold text-foreground">Chat mode</span>
             <span
               className={cn(
                 "rounded-full border px-1.5 py-0.5 text-[10px] font-medium",
@@ -424,82 +466,78 @@ function TicketChatModeSetting({
               {reuseChats ? "Cache-friendly" : "Higher usage"}
             </span>
           </div>
-          <p className="text-[11px] leading-snug text-muted-foreground">
-            {reuseChats
-              ? "1 Builder chat + 2 reusable side chats (Reviewer & Advisor) per ticket, with a single automatic settle when marked Done."
-              : "Spawns separate top-level threads per review/advisor round and settles each one as it finishes."}
-          </p>
+          <RadioGroup
+            aria-label="Ticket chat reuse mode"
+            value={reuseChats ? "reuse" : "fresh"}
+            onValueChange={(value) => saveMode(value === "reuse")}
+            className="inline-flex max-w-full flex-wrap items-center rounded-lg border border-border/80 bg-muted/40 p-0.5"
+          >
+            <Tooltip disabled={showInlineHelp}>
+              <TooltipTrigger
+                render={
+                  <Radio.Root
+                    render={<button type="button" />}
+                    nativeButton
+                    value="reuse"
+                    aria-describedby={reuseChatDescriptionId}
+                    className={cn(
+                      TICKET_CHAT_OPTION_CLASS,
+                      reuseChats
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  />
+                }
+              >
+                Reuse chats
+              </TooltipTrigger>
+              <TooltipPopup
+                id={reuseChatDescriptionId}
+                role="tooltip"
+                keepMounted
+                className="max-w-72 leading-snug"
+              >
+                Default: reuses 1 Builder chat + Reviewer &amp; Advisor side chats per ticket so
+                prompt cache stays warm, settling once when Done.
+              </TooltipPopup>
+            </Tooltip>
+            <Tooltip disabled={showInlineHelp}>
+              <TooltipTrigger
+                render={
+                  <Radio.Root
+                    render={<button type="button" />}
+                    nativeButton
+                    value="fresh"
+                    aria-describedby={freshChatDescriptionId}
+                    className={cn(
+                      TICKET_CHAT_OPTION_CLASS,
+                      !reuseChats
+                        ? "bg-amber-500/15 text-amber-900 shadow-xs dark:text-amber-200"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  />
+                }
+              >
+                Fresh per round
+              </TooltipTrigger>
+              <TooltipPopup
+                id={freshChatDescriptionId}
+                role="tooltip"
+                keepMounted
+                className="max-w-72 leading-snug"
+              >
+                {FRESH_CHAT_TRADEOFF}
+              </TooltipPopup>
+            </Tooltip>
+          </RadioGroup>
         </div>
-        <RadioGroup
-          aria-label="Ticket chat reuse mode"
-          value={reuseChats ? "reuse" : "fresh"}
-          onValueChange={(value) => saveMode(value === "reuse")}
-          className="inline-flex max-w-full flex-wrap items-center self-start rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:self-center"
-        >
-          <Tooltip disabled={showInlineHelp}>
-            <TooltipTrigger
-              render={
-                <Radio.Root
-                  render={<button type="button" />}
-                  nativeButton
-                  value="reuse"
-                  aria-describedby={reuseChatDescriptionId}
-                  className={cn(
-                    TICKET_CHAT_OPTION_CLASS,
-                    reuseChats
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                />
-              }
-            >
-              Reuse chats
-            </TooltipTrigger>
-            <TooltipPopup
-              id={reuseChatDescriptionId}
-              role="tooltip"
-              keepMounted
-              className="max-w-72 leading-snug"
-            >
-              Default: reuses 1 Builder chat + Reviewer &amp; Advisor side chats per ticket so
-              prompt cache stays warm, settling once when Done.
-            </TooltipPopup>
-          </Tooltip>
-          <Tooltip disabled={showInlineHelp}>
-            <TooltipTrigger
-              render={
-                <Radio.Root
-                  render={<button type="button" />}
-                  nativeButton
-                  value="fresh"
-                  aria-describedby={freshChatDescriptionId}
-                  className={cn(
-                    TICKET_CHAT_OPTION_CLASS,
-                    !reuseChats
-                      ? "bg-amber-500/15 text-amber-900 shadow-xs dark:text-amber-200"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                />
-              }
-            >
-              Fresh per round
-            </TooltipTrigger>
-            <TooltipPopup
-              id={freshChatDescriptionId}
-              role="tooltip"
-              keepMounted
-              className="max-w-72 leading-snug"
-            >
-              {FRESH_CHAT_TRADEOFF}
-            </TooltipPopup>
-          </Tooltip>
-        </RadioGroup>
+        {trailingSlot}
       </div>
       {!reuseChats ? (
         <div
           ref={noteRef}
           role="note"
-          className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-950 dark:text-amber-200"
+          className="flex items-start gap-1.5 border-t border-amber-500/25 pt-1.5 text-[11px] leading-snug text-amber-950 dark:text-amber-200"
         >
           <AlertTriangleIcon
             aria-hidden="true"
@@ -508,7 +546,7 @@ function TicketChatModeSetting({
           <p>{FRESH_CHAT_TRADEOFF}</p>
         </div>
       ) : (
-        <p className="px-3 text-[11px] leading-snug text-muted-foreground sm:hidden">
+        <p className="text-[11px] leading-snug text-muted-foreground sm:hidden">
           {FRESH_CHAT_TRADEOFF}
         </p>
       )}
@@ -724,7 +762,7 @@ function RoleModelCard({
       data-slot="vibe-role-model-card"
       data-role={role.toLowerCase()}
       className={cn(
-        "flex min-w-0 flex-col gap-2 rounded-xl border px-3 py-2.5 shadow-2xs transition-colors",
+        "flex min-w-0 flex-col gap-1.5 rounded-xl border px-2.5 py-2 shadow-2xs transition-colors",
         isDirty
           ? "border-primary/55 bg-primary/[0.04] ring-1 ring-primary/20"
           : providerProblem
@@ -732,11 +770,11 @@ function RoleModelCard({
             : "border-border/75 bg-card/90 hover:border-border",
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex min-w-0 flex-[1_1_8rem] items-center gap-2">
           <span
             className={cn(
-              "inline-flex size-6 shrink-0 items-center justify-center rounded-md border",
+              "inline-flex size-5 shrink-0 items-center justify-center rounded-md border",
               accentClassName,
             )}
           >
@@ -1649,10 +1687,13 @@ export function VibeBoardPage({
   const [pendingDoneDropItem, setPendingDoneDropItem] = useState<VibeItem | null>(null);
   const [acceptingDoneDrop, setAcceptingDoneDrop] = useState(false);
   const [tagFilter, setTagFilter] = useState<VibeTagFilterState>(EMPTY_VIBE_TAG_FILTER);
+  const [desktopFilterOpen, setDesktopFilterOpen] = useState(false);
   const [mobileTagFilterOpen, setMobileTagFilterOpen] = useState(false);
   const [manageTagsOpen, setManageTagsOpen] = useState(false);
   const [mobileColumn, setMobileColumn] = useState<MobileColumnKey>("queue");
-  const [mobileModelsOpen, setMobileModelsOpen] = useState(false);
+  const [modelsSettingsOpen, setModelsSettingsOpen] = useState(false);
+  const desktopSettingsToggleRef = useRef<HTMLButtonElement | null>(null);
+  const desktopFilterToggleRef = useRef<HTMLButtonElement | null>(null);
   const [draggingItemId, setDraggingItemId] = useState<VibeItemId | null>(null);
 
   // Local drafts for Builder, Advisor, Reviewer, and Release Agent (Apply / Revert workflow)
@@ -1715,6 +1756,8 @@ export function VibeBoardPage({
     setShowShippedArchive(false);
     setRememberedAutoModel(readRememberedAutoIntakeModel(environmentId, projectId));
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
+    setDesktopFilterOpen(false);
+    setModelsSettingsOpen(false);
   }, [environmentId, projectId]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -2347,6 +2390,123 @@ export function VibeBoardPage({
     Number(reviewerDirty) +
     Number(releaseDirty) +
     Number(deployDirty);
+
+  const effectiveAdvisorSelection =
+    draftAdvisor !== undefined ? draftAdvisor : (board?.advisorModelSelection ?? null);
+  const effectiveReleaseSelection =
+    (draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+    effectiveReviewerSelection;
+  const effectiveDeploySelection =
+    (draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+    board?.releaseModelSelection ??
+    effectiveReviewerSelection;
+
+  const matchingRolePreset = useMemo(() => {
+    if (!board || rolePresets.length === 0) return null;
+    const rawBuilder = draftBuilder !== undefined ? draftBuilder : board.modelSelection;
+    const rawAdvisor =
+      draftAdvisor !== undefined ? draftAdvisor : (board.advisorModelSelection ?? null);
+    const rawReviewer =
+      draftReviewer !== undefined ? draftReviewer : (board.reviewerModelSelection ?? null);
+    const rawRelease =
+      draftRelease !== undefined ? draftRelease : (board.releaseModelSelection ?? null);
+    const rawDeploy =
+      draftDeploy !== undefined ? draftDeploy : (board.deployModelSelection ?? null);
+    return (
+      rolePresets.find(
+        (preset) =>
+          sameNullableSelection(rawBuilder, preset.builder) &&
+          sameNullableSelection(rawAdvisor, preset.advisor) &&
+          sameNullableSelection(rawReviewer, preset.reviewer) &&
+          sameNullableSelection(rawRelease, preset.release) &&
+          (rawDeploy === null || sameNullableSelection(rawDeploy, preset.release)),
+      ) ?? null
+    );
+  }, [board, draftAdvisor, draftBuilder, draftDeploy, draftRelease, draftReviewer, rolePresets]);
+
+  const builderSummaryLabel = useMemo(
+    () => formatCompactRoleModel(effectiveBuilderSelection, instanceEntries),
+    [effectiveBuilderSelection, instanceEntries],
+  );
+  const reviewerSummaryLabel = useMemo(
+    () => formatCompactRoleModel(effectiveReviewerSelection, instanceEntries),
+    [effectiveReviewerSelection, instanceEntries],
+  );
+  const reviewerDiffersFromBuilder = !sameNullableSelection(
+    effectiveReviewerSelection,
+    effectiveBuilderSelection,
+  );
+  const builderProviderIcon = useMemo(() => {
+    const driver = instanceEntries.find(
+      (entry) => entry.instanceId === effectiveBuilderSelection.instanceId,
+    )?.driverKind;
+    return driver ? PROVIDER_ICON_BY_PROVIDER[driver] : undefined;
+  }, [effectiveBuilderSelection.instanceId, instanceEntries]);
+
+  const roleProblemCount = useMemo(() => {
+    const checked = new Set<ProviderInstanceId>();
+    let count = 0;
+    const activeSelections: ReadonlyArray<ModelSelection | null | undefined> = [
+      effectiveBuilderSelection,
+      effectiveAdvisorSelection,
+      effectiveReviewerSelection,
+      effectiveReleaseSelection,
+      effectiveDeploySelection,
+    ];
+    for (const selection of activeSelections) {
+      if (!selection || checked.has(selection.instanceId)) continue;
+      checked.add(selection.instanceId);
+      const provider = envProviders.find((entry) => entry.instanceId === selection.instanceId);
+      if (!provider) continue;
+      if (
+        providerNeedsAccountRepair(provider) ||
+        provider.auth.status === "unauthenticated" ||
+        provider.status === "error"
+      ) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [
+    effectiveAdvisorSelection,
+    effectiveBuilderSelection,
+    effectiveDeploySelection,
+    effectiveReleaseSelection,
+    effectiveReviewerSelection,
+    envProviders,
+  ]);
+
+  const revertAllModelDrafts = useCallback(() => {
+    setDraftBuilder(undefined);
+    setDraftAdvisor(undefined);
+    setDraftReviewer(undefined);
+    setDraftRelease(undefined);
+    setDraftDeploy(undefined);
+  }, [setDraftDeploy]);
+
+  const applyAllModelDrafts = useCallback(() => {
+    void applyModelChanges({
+      ...(builderDirty ? { modelSelection: draftBuilder ?? null } : {}),
+      ...(advisorDirty ? { advisorModelSelection: draftAdvisor ?? null } : {}),
+      ...(reviewerDirty ? { reviewerModelSelection: draftReviewer ?? null } : {}),
+      ...(releaseDirty ? { releaseModelSelection: draftRelease ?? null } : {}),
+      ...(deployDirty ? { deployModelSelection: draftDeploy ?? null } : {}),
+    });
+  }, [
+    advisorDirty,
+    applyModelChanges,
+    builderDirty,
+    deployDirty,
+    draftAdvisor,
+    draftBuilder,
+    draftDeploy,
+    draftRelease,
+    draftReviewer,
+    releaseDirty,
+    reviewerDirty,
+  ]);
+
+  const BuilderSummaryIcon = builderProviderIcon;
 
   const effectiveAllowedTags = useMemo(
     () => resolveVibeAllowedTags(board?.allowedTags),
@@ -3073,17 +3233,17 @@ export function VibeBoardPage({
                 <Button
                   type="button"
                   size="xs"
-                  variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
+                  variant={modelsSettingsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
                   className={cn(
                     "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
                     dirtyRoleCount > 0 && "pr-1 sm:pr-1.5",
-                    (mobileModelsOpen || dirtyRoleCount > 0) &&
+                    (modelsSettingsOpen || dirtyRoleCount > 0) &&
                       "border-primary/40 bg-primary/12 text-foreground",
                   )}
                   aria-label="Models and board settings"
-                  aria-expanded={mobileModelsOpen}
+                  aria-expanded={modelsSettingsOpen}
                   aria-controls="vibe-board-model-settings"
-                  onClick={() => setMobileModelsOpen((prev) => !prev)}
+                  onClick={() => setModelsSettingsOpen((prev) => !prev)}
                 >
                   <SlidersHorizontalIcon className="size-3 shrink-0" aria-hidden="true" />
                   <span className="tabular-nums">
@@ -3439,15 +3599,206 @@ export function VibeBoardPage({
           </div>
         ) : null}
 
-        {/* Role model configuration bar + live provider usage strip */}
+        {/* Compact desktop summary & utility bar (collapsed models summary, live usage, and filter toggle) */}
         {board ? (
+          <div
+            data-slot="vibe-board-summary-bar"
+            className="hidden shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border/70 bg-muted/20 px-5 py-1.5 md:flex"
+          >
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <Tooltip disabled={modelsSettingsOpen}>
+                <TooltipTrigger
+                  render={
+                    <button
+                      ref={desktopSettingsToggleRef}
+                      type="button"
+                      data-testid="vibe-board-models-toggle"
+                      aria-expanded={modelsSettingsOpen}
+                      aria-controls="vibe-board-model-settings"
+                      onClick={() => setModelsSettingsOpen((prev) => !prev)}
+                      className={cn(
+                        "inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                        modelsSettingsOpen || dirtyRoleCount > 0
+                          ? "border-primary/45 bg-primary/[0.08] text-foreground"
+                          : "border-border/75 bg-background/80 text-foreground hover:border-border hover:bg-background",
+                      )}
+                    />
+                  }
+                >
+                  <SlidersHorizontalIcon
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <span className="shrink-0 font-medium">Models</span>
+                  <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+                    ·
+                  </span>
+                  {BuilderSummaryIcon ? (
+                    <BuilderSummaryIcon aria-hidden="true" className="size-3 shrink-0" />
+                  ) : null}
+                  <span className="min-w-0 truncate text-muted-foreground">
+                    {matchingRolePreset
+                      ? `${matchingRolePreset.label} · ${builderSummaryLabel}`
+                      : builderSummaryLabel}
+                  </span>
+                  {reviewerDiffersFromBuilder ? (
+                    <span className="hidden min-w-0 truncate text-muted-foreground xl:inline">
+                      · Rev {reviewerSummaryLabel}
+                    </span>
+                  ) : null}
+                  {effectiveAdvisorSelection !== null ? (
+                    <span className="hidden shrink-0 rounded-full bg-violet-500/12 px-1.5 py-0.5 text-[10px] font-medium text-violet-700 dark:text-violet-300 lg:inline-flex">
+                      +Advisor
+                    </span>
+                  ) : null}
+                  {!board.reuseChats ? (
+                    <span className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                      Fresh chats
+                    </span>
+                  ) : null}
+                  {roleProblemCount > 0 ? (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                      <AlertTriangleIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                      <span>
+                        {roleProblemCount === 1 ? "1 issue" : `${roleProblemCount} issues`}
+                      </span>
+                    </span>
+                  ) : null}
+                  {dirtyRoleCount > 0 ? (
+                    <span className="inline-flex h-4 shrink-0 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                      {dirtyRoleCount} unsaved
+                    </span>
+                  ) : null}
+                  <ChevronDownIcon
+                    className={cn(
+                      "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                      modelsSettingsOpen && "rotate-180",
+                    )}
+                    aria-hidden="true"
+                  />
+                </TooltipTrigger>
+                <TooltipPopup
+                  align="start"
+                  side="bottom"
+                  className="max-w-xs space-y-0.5 text-[11px] leading-snug"
+                >
+                  <div>
+                    <span className="font-medium">Builder:</span> {builderSummaryLabel}
+                  </div>
+                  <div>
+                    <span className="font-medium">Advisor:</span>{" "}
+                    {effectiveAdvisorSelection
+                      ? formatCompactRoleModel(effectiveAdvisorSelection, instanceEntries)
+                      : "Off"}
+                  </div>
+                  <div>
+                    <span className="font-medium">Reviewer:</span>{" "}
+                    {reviewerDiffersFromBuilder ? reviewerSummaryLabel : "Same as Builder"}
+                  </div>
+                  <div>
+                    <span className="font-medium">Release:</span>{" "}
+                    {formatCompactRoleModel(effectiveReleaseSelection, instanceEntries)}
+                  </div>
+                  <div>
+                    <span className="font-medium">Deploy:</span>{" "}
+                    {formatCompactRoleModel(effectiveDeploySelection, instanceEntries)}
+                  </div>
+                  <div>
+                    <span className="font-medium">Chat mode:</span>{" "}
+                    {board.reuseChats
+                      ? "Reuse chats (cache-friendly)"
+                      : "Fresh per round (higher usage)"}
+                  </div>
+                </TooltipPopup>
+              </Tooltip>
+
+              {!modelsSettingsOpen && dirtyRoleCount > 0 ? (
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={applyingModels}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={revertAllModelDrafts}
+                  >
+                    <Undo2Icon className="size-3" aria-hidden="true" />
+                    Revert
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={applyingModels}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={applyAllModelDrafts}
+                  >
+                    <CheckIcon className="size-3" aria-hidden="true" />
+                    {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
+                  </Button>
+                </div>
+              ) : null}
+
+              {!mobileLayout && envProviders.length > 0 ? (
+                <div className="min-w-0 max-w-full shrink-0">
+                  <ProviderUsageBar
+                    environmentId={environmentId}
+                    providers={envProviders}
+                    activities={[]}
+                    selectedModelSelection={fallbackUsageHeaderTarget.selection}
+                    detailsSide="bottom"
+                    onRefreshProvider={handleRefreshProvider}
+                    onSwitchUser={handleUsageSwitchUser}
+                    onUseReset={handleUseProviderReset}
+                    renderAccounts={renderUsageClaudeAccounts}
+                    activeSwitch={accountSwitch.providerAccountSwitch}
+                    onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+                  />
+                </div>
+              ) : null}
+            </div>
+
+            {hasAnyBoardTags || activeTagFilterCount > 0 ? (
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  ref={desktopFilterToggleRef}
+                  type="button"
+                  data-testid="vibe-board-filter-toggle"
+                  aria-expanded={desktopFilterOpen}
+                  aria-controls="vibe-board-tag-filters"
+                  onClick={() => setDesktopFilterOpen((prev) => !prev)}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    desktopFilterOpen || activeTagFilterCount > 0
+                      ? "border-primary/45 bg-primary/[0.08] text-foreground"
+                      : "border-border/75 bg-background/80 text-muted-foreground hover:border-border hover:bg-background hover:text-foreground",
+                  )}
+                >
+                  <TagIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>Filter</span>
+                  {activeTagFilterCount > 0 ? (
+                    <span className="inline-flex h-4 items-center rounded-full bg-primary px-1.5 text-[10px] font-semibold leading-none tabular-nums text-primary-foreground">
+                      {activeTagFilterCount}
+                    </span>
+                  ) : null}
+                  <ChevronDownIcon
+                    className={cn(
+                      "size-3.5 shrink-0 text-muted-foreground transition-transform",
+                      desktopFilterOpen && "rotate-180",
+                    )}
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {/* Collapsible role model & board settings drawer (collapsed by default on desktop and mobile) */}
+        {board && modelsSettingsOpen ? (
           <div
             id="vibe-board-model-settings"
             ref={settingsScrollRef}
-            className={cn(
-              "flex min-w-0 flex-col gap-2.5 border-b border-border/70 bg-muted/20 px-3 py-2.5 max-h-[32dvh] shrink-0 overflow-y-auto md:max-h-[min(40dvh,max(12rem,calc(100dvh-30rem)))] md:px-5",
-              !mobileModelsOpen && "max-md:hidden",
-            )}
+            className="flex min-w-0 shrink-0 flex-col gap-2 border-b border-border/70 bg-muted/25 px-3 py-2 max-h-[36dvh] overflow-y-auto md:max-h-[min(42dvh,max(12rem,calc(100dvh-30rem)))] md:px-5"
           >
             {/* Mobile board concurrency & target grade controls inside the collapsible drawer */}
             <div className="grid grid-cols-2 gap-2 md:hidden">
@@ -3583,7 +3934,10 @@ export function VibeBoardPage({
               </button>
             </div>
 
-            {envProviders.length > 0 || rolePresets.length > 0 ? (
+            {rolePresets.length > 0 ||
+            (mobileLayout && envProviders.length > 0) ||
+            dirtyRoleCount > 0 ||
+            !mobileLayout ? (
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {rolePresets.length > 0 ? (
@@ -3592,31 +3946,7 @@ export function VibeBoardPage({
                         Presets
                       </span>
                       {rolePresets.map((preset) => {
-                        const effectiveBuilder =
-                          draftBuilder !== undefined ? draftBuilder : board.modelSelection;
-                        const effectiveAdvisor =
-                          draftAdvisor !== undefined
-                            ? draftAdvisor
-                            : (board.advisorModelSelection ?? null);
-                        const effectiveReviewer =
-                          draftReviewer !== undefined
-                            ? draftReviewer
-                            : (board.reviewerModelSelection ?? null);
-                        const effectiveRelease =
-                          draftRelease !== undefined
-                            ? draftRelease
-                            : (board.releaseModelSelection ?? null);
-                        const effectiveDeploy =
-                          draftDeploy !== undefined
-                            ? draftDeploy
-                            : (board.deployModelSelection ?? null);
-                        const matches =
-                          sameNullableSelection(effectiveBuilder, preset.builder) &&
-                          sameNullableSelection(effectiveAdvisor, preset.advisor) &&
-                          sameNullableSelection(effectiveReviewer, preset.reviewer) &&
-                          sameNullableSelection(effectiveRelease, preset.release) &&
-                          (effectiveDeploy === null ||
-                            sameNullableSelection(effectiveDeploy, preset.release));
+                        const matches = matchingRolePreset?.id === preset.id;
                         const ProviderIcon = PROVIDER_ICON_BY_PROVIDER[preset.driverKind];
                         return (
                           <Tooltip key={preset.id}>
@@ -3633,7 +3963,7 @@ export function VibeBoardPage({
                                     setDraftDeploy(null);
                                   }}
                                   className={cn(
-                                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors",
+                                    "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring",
                                     matches
                                       ? "border-primary/60 bg-primary/12 text-foreground"
                                       : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
@@ -3653,7 +3983,7 @@ export function VibeBoardPage({
                     </div>
                   ) : null}
 
-                  {envProviders.length > 0 ? (
+                  {mobileLayout && envProviders.length > 0 ? (
                     <ProviderUsageBar
                       environmentId={environmentId}
                       providers={envProviders}
@@ -3670,58 +4000,60 @@ export function VibeBoardPage({
                   ) : null}
                 </div>
 
-                {dirtyRoleCount > 0 ? (
-                  <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
-                    <span className="font-medium text-foreground">
-                      {dirtyRoleCount === 1
-                        ? "1 role modified"
-                        : `${dirtyRoleCount} roles modified`}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      disabled={applyingModels}
-                      className="h-6 px-2 text-[11px]"
-                      onClick={() => {
-                        setDraftBuilder(undefined);
-                        setDraftAdvisor(undefined);
-                        setDraftReviewer(undefined);
-                        setDraftRelease(undefined);
-                        setDraftDeploy(undefined);
-                      }}
-                    >
-                      <Undo2Icon className="size-3" />
-                      Revert
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      disabled={applyingModels}
-                      className="h-6 px-2.5 text-[11px]"
-                      onClick={() =>
-                        void applyModelChanges({
-                          ...(builderDirty ? { modelSelection: draftBuilder ?? null } : {}),
-                          ...(advisorDirty ? { advisorModelSelection: draftAdvisor ?? null } : {}),
-                          ...(reviewerDirty
-                            ? { reviewerModelSelection: draftReviewer ?? null }
-                            : {}),
-                          ...(releaseDirty ? { releaseModelSelection: draftRelease ?? null } : {}),
-                          ...(deployDirty ? { deployModelSelection: draftDeploy ?? null } : {}),
-                        })
-                      }
-                    >
-                      <CheckIcon className="size-3" />
-                      {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
-                    </Button>
-                  </div>
-                ) : null}
+                <div className="ml-auto flex max-w-full flex-wrap items-center gap-1.5">
+                  {dirtyRoleCount > 0 ? (
+                    <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
+                      <span className="font-medium text-foreground">
+                        {dirtyRoleCount === 1
+                          ? "1 role modified"
+                          : `${dirtyRoleCount} roles modified`}
+                      </span>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        disabled={applyingModels}
+                        className="h-6 px-2 text-[11px]"
+                        onClick={revertAllModelDrafts}
+                      >
+                        <Undo2Icon className="size-3" />
+                        Revert
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        disabled={applyingModels}
+                        className="h-6 px-2.5 text-[11px]"
+                        onClick={applyAllModelDrafts}
+                      >
+                        <CheckIcon className="size-3" />
+                        {dirtyRoleCount > 1 ? "Apply all" : "Apply"}
+                      </Button>
+                    </div>
+                  ) : null}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    aria-label="Collapse models and board settings"
+                    className="hidden h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground md:inline-flex"
+                    onClick={() => {
+                      setModelsSettingsOpen(false);
+                      queueMicrotask(() => {
+                        desktopSettingsToggleRef.current?.focus();
+                      });
+                    }}
+                  >
+                    <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                    <span>Hide</span>
+                  </Button>
+                </div>
               </div>
             ) : null}
 
             <div
               data-slot="vibe-role-model-grid"
-              className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4"
+              className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-4"
             >
               <RoleModelCard
                 environmentId={environmentId}
@@ -3924,34 +4256,40 @@ export function VibeBoardPage({
               environmentId={environmentId}
               projectId={projectId}
               settingsScrollRef={settingsScrollRef}
-            />
-
-            <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-background/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="min-w-0 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs font-semibold text-foreground">Curated agent tags</span>
-                  <span className="rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                    {board.allowedTags != null
-                      ? `Custom (${effectiveAllowedTags.length})`
-                      : `Default (${effectiveAllowedTags.length})`}
-                  </span>
+              trailingSlot={
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="text-xs font-semibold text-foreground">Curated tags</span>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span
+                          tabIndex={0}
+                          className="cursor-default rounded-full border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                        />
+                      }
+                    >
+                      {board.allowedTags != null
+                        ? `Custom (${effectiveAllowedTags.length})`
+                        : `Default (${effectiveAllowedTags.length})`}
+                    </TooltipTrigger>
+                    <TooltipPopup className="max-w-72 leading-snug">
+                      {effectiveAllowedTags.join(", ")}
+                    </TooltipPopup>
+                  </Tooltip>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    aria-label="Manage curated tags"
+                    className="h-6.5 shrink-0 text-xs"
+                    onClick={() => setManageTagsOpen(true)}
+                  >
+                    <TagIcon className="size-3" aria-hidden="true" />
+                    Manage tags
+                  </Button>
                 </div>
-                <p className="truncate text-[11px] leading-snug text-muted-foreground">
-                  {effectiveAllowedTags.join(", ")}
-                </p>
-              </div>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                aria-label="Manage curated tags"
-                className="self-start shrink-0 text-xs sm:self-center"
-                onClick={() => setManageTagsOpen(true)}
-              >
-                <TagIcon className="size-3" aria-hidden="true" />
-                Manage tags
-              </Button>
-            </div>
+              }
+            />
           </div>
         ) : null}
 
@@ -4029,7 +4367,7 @@ export function VibeBoardPage({
           </div>
         ) : null}
 
-        {/* Filterable & editable tag bar (inline on desktop, popup dialog on mobile) */}
+        {/* Filterable & editable tag bar (collapsible drawer + active strip on desktop, popup dialog on mobile) */}
         {snapshot ? (
           <VibeTagFilterBar
             environmentId={environmentId}
@@ -4041,6 +4379,9 @@ export function VibeBoardPage({
             filter={tagFilter}
             onChangeFilter={setTagFilter}
             onOpenManageTags={() => setManageTagsOpen(true)}
+            desktopOpen={desktopFilterOpen}
+            onDesktopOpenChange={setDesktopFilterOpen}
+            desktopToggleRef={desktopFilterToggleRef}
             mobilePopupOpen={mobileTagFilterOpen}
             onMobilePopupOpenChange={setMobileTagFilterOpen}
           />

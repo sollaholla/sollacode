@@ -451,6 +451,11 @@ describe("VibeBoardPage", () => {
         expect(dialog).toBeTruthy();
         await act(async () => dialog?.querySelector("button")?.click());
       }
+      expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+      const modelsToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-models-toggle"]',
+      )!;
+      await act(async () => modelsToggle.click());
       expect(container.textContent).toContain("Runs workspace and release deployments");
     } finally {
       await unmount();
@@ -673,6 +678,10 @@ describe("VibeBoardPage", () => {
       );
     try {
       await renderDirectory("/workspace/first");
+      const modelsToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-models-toggle"]',
+      )!;
+      await act(async () => modelsToggle.click());
       const reset = container.querySelector<HTMLButtonElement>(
         '[aria-label="Reset Deploy Agent to match Release model"]',
       );
@@ -1048,6 +1057,11 @@ describe("VibeBoardPage", () => {
     const { render, unmount } = renderBoard(container);
     try {
       await render();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
 
       const chatMode = container.querySelector('[aria-label="Ticket chat reuse mode"]');
       const freshOption = Array.from(chatMode?.querySelectorAll('[role="radio"]') ?? []).find(
@@ -1091,6 +1105,7 @@ describe("VibeBoardPage", () => {
       const { render, unmount } = renderBoard(container);
       try {
         await render();
+        await act(async () => page.getByTestId("vibe-board-models-toggle").click());
 
         const group = page.getByRole("radiogroup", { name: "Ticket chat reuse mode" });
         const reuse = group.getByRole("radio", { name: "Reuse chats" });
@@ -2035,6 +2050,15 @@ describe("VibeBoardPage", () => {
       );
       expect(secondAccount).not.toBeNull();
       await act(async () => secondAccount!.click());
+      // Collapsed summary reflects the updated draft and exposes inline Apply without expanding.
+      expect(
+        container.querySelector('[data-testid="vibe-board-models-toggle"]')?.textContent,
+      ).toContain("Sonnet 4.6");
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
       expect(container.querySelector('[aria-label="Builder model"]')?.textContent).toContain(
         "Sonnet 4.6",
       );
@@ -2184,6 +2208,11 @@ describe("VibeBoardPage", () => {
         }),
       );
       await render(ENV_ID);
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
       expect(
         container.querySelector('button[aria-label="Builder provider account"]'),
       ).not.toBeNull();
@@ -2622,7 +2651,15 @@ describe("VibeBoardPage", () => {
     try {
       await render();
 
-      // Both desktop and mobile Max review rounds selectors render the board's cap.
+      // Desktop header renders Max review rounds immediately; expanding settings mounts mobile drawer copy too.
+      const collapsedTriggers = container.querySelectorAll('[aria-label="Max review rounds"]');
+      expect(collapsedTriggers.length).toBe(1);
+      expect(collapsedTriggers[0]?.textContent).toContain("Max 4 rounds");
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
       const maxRoundTriggers = container.querySelectorAll('[aria-label="Max review rounds"]');
       expect(maxRoundTriggers.length).toBeGreaterThanOrEqual(2);
       expect(maxRoundTriggers[0]?.textContent).toContain("Max 4 rounds");
@@ -2705,6 +2742,11 @@ describe("VibeBoardPage", () => {
 
       try {
         await render();
+        await act(async () => {
+          container
+            .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+            ?.click();
+        });
 
         const grid = container.querySelector<HTMLElement>('[data-slot="vibe-role-model-grid"]');
         expect(grid).not.toBeNull();
@@ -2745,6 +2787,11 @@ describe("VibeBoardPage", () => {
 
     try {
       await render();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-models-toggle"]')
+          ?.click();
+      });
 
       const advisorSubtitle = container.querySelector<HTMLParagraphElement>(
         '[data-role="advisor"] [data-slot="vibe-role-model-subtitle"]',
@@ -2817,6 +2864,7 @@ describe("VibeBoardPage", () => {
 
       try {
         await render();
+        await act(async () => page.getByTestId("vibe-board-models-toggle").click());
 
         const grid = container.querySelector<HTMLElement>('[data-slot="vibe-role-model-grid"]')!;
         const cardByRole = (role: string) =>
@@ -2891,9 +2939,6 @@ describe("VibeBoardPage", () => {
 
         // Mobile 1-column layout stacks cleanly and wraps subtitles without clipping.
         await page.viewport(375, 812);
-        await act(async () =>
-          page.getByRole("button", { name: "Models and board settings" }).click(),
-        );
         await vi.waitFor(() => {
           const mobileBuilder = cardByRole("builder").getBoundingClientRect();
           const mobileDeploy = cardByRole("deploy").getBoundingClientRect();
@@ -2931,6 +2976,15 @@ describe("VibeBoardPage", () => {
 
     try {
       await render();
+
+      // Desktop filter drawer is collapsed by default; expand it via the desktop Filter toggle.
+      expect(container.querySelector('[role="group"][aria-label="Tag filters"]')).toBeNull();
+      const filterToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-filter-toggle"]',
+      )!;
+      await act(async () => {
+        filterToggle.click();
+      });
 
       // Legacy tag renders with dashed border in the filter bar and still filters board items.
       const filterBar = container.querySelector('[role="group"][aria-label="Tag filters"]')!;
@@ -3100,6 +3154,11 @@ describe("VibeBoardPage", () => {
 
     try {
       await render();
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('[data-testid="vibe-board-filter-toggle"]')
+          ?.click();
+      });
 
       // 1. Merging legacy "collision" (teal) into default-colored "testing" (violet) syncs swatch and sends color: null.
       const filterBar = container.querySelector('[role="group"][aria-label="Tag filters"]')!;
@@ -3532,6 +3591,371 @@ describe("VibeBoardPage", () => {
           expect(statusRect.left).toBeGreaterThan(headingRect.right - 1);
           expect(desktopNew!.getBoundingClientRect().left).toBeGreaterThan(statusRect.right + 40);
         });
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
+
+  it("collapses desktop model settings by default with at-a-glance summary, grouped secondary controls, and collapsed draft apply", async () => {
+    const claudeUnauth: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      supportsAccountSwitch: true,
+      auth: { status: "unauthenticated" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [
+        {
+          slug: "claude-opus-4-6",
+          name: "Opus 4.6",
+          shortName: "Opus 4.6",
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    const codexReady: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      supportsAccountSwitch: true,
+      auth: { status: "authenticated", email: "dev@example.com" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [
+        {
+          slug: "gpt-5.4",
+          name: "GPT-5.4",
+          shortName: "GPT-5.4",
+          isCustom: false,
+          capabilities: null,
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    fixture.configs = new Map([
+      [
+        ENV_ID,
+        {
+          providers: [codexReady, claudeUnauth],
+          environment: { label: "Studio Mac" },
+        },
+      ],
+    ]);
+    const base = makeSnapshot({
+      reuseChats: false,
+      builder: {
+        instanceId: codexReady.instanceId,
+        model: "gpt-5.4",
+        options: [{ id: "effort", value: "medium" }],
+      },
+      reviewer: {
+        instanceId: claudeUnauth.instanceId,
+        model: "claude-opus-4-6",
+      },
+    });
+    fixture.boardResult = AsyncResult.success({
+      ...base,
+      board: {
+        ...base.board,
+        advisorModelSelection: {
+          instanceId: codexReady.instanceId,
+          model: "gpt-5.4",
+          options: [{ id: "effort", value: "xhigh" }],
+        },
+      },
+    });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+
+      // Model settings drawer is collapsed by default on desktop.
+      expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+      const summaryBar = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-board-summary-bar"]',
+      )!;
+      expect(summaryBar).not.toBeNull();
+      const toggle = summaryBar.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-models-toggle"]',
+      )!;
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle.getAttribute("aria-controls")).toBe("vibe-board-model-settings");
+      expect(toggle.textContent).toContain("Models");
+      expect(toggle.textContent).toContain("GPT-5.4 (Med)");
+      expect(toggle.textContent).toContain("Rev Opus 4.6");
+      expect(toggle.textContent).toContain("+Advisor");
+      expect(toggle.textContent).toContain("Fresh chats");
+      expect(toggle.textContent).toContain("1 issue");
+
+      // Expand settings drawer and inspect grouped secondary controls.
+      await act(async () => toggle.click());
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      const panel = container.querySelector("#vibe-board-model-settings")!;
+      expect(panel).not.toBeNull();
+      const secondary = panel.querySelector('[data-slot="vibe-board-secondary-settings"]')!;
+      expect(secondary).not.toBeNull();
+      expect(secondary.querySelector('[aria-label="Ticket chat reuse mode"]')).not.toBeNull();
+      expect(secondary.querySelector('button[aria-label="Manage curated tags"]')).not.toBeNull();
+
+      // Create an unsaved role draft, then collapse via Hide -> focus returns and inline Apply appears.
+      const resetBuilder = panel.querySelector<HTMLButtonElement>(
+        '[aria-label="Reset Builder to project default model"]',
+      )!;
+      await act(async () => resetBuilder.click());
+      const hideBtn = panel.querySelector<HTMLButtonElement>(
+        'button[aria-label="Collapse models and board settings"]',
+      )!;
+      await act(async () => hideBtn.click());
+      await Promise.resolve();
+      expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(toggle);
+      expect(toggle.textContent).toContain("1 unsaved");
+
+      const inlineApply = Array.from(summaryBar.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === "Apply",
+      )!;
+      expect(inlineApply).toBeDefined();
+      await act(async () => inlineApply.click());
+      expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, modelSelection: null },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("collapses desktop tag filters by default, surfaces removable active filter chips and Clear, and handles Escape focus return", async () => {
+    const highItem = {
+      ...makeItem("item-high", "queued"),
+      title: "High priority collision item",
+      priority: "high" as const,
+      itemType: "bug" as const,
+      tags: ["collision", "ui"] as ReadonlyArray<VibeTag>,
+    };
+    const lowItem = {
+      ...makeItem("item-low", "queued"),
+      title: "Low priority docs item",
+      priority: "low" as const,
+      itemType: "chore" as const,
+      tags: ["auth"] as ReadonlyArray<VibeTag>,
+    };
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      // Transitioning from an untagged board (VibeTagFilterBar early-returns null) to tagged items must not violate Rules of Hooks.
+      await render();
+      expect(container.querySelector('[data-testid="vibe-board-filter-toggle"]')).toBeNull();
+
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [highItem, lowItem] }));
+      await render();
+
+      // Idle collapsed state: zero filter rows below the summary bar.
+      const filterToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-filter-toggle"]',
+      )!;
+      expect(filterToggle).not.toBeNull();
+      expect(filterToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(filterToggle.getAttribute("aria-controls")).toBe("vibe-board-tag-filters");
+      expect(container.querySelector('[data-slot="vibe-tag-filter-drawer"]')).toBeNull();
+      expect(container.querySelector('[data-slot="vibe-active-tag-filters"]')).toBeNull();
+
+      // Expand desktop filter drawer and activate two filters (priority + custom tag).
+      await act(async () => filterToggle.click());
+      expect(filterToggle.getAttribute("aria-expanded")).toBe("true");
+      const drawer = container.querySelector<HTMLElement>('[data-slot="vibe-tag-filter-drawer"]')!;
+      expect(drawer).not.toBeNull();
+
+      const highBtn = Array.from(drawer.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("High") && btn.hasAttribute("aria-pressed"),
+      )!;
+      const collisionBtn = Array.from(drawer.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("collision") && btn.hasAttribute("aria-pressed"),
+      )!;
+      await act(async () => {
+        highBtn.click();
+      });
+      await act(async () => {
+        collisionBtn.click();
+      });
+      expect(filterToggle.textContent).toContain("2");
+      expect(container.textContent).toContain("High priority collision item");
+      expect(container.textContent).not.toContain("Low priority docs item");
+
+      // Press Escape inside the expanded filter drawer -> collapses drawer, restores focus, shows active chips strip.
+      await act(async () => {
+        drawer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      });
+      await Promise.resolve();
+      expect(filterToggle.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(filterToggle);
+      expect(container.querySelector('[data-slot="vibe-tag-filter-drawer"]')).toBeNull();
+
+      const activeStrip = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-active-tag-filters"]',
+      )!;
+      expect(activeStrip).not.toBeNull();
+      expect(activeStrip.textContent).toContain("Showing 1 of 2");
+      const removeHigh = activeStrip.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove High filter"]',
+      )!;
+      const removeCollision = activeStrip.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove collision filter"]',
+      )!;
+      expect(removeHigh).not.toBeNull();
+      expect(removeCollision).not.toBeNull();
+
+      // Remove a single filter chip -> badge count updates to 1.
+      await act(async () => removeHigh.click());
+      expect(filterToggle.textContent).toContain("1");
+      expect(activeStrip.querySelector('button[aria-label="Remove High filter"]')).toBeNull();
+
+      // Even if the active tag disappears from all board items, the active chip remains removable/clearable.
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [lowItem] }));
+      await render();
+      const staleStrip = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-active-tag-filters"]',
+      )!;
+      expect(staleStrip).not.toBeNull();
+      expect(
+        staleStrip.querySelector('button[aria-label="Remove collision filter"]'),
+      ).not.toBeNull();
+      expect(staleStrip.textContent).toContain("Showing 0 of 1");
+
+      // One-click Clear removes active filters, hides the strip, and restores focus to the Filter toggle.
+      const clearBtn = Array.from(staleStrip.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.includes("Clear"),
+      )!;
+      await act(async () => clearBtn.click());
+      await Promise.resolve();
+      expect(container.querySelector('[data-slot="vibe-active-tag-filters"]')).toBeNull();
+      expect(container.textContent).toContain("Low priority docs item");
+      expect(document.activeElement).toBe(filterToggle);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps desktop header and summary bar vertically compact when collapsed and expands settings and filters cleanly without 44px bloat",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const tags = [
+        "ui",
+        "ux",
+        "mobile",
+        "backend",
+        "api",
+        "auth",
+        "data",
+        "infra",
+        "testing",
+        "security",
+        "release",
+        "deploy",
+      ] as ReadonlyArray<VibeTag>;
+      const items = [
+        {
+          ...makeItem("dense-1", "queued"),
+          priority: "blocker" as const,
+          itemType: "bug" as const,
+          tags: tags.slice(0, 6),
+        },
+        {
+          ...makeItem("dense-2", "working"),
+          priority: "high" as const,
+          itemType: "feature" as const,
+          tags: tags.slice(6),
+        },
+      ];
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items, reuseChats: false }));
+
+      await page.viewport(1280, 800);
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      try {
+        await render();
+
+        const header = container.querySelector<HTMLElement>("header")!;
+        const summaryBar = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-board-summary-bar"]',
+        )!;
+        const modelsToggle = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-models-toggle"]',
+        )!;
+        const filterToggle = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-filter-toggle"]',
+        )!;
+
+        // Collapsed desktop chrome stays very compact so the Kanban board gets almost the entire viewport.
+        const combinedHeight =
+          header.getBoundingClientRect().height + summaryBar.getBoundingClientRect().height;
+        expect(combinedHeight).toBeLessThanOrEqual(116);
+        expect(summaryBar.scrollWidth).toBeLessThanOrEqual(summaryBar.clientWidth);
+
+        // Compact controls stay visually proportional (never bloated to 44px).
+        for (const control of [modelsToggle, filterToggle]) {
+          const rect = control.getBoundingClientRect();
+          expect(rect.height).toBeGreaterThanOrEqual(24);
+          expect(rect.height).toBeLessThanOrEqual(32);
+        }
+
+        // Expand filter drawer, activate a filter, collapse -> slim active strip stays compact.
+        await act(async () => filterToggle.click());
+        const drawer = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-tag-filter-drawer"]',
+        )!;
+        const uiPill = Array.from(drawer.querySelectorAll<HTMLButtonElement>("button")).find(
+          (btn) => btn.textContent?.includes("ui") && btn.hasAttribute("aria-pressed"),
+        )!;
+        await act(async () => uiPill.click());
+        await act(async () => filterToggle.click());
+
+        const activeStrip = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-active-tag-filters"]',
+        )!;
+        expect(activeStrip.getBoundingClientRect().height).toBeLessThanOrEqual(42);
+        const removeUiChip = activeStrip.querySelector<HTMLButtonElement>(
+          'button[aria-label="Remove ui filter"]',
+        )!;
+        expect(removeUiChip.getBoundingClientRect().height).toBeLessThanOrEqual(28);
+
+        // Expand models settings drawer and confirm compact grouped secondary settings and clean collapse.
+        await act(async () => modelsToggle.click());
+        const panel = container.querySelector<HTMLElement>("#vibe-board-model-settings")!;
+        const secondary = panel.querySelector<HTMLElement>(
+          '[data-slot="vibe-board-secondary-settings"]',
+        )!;
+        expect(secondary.getBoundingClientRect().height).toBeLessThanOrEqual(96);
+        await act(async () => modelsToggle.click());
+        expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
       } finally {
         await unmount();
         container.remove();

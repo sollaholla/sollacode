@@ -10,7 +10,7 @@ Tap **Filter** to narrow the board by type, priority, or tag. The pencil beside 
 
 Vibe agents (Auto intake, Auto-tag, and `vibe_board` MCP calls) pick tags strictly from the board's curated tag list, which defaults to `ui`, `ux`, `mobile`, `backend`, `api`, `auth`, `data`, `infra`, `testing`, and `security` (separate from **Type** and **Priority**). Open **Manage** in the tag filter bar or **Manage tags** in board settings to customize the allowed tags for domain-specific projects, promote legacy tags into the curated list, or consolidate legacy tags with AI. Existing items with legacy tags continue to render, filter, and edit normally.
 
-The sliders button in the board toolbar opens **Models and board settings**. Its label shows the concurrent-agent limit and target grade, and its badge counts roles with unapplied changes.
+The sliders button in the board toolbar opens **Models and board settings**. On phones, its label shows the concurrent-agent limit and target grade, and its badge counts roles with unapplied changes. On desktop, the compact summary bar below the header shows the active model summary, live provider usage, and **Filter** toggle while keeping both settings and tag filter drawers collapsed by default (surfacing a slim active-filter chip strip with one-click **Clear** whenever filters are active).
 
 ## Review rounds & automatic releases
 
