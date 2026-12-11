@@ -187,6 +187,7 @@ import { isCoarsePointerDevice } from "../ui/useVisualViewportInsetStyle";
 import { extractTransferImages, readClipboardFiles } from "../../lib/clipboardFiles";
 import { VibeBoardStatusBadge } from "./VibeBoardStatusBadge";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { VibeItemDetailPanel, vibeItemCardFocusId } from "./VibeItemDetailPanel";
 import { VibeManageTagsDialog } from "./VibeManageTagsDialog";
 import { VibeReleaseDialog } from "./VibeReleaseDialog";
@@ -1442,26 +1443,6 @@ function ColumnEmptyState({
   );
 }
 
-function keepFocusedTagInputVisible(input: HTMLInputElement | null) {
-  const scrollArea = input?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
-  if (!input || !scrollArea || typeof ResizeObserver === "undefined") return;
-
-  // Safari can resize the sheet after focusing the field and leave the caret below its scroll area.
-  const observer = new ResizeObserver(() => {
-    if (input.ownerDocument.activeElement !== input) return;
-    const { top, bottom, height } = scrollArea.getBoundingClientRect();
-    const field = input.getBoundingClientRect();
-    const inset = Math.min(16, Math.max(0, (height - field.height) / 2));
-    if (field.bottom > bottom - inset) {
-      scrollArea.scrollTop += field.bottom - bottom + inset;
-    } else if (field.top < top + inset) {
-      scrollArea.scrollTop += field.top - top - inset;
-    }
-  });
-  observer.observe(scrollArea);
-  return () => observer.disconnect();
-}
-
 export function VibeBoardPage({
   environmentId,
   projectId,
@@ -1689,7 +1670,6 @@ export function VibeBoardPage({
   const [newItemType, setNewItemType] = useState<VibeItemType | null>(null);
   const [newPriority, setNewPriority] = useState<VibeItemPriority | null>(null);
   const [newTags, setNewTags] = useState<ReadonlyArray<VibeTag>>([]);
-  const [newTagDraft, setNewTagDraft] = useState("");
   const [newAttachments, setNewAttachments] = useState<
     ReadonlyArray<{ readonly id: string; readonly upload: UploadChatImageAttachment }>
   >([]);
@@ -2364,11 +2344,9 @@ export function VibeBoardPage({
     );
     const nextTag = matchedCanonical ?? (cleaned as VibeTag);
     if (newTags.some((existing) => existing.toLowerCase() === nextTag.toLowerCase())) {
-      setNewTagDraft("");
       return;
     }
     setNewTags((prev) => [...prev, nextTag]);
-    setNewTagDraft("");
   }
 
   function clearNewAttachments() {
@@ -2530,7 +2508,6 @@ export function VibeBoardPage({
       setNewItemType(null);
       setNewPriority(null);
       setNewTags([]);
-      setNewTagDraft("");
       clearNewAttachments();
       setCreateOpen(false);
     } finally {
@@ -5474,23 +5451,12 @@ export function VibeBoardPage({
                       </span>
                     ))}
                     {newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
-                      <input
-                        ref={keepFocusedTagInputVisible}
-                        type="text"
-                        value={newTagDraft}
-                        onChange={(event) => setNewTagDraft(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" || event.key === ",") {
-                            event.preventDefault();
-                            addDraftTag(newTagDraft);
-                          }
-                        }}
-                        onBlur={() => {
-                          if (newTagDraft.trim()) addDraftTag(newTagDraft);
-                        }}
-                        placeholder="+ Add tag (Enter)"
-                        aria-label="Add tag"
-                        className="h-8 min-w-0 max-w-full flex-[1_1_10rem] rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-base md:pointer-fine:h-7 md:pointer-fine:text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                      <VibeInlineTagAdder
+                        onAddTag={addDraftTag}
+                        pillSize="sm"
+                        inputAriaLabel="Add tag"
+                        placeholder="Add tag…"
+                        resetKey={`${createOpen ? "open" : "closed"}:${createMode}`}
                       />
                     ) : null}
                   </div>
