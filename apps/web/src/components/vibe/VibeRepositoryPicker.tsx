@@ -57,16 +57,26 @@ export function VibeRepositoryPicker({
   return (
     <section
       aria-labelledby={`${id}-label`}
-      className="min-w-0 rounded-2xl border border-border/75 bg-muted/25 p-3"
+      className="min-w-0 rounded-2xl border border-border/75 bg-muted/25 p-3.5"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <label
             id={`${id}-label`}
             htmlFor={id}
-            className="flex items-center gap-1.5 text-sm font-semibold"
+            className="flex items-center gap-1.5 text-xs font-semibold text-foreground"
           >
-            <GitBranchIcon aria-hidden="true" className="size-4 shrink-0" />
+            {deploy ? (
+              <FolderOpenIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+            ) : (
+              <GitBranchIcon
+                aria-hidden="true"
+                className="size-3.5 shrink-0 text-muted-foreground"
+              />
+            )}
             {deploy ? "Deployment directory" : "Git repository / path"}
           </label>
           <div
@@ -119,9 +129,9 @@ export function VibeRepositoryPicker({
           </Button>
         ) : null}
       </div>
-      <p className="mt-2 text-xs text-muted-foreground">
+      <p className="mt-2 text-[11px] leading-relaxed text-muted-foreground">
         {deploy
-          ? "Each directory keeps its own deploy instructions, trigger and model."
+          ? "Each directory keeps its own deploy mode, instructions, and model."
           : "Each repository keeps its merge target and deploy settings. A new repository starts with defaults."}
       </p>
       <form

@@ -3417,8 +3417,9 @@ export function VibeBoardPage({
                       {shippingItemsCount}
                     </span>
                   ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
-                    <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
-                      Auto
+                    <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold leading-none text-emerald-700 dark:text-emerald-300">
+                      <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                      Auto-merge
                     </span>
                   ) : null}
                 </Button>
@@ -4927,7 +4928,7 @@ export function VibeBoardPage({
                                     })
                                   }
                                   className={cn(
-                                    "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                    "inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors",
                                     releaseApproval === "auto"
                                       ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
                                       : "border-border/80 bg-background/70 text-muted-foreground hover:text-foreground",
@@ -4935,7 +4936,12 @@ export function VibeBoardPage({
                                 />
                               }
                             >
-                              {releaseApproval === "auto" ? "Auto-merge" : "Manual"}
+                              {releaseApproval === "auto" ? (
+                                <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                              )}
+                              {releaseApproval === "auto" ? "Auto-merge" : "Manual release"}
                             </TooltipTrigger>
                             <TooltipPopup>
                               {releaseApproval === "auto"

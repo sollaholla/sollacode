@@ -2750,7 +2750,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("defaults worktree release approval toggle to Auto-merge and allows switching to Manual", async () => {
+  it("defaults worktree release approval toggle to Auto-merge and uses consistent Auto-merge / Manual release labels on header and Done column", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
 
     const container = document.createElement("div");
@@ -2759,6 +2759,15 @@ describe("VibeBoardPage", () => {
 
     try {
       await render();
+
+      // Desktop board header Release button shows Auto-merge (not bare Auto) when auto-merge is active.
+      const desktopReleaseButton = [
+        ...container.querySelectorAll<HTMLButtonElement>("button"),
+      ].find(
+        (button) =>
+          button.className.includes("max-md:hidden") && button.textContent?.includes("Release"),
+      );
+      expect(desktopReleaseButton?.textContent).toContain("Auto-merge");
 
       const toggle = container.querySelector<HTMLButtonElement>(
         'button[role="switch"][aria-label="Toggle automatic merge"]',
@@ -2778,6 +2787,17 @@ describe("VibeBoardPage", () => {
           releaseApproval: "manual",
         },
       });
+
+      // Manual release state uses consistent "Manual release" wording (not bare "Manual").
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: true, releaseApproval: "manual" }),
+      );
+      await render();
+      const manualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      expect(manualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(manualToggle?.textContent).toContain("Manual release");
     } finally {
       await unmount();
       container.remove();
