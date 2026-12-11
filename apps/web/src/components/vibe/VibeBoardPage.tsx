@@ -2645,9 +2645,9 @@ export function VibeBoardPage({
                   >
                     Fresh per round
                   </TooltipTrigger>
-                  <TooltipPopup>
-                    Warning: creating fresh threads each round busts prompt cache and uses more
-                    tokens.
+                  <TooltipPopup className="max-w-72 leading-snug">
+                    A clean thread each round may reduce RL mistakes and prompt bias. Fresh threads
+                    get fewer prompt cache hits and use more tokens.
                   </TooltipPopup>
                 </Tooltip>
               </div>
@@ -2656,9 +2656,9 @@ export function VibeBoardPage({
               <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-snug text-amber-950 dark:text-amber-200">
                 <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
                 <span>
-                  <strong>Prompt cache warning:</strong> Fresh chats per round discard prior
-                  context, bust prompt cache, and consume noticeably more usage than reusing ticket
-                  side chats.
+                  <strong>Clean context each round.</strong> This may reduce RL mistakes and prompt
+                  bias. Compared with reusing chats, fresh threads get fewer prompt cache hits and
+                  use more tokens.
                 </span>
               </div>
             ) : null}

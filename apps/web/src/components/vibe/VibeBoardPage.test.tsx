@@ -172,6 +172,7 @@ function makeItem(id: string, status: VibeItem["status"]): VibeItem {
 function makeSnapshot(overrides: {
   readonly status?: "running" | "paused";
   readonly autoDequeue?: boolean;
+  readonly reuseChats?: boolean;
   readonly items?: ReadonlyArray<VibeItem>;
 }): VibeBoardSnapshot {
   return {
@@ -193,7 +194,7 @@ function makeSnapshot(overrides: {
       deployPrompt: null,
       deployModelSelection: null,
       autoDequeue: overrides.autoDequeue ?? true,
-      reuseChats: true,
+      reuseChats: overrides.reuseChats ?? true,
       tagStyles: {},
       createdAt: "2026-12-10T10:00:00.000Z",
       updatedAt: "2026-12-10T10:00:00.000Z",
@@ -477,6 +478,33 @@ describe("VibeBoardPage", () => {
         environmentId: ENV_ID,
         input: { projectId: PROJECT_ID, status: "running" },
       });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("shows the benefit and token tradeoff only when Fresh per round is selected", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: true }));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const chatMode = container.querySelector('[aria-label="Ticket chat reuse mode"]');
+      const freshOption = Array.from(chatMode?.querySelectorAll('[role="radio"]') ?? []).find(
+        (option) => option.textContent === "Fresh per round",
+      );
+      expect(freshOption?.getAttribute("aria-checked")).toBe("false");
+      expect(container.textContent).not.toContain("Clean context each round.");
+
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: false }));
+      await render();
+
+      expect(freshOption?.getAttribute("aria-checked")).toBe("true");
+      expect(container.textContent).toContain("may reduce RL mistakes and prompt bias");
+      expect(container.textContent).toContain("fewer prompt cache hits and use more tokens");
     } finally {
       await unmount();
       container.remove();
