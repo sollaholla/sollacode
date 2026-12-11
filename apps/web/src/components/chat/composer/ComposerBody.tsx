@@ -613,7 +613,7 @@ export interface ComposerEditorSectionProps {
   noProviderMessageId: string;
   canOpenProviderModelPicker: boolean;
   onOpenModelPicker: () => void;
-  onManageProviderAccounts: () => void;
+  onManageProviderAccounts?: (() => void) | undefined;
   composerEditorRef: React.RefObject<ComposerPromptEditorHandle | null>;
   composerAriaDescribedBy: string | undefined;
   currentEditorPromptTooLong: boolean;
@@ -786,16 +786,18 @@ export const ComposerEditorSection = memo(function ComposerEditorSection(
                 <span className="hidden sm:inline">Choose provider</span>
               </Button>
             ) : null}
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              className="h-7 px-2 text-xs sm:h-6 sm:text-[11px]"
-              onClick={props.onManageProviderAccounts}
-            >
-              <span className="sm:hidden">Configure</span>
-              <span className="hidden sm:inline">Provider settings</span>
-            </Button>
+            {props.onManageProviderAccounts ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="h-7 px-2 text-xs sm:h-6 sm:text-[11px]"
+                onClick={props.onManageProviderAccounts}
+              >
+                <span className="sm:hidden">Configure</span>
+                <span className="hidden sm:inline">Provider settings</span>
+              </Button>
+            ) : null}
           </span>
         </div>
       ) : null}

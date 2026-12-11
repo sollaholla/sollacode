@@ -236,7 +236,9 @@ export function buildEnableProviderInstancePatch(
   driver: ProviderDriverKind,
   instanceId: ProviderInstanceId,
 ): ServerSettingsPatch | null {
-  const existingInstance = settings.providerInstances[instanceId];
+  const existingInstance = Object.hasOwn(settings.providerInstances, instanceId)
+    ? settings.providerInstances[instanceId]
+    : undefined;
   if (existingInstance !== undefined) {
     const configEnabled =
       existingInstance.config !== undefined &&
@@ -262,8 +264,7 @@ export function buildEnableProviderInstancePatch(
       ...(nextConfig !== undefined ? { config: nextConfig } : {}),
     };
     return {
-      providerInstances: {
-        ...settings.providerInstances,
+      providerInstanceChanges: {
         [instanceId]: nextInstance,
       },
     };
@@ -285,8 +286,7 @@ export function buildEnableProviderInstancePatch(
   // Instance-only drivers (such as Kimi) default to disabled until an explicit
   // instance entry exists.
   return {
-    providerInstances: {
-      ...settings.providerInstances,
+    providerInstanceChanges: {
       [instanceId]: {
         driver,
         enabled: true,

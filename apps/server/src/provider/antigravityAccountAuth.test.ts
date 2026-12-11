@@ -153,6 +153,7 @@ describe("Antigravity native account switching", () => {
       const writes: string[] = [];
       const run = makeAntigravityAccountAuth({ binaryPath: "agy", environment: {}, cwd: "." })
         .switchAccount({
+          allowLogout: true,
           wasAuthenticated: true,
           onProgress: () => {},
           onSubmitCode: () => Deferred.doneUnsafe(count === 1 ? registered : reopened, Effect.void),
@@ -208,6 +209,7 @@ describe("Antigravity native account switching", () => {
     "setup",
     "api-key",
     "stale-signed-out-status",
+    "sign-in-only",
   ] as const)("handles %s with a scoped auth-only process", (scenario) =>
     Effect.gen(function* () {
       const dir = yield* Effect.acquireRelease(
@@ -321,7 +323,8 @@ process.exit(${scenario === "unverified" ? 1 : 0});
       });
       const run = capability
         .switchAccount({
-          wasAuthenticated: scenario !== "stale-signed-out-status",
+          allowLogout: scenario !== "sign-in-only",
+          wasAuthenticated: scenario !== "stale-signed-out-status" && scenario !== "sign-in-only",
           onProgress: (p) => progress.push(p),
           onSubmitCode: (callback) => {
             submit = callback;
@@ -343,7 +346,7 @@ process.exit(${scenario === "unverified" ? 1 : 0});
       } else {
         if (hostBrowser) {
           expect(progress).toContainEqual({ waitingForCode: false });
-        } else if (scenario !== "api-key") {
+        } else if (scenario !== "api-key" && scenario !== "sign-in-only") {
           expect(progress).toContainEqual({ authUrl, waitingForCode: true });
           yield* submit!("private-fixture-code");
         }
@@ -383,7 +386,8 @@ process.exit(${scenario === "unverified" ? 1 : 0});
         expect(
           vi.mocked(child.write).mock.calls.filter(([data]) => data === "/logout\r"),
         ).toHaveLength(1);
-      if (scenario === "api-key") expect(child.write).not.toHaveBeenCalled();
+      if (scenario === "api-key" || scenario === "sign-in-only")
+        expect(child.write).not.toHaveBeenCalled();
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
@@ -417,6 +421,7 @@ it.live.skipIf(process.env.SOLLA_TEST_LIVE_AGY_AUTH !== "1")(
         cwd: dir,
       })
         .switchAccount({
+          allowLogout: true,
           wasAuthenticated: false,
           onProgress: (progress) => {
             authUrl = progress.authUrl ?? authUrl;

@@ -99,25 +99,47 @@ export interface ProviderAccountAuthStatus {
   readonly accountLabel: string | null;
 }
 
-export interface ProviderInteractiveAccountAuthCapability {
-  readonly switchAccount: (input: {
-    readonly wasAuthenticated: boolean;
-    readonly onProgress: (progress: {
-      authUrl?: string;
-      verificationUrl?: string;
-      waitingForCode?: boolean;
-    }) => void;
-    readonly onSubmitCode: (submit: (code: string) => Effect.Effect<void, Error>) => void;
-  }) => Effect.Effect<
+export interface ProviderInteractiveAccountAuthInput {
+  readonly wasAuthenticated: boolean;
+  readonly allowLogout: boolean;
+  readonly legacyClient?: boolean | undefined;
+  readonly onProgress: (progress: {
+    authUrl?: string;
+    verificationUrl?: string;
+    waitingForCode?: boolean;
+    message?: string;
+  }) => void;
+  readonly onSubmitCode: (submit: (code: string) => Effect.Effect<void, Error>) => void;
+}
+
+type InteractiveAuthBaseServices =
+  | Scope.Scope
+  | import("effect/FileSystem").FileSystem
+  | import("effect/Path").Path
+  | import("effect/unstable/process/ChildProcessSpawner").ChildProcessSpawner;
+
+export interface ProviderPipeInteractiveAccountAuthCapability {
+  /** Pipe-only interactive auth runs without a PTY. */
+  readonly requiresPty: false;
+  readonly switchAccount: (
+    input: ProviderInteractiveAccountAuthInput,
+  ) => Effect.Effect<ProviderAccountAuthStatus, Error, InteractiveAuthBaseServices>;
+}
+
+export interface ProviderPtyInteractiveAccountAuthCapability {
+  readonly requiresPty?: true | undefined;
+  readonly switchAccount: (
+    input: ProviderInteractiveAccountAuthInput,
+  ) => Effect.Effect<
     ProviderAccountAuthStatus,
     Error,
-    | Scope.Scope
-    | import("effect/FileSystem").FileSystem
-    | import("effect/Path").Path
-    | import("../terminal/PtyAdapter.ts").PtyAdapter
-    | import("effect/unstable/process/ChildProcessSpawner").ChildProcessSpawner
+    InteractiveAuthBaseServices | import("../terminal/PtyAdapter.ts").PtyAdapter
   >;
 }
+
+export type ProviderInteractiveAccountAuthCapability =
+  | ProviderPipeInteractiveAccountAuthCapability
+  | ProviderPtyInteractiveAccountAuthCapability;
 
 export type ProviderAccountAuthCapability =
   | ProviderCommandAccountAuthCapability

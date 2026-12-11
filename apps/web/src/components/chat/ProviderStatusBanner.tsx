@@ -3,6 +3,7 @@ import { memo } from "react";
 import { InfoIcon, XIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { formatProviderDriverKindLabel } from "../../providerModels";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 /**
@@ -89,10 +90,14 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
           <div className="font-medium">{title}</div>
           <Tooltip>
             <TooltipTrigger
-              render={<div className="line-clamp-3 text-muted-foreground">{message}</div>}
+              render={
+                <div className="line-clamp-3 text-muted-foreground">
+                  <RedactedInlineText text={message} />
+                </div>
+              }
             />
             <TooltipPopup side="top" className="max-w-96 whitespace-pre-wrap">
-              {message}
+              <RedactedInlineText text={message} />
             </TooltipPopup>
           </Tooltip>
         </div>

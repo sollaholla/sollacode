@@ -1274,7 +1274,7 @@ const makeDpopProof = (input: {
   };
 };
 
-const decodeCompactJwtPayload = <A>(token: string): A => {
+const _decodeCompactJwtPayload = <A>(token: string): A => {
   const encodedPayload = token.split(".")[1];
   if (!encodedPayload) {
     throw new Error("JWT does not contain a payload.");
@@ -2821,6 +2821,9 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         slashCommands: [],
         skills: [],
       } satisfies ServerProvider;
+      let current: ServerProvider = snapshot;
+      let liveSignedIn = false;
+      const staleCredentialDetected = yield* Deferred.make<void>();
       // Only what the account switch reads; the login command waits until cancelled.
       const instance = {
         instanceId,
@@ -2828,7 +2831,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         displayName: snapshot.displayName,
         enabled: true,
         snapshot: {
-          getSnapshot: Effect.succeed(snapshot),
+          getSnapshot: Effect.sync(() => current),
         } as unknown as ProviderInstance["snapshot"],
         accountAuth: {
           binaryPath: "/bin/sh",
@@ -2836,11 +2839,15 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           logoutArgs: ["-c", "true"],
           loginArgs: ["-c", "sleep 30"],
           statusArgs: ["-c", "true"],
-          parseStatus: () => ({ loggedIn: false, accountLabel: null }),
+          parseStatus: () => ({ loggedIn: liveSignedIn, accountLabel: null }),
         },
       } satisfies Partial<ProviderInstance> as unknown as ProviderInstance;
       yield* buildAppUnderTest({
         layers: {
+          providerRegistry: {
+            refreshInstance: () =>
+              Deferred.succeed(staleCredentialDetected, undefined).pipe(Effect.as([current])),
+          },
           providerInstanceRegistry: {
             getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
           },
@@ -2851,7 +2858,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const wsUrl = yield* getWsServerUrl("/ws");
       const started = yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.serverStartProviderAccountSwitch]({ instanceId }),
+          client[WS_METHODS.serverStartProviderAccountSwitch]({ instanceId, intent: "sign-in" }),
         ),
       );
       const found = yield* Effect.scoped(
@@ -2860,6 +2867,23 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         ),
       );
       assert.equal(found?.id, started.id);
+      assert.equal(found?.intent, "sign-in");
+      const legacy = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverLegacyStartProviderAccountSwitch]({ instanceId }),
+        ),
+      );
+      assert.equal(legacy.id, started.id);
+      assert.equal(legacy.intent, "sign-in");
+      const incompatibleIntent = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverStartProviderAccountSwitch]({
+            instanceId,
+            intent: "reauthenticate",
+          }).pipe(Effect.flip),
+        ),
+      );
+      assert.include(incompatibleIntent.message, "A different sign-in action is in progress");
 
       yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) =>
@@ -2869,7 +2893,113 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           }),
         ),
       );
+      current = { ...snapshot, auth: { status: "authenticated", email: "fixture@example.com" } };
+      const config = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverGetConfig]({})),
+      );
+      assert.isTrue(config.providerAccountManagement);
+      const oldClient = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client["server.startProviderAccountSwitch"]({ instanceId }).pipe(Effect.flip),
+        ),
+      );
+      assert.include(oldClient.message, "Update your Solla Code client");
+      const afterLegacy = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverGetProviderAccountSwitch]({ instanceId }),
+        ),
+      );
+      assert.isNull(afterLegacy);
+      current = snapshot;
+      liveSignedIn = true;
+      const liveLegacy = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client["server.startProviderAccountSwitch"]({ instanceId }),
+        ),
+      );
+      yield* Deferred.await(staleCredentialDetected);
+      const refused = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverGetProviderAccountSwitch]({
+            instanceId,
+            switchId: liveLegacy.id,
+          }),
+        ),
+      );
+      assert.equal(refused?.status, "failed");
+      assert.include(refused?.message ?? "", "Update your Solla Code client");
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("rejects a stale legacy provider map without removing a newly created account", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provide(ServerSettings.layerTest()),
+      );
+      yield* buildAppUnderTest({ layers: { serverSettings: settings } });
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const original = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverGetSettings]({})),
+      );
+      const created = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverCreateClaudeAccount]({})),
+      );
+      const rejected = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverUpdateSettings]({
+            patch: { providerInstances: original.providerInstances, sparkSummariesEnabled: false },
+          }).pipe(Effect.flip),
+        ),
+      );
+      assert.include(rejected.message, "Update your Solla Code client");
+      assert.notInclude(rejected.message, "settings.json");
+      assert.notMatch(rejected.message, /\/.*settings/);
+      const next = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverGetSettings]({})),
+      );
+      assert.isDefined(next.providerInstances[created.instanceId]);
+      assert.equal(next.sparkSummariesEnabled, original.sparkSummariesEnabled);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect(
+    "returns EnvironmentAuthorizationError before legacy providerInstances rejection when terminal:operate is missing",
+    () =>
+      Effect.gen(function* () {
+        yield* buildAppUnderTest();
+        const { body: tokenBody } = yield* exchangeAccessToken(defaultDesktopBootstrapToken, {
+          scope: "orchestration:read orchestration:operate",
+        });
+        const wsTicketResponse = yield* HttpClient.post("/api/auth/websocket-ticket", {
+          headers: { authorization: `Bearer ${tokenBody.access_token ?? ""}` },
+        });
+        const wsTicketBody = (yield* wsTicketResponse.json) as { readonly ticket: string };
+        const wsUrl = `${yield* getWsServerUrl("/ws", { authenticated: false })}?wsTicket=${encodeURIComponent(wsTicketBody.ticket)}`;
+
+        const legacyError = yield* Effect.flip(
+          Effect.scoped(
+            withWsRpcClient(wsUrl, (client) =>
+              client[WS_METHODS.serverUpdateSettings]({
+                patch: { providerInstances: {} },
+              }),
+            ),
+          ),
+        );
+        assert.equal(legacyError._tag, "EnvironmentAuthorizationError");
+        if (legacyError._tag === "EnvironmentAuthorizationError") {
+          assert.equal(legacyError.requiredScope, "terminal:operate");
+        }
+
+        const createError = yield* Effect.flip(
+          Effect.scoped(
+            withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverCreateClaudeAccount]({})),
+          ),
+        );
+        assert.equal(createError._tag, "EnvironmentAuthorizationError");
+        if (createError._tag === "EnvironmentAuthorizationError") {
+          assert.equal(createError.requiredScope, "terminal:operate");
+        }
+      }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
   it.effect(

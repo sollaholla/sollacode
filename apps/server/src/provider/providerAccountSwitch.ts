@@ -1,7 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import {
   ProviderAccountSwitchError,
+  type ProviderAccountAuthenticationIntent,
   ProviderDriverKind,
   type ProviderAccountSwitchState,
   type ProviderInstanceId,
@@ -19,10 +24,14 @@ import { PtyAdapter } from "../terminal/PtyAdapter.ts";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
+import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
+import { AntigravityAccountAuthError } from "./antigravityAccountAuth.ts";
+import { MuseAccountAuthError } from "./museAccountAuth.ts";
 import type {
   ProviderAccountAuthCapability,
   ProviderCommandAccountAuthCapability,
@@ -50,9 +59,97 @@ class ProviderAccountSwitchFlowError extends Data.TaggedError("ProviderAccountSw
 
 interface AccountSwitchFlow {
   state: ProviderAccountSwitchState;
+  readonly lockKey: string;
   interrupt: Effect.Effect<void> | null;
   submitAuthCode: ((code: string) => Effect.Effect<void, ProviderAccountSwitchFlowError>) | null;
 }
+
+function normalizeCredentialPath(
+  raw: string | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+  platform: NodeJS.Platform,
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const home =
+    (platform === "win32"
+      ? env?.USERPROFILE?.trim() || env?.HOME?.trim()
+      : env?.HOME?.trim() || env?.USERPROFILE?.trim()) || NodeOS.homedir();
+  const expanded =
+    trimmed === "~"
+      ? home
+      : trimmed.startsWith("~/") || trimmed.startsWith("~\\")
+        ? NodePath.join(home, trimmed.slice(2))
+        : trimmed;
+  let resolved = NodePath.resolve(expanded);
+  try {
+    resolved = NodeFS.realpathSync(resolved);
+  } catch {
+    // Path may not exist yet; keep resolved form.
+  }
+  return platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
+}
+
+function credentialScopeKey(
+  instance: {
+    readonly instanceId: ProviderInstanceId;
+    readonly driverKind: ProviderDriverKind;
+    readonly accountAuth?: ProviderAccountAuthCapability | undefined;
+  },
+  platform: NodeJS.Platform,
+): string {
+  const env =
+    instance.accountAuth && "environment" in instance.accountAuth
+      ? instance.accountAuth.environment
+      : undefined;
+  const home =
+    (platform === "win32"
+      ? env?.USERPROFILE?.trim() || env?.HOME?.trim()
+      : env?.HOME?.trim() || env?.USERPROFILE?.trim()) || NodeOS.homedir();
+  if (instance.driverKind === ProviderDriverKind.make("claudeAgent")) {
+    const configDir = normalizeCredentialPath(env?.CLAUDE_CONFIG_DIR, env, platform);
+    const defaultDir = normalizeCredentialPath(NodePath.join(home, ".claude"), env, platform);
+    return configDir && configDir !== defaultDir
+      ? `claudeAgent:${configDir}`
+      : "shared:claudeAgent";
+  }
+  if (instance.driverKind === ProviderDriverKind.make("codex")) {
+    const codexHome = normalizeCredentialPath(env?.CODEX_HOME, env, platform);
+    const defaultDir = normalizeCredentialPath(NodePath.join(home, ".codex"), env, platform);
+    return codexHome && codexHome !== defaultDir ? `codex:${codexHome}` : "shared:codex";
+  }
+  if (instance.driverKind === ProviderDriverKind.make("muse")) {
+    const explicitPath = normalizeCredentialPath(env?.MUSE_AUTH_PATH, env, platform);
+    const xdgConfig = normalizeCredentialPath(env?.XDG_CONFIG_HOME, env, platform);
+    const defaultMusePath = normalizeCredentialPath(
+      NodePath.join(home, ".config", "muse", "auth.json"),
+      env,
+      platform,
+    );
+    const musePath =
+      explicitPath ??
+      (xdgConfig
+        ? normalizeCredentialPath(NodePath.join(xdgConfig, "muse", "auth.json"), env, platform)
+        : null);
+    return musePath && musePath !== defaultMusePath ? `muse:${musePath}` : "shared:muse";
+  }
+  return `shared:${instance.driverKind}`;
+}
+
+function hasDisallowedAuthCodeCharacter(code: string): boolean {
+  for (const ch of code) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f) || cp === 0x2028 || cp === 0x2029) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const alreadySignedInMessage = (legacyClient: boolean | undefined) =>
+  legacyClient
+    ? "Update your Solla Code client to replace a signed-in provider account safely."
+    : "This account is already signed in. To replace it, choose a different login from the account controls.";
 
 interface CommandResult {
   readonly stdout: string;
@@ -61,9 +158,11 @@ interface CommandResult {
 }
 
 export interface ProviderAccountSwitchShape {
-  readonly start: (
-    instanceId: ProviderInstanceId,
-  ) => Effect.Effect<ProviderAccountSwitchState, ProviderAccountSwitchError>;
+  readonly start: (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly intent: ProviderAccountAuthenticationIntent;
+    readonly legacyClient?: boolean;
+  }) => Effect.Effect<ProviderAccountSwitchState, ProviderAccountSwitchError>;
   readonly get: (input: {
     readonly instanceId: ProviderInstanceId;
     readonly switchId?: string;
@@ -84,9 +183,7 @@ export class ProviderAccountSwitch extends Context.Service<
   ProviderAccountSwitchShape
 >()("t3/provider/providerAccountSwitch") {}
 
-function nowIso(): string {
-  return DateTime.formatIso(DateTime.nowUnsafe());
-}
+const nowIsoEffect = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
 function accountLabel(snapshot: {
   readonly auth: {
@@ -109,11 +206,29 @@ function publicFlowFailureMessage(cause: Cause.Cause<unknown>): string {
 }
 
 function extractAuthUrl(output: string): string | null {
-  // Control characters end a URL: CLIs wrap links in OSC 8 terminal
-  // hyperlinks (`ESC ] 8 ;; url BEL text ESC ] 8 ;; BEL`) even when piped.
-  // oxlint-disable-next-line no-control-regex
-  const matches = output.match(/https?:\/\/[^\s<>"'\u0000-\u001f\u007f]+/g) ?? [];
-  const cleaned = matches.map((value) => value.replace(/[),.;]+$/, ""));
+  // Control characters or whitespace end a URL: require a trailing delimiter
+  // (or end-of-output) and accept only credential-free https:// URLs or
+  // loopback http:// URLs (used by local CLI OAuth callbacks such as Codex).
+  const matches =
+    // oxlint-disable-next-line no-control-regex
+    output.match(/https?:\/\/[^\s<>"'\u0000-\u001f\u007f]+(?=[\s<>"'\u0000-\u001f\u007f]|$)/g) ??
+    [];
+  const cleaned = matches
+    .map((value) => value.replace(/[),.;]+$/, ""))
+    .filter((value) => {
+      try {
+        const parsed = new URL(value);
+        if (parsed.username || parsed.password) return false;
+        if (parsed.protocol === "https:") return true;
+        if (parsed.protocol === "http:") {
+          const host = parsed.hostname.toLowerCase();
+          return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    });
   return (
     cleaned.find((value) => /(?:auth|login|oauth|openai|anthropic|claude)/i.test(value)) ??
     cleaned[0] ??
@@ -153,20 +268,33 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
   const authFs = yield* FileSystem.FileSystem;
   const authPath = yield* Path.Path;
   const authPty = Option.getOrUndefined(yield* Effect.serviceOption(PtyAdapter));
+  const platform = yield* HostProcessPlatform;
+  const serviceScope = yield* Effect.scope;
+  const flowMutex = yield* Semaphore.make(1);
   const flows = new Map<ProviderInstanceId, AccountSwitchFlow>();
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach(
+      [...flows.values()],
+      (flow) => (flow.interrupt ? flow.interrupt.pipe(Effect.ignore) : Effect.void),
+      { discard: true },
+    ),
+  );
 
   const updateState = (
     instanceId: ProviderInstanceId,
     switchId: string,
     patch: Partial<Omit<ProviderAccountSwitchState, "id" | "instanceId" | "driver" | "startedAt">>,
   ) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
+      const updatedAt = yield* nowIsoEffect;
       const flow = flows.get(instanceId);
-      if (!flow || flow.state.id !== switchId) return null;
+      if (!flow || flow.state.id !== switchId || !activeStatuses.has(flow.state.status)) {
+        return null;
+      }
       flow.state = {
         ...flow.state,
         ...patch,
-        updatedAt: nowIso(),
+        updatedAt,
       };
       return flow.state;
     });
@@ -175,10 +303,13 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     readonly capability: ProviderCommandAccountAuthCapability;
     readonly args: ReadonlyArray<string>;
   }) {
-    const env: NodeJS.ProcessEnv = {
-      ...scrubServerProcessEnv(process.env),
-      ...input.capability.environment,
-    };
+    // Use the driver-constructed environment directly when populated so keys
+    // intentionally removed by drivers (e.g. inherited CLAUDE_CONFIG_DIR) are
+    // not resurrected from process.env.
+    const env: NodeJS.ProcessEnv =
+      Object.keys(input.capability.environment).length > 0
+        ? { ...input.capability.environment }
+        : { ...scrubServerProcessEnv(process.env) };
     const resolved = yield* resolveSpawnCommand(input.capability.binaryPath, input.args, {
       env,
       extendEnv: false,
@@ -226,10 +357,11 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           ],
           { concurrency: "unbounded" },
         ).pipe(
+          Effect.timeout("30 seconds"),
           Effect.mapError(
             (cause) =>
               new ProviderAccountSwitchFlowError({
-                message: "The provider authentication command could not be read.",
+                message: "The provider authentication command timed out or could not be read.",
                 cause,
               }),
           ),
@@ -254,8 +386,10 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           capability,
           args: capability.statusArgs,
         });
-        lastStatus = capability.parseStatus(result.stdout, result.stderr);
-        if (lastStatus.loggedIn) return lastStatus;
+        if (result.exitCode === 0) {
+          lastStatus = capability.parseStatus(result.stdout, result.stderr);
+          if (lastStatus.loggedIn) return lastStatus;
+        }
         if (attempt + 1 < STATUS_RETRY_COUNT) {
           yield* Effect.sleep(STATUS_RETRY_DELAY_MS);
         }
@@ -340,10 +474,11 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         ],
         { concurrency: "unbounded" },
       ).pipe(
+        Effect.timeout("10 minutes"),
         Effect.mapError(
           (cause) =>
             new ProviderAccountSwitchFlowError({
-              message: "The provider login process ended unexpectedly.",
+              message: "The provider login process timed out or ended unexpectedly.",
               cause,
             }),
         ),
@@ -361,32 +496,35 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
       const switchedInstance = instanceRegistry
         ? yield* instanceRegistry.getInstance(instanceId)
         : undefined;
-      if (switchedInstance?.adapter.recycleWarmSessions) {
+      if (switchedInstance?.adapter?.recycleWarmSessions) {
         yield* switchedInstance.adapter.recycleWarmSessions().pipe(Effect.ignore);
       }
       const providers = yield* providerRegistry.refreshInstance(instanceId);
-      // Antigravity stores its Google OAuth login in the host OS credential
-      // store, so every enabled Antigravity instance on this machine shares
-      // that login unless isolated. Recycle and refresh sibling instances too
-      // so stale `agy acp` processes cannot revert the credential store.
-      if (
-        instanceRegistry &&
-        switchedInstance?.driverKind === ProviderDriverKind.make("antigravity")
-      ) {
+      // Recycle warm sessions and refresh every enabled sibling instance that
+      // shares this instance's credential scope so stale subprocesses and
+      // snapshots never keep the old account state.
+      if (instanceRegistry && switchedInstance) {
+        const scopeKey = credentialScopeKey(switchedInstance, platform);
         const instances = yield* instanceRegistry.listInstances;
-        for (const sibling of instances) {
-          if (
-            sibling.instanceId === instanceId ||
-            !sibling.enabled ||
-            sibling.driverKind !== switchedInstance.driverKind
-          ) {
-            continue;
-          }
-          if (sibling.adapter.recycleWarmSessions) {
-            yield* sibling.adapter.recycleWarmSessions().pipe(Effect.ignore);
-          }
-          yield* providerRegistry.refreshInstance(sibling.instanceId).pipe(Effect.ignore);
-        }
+        const siblings = instances.filter(
+          (sibling) =>
+            sibling.instanceId !== instanceId &&
+            sibling.enabled &&
+            credentialScopeKey(sibling, platform) === scopeKey,
+        );
+        yield* Effect.forEach(
+          siblings,
+          (sibling) =>
+            (sibling.adapter?.recycleWarmSessions
+              ? sibling.adapter.recycleWarmSessions().pipe(Effect.ignore)
+              : Effect.void
+            ).pipe(
+              Effect.andThen(
+                providerRegistry.refreshInstance(sibling.instanceId).pipe(Effect.ignore),
+              ),
+            ),
+          { concurrency: "unbounded", discard: true },
+        );
       }
       return providers;
     },
@@ -396,74 +534,134 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     readonly instanceId: ProviderInstanceId;
     readonly switchId: string;
     readonly capability: ProviderAccountAuthCapability;
+    readonly legacyClient: boolean | undefined;
     readonly wasAuthenticated: boolean;
+    readonly intent: ProviderAccountAuthenticationIntent;
   }) {
     if ("switchAccount" in input.capability) {
-      if (!authPty)
-        return yield* new ProviderAccountSwitchFlowError({
-          message: "Interactive provider sign-in is unavailable in this environment.",
-        });
-      const status = yield* input.capability
-        .switchAccount({
-          wasAuthenticated: input.wasAuthenticated,
-          onProgress: (progress) => {
+      const authInput = {
+        allowLogout: input.intent === "reauthenticate",
+        legacyClient: input.legacyClient,
+        wasAuthenticated: input.wasAuthenticated,
+        onProgress: (progress: {
+          authUrl?: string;
+          verificationUrl?: string;
+          waitingForCode?: boolean;
+          message?: string;
+        }) => {
+          const flow = flows.get(input.instanceId);
+          if (!flow || flow.state.id !== input.switchId || !activeStatuses.has(flow.state.status))
+            return;
+          const nextStatus = progress.waitingForCode
+            ? "waiting_for_code"
+            : flow.state.status === "waiting_for_code"
+              ? "waiting_for_code"
+              : "waiting_for_authentication";
+          flow.state = {
+            ...flow.state,
+            ...(progress.verificationUrl ? { verificationUrl: progress.verificationUrl } : {}),
+            ...(progress.authUrl ? { authUrl: progress.authUrl } : {}),
+            status: nextStatus,
+            message:
+              progress.message ??
+              (nextStatus === "waiting_for_code"
+                ? "Open the sign-in link, finish signing in, and paste the authorization code below."
+                : "Complete sign-in in the browser, then return here."),
+            updatedAt: DateTime.formatIso(DateTime.nowUnsafe()),
+          };
+        },
+        onSubmitCode: (submit: (code: string) => Effect.Effect<void, Error>) => {
+          const flow = flows.get(input.instanceId);
+          if (flow?.state.id === input.switchId)
+            flow.submitAuthCode = (code) =>
+              submit(code).pipe(
+                Effect.mapError(
+                  () =>
+                    new ProviderAccountSwitchFlowError({
+                      message: "The provider could not accept the authentication code.",
+                    }),
+                ),
+              );
+        },
+      };
+      let switchEffect: Effect.Effect<ProviderAccountAuthStatus, Error>;
+      if (input.capability.requiresPty === false) {
+        switchEffect = input.capability
+          .switchAccount(authInput)
+          .pipe(
+            Effect.provideService(FileSystem.FileSystem, authFs),
+            Effect.provideService(Path.Path, authPath),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.scoped,
+          );
+      } else {
+        if (!authPty)
+          return yield* new ProviderAccountSwitchFlowError({
+            message: "Interactive provider sign-in is unavailable in this environment.",
+          });
+        switchEffect = input.capability
+          .switchAccount(authInput)
+          .pipe(
+            Effect.provideService(FileSystem.FileSystem, authFs),
+            Effect.provideService(Path.Path, authPath),
+            Effect.provideService(PtyAdapter, authPty),
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.scoped,
+          );
+      }
+      const status = yield* switchEffect.pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
             const flow = flows.get(input.instanceId);
-            if (!flow || flow.state.id !== input.switchId || !activeStatuses.has(flow.state.status))
-              return;
-            flow.state = {
-              ...flow.state,
-              ...(progress.verificationUrl ? { verificationUrl: progress.verificationUrl } : {}),
-              ...(progress.authUrl ? { authUrl: progress.authUrl } : {}),
-              status: progress.waitingForCode ? "waiting_for_code" : "waiting_for_authentication",
-              message: progress.waitingForCode
-                ? "Open the sign-in link, complete Google sign-in, and paste the authorization code below."
-                : "Complete sign-in in the browser on the host. From your phone, you can use remote control.",
-              updatedAt: nowIso(),
-            };
-          },
-          onSubmitCode: (submit) => {
-            const flow = flows.get(input.instanceId);
-            if (flow?.state.id === input.switchId)
-              flow.submitAuthCode = (code) =>
-                submit(code).pipe(
-                  Effect.mapError(
-                    () =>
-                      new ProviderAccountSwitchFlowError({
-                        message: "The provider could not accept the authentication code.",
-                      }),
-                  ),
-                );
-          },
-        })
-        .pipe(
-          Effect.provideService(FileSystem.FileSystem, authFs),
-          Effect.provideService(Path.Path, authPath),
-          Effect.provideService(PtyAdapter, authPty),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.scoped,
-          Effect.ensuring(
-            Effect.sync(() => {
-              const flow = flows.get(input.instanceId);
-              if (flow?.state.id === input.switchId) flow.submitAuthCode = null;
-            }),
-          ),
-          Effect.mapError(
-            (cause) => new ProviderAccountSwitchFlowError({ message: cause.message }),
-          ),
-        );
+            if (flow?.state.id === input.switchId) flow.submitAuthCode = null;
+          }),
+        ),
+        Effect.mapError((cause) =>
+          cause instanceof AntigravityAccountAuthError || cause instanceof MuseAccountAuthError
+            ? new ProviderAccountSwitchFlowError({ message: cause.message })
+            : cause,
+        ),
+      );
       if (!status.loggedIn)
         return yield* new ProviderAccountSwitchFlowError({
           message: "The provider did not confirm authentication.",
         });
-      yield* syncAfterAccountSwitch(input.instanceId);
+      yield* updateState(input.instanceId, input.switchId, {
+        status: "refreshing_account",
+        message: "Refreshing account status…",
+      });
+      const refreshedProviders = yield* syncAfterAccountSwitch(input.instanceId);
+      const refreshedSnapshot = refreshedProviders.find(
+        (provider) => provider.instanceId === input.instanceId,
+      );
       yield* updateState(input.instanceId, input.switchId, {
         status: "succeeded",
-        currentAccountLabel: status.accountLabel,
+        currentAccountLabel:
+          status.accountLabel ?? (refreshedSnapshot ? accountLabel(refreshedSnapshot) : null),
         message: "Signed in successfully.",
       });
       return;
     }
-    if (input.wasAuthenticated) {
+    let wasAuthenticated = input.wasAuthenticated;
+    if (!wasAuthenticated) {
+      const current = yield* runCollectedCommand({
+        capability: input.capability,
+        args: input.capability.statusArgs,
+      });
+      wasAuthenticated =
+        current.exitCode === 0 &&
+        input.capability.parseStatus(current.stdout, current.stderr).loggedIn;
+    }
+    if (wasAuthenticated && input.intent === "sign-in") {
+      return yield* new ProviderAccountSwitchFlowError({
+        message: alreadySignedInMessage(input.legacyClient),
+      });
+    }
+    if (wasAuthenticated && input.intent === "reauthenticate") {
+      yield* updateState(input.instanceId, input.switchId, {
+        status: "logging_out",
+        message: "Signing out of the current account…",
+      });
       const logout = yield* runCollectedCommand({
         capability: input.capability,
         args: input.capability.logoutArgs,
@@ -498,100 +696,134 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     yield* updateState(input.instanceId, input.switchId, {
       status: "succeeded",
       currentAccountLabel,
-      message: currentAccountLabel
-        ? `Signed in as ${currentAccountLabel}.`
-        : "Signed in successfully.",
+      message: "Signed in successfully.",
     });
   });
 
-  const start: ProviderAccountSwitchShape["start"] = Effect.fn("ProviderAccountSwitch.start")(
-    function* (instanceId) {
-      if (!instanceRegistry) {
-        return yield* new ProviderAccountSwitchError({
-          instanceId,
-          reason: "Provider account switching is unavailable in this environment.",
-        });
-      }
-      const instance = yield* instanceRegistry.getInstance(instanceId);
-      if (!instance) {
-        return yield* new ProviderAccountSwitchError({
-          instanceId,
-          reason: "This provider instance is no longer available.",
-        });
-      }
-      if (!instance.accountAuth) {
-        return yield* new ProviderAccountSwitchError({
-          instanceId,
-          reason: "This provider does not support in-app account switching.",
-        });
-      }
-      const snapshot = yield* instance.snapshot.getSnapshot;
-      const previousAccountLabel = accountLabel(snapshot);
-      const existing = flows.get(instanceId);
-      if (existing && activeStatuses.has(existing.state.status)) {
-        return existing.state;
-      }
-
-      const startedAt = nowIso();
-      const switchId = NodeCrypto.randomUUID();
-      const state: ProviderAccountSwitchState = {
-        id: switchId,
+  const startUnlocked = Effect.fn("ProviderAccountSwitch.start")(function* ({
+    instanceId,
+    intent,
+    legacyClient,
+  }: {
+    readonly instanceId: ProviderInstanceId;
+    readonly intent: ProviderAccountAuthenticationIntent;
+    readonly legacyClient?: boolean;
+  }) {
+    if (!instanceRegistry) {
+      return yield* new ProviderAccountSwitchError({
         instanceId,
-        driver: instance.driverKind,
-        status: snapshot.auth.status === "authenticated" ? "logging_out" : "starting_login",
-        startedAt,
-        updatedAt: startedAt,
-        authUrl: null,
-        previousAccountLabel,
-        currentAccountLabel: null,
-        message:
-          snapshot.auth.status === "authenticated"
-            ? "Signing out of the current account…"
-            : "Starting provider login…",
-      };
-      const flow: AccountSwitchFlow = { state, interrupt: null, submitAuthCode: null };
-      flows.set(instanceId, flow);
-
-      const fiber = yield* runFlow({
+        reason: "Provider account switching is unavailable in this environment.",
+      });
+    }
+    const instance = yield* instanceRegistry.getInstance(instanceId);
+    if (!instance) {
+      return yield* new ProviderAccountSwitchError({
         instanceId,
-        switchId,
-        capability: instance.accountAuth,
-        wasAuthenticated: snapshot.auth.status === "authenticated",
-      }).pipe(
-        Effect.catchCause((cause) =>
-          providerRegistry.refreshInstance(instanceId).pipe(
-            Effect.andThen(
-              Effect.sync(() => {
-                const current = flows.get(instanceId);
-                if (
-                  !current ||
-                  current.state.id !== switchId ||
-                  current.state.status === "cancelled"
-                ) {
-                  return;
-                }
-                current.state = {
-                  ...current.state,
-                  status: "failed",
-                  updatedAt: nowIso(),
-                  message: publicFlowFailureMessage(cause),
-                };
-              }),
-            ),
+        reason: "This provider instance is no longer available.",
+      });
+    }
+    if (!instance.accountAuth) {
+      return yield* new ProviderAccountSwitchError({
+        instanceId,
+        reason: "This provider does not support in-app account switching.",
+      });
+    }
+    const snapshot = yield* instance.snapshot.getSnapshot;
+    const existing = flows.get(instanceId);
+    if (existing && activeStatuses.has(existing.state.status)) {
+      if (existing.state.intent === intent) return existing.state;
+      return yield* new ProviderAccountSwitchError({
+        instanceId,
+        reason: "A different sign-in action is in progress for this account.",
+      });
+    }
+    const lockKey = credentialScopeKey(instance, platform);
+    for (const [otherInstanceId, otherFlow] of flows) {
+      if (
+        otherInstanceId !== instanceId &&
+        otherFlow.lockKey === lockKey &&
+        activeStatuses.has(otherFlow.state.status)
+      ) {
+        return yield* new ProviderAccountSwitchError({
+          instanceId,
+          reason:
+            "Another sign-in for this provider's shared host credentials is already in progress.",
+        });
+      }
+    }
+    const wasAuthenticated = snapshot.auth.status === "authenticated";
+    if (intent === "sign-in" && wasAuthenticated) {
+      return yield* new ProviderAccountSwitchError({
+        instanceId,
+        reason: alreadySignedInMessage(legacyClient),
+      });
+    }
+    const willSignOut = intent === "reauthenticate" && wasAuthenticated;
+    const startedAt = yield* nowIsoEffect;
+    const switchId = NodeCrypto.randomUUID();
+    const state: ProviderAccountSwitchState = {
+      id: switchId,
+      instanceId,
+      driver: instance.driverKind,
+      intent,
+      status: willSignOut ? "logging_out" : "starting_login",
+      startedAt,
+      updatedAt: startedAt,
+      authUrl: null,
+      previousAccountLabel: wasAuthenticated ? accountLabel(snapshot) : null,
+      currentAccountLabel: null,
+      message: willSignOut ? "Signing out of the current account…" : "Starting provider login…",
+    };
+    // Evict stale terminal flows for other instances so the map stays bounded.
+    const cutoffMs = DateTime.toEpochMillis(yield* DateTime.now) - 5 * 60_000;
+    for (const [key, entry] of flows) {
+      if (key === instanceId || activeStatuses.has(entry.state.status)) continue;
+      const updatedMs = Date.parse(entry.state.updatedAt);
+      if (!Number.isFinite(updatedMs) || updatedMs < cutoffMs || flows.size > 32) {
+        flows.delete(key);
+      }
+    }
+    const flow: AccountSwitchFlow = { state, lockKey, interrupt: null, submitAuthCode: null };
+    flows.set(instanceId, flow);
+
+    const fiber = yield* runFlow({
+      instanceId,
+      switchId,
+      capability: instance.accountAuth,
+      legacyClient,
+      wasAuthenticated,
+      intent,
+    }).pipe(
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) {
+          return Effect.void;
+        }
+        const isCurrent = () => flows.get(instanceId)?.state.id === switchId;
+        return updateState(instanceId, switchId, {
+          status: "failed",
+          message: publicFlowFailureMessage(cause),
+        }).pipe(
+          Effect.andThen(
+            Effect.suspend(() =>
+              isCurrent() ? syncAfterAccountSwitch(instanceId) : Effect.void,
+            ).pipe(Effect.ignore, Effect.forkIn(serviceScope)),
           ),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            const current = flows.get(instanceId);
-            if (current?.state.id === switchId) current.interrupt = null;
-          }),
-        ),
-        Effect.forkDetach({ startImmediately: true }),
-      );
-      flow.interrupt = Fiber.interrupt(fiber).pipe(Effect.asVoid);
-      return state;
-    },
-  );
+          Effect.asVoid,
+        );
+      }),
+      Effect.ensuring(
+        Effect.sync(() => {
+          const current = flows.get(instanceId);
+          if (current?.state.id === switchId) current.interrupt = null;
+        }),
+      ),
+      Effect.forkIn(serviceScope),
+    );
+    flow.interrupt = Fiber.interrupt(fiber).pipe(Effect.asVoid);
+    return flow.state;
+  });
+  const start: ProviderAccountSwitchShape["start"] = (input) =>
+    startUnlocked(input).pipe(flowMutex.withPermit);
 
   const get: ProviderAccountSwitchShape["get"] = (input) =>
     Effect.sync(() => {
@@ -620,13 +852,14 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         reason: "Paste the authentication code from the browser.",
       });
     }
-    if (/[\r\n]/.test(code)) {
+    if (hasDisallowedAuthCodeCharacter(code)) {
       return yield* new ProviderAccountSwitchError({
         instanceId: input.instanceId,
-        reason: "The authentication code must be a single line.",
+        reason: "The authentication code must be a single line without control characters.",
       });
     }
-    if (flow.state.status !== "waiting_for_code" || !flow.submitAuthCode) {
+    const submit = flow.submitAuthCode;
+    if (flow.state.status !== "waiting_for_code" || !submit) {
       return yield* new ProviderAccountSwitchError({
         instanceId: input.instanceId,
         reason: "The provider is not waiting for an authentication code.",
@@ -637,7 +870,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
       status: "waiting_for_authentication",
       message: "Authentication code sent. Waiting for the provider…",
     });
-    yield* flow.submitAuthCode(code).pipe(
+    yield* submit(code).pipe(
       Effect.catch((cause) =>
         Effect.gen(function* () {
           yield* updateState(input.instanceId, input.switchId, {
@@ -655,26 +888,58 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     return flow.state;
   });
 
-  const cancel: ProviderAccountSwitchShape["cancel"] = Effect.fn("ProviderAccountSwitch.cancel")(
-    function* (input) {
-      const flow = flows.get(input.instanceId);
-      if (!flow || flow.state.id !== input.switchId) {
-        return yield* new ProviderAccountSwitchError({
-          instanceId: input.instanceId,
-          reason: "The account switch is no longer active.",
-        });
-      }
-      if (!activeStatuses.has(flow.state.status)) return flow.state;
-      flow.state = {
-        ...flow.state,
-        status: "cancelled",
-        updatedAt: nowIso(),
-        message: "Account switching was cancelled.",
+  const cancelUnlocked = Effect.fn("ProviderAccountSwitch.cancel")(function* (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly switchId: string;
+  }) {
+    const flow = flows.get(input.instanceId);
+    if (!flow || flow.state.id !== input.switchId) {
+      return yield* new ProviderAccountSwitchError({
+        instanceId: input.instanceId,
+        reason: "The account switch is no longer active.",
+      });
+    }
+    if (!activeStatuses.has(flow.state.status)) return flow.state;
+    const cancelledLockKey = flow.lockKey;
+    const shouldRefreshAfterCancel = flow.state.intent === "reauthenticate";
+    // Keep the scope lock held until the subprocess/PTY finishes terminating.
+    if (flow.interrupt) yield* flow.interrupt;
+    // Re-check status: the flow may have reached a terminal state (succeeded or
+    // failed) concurrently before interruption took effect.
+    if (!activeStatuses.has(flow.state.status)) return flow.state;
+    const updatedAt = yield* nowIsoEffect;
+    flow.state = {
+      ...flow.state,
+      status: "cancelled",
+      updatedAt,
+      message: "Account switching was cancelled.",
+    };
+    if (shouldRefreshAfterCancel) {
+      // Refresh in the background so cancelling after a logout clears stale
+      // authenticated snapshots without blocking the cancel response, skipping
+      // if a newer switch has already started for this instance or scope.
+      const hasNewerSwitchForScope = () => {
+        const current = flows.get(input.instanceId);
+        if (current && current.state.id !== input.switchId) return true;
+        for (const [, other] of flows) {
+          if (
+            other.lockKey === cancelledLockKey &&
+            other.state.id !== input.switchId &&
+            activeStatuses.has(other.state.status)
+          ) {
+            return true;
+          }
+        }
+        return false;
       };
-      if (flow.interrupt) yield* flow.interrupt;
-      return flow.state;
-    },
-  );
+      yield* Effect.suspend(() =>
+        hasNewerSwitchForScope() ? Effect.void : syncAfterAccountSwitch(input.instanceId),
+      ).pipe(Effect.ignore, Effect.forkIn(serviceScope));
+    }
+    return flow.state;
+  });
+  const cancel: ProviderAccountSwitchShape["cancel"] = (input) =>
+    cancelUnlocked(input).pipe(flowMutex.withPermit);
 
   return ProviderAccountSwitch.of({ start, get, submitCode, cancel });
 });

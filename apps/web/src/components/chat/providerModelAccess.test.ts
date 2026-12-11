@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { describeProviderModelAccess } from "./providerModelAccess.ts";
+import { describeProviderModelAccess, safeHttpsExternalUrl } from "./providerModelAccess.ts";
 import type { ServerProvider } from "@t3tools/contracts";
 
 function provider(overrides: Partial<ServerProvider> = {}): ServerProvider {
@@ -12,6 +12,7 @@ function provider(overrides: Partial<ServerProvider> = {}): ServerProvider {
     installed: true,
     version: "1.1.1",
     status: "ready",
+    supportsAccountSwitch: true,
     auth: { status: "authenticated" },
     checkedAt: "2026-09-11T00:00:00.000Z",
     availability: "available",
@@ -50,7 +51,11 @@ describe("describeProviderModelAccess", () => {
       }),
       { canSwitchAccount: true },
     );
-    expect(deepcode?.action).toEqual({ kind: "switch-account", label: "Sign in" });
+    expect(deepcode?.action).toEqual({
+      kind: "switch-account",
+      label: "Sign in",
+      intent: "sign-in",
+    });
 
     // A CLI that owns its own browser login gets the same button. The app runs
     // the login for the person - either through the in-app account switch or
@@ -62,8 +67,52 @@ describe("describeProviderModelAccess", () => {
       }),
       { canSwitchAccount: true },
     );
-    expect(muse?.action).toEqual({ kind: "switch-account", label: "Sign in" });
+    expect(muse?.action).toEqual({ kind: "switch-account", label: "Sign in", intent: "sign-in" });
   });
+
+  it.each([false, true])(
+    "routes current and legacy Muse repair to confirmation (legacy: %s)",
+    (legacy) => {
+      const notice = describeProviderModelAccess(
+        provider(
+          legacy
+            ? {
+                auth: { status: "unknown" },
+                modelAccess: {
+                  state: "signed-out",
+                  detail: "Sign in to your Meta account to load Muse models.",
+                },
+              }
+            : { auth: { status: "unknown", recovery: "repair-required" } },
+        ),
+        { canSwitchAccount: true, environmentLabel: "Workshop PC" },
+      );
+      expect(notice?.detail).toContain("Workshop PC");
+      expect(notice?.action).toEqual({
+        kind: "switch-account",
+        label: "Repair sign-in",
+        intent: "reauthenticate",
+      });
+      const readOnlyNotice = describeProviderModelAccess(
+        provider(
+          legacy
+            ? {
+                auth: { status: "unknown" },
+                modelAccess: {
+                  state: "signed-out",
+                  detail: "Sign in to your Meta account to load Muse models.",
+                },
+              }
+            : { auth: { status: "unknown", recovery: "repair-required" } },
+        ),
+        { canSwitchAccount: false, environmentLabel: "Workshop PC" },
+      );
+      expect(readOnlyNotice?.action).toBeNull();
+      expect(readOnlyNotice?.detail).toContain("Workshop PC");
+      expect(readOnlyNotice?.detail).toContain("needs repair");
+      expect(readOnlyNotice?.detail).not.toContain("Settings");
+    },
+  );
 
   it("never tells the person to run a command themselves", () => {
     // The regression this guards: the notice used to append
@@ -92,5 +141,30 @@ describe("describeProviderModelAccess", () => {
       describeProviderModelAccess(provider({ installed: false }), { canSwitchAccount: true })
         ?.title,
     ).toBe("Not installed");
+  });
+
+  it("validates external https URLs and rejects unsafe schemes, credentials, and remote loopback", () => {
+    expect(safeHttpsExternalUrl("https://auth.meta.com/device")).toBe(
+      "https://auth.meta.com/device",
+    );
+    expect(safeHttpsExternalUrl("javascript:alert(1)")).toBeNull();
+    expect(safeHttpsExternalUrl("data:text/html,<h1>x</h1>")).toBeNull();
+    expect(safeHttpsExternalUrl("http://example.com/plans")).toBeNull();
+    expect(safeHttpsExternalUrl("https://user:pass@example.com/plans")).toBeNull();
+    expect(safeHttpsExternalUrl("https://localhost:3000/cb", { rejectLoopback: true })).toBeNull();
+    expect(safeHttpsExternalUrl("https://127.0.0.1:3000/cb", { rejectLoopback: true })).toBeNull();
+    expect(safeHttpsExternalUrl("https://[::1]:3000/cb", { rejectLoopback: true })).toBeNull();
+
+    const unsafeNotice = describeProviderModelAccess(
+      provider({
+        modelAccess: {
+          state: "no-plan",
+          detail: "Add a plan.",
+          url: "javascript:alert(1)",
+        },
+      }),
+      { canSwitchAccount: true },
+    );
+    expect(unsafeNotice?.action).toBeNull();
   });
 });

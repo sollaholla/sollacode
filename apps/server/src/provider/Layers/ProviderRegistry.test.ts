@@ -383,6 +383,7 @@ function makeMutableServerSettingsService(
       ready: Effect.void,
       getSettings: Ref.get(settingsRef),
       getProviderApiKey: () => Effect.succeed(null),
+      createClaudeAccount: Effect.die("Unexpected Claude account creation"),
       updateSettings: (patch) =>
         Effect.gen(function* () {
           const current = yield* Ref.get(settingsRef);

@@ -157,5 +157,46 @@ export const makeProviderApiKeyAccounts = Effect.fn("makeProviderApiKeyAccounts"
       rollback,
     };
   });
-  return { resolve, prepare };
+
+  const prepareInstanceRemovals = (
+    settings: ServerSettings,
+    removedInstanceIds: ReadonlyArray<string>,
+  ): { readonly settings: ServerSettings; readonly commit: Effect.Effect<void> } => {
+    if (removedInstanceIds.length === 0 || !settings.providerApiKeyAccounts) {
+      return { settings, commit: Effect.void };
+    }
+    const remainingAccounts = { ...settings.providerApiKeyAccounts } as Record<
+      string,
+      NonNullable<ServerSettings["providerApiKeyAccounts"]>[ProviderInstanceId]
+    >;
+    const secretsToRemove: Array<readonly [string, string]> = [];
+    let pruned = false;
+    for (const removedId of removedInstanceIds) {
+      if (!Object.hasOwn(remainingAccounts, removedId)) continue;
+      const entry = remainingAccounts[removedId];
+      for (const account of entry?.accounts ?? []) {
+        secretsToRemove.push([removedId, account.credentialId]);
+      }
+      delete remainingAccounts[removedId];
+      pruned = true;
+    }
+    if (!pruned) {
+      return { settings, commit: Effect.void };
+    }
+    return {
+      settings: {
+        ...settings,
+        providerApiKeyAccounts: remainingAccounts as NonNullable<
+          ServerSettings["providerApiKeyAccounts"]
+        >,
+      },
+      commit: Effect.forEach(
+        secretsToRemove,
+        ([instanceId, credentialId]) => removeSecret(instanceId, credentialId),
+        { discard: true },
+      ),
+    };
+  };
+
+  return { resolve, prepare, prepareInstanceRemovals };
 });

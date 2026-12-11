@@ -17,6 +17,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
@@ -140,9 +141,14 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useVibeNavigationStore } from "../../vibeStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
-import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
+import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
+import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
+import {
+  providerNeedsAccountRepair,
+  type RequestProviderAccountAction,
+} from "../chat/providerAccountActions";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
-import { ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
+import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { PROVIDER_ICON_BY_PROVIDER } from "../chat/providerIconUtils";
 import { deriveProviderUsageReports, ProviderUsageBar } from "../chat/ProviderUsageBar";
@@ -151,6 +157,7 @@ import {
   useChatProviderAccountSwitch,
   type PendingClaudeAccountLogin,
 } from "../chat/useChatProviderAccountSwitch";
+import { useClaudeAccountManagement } from "../chat/useClaudeAccountManagement";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -275,6 +282,21 @@ function selectionSignature(selection: ModelSelection | null): string {
 
 function sameNullableSelection(left: ModelSelection | null, right: ModelSelection | null): boolean {
   return selectionSignature(left) === selectionSignature(right);
+}
+
+type VibeClaudeAccountTarget =
+  | "builder"
+  | "advisor"
+  | "reviewer"
+  | "release"
+  | "deploy"
+  | "releaseDialog"
+  | "deployDialog"
+  | "autoIntake";
+
+function roleAccountSelectionContext(role: string, environmentLabel: string | undefined) {
+  const host = environmentLabel ? notificationDisplayText(environmentLabel) : "this environment";
+  return `Choose an account for ${role} on ${host}. Select Apply to save the draft.`;
 }
 
 function TicketChatModeSetting({
@@ -443,8 +465,113 @@ function TicketChatModeSetting({
   );
 }
 
+/**
+ * Returns true when a single-line role subtitle is visually clipped by its box
+ * (`scrollWidth > clientWidth`), so a hover/focus tooltip can reveal the full text.
+ */
+export function isRoleSubtitleTruncated(
+  element: { readonly scrollWidth: number; readonly clientWidth: number } | null,
+): boolean {
+  return element !== null && element.scrollWidth > element.clientWidth;
+}
+
+function RoleModelSubtitle({ subtitle }: { readonly subtitle: string }) {
+  const subtitleRef = useRef<HTMLParagraphElement>(null);
+  const [isTruncated, setIsTruncated] = useState(false);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const isTruncatedRef = useRef(false);
+  const tooltipOpenRef = useRef(false);
+
+  const syncTruncation = useCallback(() => {
+    const truncated = isRoleSubtitleTruncated(subtitleRef.current);
+    if (truncated !== isTruncatedRef.current) {
+      isTruncatedRef.current = truncated;
+      setIsTruncated(truncated);
+    }
+    if (!truncated && tooltipOpenRef.current) {
+      tooltipOpenRef.current = false;
+      setTooltipOpen(false);
+    }
+    return truncated;
+  }, []);
+
+  useLayoutEffect(() => {
+    syncTruncation();
+    const element = subtitleRef.current;
+    if (!element) return;
+
+    let cancelled = false;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => {
+        if (!cancelled) syncTruncation();
+      });
+      observer.observe(element);
+    }
+
+    const handleResize = () => {
+      if (!cancelled) syncTruncation();
+    };
+    window.addEventListener("resize", handleResize);
+
+    if (typeof document !== "undefined" && "fonts" in document && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!cancelled) syncTruncation();
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [subtitle, syncTruncation]);
+
+  const handleOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      const nextVisible = nextOpen && syncTruncation();
+      if (nextVisible !== tooltipOpenRef.current) {
+        tooltipOpenRef.current = nextVisible;
+        setTooltipOpen(nextVisible);
+      }
+    },
+    [syncTruncation],
+  );
+
+  return (
+    <Tooltip open={tooltipOpen} onOpenChange={handleOpenChange}>
+      <TooltipTrigger
+        render={
+          <p
+            ref={subtitleRef}
+            data-slot="vibe-role-model-subtitle"
+            tabIndex={isTruncated ? 0 : undefined}
+            className={cn(
+              "max-md:wrap-anywhere md:truncate text-[11px] leading-tight text-muted-foreground",
+              isTruncated &&
+                "rounded-xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+            )}
+          />
+        }
+      >
+        {subtitle}
+      </TooltipTrigger>
+      <TooltipPopup
+        role="tooltip"
+        align="start"
+        side="top"
+        sideOffset={4}
+        className="max-w-72 whitespace-normal leading-snug"
+      >
+        {subtitle}
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function RoleModelCard({
   environmentId,
+  environmentLabel,
   role,
   subtitle,
   icon,
@@ -466,10 +593,14 @@ function RoleModelCard({
   onRevert,
   onSwitchProviderAccount,
   onSignInAccount,
+  addingAccount,
+  onAddAccount,
+  onRemoveAccount,
   onManageAccounts,
   onShowAccountSwitch,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string | undefined;
   readonly role: string;
   readonly subtitle: string;
   readonly icon: ReactNode;
@@ -489,9 +620,12 @@ function RoleModelCard({
   readonly onChangeDraft: (next: ModelSelection | null) => void;
   readonly onApply: () => void;
   readonly onRevert: () => void;
-  readonly onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onSwitchProviderAccount: RequestProviderAccountAction;
   readonly onSignInAccount: (instanceId: ProviderInstanceId) => void;
-  readonly onManageAccounts: () => void;
+  readonly addingAccount?: boolean;
+  readonly onAddAccount: (preferredModel: string) => Promise<boolean>;
+  readonly onRemoveAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onManageAccounts: (() => void) | undefined;
   readonly onShowAccountSwitch: () => void;
 }) {
   const currentSelection = draftSelection !== undefined ? draftSelection : savedSelection;
@@ -525,15 +659,19 @@ function RoleModelCard({
   const showPlaceholder = !isCustom && Boolean(placeholderLabel);
   const providerProblem =
     !showPlaceholder && activeProvider
-      ? activeProvider.auth.status === "unauthenticated"
-        ? "Sign in required"
-        : activeProvider.status === "error"
-          ? "Provider error"
-          : null
+      ? providerNeedsAccountRepair(activeProvider)
+        ? "Sign-in needs repair"
+        : activeProvider.auth.status === "unauthenticated"
+          ? "Sign in required"
+          : activeProvider.status === "error"
+            ? "Provider error"
+            : null
       : null;
 
   return (
     <div
+      data-slot="vibe-role-model-card"
+      data-role={role.toLowerCase()}
       className={cn(
         "flex min-w-0 flex-col gap-2 rounded-xl border px-3 py-2.5 shadow-2xs transition-colors",
         isDirty
@@ -544,7 +682,7 @@ function RoleModelCard({
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-[1_1_8rem] items-center gap-2">
           <span
             className={cn(
               "inline-flex size-6 shrink-0 items-center justify-center rounded-md border",
@@ -553,7 +691,7 @@ function RoleModelCard({
           >
             {icon}
           </span>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-semibold text-foreground">{role}</span>
               {!isCustom ? (
@@ -568,65 +706,66 @@ function RoleModelCard({
                 </span>
               ) : null}
             </div>
-            <p className="wrap-anywhere text-[11px] leading-tight text-muted-foreground">
-              {subtitle}
-            </p>
+            <RoleModelSubtitle subtitle={subtitle} />
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {isDirty ? (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={applying}
-                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-                onClick={onRevert}
-              >
-                <Undo2Icon className="size-3" />
-                Revert
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                disabled={applying}
-                className="h-6 px-2 text-[11px]"
-                onClick={onApply}
-              >
-                <CheckIcon className="size-3" />
-                Apply
-              </Button>
-            </>
-          ) : isCustom ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    type="button"
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={resetLabel}
-                    className="shrink-0 text-muted-foreground hover:text-foreground"
-                    onClick={() => onChangeDraft(null)}
-                  />
-                }
-              >
-                {resetIcon === "off" ? (
-                  <XIcon className="size-3.5" />
-                ) : (
-                  <RotateCcwIcon className="size-3" />
-                )}
-              </TooltipTrigger>
-              <TooltipPopup>{resetLabel}</TooltipPopup>
-            </Tooltip>
-          ) : null}
-        </div>
+        {isDirty || isCustom ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {isDirty ? (
+              <>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  disabled={applying}
+                  className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                  onClick={onRevert}
+                >
+                  <Undo2Icon className="size-3" />
+                  Revert
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  disabled={applying}
+                  className="h-6 px-2 text-[11px]"
+                  onClick={onApply}
+                >
+                  <CheckIcon className="size-3" />
+                  Apply
+                </Button>
+              </>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label={resetLabel}
+                      className="shrink-0 text-muted-foreground hover:text-foreground"
+                      onClick={() => onChangeDraft(null)}
+                    />
+                  }
+                >
+                  {resetIcon === "off" ? (
+                    <XIcon className="size-3.5" />
+                  ) : (
+                    <RotateCcwIcon className="size-3" />
+                  )}
+                </TooltipTrigger>
+                <TooltipPopup>{resetLabel}</TooltipPopup>
+              </Tooltip>
+            )}
+          </div>
+        ) : null}
       </div>
 
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <ProviderModelPicker
+          environmentId={environmentId}
           activeInstanceId={effectiveSelection.instanceId}
           model={effectiveSelection.model}
           lockedProvider={null}
@@ -671,9 +810,11 @@ function RoleModelCard({
             <ProviderAccountSwitcher
               providers={envProviders}
               activeInstanceId={effectiveSelection.instanceId}
+              triggerLabel={`${role} provider account`}
               activeSwitch={activeAccountSwitch}
               activeModel={effectiveSelection.model}
               environmentId={environmentId}
+              side="bottom"
               onSwitchUser={onSwitchProviderAccount}
               onUseAccount={(instanceId, model) => {
                 const nextSelection = selectAppModelWithHighEffort(
@@ -684,6 +825,10 @@ function RoleModelCard({
                 onChangeDraft(nextSelection);
               }}
               onSignInAccount={onSignInAccount}
+              addingAccount={addingAccount === true}
+              onAddAccount={() => onAddAccount(effectiveSelection.model)}
+              selectionContext={roleAccountSelectionContext(role, environmentLabel)}
+              onRemoveAccount={onRemoveAccount}
               onManageAccounts={onManageAccounts}
               onShowAccountSwitch={onShowAccountSwitch}
             />
@@ -1390,10 +1535,13 @@ export function VibeBoardPage({
   }>();
   const deployModelRoot = snapshot?.deployWorkspaceRoot ?? snapshot?.workspaceRoot;
   const draftDeploy = deployDraft?.root === deployModelRoot ? deployDraft?.selection : undefined;
-  const setDraftDeploy = (selection: ModelSelection | null | undefined) => {
-    if (selection === undefined) setDeployDraft(undefined);
-    else if (deployModelRoot) setDeployDraft({ root: deployModelRoot, selection });
-  };
+  const setDraftDeploy = useCallback(
+    (selection: ModelSelection | null | undefined) => {
+      if (selection === undefined) setDeployDraft(undefined);
+      else if (deployModelRoot) setDeployDraft({ root: deployModelRoot, selection });
+    },
+    [deployModelRoot],
+  );
   const [applyingModels, setApplyingModels] = useState(false);
   const [showShippedArchive, setShowShippedArchive] = useState(false);
 
@@ -1422,13 +1570,15 @@ export function VibeBoardPage({
   const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const createAutoTabRef = useRef<HTMLButtonElement | null>(null);
   const createManualTabRef = useRef<HTMLButtonElement | null>(null);
-  const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
+  const newClaudeAccountLoginRef =
+    useRef<PendingClaudeAccountLogin<VibeClaudeAccountTarget> | null>(null);
 
   useEffect(() => {
     setDraftBuilder(undefined);
     setDraftAdvisor(undefined);
     setDraftReviewer(undefined);
     setDraftRelease(undefined);
+    setDeployDraft(undefined);
     setShowShippedArchive(false);
     setRememberedAutoModel(readRememberedAutoIntakeModel(environmentId, projectId));
     setTagFilter(EMPTY_VIBE_TAG_FILTER);
@@ -1600,12 +1750,399 @@ export function VibeBoardPage({
   );
   const rolePresets = useMemo(() => buildVibeRolePresets(instanceEntries), [instanceEntries]);
 
+  const boardDiscoveryInstanceIds = useMemo(
+    () =>
+      envProviders
+        .filter((provider) => provider.enabled && provider.supportsAccountSwitch)
+        .map((provider) => provider.instanceId),
+    [envProviders],
+  );
   const accountSwitch = useChatProviderAccountSwitch({
     environmentId,
     providerStatuses: envProviders,
     activeProviderStatus: activeBuilderProvider,
+    discoverInstanceIds: boardDiscoveryInstanceIds,
     newClaudeAccountLoginRef,
   });
+  const [pendingClaudeTarget, setPendingClaudeTarget] =
+    useState<VibeClaudeAccountTarget>("builder");
+  const { requestProviderAccountSwitch } = accountSwitch;
+  const roleSwitchHandlers = useMemo<
+    Record<VibeClaudeAccountTarget, RequestProviderAccountAction>
+  >(() => {
+    const makeHandler =
+      (target: VibeClaudeAccountTarget): RequestProviderAccountAction =>
+      (instanceId, intent) => {
+        setPendingClaudeTarget(target);
+        requestProviderAccountSwitch(instanceId, intent);
+      };
+    return {
+      builder: makeHandler("builder"),
+      advisor: makeHandler("advisor"),
+      reviewer: makeHandler("reviewer"),
+      release: makeHandler("release"),
+      deploy: makeHandler("deploy"),
+      releaseDialog: makeHandler("releaseDialog"),
+      deployDialog: makeHandler("deployDialog"),
+      autoIntake: makeHandler("autoIntake"),
+    };
+  }, [requestProviderAccountSwitch]);
+  const requestRoleProviderAccountSwitch = useCallback(
+    (target: VibeClaudeAccountTarget): RequestProviderAccountAction => roleSwitchHandlers[target],
+    [roleSwitchHandlers],
+  );
+
+  const boardEnvironmentLabel =
+    useEnvironment(environmentId)?.label ?? config?.environment.label ?? null;
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const openProviderSettings = useCallback(() => {
+    void navigate({ to: "/settings/providers" });
+  }, [navigate]);
+  const manageProviderAccounts =
+    primaryEnvironmentId === environmentId ? openProviderSettings : undefined;
+
+  const releasePreviewAtom = useMemo(
+    () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
+    [environmentId, projectId],
+  );
+  const refreshReleasePreview = useAtomRefresh(releasePreviewAtom);
+
+  const applyingModelsCountRef = useRef(0);
+  const applyModelChanges = useCallback(
+    async (
+      patch: {
+        readonly modelSelection?: ModelSelection | null;
+        readonly advisorModelSelection?: ModelSelection | null;
+        readonly reviewerModelSelection?: ModelSelection | null;
+        readonly releaseModelSelection?: ModelSelection | null;
+        readonly deployModelSelection?: ModelSelection | null;
+      },
+      options?: {
+        readonly notifyRole?: "Release Agent" | "Deploy Agent";
+        readonly refreshReleasePreview?: boolean;
+      },
+    ) => {
+      const deployRoot = options?.notifyRole ? deployModelRoot : deployDraft?.root;
+      if (
+        (applyingModelsCountRef.current > 0 && !options?.notifyRole) ||
+        ("deployModelSelection" in patch && (!deployRoot || deployRoot !== deployModelRoot))
+      ) {
+        return;
+      }
+      applyingModelsCountRef.current += 1;
+      setApplyingModels(true);
+      try {
+        const result = await updateBoard({
+          environmentId,
+          input: {
+            projectId,
+            ...patch,
+            ...("deployModelSelection" in patch && deployRoot
+              ? { expectedWorkspaceRoot: deployRoot }
+              : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: options?.notifyRole
+              ? `Could not update ${options.notifyRole} model`
+              : "Could not save model changes",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
+        } else {
+          if ("modelSelection" in patch) setDraftBuilder(undefined);
+          if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
+          if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
+          if ("releaseModelSelection" in patch) setDraftRelease(undefined);
+          if ("deployModelSelection" in patch) {
+            if (options?.notifyRole) {
+              setDeployDraft((current) => (current?.root === deployRoot ? undefined : current));
+            } else {
+              setDeployDraft((current) => (current === deployDraft ? undefined : current));
+            }
+          }
+          if (options?.notifyRole) {
+            toastManager.add({
+              type: "success",
+              title: `Updated ${options.notifyRole} model`,
+            });
+          }
+          if (options?.refreshReleasePreview) {
+            refreshReleasePreview();
+          }
+        }
+      } finally {
+        applyingModelsCountRef.current = Math.max(0, applyingModelsCountRef.current - 1);
+        setApplyingModels(applyingModelsCountRef.current > 0);
+      }
+    },
+    [deployDraft, deployModelRoot, environmentId, projectId, refreshReleasePreview, updateBoard],
+  );
+
+  const handleClaudeAccountAddedAndSignedIn = useCallback(
+    (
+      instanceId: ProviderInstanceId,
+      model: string,
+      target: VibeClaudeAccountTarget | undefined,
+    ) => {
+      const nextSelection = createModelSelection(instanceId, model);
+      switch (target) {
+        case "advisor": {
+          const base =
+            (draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection) ??
+            effectiveBuilderSelection;
+          setDraftAdvisor(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "reviewer": {
+          setDraftReviewer(
+            selectAppModelWithHighEffort(effectiveReviewerSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+        case "release": {
+          const base =
+            (draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+            effectiveReviewerSelection;
+          setDraftRelease(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "releaseDialog": {
+          const base = board?.releaseModelSelection ?? effectiveReviewerSelection;
+          void applyModelChanges(
+            {
+              releaseModelSelection: selectAppModelWithHighEffort(
+                base,
+                nextSelection,
+                envProviders,
+              ),
+            },
+            { notifyRole: "Release Agent" },
+          );
+          break;
+        }
+        case "deploy": {
+          const base =
+            (draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+            board?.releaseModelSelection ??
+            effectiveReviewerSelection;
+          setDraftDeploy(selectAppModelWithHighEffort(base, nextSelection, envProviders));
+          break;
+        }
+        case "deployDialog": {
+          const base =
+            board?.deployModelSelection ??
+            board?.releaseModelSelection ??
+            effectiveReviewerSelection;
+          void applyModelChanges(
+            {
+              deployModelSelection: selectAppModelWithHighEffort(base, nextSelection, envProviders),
+            },
+            { notifyRole: "Deploy Agent", refreshReleasePreview: true },
+          );
+          break;
+        }
+        case "autoIntake": {
+          updateAutoIntakeModel(
+            selectAppModelWithHighEffort(effectiveAutoIntakeSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+        case "builder": {
+          setDraftBuilder(
+            selectAppModelWithHighEffort(effectiveBuilderSelection, nextSelection, envProviders),
+          );
+          break;
+        }
+      }
+    },
+    [
+      applyModelChanges,
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveAutoIntakeSelection,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+      envProviders,
+      updateAutoIntakeModel,
+    ],
+  );
+
+  const claudeAccounts = useClaudeAccountManagement({
+    environmentId,
+    scopeKey: projectId,
+    onAccountAddedAndSignedIn: handleClaudeAccountAddedAndSignedIn,
+    providerStatuses: envProviders,
+    providerAccountSwitch: accountSwitch.providerAccountSwitch,
+    newClaudeAccountLoginRef,
+    beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
+  });
+
+  const { addClaudeAccount } = claudeAccounts;
+  const triggerAddClaudeAccount = useCallback(
+    (target: VibeClaudeAccountTarget, preferredModel: string) =>
+      addClaudeAccount({ preferredModel, target }),
+    [addClaudeAccount],
+  );
+
+  const renderClaudeAccountsForTarget = useCallback(
+    (target: VibeClaudeAccountTarget) => (provider: ServerProvider, close: () => void) => {
+      const selection =
+        target === "advisor"
+          ? ((draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection) ??
+            effectiveBuilderSelection)
+          : target === "reviewer"
+            ? effectiveReviewerSelection
+            : target === "release"
+              ? ((draftRelease !== undefined ? draftRelease : board?.releaseModelSelection) ??
+                effectiveReviewerSelection)
+              : target === "releaseDialog"
+                ? (board?.releaseModelSelection ?? effectiveReviewerSelection)
+                : target === "deploy"
+                  ? ((draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection) ??
+                    board?.releaseModelSelection ??
+                    effectiveReviewerSelection)
+                  : target === "deployDialog"
+                    ? (board?.deployModelSelection ??
+                      board?.releaseModelSelection ??
+                      effectiveReviewerSelection)
+                    : target === "autoIntake"
+                      ? effectiveAutoIntakeSelection
+                      : effectiveBuilderSelection;
+      const roleLabel =
+        target === "advisor"
+          ? "Advisor"
+          : target === "reviewer"
+            ? "Reviewer"
+            : target === "release" || target === "releaseDialog"
+              ? "Release"
+              : target === "deploy" || target === "deployDialog"
+                ? "Deploy"
+                : target === "autoIntake"
+                  ? "Auto-route"
+                  : "Builder";
+      const savesImmediately =
+        target === "autoIntake" || target === "releaseDialog" || target === "deployDialog";
+      return (
+        <ClaudeAccountsPanel
+          providers={envProviders}
+          activeInstanceId={selection.instanceId}
+          activeModel={selection.model}
+          reauthInstanceId={provider.instanceId}
+          activeSwitch={accountSwitch.providerAccountSwitch}
+          environmentId={environmentId}
+          onUseAccount={(instanceId, model) =>
+            handleClaudeAccountAddedAndSignedIn(instanceId, model, target)
+          }
+          onSwitchUser={requestRoleProviderAccountSwitch(target)}
+          onSignInAccount={(instanceId) =>
+            void accountSwitch.beginProviderAccountSwitch(instanceId)
+          }
+          onAddAccount={() => triggerAddClaudeAccount(target, selection.model)}
+          addingAccount={claudeAccounts.addingClaudeAccount}
+          selectionContext={
+            savesImmediately
+              ? `Choose an account for ${roleLabel} on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`
+              : roleAccountSelectionContext(roleLabel, boardEnvironmentLabel ?? undefined)
+          }
+          onRemoveAccount={claudeAccounts.removeClaudeAccount}
+          onManageAccounts={manageProviderAccounts}
+          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+          close={close}
+        />
+      );
+    },
+    [
+      accountSwitch.beginProviderAccountSwitch,
+      accountSwitch.providerAccountSwitch,
+      accountSwitch.showProviderAccountSwitch,
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      claudeAccounts.addingClaudeAccount,
+      claudeAccounts.removeClaudeAccount,
+      boardEnvironmentLabel,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveAutoIntakeSelection,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+      envProviders,
+      environmentId,
+      handleClaudeAccountAddedAndSignedIn,
+      manageProviderAccounts,
+      requestRoleProviderAccountSwitch,
+      triggerAddClaudeAccount,
+    ],
+  );
+  const usageRoleSelections = useMemo<
+    ReadonlyArray<readonly [VibeClaudeAccountTarget, ModelSelection | null | undefined]>
+  >(
+    () => [
+      ["builder", effectiveBuilderSelection],
+      ["advisor", draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection],
+      ["reviewer", effectiveReviewerSelection],
+      ["release", draftRelease !== undefined ? draftRelease : board?.releaseModelSelection],
+      ["deploy", draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection],
+    ],
+    [
+      board?.advisorModelSelection,
+      board?.deployModelSelection,
+      board?.releaseModelSelection,
+      draftAdvisor,
+      draftDeploy,
+      draftRelease,
+      effectiveBuilderSelection,
+      effectiveReviewerSelection,
+    ],
+  );
+  const fallbackUsageHeaderTarget = useMemo<{
+    readonly target: VibeClaudeAccountTarget;
+    readonly selection: ModelSelection;
+  }>(() => {
+    const claudeRole = usageRoleSelections.find(([, selection]) => {
+      if (!selection) return false;
+      return (
+        envProviders.find((entry) => entry.instanceId === selection.instanceId)?.driver ===
+        "claudeAgent"
+      );
+    });
+    if (claudeRole && claudeRole[1]) {
+      return { target: claudeRole[0], selection: claudeRole[1] };
+    }
+    return { target: "builder", selection: effectiveBuilderSelection };
+  }, [effectiveBuilderSelection, envProviders, usageRoleSelections]);
+  const handleUsageSwitchUser = useCallback<RequestProviderAccountAction>(
+    (instanceId, intent) => {
+      const matchingRole = usageRoleSelections.find(
+        ([, selection]) => selection?.instanceId === instanceId,
+      );
+      const target = matchingRole ? matchingRole[0] : fallbackUsageHeaderTarget.target;
+      requestRoleProviderAccountSwitch(target)(instanceId, intent);
+    },
+    [fallbackUsageHeaderTarget.target, requestRoleProviderAccountSwitch, usageRoleSelections],
+  );
+  const renderUsageClaudeAccounts = useCallback(
+    (provider: ServerProvider, close: () => void) => {
+      const matchingRole = usageRoleSelections.find(
+        ([, selection]) => selection?.instanceId === provider.instanceId,
+      );
+      const target = matchingRole ? matchingRole[0] : fallbackUsageHeaderTarget.target;
+      return renderClaudeAccountsForTarget(target)(provider, close);
+    },
+    [fallbackUsageHeaderTarget.target, renderClaudeAccountsForTarget, usageRoleSelections],
+  );
+  const renderDialogClaudeAccounts = useMemo(
+    () => renderClaudeAccountsForTarget(pendingClaudeTarget),
+    [pendingClaudeTarget, renderClaudeAccountsForTarget],
+  );
 
   const handleRefreshProvider = useCallback(
     async (provider: ServerProvider) => {
@@ -1674,42 +2211,6 @@ export function VibeBoardPage({
     Number(reviewerDirty) +
     Number(releaseDirty) +
     Number(deployDirty);
-
-  async function applyModelChanges(patch: {
-    readonly modelSelection?: ModelSelection | null;
-    readonly advisorModelSelection?: ModelSelection | null;
-    readonly reviewerModelSelection?: ModelSelection | null;
-    readonly releaseModelSelection?: ModelSelection | null;
-    readonly deployModelSelection?: ModelSelection | null;
-  }) {
-    const deployRoot = deployDraft?.root;
-    if (
-      applyingModels ||
-      ("deployModelSelection" in patch && (!deployRoot || deployRoot !== deployModelRoot))
-    )
-      return;
-    setApplyingModels(true);
-    const result = await updateBoard({
-      environmentId,
-      input: {
-        projectId,
-        ...patch,
-        ...("deployModelSelection" in patch && deployRoot
-          ? { expectedWorkspaceRoot: deployRoot }
-          : {}),
-      },
-    });
-    setApplyingModels(false);
-    if (result._tag === "Success") {
-      if ("modelSelection" in patch) setDraftBuilder(undefined);
-      if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
-      if ("reviewerModelSelection" in patch) setDraftReviewer(undefined);
-      if ("releaseModelSelection" in patch) setDraftRelease(undefined);
-      if ("deployModelSelection" in patch) {
-        setDeployDraft((current) => (current === deployDraft ? undefined : current));
-      }
-    }
-  }
 
   const effectiveAllowedTags = useMemo(
     () => resolveVibeAllowedTags(board?.allowedTags),
@@ -2990,11 +3491,14 @@ export function VibeBoardPage({
                       environmentId={environmentId}
                       providers={envProviders}
                       activities={[]}
-                      selectedModelSelection={effectiveBuilderSelection}
+                      selectedModelSelection={fallbackUsageHeaderTarget.selection}
                       detailsSide="bottom"
                       onRefreshProvider={handleRefreshProvider}
-                      onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+                      onSwitchUser={handleUsageSwitchUser}
                       onUseReset={handleUseProviderReset}
+                      renderAccounts={renderUsageClaudeAccounts}
+                      activeSwitch={accountSwitch.providerAccountSwitch}
+                      onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                     />
                   ) : null}
                 </div>
@@ -3048,9 +3552,13 @@ export function VibeBoardPage({
               </div>
             ) : null}
 
-            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4">
+            <div
+              data-slot="vibe-role-model-grid"
+              className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4"
+            >
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Builder"
                 subtitle="Writes code and implements each item"
                 icon={<HammerIcon className="size-3.5" />}
@@ -3074,16 +3582,20 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftBuilder(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("builder")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("builder", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Advisor"
                 subtitle="Guides Builder on start & when grades stall"
                 icon={<CompassIcon className="size-3.5" />}
@@ -3110,16 +3622,20 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftAdvisor(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("advisor")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("advisor", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Reviewer"
                 subtitle="Independently grades every submitted round"
                 icon={<ShieldCheckIcon className="size-3.5" />}
@@ -3145,16 +3661,20 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftReviewer(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("reviewer")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("reviewer", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
 
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Release"
                 subtitle="Audits final merges, conflicts & version tags"
                 icon={<RocketIcon className="size-3.5" />}
@@ -3180,47 +3700,56 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftRelease(undefined)}
-                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("release")}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onManageAccounts={() => void navigate({ to: "/settings" })}
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("release", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
+                onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+              />
+
+              <RoleModelCard
+                environmentId={environmentId}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
+                role="Deploy"
+                subtitle="Runs workspace and release deployments"
+                icon={<CloudUploadIcon className="size-3.5" />}
+                accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
+                savedSelection={board.deployModelSelection ?? null}
+                draftSelection={draftDeploy}
+                fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
+                defaultTag="Same as Release"
+                resetLabel="Reset Deploy Agent to match Release model"
+                resetIcon="reset"
+                applying={applyingModels}
+                instanceEntries={instanceEntries}
+                envProviders={envProviders}
+                environmentSettings={environmentSettings}
+                activeAccountSwitch={accountSwitch.providerAccountSwitch}
+                onChangeDraft={setDraftDeploy}
+                onApply={() =>
+                  void applyModelChanges({
+                    deployModelSelection:
+                      draftDeploy !== undefined
+                        ? draftDeploy
+                        : (board.deployModelSelection ?? null),
+                  })
+                }
+                onRevert={() => setDraftDeploy(undefined)}
+                onSwitchProviderAccount={requestRoleProviderAccountSwitch("deploy")}
+                onSignInAccount={(instanceId) =>
+                  void accountSwitch.beginProviderAccountSwitch(instanceId)
+                }
+                addingAccount={claudeAccounts.addingClaudeAccount}
+                onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
+                onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
               />
             </div>
-
-            <RoleModelCard
-              environmentId={environmentId}
-              role="Deploy"
-              subtitle="Runs workspace and release deployments"
-              icon={<CloudUploadIcon className="size-3.5" />}
-              accentClassName="border-teal-500/25 bg-teal-500/10 text-teal-600 dark:text-teal-400"
-              savedSelection={board.deployModelSelection ?? null}
-              draftSelection={draftDeploy}
-              fallbackSelection={board.releaseModelSelection ?? effectiveReviewerSelection}
-              defaultTag="Same as Release"
-              resetLabel="Reset Deploy Agent to match Release model"
-              resetIcon="reset"
-              applying={applyingModels}
-              instanceEntries={instanceEntries}
-              envProviders={envProviders}
-              environmentSettings={environmentSettings}
-              activeAccountSwitch={accountSwitch.providerAccountSwitch}
-              onChangeDraft={setDraftDeploy}
-              onApply={() =>
-                void applyModelChanges({
-                  deployModelSelection:
-                    draftDeploy !== undefined ? draftDeploy : (board.deployModelSelection ?? null),
-                })
-              }
-              onRevert={() => setDraftDeploy(undefined)}
-              onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
-              onSignInAccount={(instanceId) =>
-                void accountSwitch.beginProviderAccountSwitch(instanceId)
-              }
-              onManageAccounts={() => void navigate({ to: "/settings" })}
-              onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-            />
 
             <TicketChatModeSetting
               key={JSON.stringify([environmentId, projectId])}
@@ -4097,6 +4626,19 @@ export function VibeBoardPage({
           deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
           deployPrompt={board?.deployPrompt ?? null}
           deployModelSelection={board?.deployModelSelection ?? null}
+          activeAccountSwitch={accountSwitch.providerAccountSwitch}
+          addingAccount={claudeAccounts.addingClaudeAccount}
+          environmentLabel={boardEnvironmentLabel}
+          onSwitchReleaseProviderAccount={requestRoleProviderAccountSwitch("releaseDialog")}
+          onSwitchDeployProviderAccount={requestRoleProviderAccountSwitch("deployDialog")}
+          onSignInAccount={(instanceId) =>
+            void accountSwitch.beginProviderAccountSwitch(instanceId)
+          }
+          onAddReleaseAccount={(model) => triggerAddClaudeAccount("releaseDialog", model)}
+          onAddDeployAccount={(model) => triggerAddClaudeAccount("deployDialog", model)}
+          onRemoveAccount={claudeAccounts.removeClaudeAccount}
+          onManageAccounts={manageProviderAccounts}
+          onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
           recentReleases={snapshot.recentReleases ?? []}
           failedDeployTotal={snapshot.failedDeployCount}
           activeDeployTotal={snapshot.activeDeployCount}
@@ -4297,23 +4839,18 @@ export function VibeBoardPage({
         </DialogContent>
       </Dialog>
 
-      {/* Provider account switch dialogs */}
-      <ProviderAccountSwitchConfirmation
-        open={accountSwitch.pendingProviderAccountSwitchInstanceId !== null}
-        environmentLabel={config?.environment.label ?? null}
-        authenticationPaused={false}
+      <ProviderAccountActionDialog
+        environmentId={environmentId}
+        environmentLabel={boardEnvironmentLabel}
+        providers={envProviders}
+        pending={accountSwitch.pendingProviderAccountAction}
         onClose={accountSwitch.clearPendingProviderAccountSwitch}
-        onConfirm={() => {
-          const targetId = accountSwitch.pendingProviderAccountSwitchInstanceId;
-          accountSwitch.clearPendingProviderAccountSwitch();
-          if (targetId) {
-            void accountSwitch.beginProviderAccountSwitch(targetId);
-          }
-        }}
+        onConfirm={accountSwitch.confirmProviderAccountSwitch}
+        renderClaudeAccounts={renderDialogClaudeAccounts}
       />
       {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
         <ProviderAccountSwitchOverlay
-          environmentLabel={config?.environment.label}
+          environmentLabel={boardEnvironmentLabel ?? undefined}
           state={accountSwitch.providerAccountSwitch}
           provider={
             envProviders.find(
@@ -4330,13 +4867,7 @@ export function VibeBoardPage({
               ? accountSwitch.openProviderAuthenticationLinkHere
               : undefined
           }
-          onRetry={() => {
-            if (accountSwitch.providerAccountSwitch) {
-              accountSwitch.retryProviderAccountSwitch(
-                accountSwitch.providerAccountSwitch.instanceId,
-              );
-            }
-          }}
+          onRetry={accountSwitch.retryProviderAccountSwitch}
           onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
         />
       ) : null}
@@ -4462,6 +4993,7 @@ export function VibeBoardPage({
                     </div>
                     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <ProviderModelPicker
+                        environmentId={environmentId}
                         activeInstanceId={effectiveAutoIntakeSelection.instanceId}
                         model={effectiveAutoIntakeSelection.model}
                         lockedProvider={null}
@@ -4470,7 +5002,7 @@ export function VibeBoardPage({
                         triggerVariant="outline"
                         triggerClassName="h-9 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         triggerAriaLabel="Auto-route model"
-                        onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
+                        onSwitchProviderAccount={requestRoleProviderAccountSwitch("autoIntake")}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveAutoIntakeSelection,
@@ -4506,7 +5038,8 @@ export function VibeBoardPage({
                         activeSwitch={accountSwitch.providerAccountSwitch}
                         activeModel={effectiveAutoIntakeSelection.model}
                         environmentId={environmentId}
-                        onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+                        triggerLabel="Auto-route provider account"
+                        onSwitchUser={requestRoleProviderAccountSwitch("autoIntake")}
                         onUseAccount={(instanceId, model) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveAutoIntakeSelection,
@@ -4518,7 +5051,13 @@ export function VibeBoardPage({
                         onSignInAccount={(instanceId) =>
                           void accountSwitch.beginProviderAccountSwitch(instanceId)
                         }
-                        onManageAccounts={() => void navigate({ to: "/settings" })}
+                        addingAccount={claudeAccounts.addingClaudeAccount}
+                        onAddAccount={() =>
+                          triggerAddClaudeAccount("autoIntake", effectiveAutoIntakeSelection.model)
+                        }
+                        selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                        onRemoveAccount={claudeAccounts.removeClaudeAccount}
+                        onManageAccounts={manageProviderAccounts}
                         onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
                       />
                     </div>

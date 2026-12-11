@@ -267,6 +267,8 @@ export function makeMuseNotifications(runtime: MuseHostRuntime) {
           };
           context.openItems.clear();
           context.streamedItems.clear();
+          context.pendingApprovals.clear();
+          context.pendingUserInputs.clear();
           context.retrySinceMs = null;
         }
         if (terminal === "cancelled" || wasInterrupted) {

@@ -1,5 +1,6 @@
 "use client";
 
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { isProviderDriverKind } from "@t3tools/shared/providerDriver";
 import { ChevronDownIcon, ExternalLinkIcon, Trash2Icon } from "lucide-react";
 import * as Arr from "effect/Array";
@@ -41,7 +42,8 @@ import {
   ProviderInstallPopover,
   ProviderUpdateAdvisoryPopover,
 } from "./ProviderInstanceActionPopovers";
-import { RedactedSensitiveText } from "./RedactedSensitiveText";
+import { providerNeedsAccountRepair } from "../chat/providerAccountActions";
+import { RedactedInlineText, RedactedSensitiveText } from "./RedactedSensitiveText";
 import {
   describeProviderStatus,
   describeProviderUpdateOutcome,
@@ -124,6 +126,7 @@ function ProviderAuthEmail(props: {
       {props.separator ? <span aria-hidden>·</span> : null}
       {props.prefix ? <span className="text-muted-foreground">{props.prefix}</span> : null}
       <RedactedSensitiveText
+        inline
         value={trimmed}
         ariaLabel="Toggle account email visibility"
         revealTooltip="Click to reveal email"
@@ -140,6 +143,7 @@ interface ProviderInstanceCardProps {
   readonly liveProvider: ServerProvider | undefined;
   readonly isExpanded: boolean;
   readonly onExpandedChange: (open: boolean) => void;
+  readonly onSelectClaudeAccount: (instanceId: ProviderInstanceId) => void;
   readonly onUpdate: (nextInstance: ProviderInstanceConfig) => void;
   /**
    * Pass `undefined` to hide the delete button entirely. Built-in default
@@ -213,6 +217,7 @@ export function ProviderInstanceCard({
   liveProvider,
   isExpanded,
   onExpandedChange,
+  onSelectClaudeAccount,
   onUpdate,
   onDelete,
   headerAction,
@@ -239,8 +244,11 @@ export function ProviderInstanceCard({
   // The server-reported status wins when present; otherwise fall back to
   // "disabled"/"warning" based on the local `enabled` flag so the dot
   // reflects the persisted intent even before the first probe completes.
-  const statusKey: ProviderStatusKey =
-    (liveProvider?.status as ProviderStatusKey | undefined) ?? (enabled ? "warning" : "disabled");
+  const statusKey: ProviderStatusKey = !enabled
+    ? "disabled"
+    : providerNeedsAccountRepair(liveProvider)
+      ? "warning"
+      : ((liveProvider?.status as ProviderStatusKey | undefined) ?? "warning");
   const statusStyle = PROVIDER_STATUS_STYLES[statusKey];
   const statusLabel = describeProviderStatus(statusKey);
   // A provider that is off is never probed, so "waiting for the server" would
@@ -426,23 +434,23 @@ export function ProviderInstanceCard({
     headerAction || onDelete ? (
       <span className="inline-flex shrink-0 items-center gap-2 max-md:gap-3 pointer-coarse:gap-3">
         {headerAction ? (
-          <span className="inline-flex size-6 shrink-0 items-center justify-center max-md:size-11 pointer-coarse:size-11">
+          <span className="inline-flex size-6 shrink-0 items-center justify-center">
             {headerAction}
           </span>
         ) : null}
         {onDelete ? (
-          <span className="inline-flex size-6 shrink-0 items-center justify-center max-md:size-11 pointer-coarse:size-11">
+          <span className="inline-flex size-6 shrink-0 items-center justify-center">
             <Tooltip>
               <TooltipTrigger
                 render={
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    className="size-6 rounded-sm p-0 text-muted-foreground max-md:size-11 pointer-coarse:size-11 hover:text-destructive"
+                    className="size-6 rounded-sm p-0 text-muted-foreground hover:text-destructive pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11"
                     onClick={() => setRemoveAccountConfirmOpen(true)}
                     aria-label={`Remove ${displayName} account`}
                   >
-                    <Trash2Icon className="size-3 max-md:size-4 pointer-coarse:size-4" />
+                    <Trash2Icon className="size-3" />
                   </Button>
                 }
               />
@@ -463,6 +471,7 @@ export function ProviderInstanceCard({
             <>
               {" "}
               <RedactedSensitiveText
+                inline
                 value={sensitiveAuthLabel}
                 ariaLabel="Toggle account label visibility"
                 revealTooltip="Click to reveal account label"
@@ -486,6 +495,7 @@ export function ProviderInstanceCard({
             <>
               {" "}
               <RedactedSensitiveText
+                inline
                 value={sensitiveAuthLabel}
                 ariaLabel="Toggle account label visibility"
                 revealTooltip="Click to reveal account label"
@@ -498,7 +508,7 @@ export function ProviderInstanceCard({
       {summary.detail ? (
         <>
           {" · "}
-          {summary.detail}
+          <RedactedInlineText text={summary.detail} />
         </>
       ) : null}
       {modelAccessUrl ? (
@@ -557,7 +567,7 @@ export function ProviderInstanceCard({
             {authRowNode}
             {updateOutcome?.tone === "error" ? (
               <p role="alert" className="text-[13px] leading-[1.45] text-destructive">
-                {updateOutcome.text}
+                <RedactedInlineText text={updateOutcome.text} />
               </p>
             ) : null}
           </div>
@@ -567,7 +577,7 @@ export function ProviderInstanceCard({
                 size="sm"
                 variant="ghost"
                 className={cn(
-                  "h-7 max-md:h-11 pointer-coarse:h-11 gap-1.5 px-2 max-md:px-3 pointer-coarse:px-3 text-xs text-muted-foreground hover:text-foreground",
+                  "h-7 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11",
                   usageOpen && "bg-surface-hover text-foreground",
                 )}
                 onClick={() =>
@@ -590,7 +600,7 @@ export function ProviderInstanceCard({
             <Button
               size="sm"
               variant="ghost"
-              className="h-7 max-md:h-11 pointer-coarse:h-11 gap-1 px-2 max-md:px-3 pointer-coarse:px-3 text-xs text-muted-foreground hover:text-foreground"
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground pointer-coarse:after:min-h-11"
               onClick={() => {
                 if (!isExpanded) setUsageOpen(false);
                 onExpandedChange(!isExpanded);
@@ -626,15 +636,16 @@ export function ProviderInstanceCard({
       <Collapsible open={isExpanded} onOpenChange={onExpandedChange}>
         <CollapsibleContent>
           <div id={detailsId} className="space-y-5 px-3 pb-4 pt-2 sm:px-4">
-            {signInCommand ? (
+            {enabled && (signInCommand || liveProvider?.supportsAccountSwitch === true) ? (
               <ProviderSettingsSignIn
-                command={signInCommand}
+                command={signInCommand ?? ""}
                 displayName={displayName}
                 driver={liveProvider?.driver ?? instance.driver}
                 instanceId={instanceId}
                 supportsAccountSwitch={liveProvider?.supportsAccountSwitch === true}
                 signedIn={isSignedIn}
                 provider={liveProvider ?? null}
+                onSelectClaudeAccount={onSelectClaudeAccount}
               />
             ) : null}
             {apiKeyAccounts}
@@ -777,7 +788,8 @@ export function ProviderInstanceCard({
               <AlertDialogTitle>Remove {displayName}?</AlertDialogTitle>
               <AlertDialogDescription>
                 This removes the {displayName} account from Solla Code settings. The {cliName} CLI
-                on {hostLabel ?? "this computer"} and your other {cliName} accounts are kept.
+                on {hostLabel ? notificationDisplayText(hostLabel) : "this computer"} and your other{" "}
+                {cliName} accounts are kept.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

@@ -16,7 +16,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   ServerSettings,
-  type ServerSettingsPatch,
+  ServerSettingsPatch,
 } from "@t3tools/contracts";
 import {
   type ClientSettingsPatch,
@@ -26,6 +26,11 @@ import {
   type UnifiedSettings,
 } from "@t3tools/contracts/settings";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { toastManager } from "../components/ui/toast";
 import { APP_STAGE_LABEL } from "~/branding";
 import { resolveSidebarV2Enabled } from "~/branding.logic";
 import { ensureLocalApi } from "~/localApi";
@@ -221,7 +226,7 @@ export function applyClientSettingsPatch(patch: ClientSettingsPatch): void {
 
 // ── Key sets for routing patches ─────────────────────────────────────
 
-const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettings.fields));
+const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettingsPatch.fields));
 
 export function splitEnvironmentSettingsPatch(patch: UnifiedSettingsPatch): {
   serverPatch: ServerSettingsPatch;
@@ -435,37 +440,46 @@ export function usePrimaryServerSettingsHydrated(): boolean {
   return useAtomValue(primaryServerConfigAtom) !== null;
 }
 
-/**
- * Returns an updater that routes each key to the correct backing store.
- *
- * Server keys are optimistically patched in atom-backed server state, then
- * persisted via RPC. Client keys go through client persistence.
- */
+/** Apply client settings in a combined edit only after the host accepts its part. */
 function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
   const persistServerSettings = useAtomCommand(
     serverEnvironment.updateSettings,
     "server settings update",
   );
-  const updateSettings = useCallback(
-    (patch: UnifiedSettingsPatch) => {
+  return useCallback(
+    async (
+      patch: UnifiedSettingsPatch,
+      options?: { readonly reportFailure?: boolean },
+    ): Promise<boolean> => {
       const { serverPatch, clientPatch } = splitEnvironmentSettingsPatch(patch);
-
       if (Object.keys(serverPatch).length > 0) {
-        if (environmentId) {
-          void persistServerSettings({
-            environmentId,
-            input: { patch: serverPatch },
-          });
+        const result = environmentId
+          ? await persistServerSettings({ environmentId, input: { patch: serverPatch } })
+          : null;
+        if (result?._tag !== "Success") {
+          if (
+            serverPatch.providerInstanceChanges !== undefined &&
+            options?.reportFailure !== false &&
+            !(result && isAtomCommandInterrupted(result))
+          ) {
+            const error = result ? squashAtomCommandFailure(result) : null;
+            toastManager.add({
+              type: "error",
+              title: "Could not save provider instance changes",
+              description:
+                error instanceof Error ? error.message : "Check the host connection and try again.",
+            });
+          }
+          return false;
         }
       }
       if (Object.keys(clientPatch).length > 0) {
         applyClientSettingsPatch(clientPatch);
       }
+      return true;
     },
     [environmentId, persistServerSettings],
   );
-
-  return updateSettings;
 }
 
 export function useUpdateEnvironmentSettings(environmentId: EnvironmentId) {

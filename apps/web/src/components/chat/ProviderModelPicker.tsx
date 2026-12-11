@@ -1,4 +1,6 @@
+import type { RequestProviderAccountAction } from "./providerAccountActions";
 import {
+  type EnvironmentId,
   type ProviderInstanceId,
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
@@ -56,9 +58,11 @@ export function canOpenModelPickerForSelection(input: {
 }
 
 export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
+  /** Where the usage readings shown above each account's models were recorded. */
+  environmentId?: EnvironmentId | undefined;
   /** Opens the provider's account screen from the picker's empty-pane notice. */
   onManageModelRestrictions?: () => void;
-  onSwitchProviderAccount?: (instanceId: ProviderInstanceId) => void;
+  onSwitchProviderAccount?: RequestProviderAccountAction | undefined;
   /**
    * The instance currently selected in the composer. Drives the trigger
    * icon, label and the default-highlighted combobox row.
@@ -279,6 +283,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       lockedProvider={props.lockedProvider}
       lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
       instanceEntries={props.instanceEntries}
+      {...(props.environmentId ? { environmentId: props.environmentId } : {})}
       {...(props.keybindings ? { keybindings: props.keybindings } : {})}
       modelOptionsByInstance={props.modelOptionsByInstance}
       terminalOpen={props.terminalOpen ?? false}

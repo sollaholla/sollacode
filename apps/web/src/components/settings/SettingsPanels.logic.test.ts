@@ -187,23 +187,13 @@ describe("buildProviderInstanceUpdatePatch", () => {
     } satisfies ProviderInstanceConfig;
 
     const patch = buildProviderInstanceUpdatePatch({
-      settings: {
-        ...DEFAULT_SERVER_SETTINGS,
-        providers: {
-          ...DEFAULT_SERVER_SETTINGS.providers,
-          codex: {
-            ...DEFAULT_SERVER_SETTINGS.providers.codex,
-            binaryPath: "/legacy/codex",
-          },
-        },
-      },
       instanceId,
       instance: nextInstance,
       driver: ProviderDriverKind.make("codex"),
       isDefault: true,
     });
 
-    expect(patch.providerInstances?.[instanceId]).toEqual(nextInstance);
+    expect(patch.providerInstanceChanges?.[instanceId]).toEqual(nextInstance);
     expect(patch.providers?.codex).toEqual(DEFAULT_SERVER_SETTINGS.providers.codex);
   });
 
@@ -218,14 +208,13 @@ describe("buildProviderInstanceUpdatePatch", () => {
     } satisfies ProviderInstanceConfig;
 
     const patch = buildProviderInstanceUpdatePatch({
-      settings: DEFAULT_SERVER_SETTINGS,
       instanceId,
       instance: nextInstance,
       driver: ProviderDriverKind.make("codex"),
       isDefault: false,
     });
 
-    expect(patch.providerInstances?.[instanceId]).toEqual(nextInstance);
+    expect(patch.providerInstanceChanges?.[instanceId]).toEqual(nextInstance);
     expect(patch.providers).toBeUndefined();
   });
 });

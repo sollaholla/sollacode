@@ -214,13 +214,18 @@ export function applyProviderInstanceSettings(
   >;
 
   return entries.map((entry) => {
-    const explicitInstance = settings.providerInstances?.[entry.instanceId];
+    const explicitInstance =
+      settings.providerInstances && Object.hasOwn(settings.providerInstances, entry.instanceId)
+        ? settings.providerInstances[entry.instanceId]
+        : undefined;
     const enabled = explicitInstance
       ? (explicitInstance.enabled ?? true)
       : entry.isDefault
         ? (legacyProviders[entry.driverKind]?.enabled ?? entry.enabled)
         : false;
-    return enabled === entry.enabled ? entry : { ...entry, enabled };
+    return enabled === entry.enabled && enabled === entry.snapshot.enabled
+      ? entry
+      : { ...entry, enabled, snapshot: { ...entry.snapshot, enabled } };
   });
 }
 
@@ -381,23 +386,4 @@ export function resolveProviderDriverKindForInstanceSelection(
     return matchedEntry.driverKind;
   }
   return undefined;
-}
-
-/**
- * The next free Claude login: an instance whose private config folder holds its
- * own credentials while sharing conversations with the other Claude logins.
- */
-export function nextClaudeAccountInstance(existingInstanceIds: ReadonlyArray<string>) {
-  const taken = new Set(existingInstanceIds);
-  let number = 2;
-  while (taken.has(`claude_account_${number}`)) number += 1;
-  const instanceId = ProviderInstanceId.make(`claude_account_${number}`);
-  return {
-    instanceId,
-    config: {
-      driver: ProviderDriverKind.make("claudeAgent"),
-      displayName: `Claude ${number}`,
-      config: { shadowHomePath: `~/.claude-accounts/${instanceId}` },
-    },
-  };
 }

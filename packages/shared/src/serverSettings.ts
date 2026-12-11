@@ -33,7 +33,9 @@ export function isModelSelectionProviderEnabled(
   settings: ServerSettings,
   selection: ModelSelection,
 ): boolean {
-  const instanceConfig = settings.providerInstances[selection.instanceId];
+  const instanceConfig = Object.hasOwn(settings.providerInstances, selection.instanceId)
+    ? settings.providerInstances[selection.instanceId]
+    : undefined;
   if (instanceConfig !== undefined) {
     return instanceConfig.enabled ?? true;
   }
@@ -144,6 +146,7 @@ export function applyServerSettingsPatch(
     backgroundActivity,
     orchestrator,
     providerApiKeyAccountAction: _writeOnlyProviderApiKeyAction,
+    providerInstanceChanges,
     ...patchForMerge
   } = patch;
   // Orchestrator API keys are write-only: they are carried by the patch so the
@@ -229,6 +232,16 @@ export function applyServerSettingsPatch(
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
   };
+  const changedProviderInstances =
+    providerInstanceChanges === undefined
+      ? undefined
+      : new Map(Object.entries(nextWithReplacementsBase.providerInstances));
+  if (changedProviderInstances && providerInstanceChanges) {
+    for (const [instanceId, config] of Object.entries(providerInstanceChanges)) {
+      if (config === null) changedProviderInstances.delete(instanceId);
+      else changedProviderInstances.set(instanceId, config);
+    }
+  }
   const normalizedBackgroundActivity = normalizeBackgroundActivitySettings(
     nextWithReplacementsBase.backgroundActivity,
   );
@@ -237,6 +250,9 @@ export function applyServerSettingsPatch(
   );
   const nextWithReplacements = {
     ...nextWithReplacementsBase,
+    ...(changedProviderInstances === undefined
+      ? {}
+      : { providerInstances: Object.fromEntries(changedProviderInstances) }),
     backgroundActivity: normalizedBackgroundActivity,
     automaticGitFetchInterval: resolvedBackgroundActivity.automaticGitFetchInterval,
     providerHealthRefreshInterval: resolvedBackgroundActivity.providerHealthRefreshInterval,

@@ -1,8 +1,8 @@
 import type { ProviderUsageResetOutcome } from "@t3tools/contracts";
 import { ExternalLinkIcon, RefreshCwIcon, UserRoundIcon } from "lucide-react";
-import { useState } from "react";
+import { type Ref, useState } from "react";
 import { randomUUID } from "../../../lib/utils";
-import { RedactedSensitiveText } from "../../settings/RedactedSensitiveText";
+import { RedactedInlineText, RedactedSensitiveText } from "../../settings/RedactedSensitiveText";
 import { Button } from "../../ui/button";
 import { UsageWindowProgressLine, useMinuteTick } from "./UsageWindowMeters";
 import {
@@ -36,6 +36,7 @@ export function ProviderUsageDetails({
   refreshError = null,
   onSwitchUser,
   switchAccountLabel = "Switch user",
+  switchAccountButtonRef,
   resetCredits = null,
   onUseReset,
   onDismissResetCredit,
@@ -56,6 +57,7 @@ export function ProviderUsageDetails({
   refreshError?: string | null;
   onSwitchUser?: () => void;
   switchAccountLabel?: string;
+  switchAccountButtonRef?: Ref<HTMLButtonElement>;
   resetCredits?: ProviderUsageResetCredits | null;
   externalUsageLink?: ProviderUsageExternalLink | null;
   onUseReset?: (
@@ -82,7 +84,9 @@ export function ProviderUsageDetails({
       pendingResetAttempt.idempotencyKey,
     ).then(
       (outcome) => {
-        onDismissResetCredit?.(pendingResetAttempt.credit);
+        if (outcome !== "nothingToReset") {
+          onDismissResetCredit?.(pendingResetAttempt.credit);
+        }
         setResetRequestState(usageResetOutcomeResult(outcome));
         setPendingResetAttempt(null);
       },
@@ -154,7 +158,12 @@ export function ProviderUsageDetails({
                 </button>
               ) : null}
               {onSwitchUser ? (
-                <button type="button" onClick={onSwitchUser} className={USAGE_CARD_ACTION_CLASS}>
+                <button
+                  type="button"
+                  ref={switchAccountButtonRef}
+                  onClick={onSwitchUser}
+                  className={USAGE_CARD_ACTION_CLASS}
+                >
                   <UserRoundIcon className="size-3" aria-hidden />
                   <span>{switchAccountLabel}</span>
                 </button>
@@ -194,11 +203,13 @@ export function ProviderUsageDetails({
               className="mt-2 rounded-[8px] border border-red-500/30 bg-red-500/8 px-2.5 py-1.5 text-[11px] text-red-700 leading-snug dark:text-red-300"
               role="alert"
             >
-              {refreshError}
+              <RedactedInlineText text={refreshError} />
             </p>
           ) : null}
           {message && hasUsage ? (
-            <p className="mt-2 text-[11.5px] text-muted-foreground leading-snug">{message}</p>
+            <p className="mt-2 text-[11.5px] text-muted-foreground leading-snug">
+              <RedactedInlineText text={message} />
+            </p>
           ) : null}
           {hasUsage ? (
             <ul className="mt-3 space-y-2" aria-label={`${name} usage windows`}>
@@ -270,10 +281,13 @@ export function ProviderUsageDetails({
             </ul>
           ) : (
             <p className="mt-3 rounded-[10px] border border-[var(--line)] border-dashed px-3 py-3 text-center text-[11.5px] text-muted-foreground leading-snug">
-              {message ??
-                (state === "unsupported"
-                  ? "This provider does not expose account usage."
-                  : "Usage has not been reported for this provider account yet.")}
+              {message ? (
+                <RedactedInlineText text={message} />
+              ) : state === "unsupported" ? (
+                "This provider does not expose account usage."
+              ) : (
+                "Usage has not been reported for this provider account yet."
+              )}
             </p>
           )}
         </>
@@ -308,7 +322,10 @@ export function ProviderUsageDetails({
                     </div>
                   </div>
                   {onUseReset ? (
-                    pendingResetAttempt?.credit === credit ? (
+                    pendingResetAttempt &&
+                    (pendingResetAttempt.credit.id !== null
+                      ? pendingResetAttempt.credit.id === credit.id
+                      : pendingResetAttempt.credit.title === credit.title) ? (
                       <div className="flex shrink-0 items-center gap-1">
                         <Button
                           type="button"

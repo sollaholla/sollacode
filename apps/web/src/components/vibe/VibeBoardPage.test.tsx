@@ -1,12 +1,18 @@
 // @vitest-environment happy-dom
 
 import {
-  VIBE_MAX_ITEM_ATTACHMENTS,
+  ProviderDriverKind,
   ProviderInstanceId,
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
   type ModelSelection,
+  type ProviderAccountSwitchState,
+  type ProviderApiKeyAccounts,
+  type ProviderInstanceConfig,
   type ProjectId,
+  type ServerProvider,
+  type ServerSettings,
   type ThreadId,
   type VibeBoardSnapshot,
   type VibeItem,
@@ -15,6 +21,7 @@ import {
   type VibeReview,
   type VibeTag,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
@@ -33,8 +40,18 @@ const fixture = vi.hoisted(() => ({
   refreshBoard: vi.fn(),
   configs: new Map<
     string,
-    { readonly providers: ReadonlyArray<never>; readonly environment: { readonly label: string } }
+    {
+      readonly providers: ReadonlyArray<ServerProvider>;
+      readonly environment: { readonly label: string };
+    }
   >(),
+  providerInstances: {} as Record<string, ProviderInstanceConfig>,
+  keyAccountsByEnvironment: new Map<string, ServerSettings["providerApiKeyAccounts"]>(),
+  updateProviderSettings: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  createClaudeAccount: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success",
+    value: { instanceId: ProviderInstanceId.make("claude_added") },
+  })),
   projects: [] as Array<{
     readonly environmentId: EnvironmentId;
     readonly id: ProjectId;
@@ -44,7 +61,11 @@ const fixture = vi.hoisted(() => ({
   }>,
   projectThreads: [] as Array<Record<string, unknown>>,
   updateBoard:
-    vi.fn<() => Promise<{ _tag: "Success"; value: VibeBoardSnapshot } | { _tag: "Failure" }>>(),
+    vi.fn<
+      (
+        _args?: unknown,
+      ) => Promise<{ _tag: "Success"; value: VibeBoardSnapshot } | { _tag: "Failure" }>
+    >(),
   renameTag: vi.fn(async () => ({ _tag: "Success" })),
   autoTag: vi.fn(async () => ({ _tag: "Success" })),
   autoIntake: vi.fn(async (_args?: unknown) => ({
@@ -52,6 +73,24 @@ const fixture = vi.hoisted(() => ({
     value: { threadId: "thread-intake-1" as ThreadId },
   })),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  startProviderAccountSwitch: vi.fn(
+    async (_args?: unknown): Promise<{ _tag: "Success"; value: ProviderAccountSwitchState }> => ({
+      _tag: "Success" as const,
+      value: {
+        id: "switch-1",
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: ProviderDriverKind.make("codex"),
+        status: "waiting_for_authentication" as const,
+        message: null,
+        authUrl: "https://example.com/auth",
+        previousAccountLabel: null,
+        currentAccountLabel: null,
+        startedAt: "2026-12-10T12:00:00.000Z",
+        updatedAt: "2026-12-10T12:00:00.000Z",
+      },
+    }),
+  ),
+  getProviderAccountSwitch: vi.fn(async () => ({ _tag: "Success" as const, value: null })),
   clearInterruptHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
@@ -79,9 +118,20 @@ vi.mock("../../hooks/useNowMinute", () => ({
 
 vi.mock("../../hooks/useSettings", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../hooks/useSettings")>()),
-  useEnvironmentSettings: () => ({
-    providers: {},
-  }),
+  useEnvironmentSettings: (
+    id: EnvironmentId,
+    select?: (
+      settings: Pick<ServerSettings, "providers" | "providerInstances" | "providerApiKeyAccounts">,
+    ) => unknown,
+  ) => {
+    const settings = {
+      providers: {} as ServerSettings["providers"],
+      providerInstances: fixture.providerInstances,
+      providerApiKeyAccounts: fixture.keyAccountsByEnvironment.get(id) ?? {},
+    };
+    return select ? select(settings) : settings;
+  },
+  useUpdateEnvironmentSettings: () => vi.fn(),
 }));
 
 vi.mock("../../state/entities", async (importOriginal) => ({
@@ -90,18 +140,40 @@ vi.mock("../../state/entities", async (importOriginal) => ({
   useThreadShellsForProjectRefs: () => fixture.projectThreads,
 }));
 
+vi.mock("../../state/environments", () => ({
+  useEnvironment: (id: EnvironmentId | null) => {
+    if (!id) return null;
+    const label = fixture.configs.get(id)?.environment.label;
+    return label ? { environmentId: id, label } : null;
+  },
+  usePrimaryEnvironmentId: () => null,
+}));
+
+vi.mock("../../state/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/session")>()),
+  usePreparedConnection: () => Option.none(),
+}));
+
 vi.mock("../../state/server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/server")>()),
   environmentServerConfigsAtom: fixture.configsAtom,
   serverEnvironment: {
     refreshProviders: { _tag: "refreshProviders" },
     consumeProviderUsageReset: { _tag: "consumeProviderUsageReset" },
+    updateSettings: { _tag: "updateSettings" },
+    createClaudeAccount: { _tag: "createClaudeAccount" },
+    startProviderAccountSwitch: { _tag: "startProviderAccountSwitch" },
+    getProviderAccountSwitch: { _tag: "getProviderAccountSwitch" },
+    openProviderAccountSwitchAuthLink: { _tag: "openProviderAccountSwitchAuthLink" },
+    submitProviderAccountSwitchCode: { _tag: "submitProviderAccountSwitchCode" },
+    cancelProviderAccountSwitch: { _tag: "cancelProviderAccountSwitch" },
   },
 }));
 
 vi.mock("../../state/vibe", () => ({
   vibeEnvironment: {
     board: () => fixture.boardAtom,
+    releasePreview: () => fixture.boardAtom,
     updateBoard: { _tag: "updateBoard" },
     createItem: { _tag: "createItem" },
     autoIntake: { _tag: "autoIntake" },
@@ -117,11 +189,15 @@ vi.mock("../../state/vibe", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: { readonly _tag?: string }) => {
+    if (cmd?._tag === "updateSettings") return fixture.updateProviderSettings;
+    if (cmd?._tag === "createClaudeAccount") return fixture.createClaudeAccount;
     if (cmd?._tag === "updateBoard") return fixture.updateBoard;
     if (cmd?._tag === "renameTag") return fixture.renameTag;
     if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
     if (cmd?._tag === "createItem") return fixture.createItem;
+    if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
+    if (cmd?._tag === "getProviderAccountSwitch") return fixture.getProviderAccountSwitch;
     if (cmd?._tag === "clearInterruptHold") return fixture.clearInterruptHold;
     return fixture.noopCommand;
   },
@@ -162,7 +238,7 @@ vi.mock("./VibeReleaseDialog", () => ({
 
 import { SidebarProvider } from "../ui/sidebar";
 import { TooltipProvider } from "../ui/tooltip";
-import { VibeBoardPage } from "./VibeBoardPage";
+import { isRoleSubtitleTruncated, VibeBoardPage } from "./VibeBoardPage";
 
 const ENV_ID = "env-1" as EnvironmentId;
 const PROJECT_ID = "proj-1" as ProjectId;
@@ -207,6 +283,8 @@ function makeItem(id: string, status: VibeItem["status"]): VibeItem {
 function makeSnapshot(overrides: {
   readonly status?: "running" | "paused";
   readonly autoDequeue?: boolean;
+  readonly builder?: ModelSelection;
+  readonly reviewer?: ModelSelection;
   readonly releaseApproval?: "auto" | "manual";
   readonly usesWorktrees?: boolean;
   readonly reuseChats?: boolean;
@@ -221,9 +299,9 @@ function makeSnapshot(overrides: {
       maxConcurrentAgents: 2,
       targetGrade: "A",
       maxReviewRounds: 6,
-      modelSelection: null,
+      modelSelection: overrides.builder ?? null,
       advisorModelSelection: null,
-      reviewerModelSelection: null,
+      reviewerModelSelection: overrides.reviewer ?? null,
       releaseModelSelection: null,
       releaseApproval: overrides.releaseApproval ?? "auto",
       targetBranch: null,
@@ -252,12 +330,12 @@ function renderBoard(container: HTMLDivElement) {
   const root = createRoot(container);
   return {
     root,
-    async render() {
+    async render(environmentId = ENV_ID) {
       await act(async () =>
         root.render(
           <TooltipProvider>
             <SidebarProvider className="h-full">
-              <VibeBoardPage environmentId={ENV_ID} projectId={PROJECT_ID} />
+              <VibeBoardPage environmentId={environmentId} projectId={PROJECT_ID} />
             </SidebarProvider>
           </TooltipProvider>,
         ),
@@ -289,6 +367,10 @@ describe("VibeBoardPage", () => {
       patchedGetAnimations = true;
     }
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
+    fixture.providerInstances = {};
+    fixture.keyAccountsByEnvironment.clear();
+    fixture.updateProviderSettings.mockClear();
+    fixture.createClaudeAccount.mockClear();
     fixture.updateBoard.mockReset();
     fixture.updateBoard.mockImplementation(async () => ({
       _tag: "Success",
@@ -305,6 +387,8 @@ describe("VibeBoardPage", () => {
     }));
     fixture.createItem.mockReset();
     fixture.createItem.mockImplementation(async () => ({ _tag: "Success" as const }));
+    fixture.startProviderAccountSwitch.mockClear();
+    fixture.getProviderAccountSwitch.mockClear();
     fixture.configs = new Map([[ENV_ID, { providers: [], environment: { label: "Studio Mac" } }]]);
     fixture.projects = [
       {
@@ -1778,6 +1862,346 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("opens ClaudeAccountsPanel from ProviderUsageBar for Claude and falls back to environment-scoped confirmation for Codex", async () => {
+    const claudePrimary: ServerProvider = {
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      displayName: "Claude",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      supportsAccountSwitch: true,
+      auth: { status: "authenticated", email: "work@example.com" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [
+        { slug: "claude-sonnet-4-6", name: "Sonnet 4.6", isCustom: false, capabilities: null },
+      ],
+      slashCommands: [],
+      skills: [],
+    };
+    const claudeSecondary: ServerProvider = {
+      ...claudePrimary,
+      instanceId: ProviderInstanceId.make("claude_2"),
+      displayName: "Claude 2",
+      auth: { status: "authenticated", email: "home@example.com" },
+    };
+    const codexProvider: ServerProvider = {
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      displayName: "Codex",
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      supportsAccountSwitch: true,
+      auth: { status: "authenticated", email: "dev@example.com" },
+      checkedAt: "2026-12-10T12:00:00.000Z",
+      models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+    };
+
+    const deepCode: ServerProvider = {
+      ...codexProvider,
+      instanceId: ProviderInstanceId.make("deepcode"),
+      driver: ProviderDriverKind.make("deepcode"),
+      displayName: "Deep Code",
+      auth: { status: "unauthenticated" },
+      models: [],
+    };
+    fixture.providerInstances = {
+      [claudeSecondary.instanceId]: {
+        driver: claudeSecondary.driver,
+        displayName: claudeSecondary.displayName,
+        config: {},
+      },
+    };
+
+    const REMOTE_ENV_ID = "env-remote" as EnvironmentId;
+    const savedKey = (name: string, id: string): ProviderApiKeyAccounts => ({
+      activeAccountId: null,
+      accounts: [{ id, name, credentialId: id, baseUrl: "https://example.com", keySuffix: "1234" }],
+    });
+    fixture.keyAccountsByEnvironment.set(ENV_ID, {
+      [deepCode.instanceId]: savedKey("Local key", "local"),
+    });
+    fixture.keyAccountsByEnvironment.set(REMOTE_ENV_ID, {
+      [deepCode.instanceId]: savedKey("Remote key", "remote"),
+    });
+    const remoteClaude: ServerProvider = { ...claudePrimary, auth: { status: "unauthenticated" } };
+    const remoteDeepCode = { ...deepCode, displayName: "Deep Code Work" };
+    fixture.configs = new Map([
+      [
+        ENV_ID,
+        {
+          providers: [codexProvider, claudePrimary, claudeSecondary, deepCode],
+          environment: { label: "Studio Mac" },
+        },
+      ],
+      [
+        REMOTE_ENV_ID,
+        {
+          providers: [codexProvider, remoteClaude, remoteDeepCode],
+          environment: { label: "Remote Workstation" },
+        },
+      ],
+    ]);
+    fixture.projects.push({ ...fixture.projects[0]!, environmentId: REMOTE_ENV_ID });
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    const clickByText = async (text: string) => {
+      const button = [...document.querySelectorAll("button")].find(
+        (el) => el.textContent?.trim() === text,
+      );
+      if (!button) throw new Error(`Missing button: ${text}`);
+      await act(async () => button.click());
+    };
+
+    try {
+      await render();
+
+      // 1. Clicking Claude usage badge -> Switch account opens ClaudeAccountsPanel (not confirmation dialog).
+      const claudeTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="claudeAgent"]',
+      );
+      expect(claudeTrigger).not.toBeNull();
+      await act(async () => claudeTrigger!.click());
+      await clickByText("Switch account");
+
+      expect(document.querySelector("[data-claude-accounts-panel]")).not.toBeNull();
+      expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
+      // Re-auth link is still available for the Claude account even though Builder is on Codex.
+      expect(document.body.textContent).toContain("Sign in to Claude with a different login");
+
+      const secondAccount = document.querySelector<HTMLButtonElement>(
+        '[data-claude-account="claude_2"] button[aria-label="Use account Claude 2"]',
+      );
+      expect(secondAccount).not.toBeNull();
+      await act(async () => secondAccount!.click());
+      expect(container.querySelector('[aria-label="Builder model"]')?.textContent).toContain(
+        "Sonnet 4.6",
+      );
+      expect(fixture.updateBoard).not.toHaveBeenCalled();
+      expect(fixture.startProviderAccountSwitch).not.toHaveBeenCalled();
+
+      const deepCodeTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="deepcode"]',
+      );
+      expect(deepCodeTrigger).not.toBeNull();
+      await act(async () => deepCodeTrigger!.click());
+      await clickByText("Switch account");
+      expect(document.body.textContent).toContain("Switch Deep Code account");
+      expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
+      const closeKeys = document.querySelector<HTMLButtonElement>(
+        '[role="dialog"] button[aria-label="Close"]',
+      );
+      expect(closeKeys).not.toBeNull();
+      await act(async () => closeKeys!.click());
+
+      // The Codex fallback stays on the board environment when connected peers exist.
+      const codexTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="codex"]',
+      );
+      expect(codexTrigger).not.toBeNull();
+      await act(async () => codexTrigger!.click());
+      await clickByText("Switch user");
+
+      expect(document.body.textContent).toContain("Sign out and switch provider account?");
+      expect(document.body.textContent).toContain("Studio Mac");
+      expect(document.body.textContent).not.toContain("Remote Workstation");
+
+      await clickByText("Sign out and continue");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { instanceId: codexProvider.instanceId, intent: "reauthenticate" },
+      });
+
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          builder: { instanceId: remoteClaude.instanceId, model: "claude-sonnet-4-6" },
+        }),
+      );
+      await render(REMOTE_ENV_ID);
+      expect(document.querySelector("[data-provider-account-switch-overlay]")).toBeNull();
+      const remoteCodexTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="codex"]',
+      );
+      expect(remoteCodexTrigger).not.toBeNull();
+      await act(async () => remoteCodexTrigger!.click());
+      await clickByText("Switch user");
+      expect(document.body.textContent).toContain("Remote Workstation");
+      await clickByText("Sign out and continue");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: { instanceId: codexProvider.instanceId, intent: "reauthenticate" },
+      });
+
+      fixture.startProviderAccountSwitch.mockResolvedValueOnce({
+        _tag: "Success",
+        value: {
+          id: "claude-first-login",
+          message: "Could not sign in",
+          previousAccountLabel: null,
+          currentAccountLabel: null,
+          startedAt: "2026-12-10T12:00:00.000Z",
+          updatedAt: "2026-12-10T12:00:00.000Z",
+          instanceId: remoteClaude.instanceId,
+          driver: remoteClaude.driver,
+          intent: "sign-in",
+          status: "failed",
+          authUrl: null,
+        },
+      });
+      const remoteClaudeTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="claudeAgent"]',
+      )!;
+      await act(async () => remoteClaudeTrigger.click());
+      await clickByText("Switch account");
+      expect(document.body.textContent).toContain("Builder on Remote Workstation");
+      expect(document.querySelector('[data-claude-account="claudeAgent"]')?.textContent).toContain(
+        "Signed out · Selected",
+      );
+      await clickByText("Sign in");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: { instanceId: remoteClaude.instanceId, intent: "sign-in" },
+      });
+      await clickByText("Try again");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: { instanceId: remoteClaude.instanceId, intent: "sign-in" },
+      });
+      expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
+
+      const remoteKeyTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="deepcode"]',
+      )!;
+      await act(async () => remoteKeyTrigger.click());
+      await clickByText("Switch account");
+      expect(document.body.textContent).toContain("Deep Code Work on Remote Workstation");
+      expect(document.body.textContent).toContain("Remote key");
+      expect(document.body.textContent).not.toContain("Local key");
+      await clickByText("Use this key");
+      expect(fixture.updateProviderSettings).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: {
+          patch: {
+            providerApiKeyAccountAction: {
+              action: "select",
+              instanceId: deepCode.instanceId,
+              id: "remote",
+            },
+          },
+        },
+      });
+      // Return to the local board with distinct Builder and Reviewer models.
+      const opus = {
+        slug: "claude-opus-4-6",
+        name: "Opus 4.6",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              type: "select" as const,
+              id: "reasoningEffort",
+              label: "Reasoning",
+              currentValue: "low",
+              options: [
+                { id: "low", label: "Low", isDefault: true },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
+      };
+      const claudeWithModels = { ...claudePrimary, models: [...claudePrimary.models, opus] };
+      const localConfig = fixture.configs.get(ENV_ID)!;
+      fixture.configs = new Map(fixture.configs).set(ENV_ID, {
+        ...localConfig,
+        providers: [claudeWithModels],
+      });
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          builder: { instanceId: claudePrimary.instanceId, model: "claude-sonnet-4-6" },
+          reviewer: { instanceId: claudePrimary.instanceId, model: opus.slug },
+        }),
+      );
+      await render(ENV_ID);
+      expect(
+        container.querySelector('button[aria-label="Builder provider account"]'),
+      ).not.toBeNull();
+      const reviewerTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reviewer provider account"]',
+      )!;
+      await act(async () => reviewerTrigger.click());
+      expect(document.body.textContent).toContain("Reviewer on Studio Mac");
+      await clickByText("Add account");
+      expect(fixture.createClaudeAccount).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {},
+      });
+
+      const addedId = ProviderInstanceId.make("claude_added");
+      fixture.providerInstances = {
+        ...fixture.providerInstances,
+        [addedId]: { driver: claudeWithModels.driver, displayName: "Claude 3", config: {} },
+      };
+      fixture.startProviderAccountSwitch.mockResolvedValueOnce({
+        _tag: "Success",
+        value: {
+          id: "added-account-login",
+          instanceId: addedId,
+          driver: claudeWithModels.driver,
+          status: "succeeded",
+          intent: "sign-in",
+          message: null,
+          authUrl: null,
+          previousAccountLabel: null,
+          currentAccountLabel: null,
+          startedAt: "2026-12-10T12:00:00.000Z",
+          updatedAt: "2026-12-10T12:00:00.000Z",
+        },
+      });
+      fixture.configs = new Map(fixture.configs).set(ENV_ID, {
+        ...localConfig,
+        providers: [
+          claudeWithModels,
+          { ...claudeWithModels, instanceId: addedId, displayName: "Claude 3" },
+        ],
+      });
+      await render(ENV_ID);
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { instanceId: addedId, intent: "sign-in" },
+      });
+      expect(container.querySelector('[aria-label="Reviewer model"]')?.textContent).toContain(
+        "Opus 4.6",
+      );
+      expect(container.querySelector('[aria-label="Builder model"]')?.textContent).toContain(
+        "Sonnet 4.6",
+      );
+      await clickByText("Apply");
+      expect(fixture.updateBoard.mock.calls.at(-1)?.[0]).toMatchObject({
+        environmentId: ENV_ID,
+        input: expect.objectContaining({
+          reviewerModelSelection: expect.objectContaining({
+            instanceId: addedId,
+            model: opus.slug,
+            options: [{ id: "reasoningEffort", value: "high" }],
+          }),
+        }),
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("hides unconfirmed paused review grades on board cards while showing confirmed grades", async () => {
     const pausedItemId = "vibe-item-paused" as VibeItemId;
     const confirmedItemId = "vibe-item-confirmed" as VibeItemId;
@@ -2219,6 +2643,218 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("places the Deploy role tile inside the responsive role grid alongside the other four roles", async () => {
+    for (const usesWorktrees of [true, false]) {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees }));
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const { render, unmount } = renderBoard(container);
+
+      try {
+        await render();
+
+        const grid = container.querySelector<HTMLElement>('[data-slot="vibe-role-model-grid"]');
+        expect(grid).not.toBeNull();
+        expect(grid?.className).toContain("grid-cols-1");
+        expect(grid?.className).toContain("md:grid-cols-2");
+        expect(grid?.className).toContain("xl:grid-cols-4");
+
+        const cards = [
+          ...container.querySelectorAll<HTMLElement>('[data-slot="vibe-role-model-card"]'),
+        ];
+        expect(cards.map((card) => card.getAttribute("data-role"))).toEqual([
+          "builder",
+          "advisor",
+          "reviewer",
+          "release",
+          "deploy",
+        ]);
+        for (const card of cards) {
+          expect(card.parentElement).toBe(grid);
+        }
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    }
+  });
+
+  it("shows a role subtitle tooltip on focus only when the subtitle is truncated and closes it when it fits", async () => {
+    expect(isRoleSubtitleTruncated({ scrollWidth: 260, clientWidth: 140 })).toBe(true);
+    expect(isRoleSubtitleTruncated({ scrollWidth: 140, clientWidth: 140 })).toBe(false);
+    expect(isRoleSubtitleTruncated({ scrollWidth: 120, clientWidth: 180 })).toBe(false);
+    expect(isRoleSubtitleTruncated(null)).toBe(false);
+
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+
+      const advisorSubtitle = container.querySelector<HTMLParagraphElement>(
+        '[data-role="advisor"] [data-slot="vibe-role-model-subtitle"]',
+      )!;
+      const builderSubtitle = container.querySelector<HTMLParagraphElement>(
+        '[data-role="builder"] [data-slot="vibe-role-model-subtitle"]',
+      )!;
+      expect(advisorSubtitle).not.toBeNull();
+      expect(builderSubtitle).not.toBeNull();
+      expect(advisorSubtitle.className).toContain("md:truncate");
+      expect(advisorSubtitle.className).toContain("max-md:wrap-anywhere");
+
+      // Fits without truncation: no tab stop and no tooltip when hovered/focused.
+      Object.defineProperty(builderSubtitle, "scrollWidth", { configurable: true, value: 120 });
+      Object.defineProperty(builderSubtitle, "clientWidth", { configurable: true, value: 180 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(builderSubtitle.hasAttribute("tabindex")).toBe(false);
+      await act(async () => {
+        builderSubtitle.dispatchEvent(new PointerEvent("pointerenter", { bubbles: true }));
+        builderSubtitle.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      });
+      expect(document.querySelector('[role="tooltip"]:not([data-closed])')).toBeNull();
+
+      // Truncated subtitle: becomes keyboard focusable and displays full description in tooltip.
+      Object.defineProperty(advisorSubtitle, "scrollWidth", { configurable: true, value: 260 });
+      Object.defineProperty(advisorSubtitle, "clientWidth", { configurable: true, value: 140 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(advisorSubtitle.getAttribute("tabindex")).toBe("0");
+
+      const originalMatches = advisorSubtitle.matches.bind(advisorSubtitle);
+      vi.spyOn(advisorSubtitle, "matches").mockImplementation(
+        (selector) => selector === ":focus-visible" || originalMatches(selector),
+      );
+      await act(async () => {
+        advisorSubtitle.focus();
+      });
+      expect(document.querySelector('[role="tooltip"]:not([data-closed])')?.textContent).toBe(
+        "Guides Builder on start & when grades stall",
+      );
+
+      // Once layout widens so the subtitle fits again, tooltip closes and tabIndex clears.
+      Object.defineProperty(advisorSubtitle, "scrollWidth", { configurable: true, value: 140 });
+      Object.defineProperty(advisorSubtitle, "clientWidth", { configurable: true, value: 140 });
+      await act(async () => {
+        window.dispatchEvent(new Event("resize"));
+      });
+      expect(document.querySelector('[role="tooltip"]:not([data-closed])')).toBeNull();
+      expect(advisorSubtitle.hasAttribute("tabindex")).toBe(false);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps the Deploy tile column-sized across desktop and tablet viewports and shows hover tooltips only for truncated subtitles",
+    async () => {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      await page.viewport(1280, 800);
+      await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      try {
+        await render();
+
+        const grid = container.querySelector<HTMLElement>('[data-slot="vibe-role-model-grid"]')!;
+        const cardByRole = (role: string) =>
+          container.querySelector<HTMLElement>(
+            `[data-slot="vibe-role-model-card"][data-role="${role}"]`,
+          )!;
+
+        const builderRect = cardByRole("builder").getBoundingClientRect();
+        const deployRect = cardByRole("deploy").getBoundingClientRect();
+        const gridRect = grid.getBoundingClientRect();
+        expect(Math.abs(deployRect.width - builderRect.width)).toBeLessThanOrEqual(1);
+        expect(deployRect.width).toBeLessThan(gridRect.width / 2);
+
+        // Constrain the board width (as when the app sidebar is open) so 4-column tiles
+        // truncate long subtitles with ellipsis while wide viewports let them fit.
+        const releaseSubtitle = container.querySelector<HTMLParagraphElement>(
+          '[data-role="release"] [data-slot="vibe-role-model-subtitle"]',
+        )!;
+        const deploySubtitle = container.querySelector<HTMLParagraphElement>(
+          '[data-role="deploy"] [data-slot="vibe-role-model-subtitle"]',
+        )!;
+        container.style.width = "920px";
+        await vi.waitFor(() => {
+          expect(releaseSubtitle.scrollWidth).toBeGreaterThan(releaseSubtitle.clientWidth);
+          expect(releaseSubtitle.getAttribute("tabindex")).toBe("0");
+        });
+
+        const releaseTooltip = page.getByRole("tooltip", {
+          name: "Audits final merges, conflicts & version tags",
+        });
+
+        // Hovering a truncated subtitle displays the full description in a tooltip.
+        await act(async () => userEvent.hover(releaseSubtitle));
+        await expect.element(releaseTooltip).toBeVisible();
+        await act(async () => userEvent.unhover(releaseSubtitle));
+        await expect.element(releaseTooltip).not.toBeInTheDocument();
+
+        // Focusing a truncated subtitle via keyboard navigation also displays the tooltip.
+        const reviewerButtons = [
+          ...cardByRole("reviewer").querySelectorAll<HTMLElement>("button, [tabindex='0']"),
+        ];
+        const lastReviewerFocusable = reviewerButtons.at(-1)!;
+        await act(async () => {
+          lastReviewerFocusable.focus();
+        });
+        await act(async () => userEvent.tab());
+        await expect.element(releaseSubtitle).toHaveFocus();
+        await expect.element(releaseTooltip).toBeVisible();
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await expect.element(releaseTooltip).not.toBeInTheDocument();
+
+        // At wide desktop width where subtitles fit without truncation, hovering opens no tooltip.
+        container.style.width = "1600px";
+        await page.viewport(1600, 800);
+        await vi.waitFor(() => {
+          expect(deploySubtitle.scrollWidth).toBeLessThanOrEqual(deploySubtitle.clientWidth);
+          expect(deploySubtitle.hasAttribute("tabindex")).toBe(false);
+        });
+        await act(async () => userEvent.hover(deploySubtitle));
+        expect(document.querySelector('[role="tooltip"]:not([data-closed])')).toBeNull();
+
+        // Tablet 2-column grid keeps Deploy matching the other tiles' column width.
+        container.style.width = "";
+        await page.viewport(900, 800);
+        await vi.waitFor(() => {
+          const tabletBuilder = cardByRole("builder").getBoundingClientRect();
+          const tabletDeploy = cardByRole("deploy").getBoundingClientRect();
+          const tabletGrid = grid.getBoundingClientRect();
+          expect(Math.abs(tabletDeploy.width - tabletBuilder.width)).toBeLessThanOrEqual(1);
+          expect(tabletDeploy.width).toBeLessThan(tabletGrid.width * 0.6);
+        });
+
+        // Mobile 1-column layout stacks cleanly and wraps subtitles without clipping.
+        await page.viewport(375, 812);
+        await act(async () =>
+          page.getByRole("button", { name: "Models and board settings" }).click(),
+        );
+        await vi.waitFor(() => {
+          const mobileBuilder = cardByRole("builder").getBoundingClientRect();
+          const mobileDeploy = cardByRole("deploy").getBoundingClientRect();
+          expect(mobileDeploy.width).toBeGreaterThan(250);
+          expect(Math.abs(mobileDeploy.width - mobileBuilder.width)).toBeLessThanOrEqual(1);
+          expect(releaseSubtitle.scrollWidth).toBeLessThanOrEqual(releaseSubtitle.clientWidth);
+        });
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 
   it("manages curated board tags, preserves legacy tag filtering/editing, and consolidates legacy tags", async () => {
     const legacyItem = {

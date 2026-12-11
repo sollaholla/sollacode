@@ -46,11 +46,13 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverGetConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverConsumeProviderUsageReset]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverStartProviderAccountSwitch]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverGetProviderAccountSwitch]: AuthOrchestrationReadScope,
-  [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverSubmitProviderAccountSwitchCode]: AuthOrchestrationOperateScope,
-  [WS_METHODS.serverCancelProviderAccountSwitch]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverStartProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverLegacyStartProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverCreateClaudeAccount]: AuthTerminalOperateScope,
+  [WS_METHODS.serverGetProviderAccountSwitch]: AuthTerminalOperateScope,
+  [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: AuthTerminalOperateScope,
+  [WS_METHODS.serverSubmitProviderAccountSwitchCode]: AuthTerminalOperateScope,
+  [WS_METHODS.serverCancelProviderAccountSwitch]: AuthTerminalOperateScope,
   [WS_METHODS.serverUpdateProvider]: AuthTerminalOperateScope,
   [WS_METHODS.serverUpdateServer]: AuthAccessWriteScope,
   [WS_METHODS.serverUpsertKeybinding]: AuthOrchestrationOperateScope,
@@ -333,6 +335,7 @@ const PRIVILEGED_ORCHESTRATOR_PATCH_KEYS = new Set<string>([
 export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPatch): boolean {
   if (
     patch.providerInstances !== undefined ||
+    patch.providerInstanceChanges !== undefined ||
     patch.providerApiKeyAccountAction !== undefined ||
     patch.threadModelPolicies !== undefined ||
     patch.archivedThreadAutoDelete !== undefined ||

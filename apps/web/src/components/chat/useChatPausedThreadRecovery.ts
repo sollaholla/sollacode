@@ -28,6 +28,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-provider-assignments";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { providerCanSwitchAccount } from "./providerAccountActions";
 import { useComposerDraftModelState, type DraftId } from "../../composerDraftStore";
 import { newMessageId } from "../../lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
@@ -562,8 +563,8 @@ export function useChatPausedThreadCard(input: UseChatPausedThreadCardInput) {
         paused: pausedSelection,
         draft: stagedSelection,
       }),
-      ...(pausedProvider?.supportsAccountSwitch === true
-        ? { onSignInAnother: () => requestProviderAccountSwitch(pausedProvider.instanceId) }
+      ...(providerCanSwitchAccount(pausedProvider)
+        ? { onSignInAnother: () => requestProviderAccountSwitch(pausedProvider!.instanceId) }
         : {}),
     };
   }, [

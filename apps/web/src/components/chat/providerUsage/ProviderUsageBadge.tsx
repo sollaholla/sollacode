@@ -1,14 +1,21 @@
 import type {
+  ProviderAccountSwitchState,
   ProviderInstanceId,
   ProviderUsageResetOutcome,
   ServerProvider,
 } from "@t3tools/contracts";
 import { ChevronLeftIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLatestRef } from "~/hooks/useLatestRef";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { isProviderUsageRefreshEligible } from "../../settings/providerUsageRefresh";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
+import {
+  providerAccountActionSurface,
+  providerCanSwitchAccount,
+  providerNeedsAccountRepair,
+} from "../providerAccountActions";
+import { isProviderAccountSwitchActive } from "../providerAccountSwitchState";
 import { ProviderInstanceIcon } from "../ProviderInstanceIcon";
 import { ProviderUsageDetails } from "./ProviderUsageDetails";
 import { UsageWindowElapsedOverlay, useMinuteTick } from "./UsageWindowMeters";
@@ -47,12 +54,28 @@ export function ProviderUsageBadgeDetails(props: {
    * usage, so a Claude login is picked the same way as from the composer.
    */
   readonly renderAccounts?: RenderProviderAccounts;
+  readonly activeSwitch?: ProviderAccountSwitchState | null;
+  readonly onShowAccountSwitch?: () => void;
+  readonly accountView?: { readonly open: boolean; readonly setOpen: (open: boolean) => void };
   /** Closes the popup this card sits in. */
   readonly onClose?: () => void;
 }) {
   const { summary, onRefreshProvider, onSwitchUser, onUseReset, onDismissResetCredit } = props;
-  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [localAccountsOpen, setLocalAccountsOpen] = useState(false);
+  const accountsOpen = props.accountView?.open ?? localAccountsOpen;
+  const setAccountsOpen = props.accountView?.setOpen ?? setLocalAccountsOpen;
+  const chooserRef = useRef<HTMLDivElement>(null);
+  const usageActionRef = useRef<HTMLButtonElement>(null);
+  const wasShowingAccounts = useRef(false);
+  useLayoutEffect(() => {
+    if (accountsOpen) chooserRef.current?.focus();
+    else if (wasShowingAccounts.current) usageActionRef.current?.focus();
+    wasShowingAccounts.current = accountsOpen;
+  }, [accountsOpen]);
   const { provider } = summary;
+  useEffect(() => {
+    setAccountsOpen(false);
+  }, [provider.instanceId, setAccountsOpen]);
   const name = providerUsageName(provider);
   const windows =
     provider.driver === "claudeAgent" ? claudePopupWindows(summary.windows) : summary.windows;
@@ -66,9 +89,18 @@ export function ProviderUsageBadgeDetails(props: {
   // 2026-09-12). A control that can only fail is not a control.
   const canRefresh =
     onRefreshProvider !== undefined && isProviderUsageRefreshEligible(summary.provider);
+  const staleCheckTimerRef = useRef<number | null>(null);
+  const clearStaleCheckTimer = () => {
+    if (staleCheckTimerRef.current !== null) {
+      window.clearTimeout(staleCheckTimerRef.current);
+      staleCheckTimerRef.current = null;
+    }
+  };
   useEffect(() => {
+    clearStaleCheckTimer();
     setRefreshError(null);
   }, [summary.reportedAt]);
+  useEffect(() => () => clearStaleCheckTimer(), []);
   // Read at await-resolution time, not render time: the closure above captures
   // the summary from the render that created it, which is by definition the
   // pre-refresh one.
@@ -76,18 +108,24 @@ export function ProviderUsageBadgeDetails(props: {
   const refreshUsage = async () => {
     if (!onRefreshProvider || !canRefresh || refreshInFlightRef.current) return;
     refreshInFlightRef.current = true;
+    clearStaleCheckTimer();
     setIsRefreshing(true);
     setRefreshError(null);
     // A refresh whose probe fails resolves successfully and re-publishes the
     // SAME reading with its old timestamp, so the button spun, the card did
-    // not move, and nothing said why. Compare the timestamp we started from.
+    // not move, and nothing said why. Compare after React commits the store update.
     const reportedAtBefore = summary.reportedAt;
     try {
       await onRefreshProvider(provider);
-      if (summaryReportedAtRef.current === reportedAtBefore && reportedAtBefore !== null) {
-        setRefreshError(
-          "The provider returned the same reading, so its usage is still as old as the timestamp above. Its CLI may not be reporting usage right now.",
-        );
+      if (reportedAtBefore !== null) {
+        staleCheckTimerRef.current = window.setTimeout(() => {
+          staleCheckTimerRef.current = null;
+          if (summaryReportedAtRef.current === reportedAtBefore) {
+            setRefreshError(
+              "The provider returned the same reading, so its usage is still as old as the timestamp above. Its CLI may not be reporting usage right now.",
+            );
+          }
+        }, 150);
       }
     } catch {
       setRefreshError(
@@ -99,17 +137,26 @@ export function ProviderUsageBadgeDetails(props: {
     }
   };
 
-  const renderAccounts = provider.driver === "claudeAgent" ? props.renderAccounts : undefined;
+  const canSwitchThisProvider = providerCanSwitchAccount(provider);
+  const renderAccounts =
+    providerAccountActionSurface(provider, "choose") === "claude"
+      ? props.renderAccounts
+      : undefined;
   if (renderAccounts && accountsOpen) {
     return (
       <div
+        ref={chooserRef}
+        role="region"
+        aria-label="Claude accounts"
+        tabIndex={-1}
         data-provider-usage-accounts
         className="flex max-h-[min(36rem,calc(100vh-2rem))] w-[min(21rem,calc(100vw-1rem))] flex-col gap-2 overflow-y-auto"
       >
         <button
           type="button"
+          aria-label="Back to usage details"
           onClick={() => setAccountsOpen(false)}
-          className="flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="relative flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
         >
           <ChevronLeftIcon className="size-3.5" aria-hidden />
           Usage
@@ -134,8 +181,21 @@ export function ProviderUsageBadgeDetails(props: {
           {...(summary.message ? { message: summary.message } : {})}
           resetCredits={summary.resetCredits ?? null}
           account={providerUsageAccount(provider)}
+          switchAccountButtonRef={usageActionRef}
           switchAccountLabel={
-            provider.driver === "deepcode" || renderAccounts ? "Switch account" : "Switch user"
+            props.activeSwitch &&
+            props.activeSwitch.instanceId === provider.instanceId &&
+            isProviderAccountSwitchActive(props.activeSwitch) &&
+            props.onShowAccountSwitch &&
+            !renderAccounts
+              ? "Finish signing in"
+              : provider.driver === "deepcode" || renderAccounts
+                ? "Switch account"
+                : providerNeedsAccountRepair(provider)
+                  ? "Repair sign-in"
+                  : provider.auth.status === "unauthenticated"
+                    ? "Sign in"
+                    : "Switch user"
           }
           externalUsageLink={providerUsageExternalLink(provider.driver)}
           isRefreshing={isRefreshing}
@@ -143,9 +203,19 @@ export function ProviderUsageBadgeDetails(props: {
           {...(canRefresh ? { onRefresh: () => void refreshUsage() } : {})}
           {...(renderAccounts
             ? { onSwitchUser: () => setAccountsOpen(true) }
-            : onSwitchUser
-              ? { onSwitchUser: () => onSwitchUser(provider.instanceId) }
-              : {})}
+            : props.activeSwitch &&
+                props.activeSwitch.instanceId === provider.instanceId &&
+                isProviderAccountSwitchActive(props.activeSwitch) &&
+                props.onShowAccountSwitch
+              ? {
+                  onSwitchUser: () => {
+                    props.onClose?.();
+                    props.onShowAccountSwitch?.();
+                  },
+                }
+              : onSwitchUser && canSwitchThisProvider
+                ? { onSwitchUser: () => onSwitchUser(provider.instanceId) }
+                : {})}
           {...(onUseReset
             ? {
                 onUseReset: (creditId: string | undefined, idempotencyKey: string) =>
@@ -168,10 +238,14 @@ export function ProviderUsageBadge({
   onUseReset,
   onDismissResetCredit,
   renderAccounts,
+  activeSwitch,
+  onShowAccountSwitch,
 }: {
   summary: ProviderUsageSummary;
   compactMetric: CompactProviderUsageMetric;
   renderAccounts?: RenderProviderAccounts;
+  activeSwitch?: ProviderAccountSwitchState | null;
+  onShowAccountSwitch?: () => void;
   detailsSide: "top" | "bottom";
   onRefreshProvider?: (provider: ServerProvider) => Promise<void>;
   onSwitchUser?: (instanceId: ProviderInstanceId) => void;
@@ -184,6 +258,11 @@ export function ProviderUsageBadge({
 }) {
   const nowMs = useMinuteTick();
   const [open, setOpen] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const setPopupOpen = (next: boolean) => {
+    if (!next) setAccountsOpen(false);
+    setOpen(next);
+  };
   const hoverCapable = useMediaQuery("(hover: hover) and (pointer: fine)");
   const triggerOpen = providerUsageBadgeTriggerOpen(hoverCapable);
   const { provider } = summary;
@@ -222,14 +301,14 @@ export function ProviderUsageBadge({
           compactPaceDelta === null ? "" : `, ${compactPaceDelta}`
         }`;
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={setPopupOpen}>
       <PopoverTrigger
-        openOnHover={triggerOpen.openOnHover}
+        openOnHover={triggerOpen.openOnHover && !accountsOpen}
         delay={150}
         closeDelay={150}
         aria-label={`Show ${usageDetailsLabel}; ${compactUsageLabel}: ${compactStatusWithPace}`}
         data-provider-usage-compact-driver={provider.driver}
-        className="flex min-h-6 shrink-0 items-center justify-center gap-1 rounded-full px-0.5 outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-1"
+        className="relative flex min-h-6 shrink-0 items-center justify-center gap-1 rounded-full px-0.5 outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring sm:gap-1.5 sm:px-1"
       >
         <ProviderInstanceIcon
           driverKind={provider.driver}
@@ -253,11 +332,7 @@ export function ProviderUsageBadge({
         </span>
         {compactUsedPercent !== null && compactRoundedUsedPercent !== null ? (
           <span
-            role="progressbar"
-            aria-label={`${compactUsageLabel} used`}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(compactUsedPercent)}
+            aria-hidden="true"
             // Narrowed rather than hidden below sm: the bar carries the pace
             // overlay, which the percentage alone does not say.
             className="relative h-1 w-5 overflow-hidden rounded-full bg-foreground/10 sm:w-8"
@@ -276,7 +351,7 @@ export function ProviderUsageBadge({
         align="start"
         side={detailsSide}
         sideOffset={8}
-        aria-label={usageDetailsLabel}
+        aria-label={accountsOpen ? "Claude account chooser" : usageDetailsLabel}
         className="border border-gold-500/30 bg-popover shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]"
       >
         <ProviderUsageBadgeDetails
@@ -288,7 +363,7 @@ export function ProviderUsageBadge({
                 // popup, so the popup has to get out of the way: left open it
                 // covers the very form it just sent the person to.
                 onSwitchUser: (instanceId: ProviderInstanceId) => {
-                  setOpen(false);
+                  setPopupOpen(false);
                   onSwitchUser(instanceId);
                 },
               }
@@ -296,7 +371,10 @@ export function ProviderUsageBadge({
           {...(onUseReset ? { onUseReset } : {})}
           {...(onDismissResetCredit ? { onDismissResetCredit } : {})}
           {...(renderAccounts ? { renderAccounts } : {})}
-          onClose={() => setOpen(false)}
+          {...(activeSwitch !== undefined ? { activeSwitch } : {})}
+          {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+          accountView={{ open: accountsOpen, setOpen: setAccountsOpen }}
+          onClose={() => setPopupOpen(false)}
         />
       </PopoverPopup>
     </Popover>

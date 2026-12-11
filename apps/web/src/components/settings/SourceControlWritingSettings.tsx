@@ -16,6 +16,7 @@ import {
   resolveAppModelSelectionState,
   selectAppModelWithHighEffort,
 } from "../../modelSelection";
+import { usePrimaryEnvironmentId } from "../../state/environments";
 import { primaryServerProvidersAtom } from "../../state/server";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -44,6 +45,7 @@ const MODE_OPTIONS: Record<SourceControlWritingStyleMode, { label: string; descr
 export function SourceControlWritingSettingsSection() {
   const settings = usePrimarySettings();
   const updateSettings = useUpdatePrimarySettings();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const serverProviders = useAtomValue(primaryServerProvidersAtom);
   const textGenerationCapableProviders = serverProviders.filter(
     (provider) => provider.runtimeCapabilities?.textGeneration !== false,
@@ -185,6 +187,7 @@ export function SourceControlWritingSettingsSection() {
           <div className="flex flex-wrap items-center justify-end gap-2">
             {usesDedicatedModel ? (
               <ProviderModelPicker
+                environmentId={primaryEnvironmentId ?? undefined}
                 activeInstanceId={activeSelection.instanceId}
                 model={activeSelection.model}
                 lockedProvider={null}

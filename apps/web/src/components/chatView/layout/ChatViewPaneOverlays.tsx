@@ -1,9 +1,8 @@
 import { PullRequestThreadDialog } from "../../PullRequestThreadDialog";
 import { ChatOverviewCollapsedToggle, ChatOverviewPanel } from "../../chat/ChatOverviewPanel";
-import { ProviderAccountSwitchConfirmation } from "../../chat/ProviderAccountSwitchConfirmation";
+import { ProviderAccountActionDialog } from "../../chat/ProviderAccountActionDialog";
 import { SwitchUsageLockedThreadsDialog } from "../../chat/SwitchUsageLockedThreadsDialog";
 import { ThreadPreviewMiniPlayer } from "../../preview/ThreadPreviewMiniPlayer";
-import { ProviderApiKeyAccountDialog } from "../../settings/ProviderApiKeyAccounts";
 import { EMPTY_OVERVIEW_SIDE_CHATS, EMPTY_OVERVIEW_TERMINALS } from "../chatViewTypes";
 import type { ChatViewActions } from "../useChatViewActions";
 import type { ChatViewRightPanel } from "../useChatViewRightPanel";
@@ -60,8 +59,8 @@ export function ChatViewPaneOverlays({
     isDraftHeroState,
     turnDiffSummaries,
     gitStatusQuery,
-    pendingProviderAccountSwitchInstanceId,
-    beginProviderAccountSwitch,
+    pendingProviderAccountAction,
+    confirmProviderAccountSwitch,
     clearPendingProviderAccountSwitch,
     visibleProviderStatus,
     activeThreadWorktreePath,
@@ -94,6 +93,7 @@ export function ChatViewPaneOverlays({
     setPendingUsageLockedSwitch,
     resumeUsageLockedChoices,
     applySimilarConfigChoices,
+    renderUsageClaudeAccounts,
   } = actions;
 
   return (
@@ -174,28 +174,16 @@ export function ChatViewPaneOverlays({
         )
       ) : null}
 
-      {pendingProviderAccountSwitchInstanceId !== null &&
-      providerStatuses.find(
-        (provider) => provider.instanceId === pendingProviderAccountSwitchInstanceId,
-      )?.driver === "deepcode" ? (
-        <ProviderApiKeyAccountDialog
-          environmentId={environmentId}
-          instanceId={pendingProviderAccountSwitchInstanceId}
-          onClose={clearPendingProviderAccountSwitch}
-        />
-      ) : (
-        <ProviderAccountSwitchConfirmation
-          open={pendingProviderAccountSwitchInstanceId !== null}
-          environmentLabel={activeEnvironment?.label ?? null}
-          authenticationPaused={activeProviderAuthenticationPaused}
-          onClose={clearPendingProviderAccountSwitch}
-          onConfirm={() => {
-            const instanceId = pendingProviderAccountSwitchInstanceId;
-            clearPendingProviderAccountSwitch();
-            if (instanceId) void beginProviderAccountSwitch(instanceId);
-          }}
-        />
-      )}
+      <ProviderAccountActionDialog
+        environmentId={environmentId}
+        environmentLabel={activeEnvironment?.label ?? null}
+        pending={pendingProviderAccountAction}
+        providers={providerStatuses}
+        authenticationPaused={activeProviderAuthenticationPaused}
+        onClose={clearPendingProviderAccountSwitch}
+        onConfirm={confirmProviderAccountSwitch}
+        renderClaudeAccounts={renderUsageClaudeAccounts}
+      />
 
       <SwitchUsageLockedThreadsDialog
         open={pendingUsageLockedSwitch !== null && pendingUsageLockedSwitch.threads.length > 0}

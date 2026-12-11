@@ -1,5 +1,6 @@
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   ProviderDriverKind,
@@ -7,6 +8,7 @@ import {
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
+  type ProviderAccountSwitchState,
   type ProviderInstanceId,
   type ServerProvider,
   type ThreadId,
@@ -75,6 +77,8 @@ import { VibeCollapsibleText } from "./VibeCollapsibleText";
 import { ReleaseHistoryRow, VibeReleaseHistoryPages } from "./VibeReleaseHistory";
 import { VibeRepositoryPicker } from "./VibeRepositoryPicker";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
+import { ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
 import {
@@ -605,6 +609,17 @@ export function VibeReleaseDialog({
   tagStyles,
   onInspectItem,
   onOpenThread,
+  activeAccountSwitch,
+  addingAccount,
+  environmentLabel,
+  onSwitchReleaseProviderAccount,
+  onSwitchDeployProviderAccount,
+  onSignInAccount,
+  onAddReleaseAccount,
+  onAddDeployAccount,
+  onRemoveAccount,
+  onManageAccounts,
+  onShowAccountSwitch,
 }: {
   readonly open: boolean;
   readonly initialHistoryReleaseId?: VibeReleaseId | undefined;
@@ -633,6 +648,19 @@ export function VibeReleaseDialog({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly activeAccountSwitch?: ProviderAccountSwitchState | null | undefined;
+  readonly addingAccount?: boolean | undefined;
+  readonly environmentLabel?: string | null | undefined;
+  readonly onSwitchReleaseProviderAccount?: RequestProviderAccountAction | undefined;
+  readonly onSwitchDeployProviderAccount?: RequestProviderAccountAction | undefined;
+  readonly onSignInAccount?: ((instanceId: ProviderInstanceId) => void) | undefined;
+  readonly onAddReleaseAccount?: ((preferredModel: string) => Promise<boolean>) | undefined;
+  readonly onAddDeployAccount?: ((preferredModel: string) => Promise<boolean>) | undefined;
+  readonly onRemoveAccount?:
+    | ((instanceId: ProviderInstanceId) => void | Promise<unknown>)
+    | undefined;
+  readonly onManageAccounts?: (() => void) | undefined;
+  readonly onShowAccountSwitch?: (() => void) | undefined;
 }) {
   const idPrefix = useId();
   const currentTabId = `${idPrefix}-tab-current`;
@@ -1933,14 +1961,16 @@ export function VibeReleaseDialog({
                   {effectiveDeploySelection && instanceEntries && envProviders ? (
                     <div className="flex min-w-0 items-center gap-1.5">
                       <ProviderModelPicker
+                        environmentId={environmentId}
                         activeInstanceId={effectiveDeploySelection.instanceId}
                         model={effectiveDeploySelection.model}
                         lockedProvider={null}
                         instanceEntries={instanceEntries}
                         modelOptionsByInstance={deployModelOptionsByInstance}
                         triggerVariant="outline"
-                        triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs sm:h-8"
+                        triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
                         triggerAriaLabel="Deploy Agent model"
+                        onSwitchProviderAccount={onSwitchDeployProviderAccount}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveDeploySelection,
@@ -1959,7 +1989,7 @@ export function VibeReleaseDialog({
                         modelOptions={effectiveDeploySelection.options}
                         allowPromptInjectedEffort={false}
                         triggerVariant="outline"
-                        triggerClassName="h-9 shrink-0 bg-background/80 text-xs sm:h-8"
+                        triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
                         onModelOptionsChange={(nextOptions) => {
                           void handleSaveDeployModel(
                             createModelSelection(
@@ -1970,6 +2000,38 @@ export function VibeReleaseDialog({
                           );
                         }}
                       />
+                      {onSwitchDeployProviderAccount ? (
+                        <ProviderAccountSwitcher
+                          providers={envProviders}
+                          activeInstanceId={effectiveDeploySelection.instanceId}
+                          activeSwitch={activeAccountSwitch ?? null}
+                          activeModel={effectiveDeploySelection.model}
+                          environmentId={environmentId}
+                          side="bottom"
+                          triggerLabel="Deploy Agent provider account"
+                          onSwitchUser={onSwitchDeployProviderAccount}
+                          onUseAccount={(instanceId, model) => {
+                            const nextSelection = selectAppModelWithHighEffort(
+                              effectiveDeploySelection,
+                              createModelSelection(instanceId, model),
+                              envProviders,
+                            );
+                            void handleSaveDeployModel(nextSelection);
+                          }}
+                          {...(onSignInAccount ? { onSignInAccount } : {})}
+                          {...(onAddDeployAccount
+                            ? {
+                                addingAccount: addingAccount === true,
+                                onAddAccount: () =>
+                                  onAddDeployAccount(effectiveDeploySelection.model),
+                              }
+                            : {})}
+                          selectionContext={`Choose an account for Deploy on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                          {...(onRemoveAccount ? { onRemoveAccount } : {})}
+                          {...(onManageAccounts ? { onManageAccounts } : {})}
+                          {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                        />
+                      ) : null}
                     </div>
                   ) : (
                     <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">
@@ -2355,7 +2417,7 @@ export function VibeReleaseDialog({
                         disabled={busy}
                         onClick={() => void handleToggleReleaseReview(!effectiveAutoReleaseReview)}
                         className={cn(
-                          "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                          "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           effectiveAutoReleaseReview
                             ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
                             : "border-border bg-muted text-muted-foreground",
@@ -2370,14 +2432,16 @@ export function VibeReleaseDialog({
                     envProviders ? (
                       <div className="flex min-w-0 items-center gap-1.5">
                         <ProviderModelPicker
+                          environmentId={environmentId}
                           activeInstanceId={effectiveReleaseSelection.instanceId}
                           model={effectiveReleaseSelection.model}
                           lockedProvider={null}
                           instanceEntries={instanceEntries}
                           modelOptionsByInstance={releaseModelOptionsByInstance}
                           triggerVariant="outline"
-                          triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs sm:h-8"
+                          triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
                           triggerAriaLabel="Release Agent model"
+                          onSwitchProviderAccount={onSwitchReleaseProviderAccount}
                           onInstanceModelChange={(
                             instanceId: ProviderInstanceId,
                             model: string,
@@ -2401,7 +2465,7 @@ export function VibeReleaseDialog({
                           modelOptions={effectiveReleaseSelection.options}
                           allowPromptInjectedEffort={false}
                           triggerVariant="outline"
-                          triggerClassName="h-9 shrink-0 bg-background/80 text-xs sm:h-8"
+                          triggerClassName="h-9 shrink-0 bg-background/80 text-xs pointer-coarse:after:min-h-11 sm:h-8"
                           onModelOptionsChange={(nextOptions) => {
                             void handleSaveReleaseModel(
                               createModelSelection(
@@ -2412,6 +2476,38 @@ export function VibeReleaseDialog({
                             );
                           }}
                         />
+                        {onSwitchReleaseProviderAccount ? (
+                          <ProviderAccountSwitcher
+                            providers={envProviders}
+                            activeInstanceId={effectiveReleaseSelection.instanceId}
+                            activeSwitch={activeAccountSwitch ?? null}
+                            activeModel={effectiveReleaseSelection.model}
+                            environmentId={environmentId}
+                            side="bottom"
+                            triggerLabel="Release Agent provider account"
+                            onSwitchUser={onSwitchReleaseProviderAccount}
+                            onUseAccount={(instanceId, model) => {
+                              const nextSelection = selectAppModelWithHighEffort(
+                                effectiveReleaseSelection,
+                                createModelSelection(instanceId, model),
+                                envProviders,
+                              );
+                              void handleSaveReleaseModel(nextSelection);
+                            }}
+                            {...(onSignInAccount ? { onSignInAccount } : {})}
+                            {...(onAddReleaseAccount
+                              ? {
+                                  addingAccount: addingAccount === true,
+                                  onAddAccount: () =>
+                                    onAddReleaseAccount(effectiveReleaseSelection.model),
+                                }
+                              : {})}
+                            selectionContext={`Choose an account for Release on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
+                            {...(onRemoveAccount ? { onRemoveAccount } : {})}
+                            {...(onManageAccounts ? { onManageAccounts } : {})}
+                            {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
+                          />
+                        ) : null}
                       </div>
                     ) : (
                       <div className="flex h-9 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8">

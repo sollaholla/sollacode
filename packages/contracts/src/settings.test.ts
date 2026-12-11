@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
 
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
@@ -371,6 +372,18 @@ describe("ServerSettings.sourceControlWritingStyle", () => {
 });
 
 describe("ServerSettingsPatch.providerInstances", () => {
+  it("drops a scoped edit when decoding with the legacy patch schema", () => {
+    // Before scoped mutations, the patch contained only the whole-map field.
+    const legacyFields = Struct.omit(ServerSettingsPatch.fields, ["providerInstanceChanges"]);
+    const decodeLegacy = Schema.decodeUnknownSync(Schema.Struct(legacyFields));
+    const scopedEdit = {
+      providerInstanceChanges: { claude_2: null },
+    };
+    expect(decodeServerSettingsPatch(scopedEdit).providerInstanceChanges).toEqual(
+      scopedEdit.providerInstanceChanges,
+    );
+    expect(decodeLegacy(scopedEdit)).toEqual({});
+  });
   it("treats providerInstances as an optional whole-map replacement", () => {
     const patch = decodeServerSettingsPatch({});
     expect(patch.providerInstances).toBeUndefined();

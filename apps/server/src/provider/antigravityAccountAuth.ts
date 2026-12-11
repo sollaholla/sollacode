@@ -17,7 +17,7 @@ import { reapStaleSollaAgyAuthProcesses } from "./antigravityOrphans.ts";
 import { parseAntigravityAccountUsage, type AntigravityAccountUsage } from "./antigravityUsage.ts";
 import type {
   ProviderAccountAuthStatus,
-  ProviderInteractiveAccountAuthCapability,
+  ProviderPtyInteractiveAccountAuthCapability,
 } from "./ProviderDriver.ts";
 
 const decodeOnboarding = Schema.decodeUnknownEffect(
@@ -256,7 +256,7 @@ export function antigravityAuthScreen(output: string) {
   const text = output
     // Native terminal output contains ANSI escape/control sequences.
     // eslint-disable-next-line no-control-regex
-    .replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
     // Discard an unfinished OSC frame so its partial href cannot become a plain-text URL.
     // eslint-disable-next-line no-control-regex
     .replace(/\x1b\][^\x07\x1b]*(?:\x1b)?$/, "")
@@ -270,12 +270,23 @@ export function antigravityAuthScreen(output: string) {
     (match) => match[0],
   );
   const url =
-    [...hyperlinks, ...plainUrls].find(
-      (candidate) =>
-        candidate.startsWith("https://") &&
-        /oauth|authorize|auth\//i.test(candidate) &&
-        URL.canParse(candidate),
-    ) ?? null;
+    [...hyperlinks, ...plainUrls].find((candidate) => {
+      if (!candidate.startsWith("https://") || !/oauth|authorize|auth\//i.test(candidate)) {
+        return false;
+      }
+      try {
+        const parsed = new URL(candidate);
+        const host = parsed.hostname.toLowerCase();
+        return (
+          parsed.protocol === "https:" &&
+          !parsed.username &&
+          !parsed.password &&
+          (host === "accounts.google.com" || host.endsWith(".google.com"))
+        );
+      } catch {
+        return false;
+      }
+    }) ?? null;
   return {
     url,
     waitingForCode:
@@ -300,9 +311,9 @@ export interface AntigravityAccountAuthStatus extends ProviderAccountAuthStatus 
   readonly accountUsage?: AntigravityAccountUsage | undefined;
 }
 
-export interface AntigravityInteractiveAccountAuthCapability extends ProviderInteractiveAccountAuthCapability {
+export interface AntigravityInteractiveAccountAuthCapability extends ProviderPtyInteractiveAccountAuthCapability {
   readonly switchAccount: (
-    input: Parameters<ProviderInteractiveAccountAuthCapability["switchAccount"]>[0],
+    input: Parameters<ProviderPtyInteractiveAccountAuthCapability["switchAccount"]>[0],
   ) => Effect.Effect<
     AntigravityAccountAuthStatus,
     Error,
@@ -320,7 +331,7 @@ export function makeAntigravityAccountAuth(config: {
   environment: NodeJS.ProcessEnv;
   cwd: string;
 }): AntigravityInteractiveAccountAuthCapability {
-  type SwitchInput = Parameters<ProviderInteractiveAccountAuthCapability["switchAccount"]>[0];
+  type SwitchInput = Parameters<ProviderPtyInteractiveAccountAuthCapability["switchAccount"]>[0];
   const attempt = Effect.fn("AntigravityAccountAuth.attempt")(function* (
     input: SwitchInput,
     allowLogout: boolean,
@@ -344,7 +355,7 @@ export function makeAntigravityAccountAuth(config: {
       if (!ready)
         return yield* Effect.fail(
           authError(
-            "Antigravity CLI needs its one-time setup. Run agy in a host terminal, review its terms and data-sharing choices, then retry Switch user. Your current account has not been signed out.",
+            "Antigravity CLI needs its one-time setup. Run agy in a host terminal, review its terms and data-sharing choices, then try signing in again. Your current account has not been signed out.",
           ),
         );
     }
@@ -352,20 +363,24 @@ export function makeAntigravityAccountAuth(config: {
     const environment = { ...config.environment, TERM: "xterm-256color" };
     const cols = 2000;
     const rows = 50;
-    const authDirectory = yield* fs.makeTempDirectory({ prefix: "solla-agy-auth-" });
+    const authDirectory = yield* fs
+      .makeTempDirectory({ prefix: "solla-agy-auth-" })
+      .pipe(Effect.mapError(() => authError("Could not start Antigravity sign-in.")));
     yield* Effect.addFinalizer(() => removeTempDirectoryBestEffort(fs, authDirectory));
     const logPath = path.join(authDirectory, "native.log");
     const command = yield* resolveSpawnCommand(config.binaryPath, ["--log-file", logPath], {
       env: environment,
-    });
-    const child = yield* pty.spawn({
-      shell: command.command,
-      args: [...command.args],
-      cwd: authDirectory,
-      env: environment,
-      cols,
-      rows,
-    });
+    }).pipe(Effect.mapError(() => authError("Could not start Antigravity sign-in.")));
+    const child = yield* pty
+      .spawn({
+        shell: command.command,
+        args: [...command.args],
+        cwd: authDirectory,
+        env: environment,
+        cols,
+        rows,
+      })
+      .pipe(Effect.mapError(() => authError("Could not start Antigravity sign-in.")));
     let ptyExited = false;
     const disposeExitWatch = child.onExit(() => {
       ptyExited = true;
@@ -419,7 +434,9 @@ export function makeAntigravityAccountAuth(config: {
       }
       if (screen.needsSetup) {
         complete(
-          authError("Complete Antigravity CLI setup in a host terminal, then retry Switch user."),
+          authError(
+            "Complete Antigravity CLI setup in a host terminal, then try signing in again.",
+          ),
         );
         return;
       }
@@ -436,9 +453,7 @@ export function makeAntigravityAccountAuth(config: {
         return;
       }
       if (screen.failed) {
-        complete(
-          authError("Antigravity rejected sign-in. Retry Switch user to request a fresh code."),
-        );
+        complete(authError("Antigravity rejected sign-in. Try again to request a fresh code."));
         return;
       }
       if (
@@ -454,7 +469,11 @@ export function makeAntigravityAccountAuth(config: {
         if (!allowLogout) {
           complete(
             authError(
-              "Antigravity kept the previous session open after sign-out. Try signing out in the host CLI.",
+              input.allowLogout
+                ? "Antigravity kept the previous session open after sign-out. Try signing out in the host CLI."
+                : input.legacyClient
+                  ? "Update your Solla Code client before replacing a signed-in account."
+                  : "Antigravity did not offer first-time sign-in. Use Switch user to replace an existing login.",
             ),
           );
           return;
@@ -478,7 +497,12 @@ export function makeAntigravityAccountAuth(config: {
       }
       if (screen.waitingForCode && !sawCodePrompt) {
         sawCodePrompt = true;
-        input.onProgress({ waitingForCode: true });
+        input.onProgress({
+          waitingForCode: true,
+          message:
+            "Open the sign-in link, complete Google sign-in, and paste the authorization code below.",
+        });
+        Deferred.doneUnsafe(authPrompt, Effect.void);
       }
       if (screen.authenticated || (submitted && screen.ready)) complete();
     });
@@ -487,7 +511,7 @@ export function makeAntigravityAccountAuth(config: {
         authError(
           exitCode === 0
             ? "Antigravity login closed before authentication was confirmed."
-            : "Antigravity login ended unexpectedly. Retry Switch user.",
+            : "Antigravity login ended unexpectedly. Try signing in again.",
         ),
       ),
     );
@@ -499,19 +523,20 @@ export function makeAntigravityAccountAuth(config: {
         output = "";
       }),
     );
-    input.onSubmitCode((code) =>
-      Effect.try({
+    input.onSubmitCode((code) => {
+      if (!sawCodePrompt || finished || submitted) {
+        return Effect.fail(authError("Antigravity is not waiting for an authentication code."));
+      }
+      return Effect.try({
         try: () => {
-          if (!sawCodePrompt || finished || submitted)
-            throw authError("Antigravity is not waiting for an authentication code.");
-          submitted = true;
           // Never retain or publish the code or the PTY's echoed output.
           output = "";
           child.write(`${code}\r`);
+          submitted = true;
         },
         catch: () => authError("Could not send the authentication code to Antigravity."),
-      }),
-    );
+      });
+    });
     const opened = yield* Deferred.await(authPrompt).pipe(
       Effect.as(true),
       Effect.timeout(AUTH_PROMPT_TIMEOUT),
@@ -530,7 +555,7 @@ export function makeAntigravityAccountAuth(config: {
       Effect.catchTag("TimeoutError", () =>
         Effect.fail(
           authError(
-            "Antigravity sign-in did not complete. Retry Switch user or finish signing in in a host terminal.",
+            "Antigravity sign-in did not complete. Try again or finish signing in in a host terminal.",
           ),
         ),
       ),
@@ -584,12 +609,12 @@ export function makeAntigravityAccountAuth(config: {
   });
   return {
     switchAccount: Effect.fn("AntigravityAccountAuth.switchAccount")(function* (input) {
-      // Clear any abandoned Solla sign-in processes before starting a fresh
-      // OAuth flow so an earlier unkilled PTY cannot overwrite the new token.
-      yield* reapStaleSollaAgyAuthProcesses({ includeLiveParentAuthProcesses: true }).pipe(
-        Effect.ignore,
-      );
-      const status = yield* Effect.scoped(attempt(input, true));
+      // Clear abandoned orphan Solla sign-in processes before starting OAuth.
+      // Never kill live parent auth processes belonging to other instances.
+      yield* reapStaleSollaAgyAuthProcesses({
+        includeLiveParentAuthProcesses: false,
+      }).pipe(Effect.ignore);
+      const status = yield* Effect.scoped(attempt(input, input.allowLogout));
       if (status !== null) return status;
       const fresh = yield* Effect.scoped(attempt(input, false));
       if (fresh === null) return yield* authError("Antigravity did not open its sign-in prompt.");

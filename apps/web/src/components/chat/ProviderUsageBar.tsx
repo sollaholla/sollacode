@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   ModelSelection,
   OrchestrationThreadActivity,
+  ProviderAccountSwitchState,
   ProviderInstanceId,
   ProviderUsageResetOutcome,
   ServerProvider,
@@ -125,6 +126,8 @@ export function ProviderUsageBar(props: {
     idempotencyKey: string,
   ) => Promise<ProviderUsageResetOutcome>;
   renderAccounts?: RenderProviderAccounts;
+  activeSwitch?: ProviderAccountSwitchState | null;
+  onShowAccountSwitch?: () => void;
 }) {
   const persistedByAccountKey = useProviderUsageStore((state) => state.byAccountKey);
   const recordUsage = useProviderUsageStore((state) => state.record);
@@ -139,12 +142,20 @@ export function ProviderUsageBar(props: {
       recordUsage(report);
     }
   }, [recordUsage, reports]);
-  const summaries = deriveProviderUsageSummaries(
-    providersForUsageStrip(props.providers, props.selectedModelSelection ?? null),
-    props.activities,
-    persistedByAccountKey,
-    Date.now(),
-    props.environmentId,
+  const stripProviders = useMemo(
+    () => providersForUsageStrip(props.providers, props.selectedModelSelection ?? null),
+    [props.providers, props.selectedModelSelection],
+  );
+  const summaries = useMemo(
+    () =>
+      deriveProviderUsageSummaries(
+        stripProviders,
+        props.activities,
+        persistedByAccountKey,
+        Date.now(),
+        props.environmentId,
+      ),
+    [persistedByAccountKey, props.activities, props.environmentId, stripProviders],
   );
   const compactEntries = summaries.flatMap((summary) => {
     const compactMetric = compactProviderUsageMetric(summary, props.selectedModelSelection ?? null);
@@ -173,6 +184,8 @@ export function ProviderUsageBar(props: {
           {...(props.onSwitchUser ? { onSwitchUser: props.onSwitchUser } : {})}
           {...(props.onUseReset ? { onUseReset: props.onUseReset } : {})}
           {...(props.renderAccounts ? { renderAccounts: props.renderAccounts } : {})}
+          {...(props.activeSwitch !== undefined ? { activeSwitch: props.activeSwitch } : {})}
+          {...(props.onShowAccountSwitch ? { onShowAccountSwitch: props.onShowAccountSwitch } : {})}
           {...(summary.accountKey
             ? {
                 onDismissResetCredit: (credit: ProviderUsageResetCredit) => {

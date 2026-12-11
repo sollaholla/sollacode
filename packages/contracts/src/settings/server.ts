@@ -429,11 +429,12 @@ export const ServerSettingsPatch = Schema.Struct({
       kimi: Schema.optionalKey(KimiSettingsPatch),
     }),
   ),
-  // Whole-map replacement for the new instance config. Patching individual
-  // entries is intentionally out of scope: the map is small, and partial
-  // patches risk leaving driver-specific config in a half-merged state.
-  // The web UI sends a fully-formed map every time it edits this field.
+  // Retained on the wire so older clients receive an actionable rejection.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
+  // Each entry replaces one complete configuration. Null removes that instance.
+  providerInstanceChanges: Schema.optionalKey(
+    Schema.Record(ProviderInstanceId, Schema.NullOr(ProviderInstanceConfig)),
+  ),
   providerApiKeyAccountAction: Schema.optionalKey(ProviderApiKeyAccountAction),
   orchestrator: Schema.optionalKey(OrchestratorSettingsPatch),
 });
