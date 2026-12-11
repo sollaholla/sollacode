@@ -247,6 +247,7 @@ export function ReleaseHistoryRow({
       <div className="flex flex-wrap gap-1.5">
         {entry.itemTitles.map((title, offset) => {
           const itemId = entry.itemIds[offset];
+          const redactedTitle = redactSensitiveTextInline(title);
           return itemId && onInspectItem ? (
             <button
               key={`${entry.releaseId}:${itemId}`}
@@ -254,14 +255,14 @@ export function ReleaseHistoryRow({
               onClick={() => onInspectItem(itemId)}
               className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90 transition-colors hover:border-primary/40 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
-              {title}
+              {redactedTitle}
             </button>
           ) : (
             <span
               key={`${entry.releaseId}:${itemId ?? title}`}
               className="rounded-md border border-border/70 bg-background/70 px-2 py-0.5 text-xs text-foreground/90"
             >
-              {title}
+              {redactedTitle}
             </span>
           );
         })}
@@ -411,7 +412,10 @@ function PageNavigation({
   return (
     <nav
       aria-label={noun === "releases" ? "Release history pages" : "Deploy attempt pages"}
-      className="flex flex-wrap justify-end gap-1.5"
+      className={cn(
+        "flex-wrap justify-end gap-1.5",
+        newer || older ? "flex" : "hidden focus-within:flex",
+      )}
     >
       <Button
         size="xs"
@@ -485,13 +489,11 @@ export function VibeReleaseHistoryPages({
               : "No releases shipped yet."}
         </p>
       ) : null}
-      {before || next ? (
-        <PageNavigation
-          noun="releases"
-          newer={before ? () => setCursors(cursors.slice(0, -1)) : undefined}
-          older={next ? () => setCursors([...cursors, next]) : undefined}
-        />
-      ) : null}
+      <PageNavigation
+        noun="releases"
+        newer={before ? () => setCursors(cursors.slice(0, -1)) : undefined}
+        older={next ? () => setCursors([...cursors, next]) : undefined}
+      />
     </div>
   );
 }
@@ -559,14 +561,14 @@ function DeployAttemptPages({
   const result = useAtomValue(atom);
   const page = Option.getOrNull(AsyncResult.value(result));
   const next = page?.nextBeforeAttemptId;
-  const previousStatus = useRef(entry.deployStatus);
+  const archiveRevision = entry.latestArchivedDeployAttemptId ?? entry.deployStatus;
+  const previousRevision = useRef(archiveRevision);
   useEffect(() => {
-    // A retry creates an archived attempt. Refresh an open list when that happens.
-    if (previousStatus.current !== entry.deployStatus) {
-      previousStatus.current = entry.deployStatus;
+    if (previousRevision.current !== archiveRevision) {
+      previousRevision.current = archiveRevision;
       refresh();
     }
-  }, [entry.deployStatus, refresh]);
+  }, [archiveRevision, refresh]);
   return (
     <div className="flex flex-col gap-2">
       {page?.attempts.map((attempt) => (
@@ -598,13 +600,11 @@ function DeployAttemptPages({
           Loading previous deploy attempts…
         </p>
       ) : null}
-      {beforeAttemptId !== undefined || next != null ? (
-        <PageNavigation
-          noun="attempts"
-          newer={beforeAttemptId === undefined ? undefined : () => setCursors(cursors.slice(0, -1))}
-          older={next == null ? undefined : () => setCursors([...cursors, next])}
-        />
-      ) : null}
+      <PageNavigation
+        noun="attempts"
+        newer={beforeAttemptId === undefined ? undefined : () => setCursors(cursors.slice(0, -1))}
+        older={next == null ? undefined : () => setCursors([...cursors, next])}
+      />
     </div>
   );
 }

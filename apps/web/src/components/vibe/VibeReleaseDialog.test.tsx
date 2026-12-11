@@ -4,13 +4,19 @@ import type {
   EnvironmentId,
   ProjectId,
   ThreadId,
+  VibeDeployAttemptsInput,
+  VibeDeployAttemptsPage,
   VibeDeployWorkflowFile,
   VibeItemId,
   VibeReleaseHistoryEntry,
+  VibeReleaseHistoryInput,
+  VibeReleaseHistoryPage,
   VibeReleaseId,
   VibeReleasePreviewResult,
 } from "@t3tools/contracts";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { RegistryContext } from "@effect/atom-react";
+import { NonNegativeInt } from "@t3tools/contracts";
+import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -18,6 +24,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const fixture = vi.hoisted(() => ({
   previewAtom: { _tag: "vibe-release-preview" },
   previewResult: null as unknown,
+  releaseHistoryAtom: vi.fn(),
+  deployAttemptsAtom: vi.fn(),
   acknowledgeCommand: vi.fn(async () => ({ _tag: "Success" })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   lastChatMarkdownProps: null as Record<string, unknown> | null,
@@ -31,13 +39,16 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
       if (atom === fixture.previewAtom) return fixture.previewResult;
       return actual.useAtomValue(atom as never);
     },
-    useAtomRefresh: () => vi.fn(),
+    useAtomRefresh: (atom: unknown) =>
+      atom === fixture.previewAtom ? vi.fn() : actual.useAtomRefresh(atom as never),
   };
 });
 
 vi.mock("../../state/vibe", () => ({
   vibeEnvironment: {
     releasePreview: () => fixture.previewAtom,
+    releaseHistory: fixture.releaseHistoryAtom,
+    deployAttempts: fixture.deployAttemptsAtom,
     shipRelease: { _tag: "shipRelease" },
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     updateBoard: { _tag: "updateBoard" },
@@ -446,6 +457,202 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         root.unmount();
       });
       container.remove();
+    }
+  });
+
+  it("keeps paginated keyboard focus, refreshes same-status archives, and counts an older retry", async () => {
+    const registry = AtomRegistry.make();
+    const olderFailure: VibeReleaseHistoryEntry = {
+      releaseId: "older-release" as VibeReleaseId,
+      projectId: PROJECT_ID,
+      baseBranch: "main",
+      releaseVersion: null,
+      status: "shipped",
+      autoApproved: false,
+      itemIds: ["item-1" as VibeItemId],
+      itemTitles: ["Check with work@example.com", "Check https://staging.acme.internal"],
+      landedCommits: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      shippedAt: "2026-01-01T00:00:00.000Z",
+      deployStatus: "failed",
+      deployThreadId: null,
+      deploySummary: null,
+      deployError: "Latest deploy timed out",
+      deployStartedAt: null,
+      deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
+      hasPreviousDeployAttempts: true,
+      latestArchivedDeployAttemptId: NonNegativeInt.make(2),
+    };
+    const newest = {
+      ...olderFailure,
+      releaseId: "recent-release" as VibeReleaseId,
+      releaseVersion: "v2.0.0",
+      itemIds: [],
+      itemTitles: [],
+      deployStatus: null,
+      deployError: null,
+      hasPreviousDeployAttempts: false,
+      createdAt: "2026-02-01T00:00:00.000Z",
+    };
+    const next = { createdAt: newest.createdAt, releaseId: newest.releaseId };
+    const firstPage = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage>>(
+      AsyncResult.success({ releases: [newest], next }),
+    );
+    const olderPage = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage>>(
+      AsyncResult.success({ releases: [olderFailure], next: null }),
+    );
+    const failurePage = Atom.make<AsyncResult.AsyncResult<VibeReleaseHistoryPage>>(
+      AsyncResult.success({ releases: [olderFailure], next: null }),
+    );
+    const archivedAttempt = {
+      ...olderFailure,
+      attemptId: NonNegativeInt.make(2),
+      deployStatus: "failed" as const,
+      deployError: "First archived failure",
+    };
+    const archiveCursor = NonNegativeInt.make(2);
+    const newArchivedAttempt = {
+      ...archivedAttempt,
+      attemptId: NonNegativeInt.make(3),
+      deployError: "New archived failure",
+    };
+    let archivePage: AsyncResult.AsyncResult<VibeDeployAttemptsPage> = AsyncResult.success({
+      attempts: [archivedAttempt],
+      nextBeforeAttemptId: archiveCursor,
+    });
+    const latestArchive = Atom.make(() => archivePage);
+    const olderArchive = Atom.make(
+      AsyncResult.success<VibeDeployAttemptsPage>({
+        attempts: [{ ...archivedAttempt, attemptId: NonNegativeInt.make(1) }],
+        nextBeforeAttemptId: null,
+      }),
+    );
+    fixture.releaseHistoryAtom.mockImplementation(({ input }: { input: VibeReleaseHistoryInput }) =>
+      input.failuresOnly ? failurePage : input.before ? olderPage : firstPage,
+    );
+    fixture.deployAttemptsAtom.mockImplementation(({ input }: { input: VibeDeployAttemptsInput }) =>
+      input.beforeAttemptId === undefined ? latestArchive : olderArchive,
+    );
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const inspectItem = vi.fn();
+    const render = (failed: number, active: number) =>
+      act(async () => {
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme"
+                releaseApproval="manual"
+                deployMode="manual"
+                deployPrompt="Verify the release."
+                recentReleases={[newest]}
+                failedDeployTotal={failed}
+                activeDeployTotal={active}
+                onInspectItem={inspectItem}
+              />
+            </TooltipProvider>
+          </RegistryContext.Provider>,
+        );
+      });
+    const button = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (element) => element.textContent?.trim() === label,
+      )!;
+    const tab = (label: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((element) =>
+        element.textContent?.trim().startsWith(label),
+      )!;
+    const activate = (control: HTMLButtonElement) =>
+      act(async () => {
+        control.focus();
+        control.click();
+      });
+    try {
+      await render(1, 1);
+      expect(tab("Deploy").querySelector('[title="Deploys in progress"] svg')).toBeTruthy();
+      expect(tab("Deploy").querySelector('[title="Failed deploys"] svg')).toBeTruthy();
+      await activate(tab("History"));
+      await activate(button("Older releases"));
+      expect(document.body.textContent).toContain("Latest deploy timed out");
+      expect(document.body.textContent).not.toContain("work@example.com");
+      expect(document.body.textContent).not.toContain("staging.acme.internal");
+      const inspectedTitle = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (element) => element.textContent?.startsWith("Check with"),
+      )!;
+      await activate(inspectedTitle);
+      expect(inspectItem).toHaveBeenCalledWith("item-1");
+
+      await act(async () => registry.set(firstPage, AsyncResult.initial()));
+      const newerReleases = button("Newer releases");
+      await activate(newerReleases);
+      expect(document.activeElement).toBe(newerReleases);
+      expect(newerReleases.getAttribute("aria-disabled")).toBe("true");
+      await act(async () =>
+        registry.set(firstPage, AsyncResult.success({ releases: [newest], next })),
+      );
+      expect(document.activeElement).toBe(newerReleases);
+      await activate(button("Older releases"));
+
+      await activate(button("Previous deploy attempts"));
+      await activate(button("Older attempts"));
+      // Return to an uncached head to exercise the loading phase of the archive pager.
+      archivePage = AsyncResult.initial();
+      registry.refresh(latestArchive);
+      const newerAttempts = button("Newer attempts");
+      await activate(newerAttempts);
+      expect(document.body.textContent).toContain("Loading previous deploy attempts");
+      expect(document.activeElement).toBe(newerAttempts);
+      archivePage = AsyncResult.success({
+        attempts: [archivedAttempt],
+        nextBeforeAttemptId: archiveCursor,
+      });
+      await act(async () => registry.refresh(latestArchive));
+      expect(document.activeElement).toBe(newerAttempts);
+
+      archivePage = AsyncResult.success({
+        attempts: [newArchivedAttempt, archivedAttempt],
+        nextBeforeAttemptId: archiveCursor,
+      });
+      await act(async () =>
+        registry.set(
+          olderPage,
+          AsyncResult.success({
+            releases: [
+              { ...olderFailure, latestArchivedDeployAttemptId: newArchivedAttempt.attemptId },
+            ],
+            next: null,
+          }),
+        ),
+      );
+      expect(document.body.textContent).toContain("New archived failure");
+      expect(document.activeElement).toBe(newerAttempts);
+
+      await activate(tab("Deploy"));
+      await activate(button("Retry Deploy"));
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { releaseId: olderFailure.releaseId },
+      });
+      await act(async () =>
+        registry.set(failurePage, AsyncResult.success({ releases: [], next: null })),
+      );
+      await render(0, 2);
+      expect(tab("Deploy").textContent).toContain("In progress: 2");
+      expect(tab("Deploy").textContent).not.toContain("Failed:");
+      expect(document.body.textContent).not.toContain("Latest deploy timed out");
+    } finally {
+      await act(async () => root.unmount());
+      registry.dispose();
+      container.remove();
+      fixture.releaseHistoryAtom.mockReset();
+      fixture.deployAttemptsAtom.mockReset();
     }
   });
 

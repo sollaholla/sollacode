@@ -287,6 +287,9 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     limit: number,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  readonly countActiveDeploys: (
+    projectId: ProjectId,
+  ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
   readonly countUnacknowledgedDeployFailures: (
     projectId: ProjectId,
   ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;
@@ -301,7 +304,7 @@ export interface VibeStoreShape {
   /** Archive the current completed attempt and queue a new one in the same transaction. */
   readonly queueDeploy: (
     release: VibeReleaseRecord,
-  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  ) => Effect.Effect<VibeReleaseRecord, ProjectionRepositoryError>;
   readonly insertRelease: (
     release: VibeReleaseRecord,
   ) => Effect.Effect<void, ProjectionRepositoryError>;

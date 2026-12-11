@@ -1959,10 +1959,11 @@ export function VibeBoardPage({
   const recentReleases = snapshot?.recentReleases ?? [];
   const activeDeployCount = useMemo(
     () =>
+      snapshot?.activeDeployCount ??
       recentReleases.filter(
         (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
       ).length,
-    [recentReleases],
+    [recentReleases, snapshot?.activeDeployCount],
   );
   const failedDeployCount =
     snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
@@ -3634,6 +3635,7 @@ export function VibeBoardPage({
           deployModelSelection={board?.deployModelSelection ?? null}
           recentReleases={snapshot.recentReleases ?? []}
           failedDeployTotal={snapshot.failedDeployCount}
+          activeDeployTotal={snapshot.activeDeployCount}
           instanceEntries={instanceEntries}
           envProviders={envProviders}
           environmentSettings={environmentSettings}

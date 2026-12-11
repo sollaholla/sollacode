@@ -35,4 +35,9 @@ export default Effect.gen(function* () {
     ON vibe_releases (project_id, created_at DESC, release_id DESC)
     WHERE deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL
   `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS idx_vibe_releases_active_deploy_project
+    ON vibe_releases (project_id)
+    WHERE deploy_status IN ('queued', 'running')
+  `;
 });

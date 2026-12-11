@@ -440,6 +440,19 @@ describe("VibeBoardPage", () => {
       });
       await render();
       expect(releaseAlertButtons()).toHaveLength(0);
+
+      fixture.boardResult = AsyncResult.success({
+        ...failedSnapshot,
+        failedDeployCount: 0,
+        activeDeployCount: 1,
+        recentReleases: [],
+      });
+      await render();
+      expect(
+        [...container.querySelectorAll("button")].filter((button) =>
+          button.textContent?.includes("Deploying"),
+        ),
+      ).toHaveLength(2);
     } finally {
       await unmount();
       container.remove();

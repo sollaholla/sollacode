@@ -335,6 +335,9 @@ export function toVibeReleaseHistoryEntry(record: VibeReleaseRecord): VibeReleas
     deployCompletedAt: record.deployCompletedAt ?? null,
     deployFailureAcknowledgedAt: record.deployFailureAcknowledgedAt ?? null,
     ...(record.hasPreviousDeployAttempts ? { hasPreviousDeployAttempts: true } : {}),
+    ...(record.latestArchivedDeployAttemptId === undefined
+      ? {}
+      : { latestArchivedDeployAttemptId: record.latestArchivedDeployAttemptId }),
   };
 }
 
@@ -576,13 +579,15 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const board = yield* ensureBoard(projectId);
       const context = yield* projectContext(projectId);
-      const [items, notes, reviews, releases, failedDeployCount] = yield* Effect.all([
-        store.listItems(projectId),
-        store.listRecentNotes(projectId, VIBE_SNAPSHOT_NOTES_PER_ITEM),
-        store.listReviews(projectId),
-        store.listReleases(projectId, 20),
-        store.countUnacknowledgedDeployFailures(projectId),
-      ]).pipe(Effect.mapError(storeFailure("reading the board")));
+      const [items, notes, reviews, releases, failedDeployCount, activeDeployCount] =
+        yield* Effect.all([
+          store.listItems(projectId),
+          store.listRecentNotes(projectId, VIBE_SNAPSHOT_NOTES_PER_ITEM),
+          store.listReviews(projectId),
+          store.listReleases(projectId, 20),
+          store.countUnacknowledgedDeployFailures(projectId),
+          store.countActiveDeploys(projectId),
+        ]).pipe(Effect.mapError(storeFailure("reading the board")));
       const usesWorktrees = Option.isSome(context) && context.value.detection.kind === "worktree";
       const baseBranch =
         Option.isSome(context) && context.value.detection.kind === "worktree"
@@ -599,6 +604,7 @@ export const make = Effect.gen(function* () {
         reviews: reviews.map(toVibeReview),
         recentReleases: releases.map(toVibeReleaseHistoryEntry),
         failedDeployCount,
+        activeDeployCount,
         usesWorktrees,
         baseBranch,
         availableBranches,
@@ -2715,10 +2721,6 @@ export const make = Effect.gen(function* () {
         const next: VibeReleaseRecord = {
           ...release,
           deployStatus: "queued",
-          hasPreviousDeployAttempts:
-            release.hasPreviousDeployAttempts === true ||
-            release.deployStatus === "failed" ||
-            release.deployStatus === "succeeded",
           deployThreadId: null,
           deploySummary: null,
           deployError: null,
@@ -2730,10 +2732,9 @@ export const make = Effect.gen(function* () {
           deployPromptAttempts: NonNegativeInt.make(0),
           deployNudgedAt: null,
         };
-        yield* store
+        return yield* store
           .queueDeploy(next)
           .pipe(Effect.mapError(storeFailure("queueing release deploy")));
-        return next;
       }),
     ).pipe(
       Effect.tap((record) => finishChange(record.projectId)),

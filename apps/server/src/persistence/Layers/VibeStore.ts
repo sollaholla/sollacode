@@ -121,7 +121,7 @@ const ReleaseDbRow = Schema.Struct({
   deployStartedAt: Schema.NullOr(IsoDateTime),
   deployCompletedAt: Schema.NullOr(IsoDateTime),
   deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime),
-  hasPreviousDeployAttempts: Schema.Number,
+  latestArchivedDeployAttemptId: Schema.NullOr(NonNegativeInt),
   deployPromptMessageId: Schema.NullOr(MessageId),
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   deployPromptAttempts: NonNegativeInt,
@@ -148,7 +148,12 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deployStartedAt: row.deployStartedAt,
   deployCompletedAt: row.deployCompletedAt,
   deployFailureAcknowledgedAt: row.deployFailureAcknowledgedAt,
-  hasPreviousDeployAttempts: row.hasPreviousDeployAttempts === 1,
+  ...(row.latestArchivedDeployAttemptId === null
+    ? {}
+    : {
+        hasPreviousDeployAttempts: true,
+        latestArchivedDeployAttemptId: row.latestArchivedDeployAttemptId,
+      }),
   deployPromptMessageId: row.deployPromptMessageId,
   deployPromptDispatchedAt: row.deployPromptDispatchedAt,
   deployPromptAttempts: row.deployPromptAttempts,
@@ -433,8 +438,9 @@ const RELEASE_COLUMNS = `
   deploy_prompt_dispatched_at AS "deployPromptDispatchedAt",
   deploy_prompt_attempts AS "deployPromptAttempts",
   deploy_nudged_at AS "deployNudgedAt",
-  EXISTS(SELECT 1 FROM vibe_deploy_attempts AS attempts
-    WHERE attempts.release_id = vibe_releases.release_id) AS "hasPreviousDeployAttempts"
+  (SELECT attempts.attempt_id FROM vibe_deploy_attempts AS attempts
+    WHERE attempts.release_id = vibe_releases.release_id
+    ORDER BY attempts.attempt_id DESC LIMIT 1) AS "latestArchivedDeployAttemptId"
 `;
 
 interface ImageBlock {
@@ -630,6 +636,31 @@ const makeVibeStore = Effect.gen(function* () {
         CASE WHEN deploy_status IN ('queued', 'running') THEN 0 ELSE 1 END ASC,
         created_at DESC
       LIMIT 1
+    `,
+  });
+
+  const archiveDeployAttempt = SqlSchema.findOneOption({
+    Request: VibeReleaseId,
+    Result: Schema.Struct({ attemptId: NonNegativeInt }),
+    execute: (releaseId) => sql`
+      INSERT INTO vibe_deploy_attempts (
+        release_id, deploy_status, deploy_thread_id, deploy_summary, deploy_error,
+        deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
+      )
+      SELECT release_id, deploy_status, deploy_thread_id, deploy_summary, deploy_error,
+        deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
+      FROM vibe_releases
+      WHERE release_id = ${releaseId} AND deploy_status IN ('succeeded', 'failed')
+      RETURNING attempt_id AS "attemptId"
+    `,
+  });
+
+  const countActiveDeployRows = SqlSchema.findOne({
+    Request: ProjectId,
+    Result: Schema.Struct({ count: NonNegativeInt }),
+    execute: (projectId) => sql`
+      SELECT COUNT(*) AS count FROM vibe_releases
+      WHERE project_id = ${projectId} AND deploy_status IN ('queued', 'running')
     `,
   });
 
@@ -1387,6 +1418,11 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map(toReleaseRecord)),
         Effect.mapError(mapStoreError("VibeStore.listReleases")),
       ),
+    countActiveDeploys: (projectId) =>
+      countActiveDeployRows(projectId).pipe(
+        Effect.map((row) => row.count),
+        Effect.mapError(mapStoreError("VibeStore.countActiveDeploys")),
+      ),
     countUnacknowledgedDeployFailures: (projectId) =>
       countUnacknowledgedDeployRows(projectId).pipe(
         Effect.map((row) => row.count),
@@ -1402,18 +1438,17 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.mapError(mapStoreError("VibeStore.listDeployAttempts")),
       ),
     queueDeploy: (next) =>
-      sql`
-        INSERT INTO vibe_deploy_attempts (
-          release_id, deploy_status, deploy_thread_id, deploy_summary, deploy_error,
-          deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
-        )
-        SELECT release_id, deploy_status, deploy_thread_id, deploy_summary, deploy_error,
-          deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at
-        FROM vibe_releases
-        WHERE release_id = ${next.releaseId} AND deploy_status IN ('succeeded', 'failed')
-      `.pipe(
-        Effect.mapError(mapStoreError("VibeStore.archiveDeployAttempt")),
-        Effect.andThen(store.saveRelease(next)),
+      archiveDeployAttempt(next.releaseId).pipe(
+        Effect.tap(() => store.saveRelease(next)),
+        Effect.map((archived) =>
+          Option.isSome(archived)
+            ? {
+                ...next,
+                hasPreviousDeployAttempts: true,
+                latestArchivedDeployAttemptId: archived.value.attemptId,
+              }
+            : next,
+        ),
         sql.withTransaction,
         Effect.mapError(mapStoreError("VibeStore.queueDeploy")),
       ),

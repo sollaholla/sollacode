@@ -35,6 +35,7 @@ import {
   CheckCircle2Icon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   CloudUploadIcon,
   FileCode2Icon,
   FileDiffIcon,
@@ -574,6 +575,7 @@ export function VibeReleaseDialog({
   deployModelSelection,
   recentReleases: liveRecentReleases,
   failedDeployTotal,
+  activeDeployTotal,
   instanceEntries,
   envProviders,
   environmentSettings,
@@ -598,6 +600,7 @@ export function VibeReleaseDialog({
   readonly deployModelSelection?: ModelSelection | null | undefined;
   readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly failedDeployTotal?: number | undefined;
+  readonly activeDeployTotal?: number | undefined;
   readonly instanceEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
   readonly envProviders?: ReadonlyArray<ServerProvider> | undefined;
   readonly environmentSettings?: UnifiedSettings | undefined;
@@ -715,9 +718,11 @@ export function VibeReleaseDialog({
       setWorkflowFileError(null);
     }
   }, [open, savedWorkflowFilesKey, savedDeployPrompt]);
-  const activeDeployCount = recentReleases.filter(
-    (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
-  ).length;
+  const activeDeployCount =
+    activeDeployTotal ??
+    recentReleases.filter(
+      (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
+    ).length;
   const recentFailures = recentReleases.filter(hasUnacknowledgedDeployFailure);
   const failedDeployCount = failedDeployTotal ?? recentFailures.length;
   const supportsHistoryPaging = failedDeployTotal !== undefined;
@@ -1310,13 +1315,21 @@ export function VibeReleaseDialog({
                 <CloudUploadIcon className="size-3 shrink-0" aria-hidden="true" />
                 <span>Deploy</span>
                 {activeDeployCount > 0 ? (
-                  <span className="rounded-full bg-sky-500/15 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
+                  <span
+                    className="inline-flex items-center gap-0.5 rounded-full bg-sky-500/15 px-1 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300"
+                    title="Deploys in progress"
+                  >
+                    <ClockIcon className="size-2.5 shrink-0" aria-hidden="true" />
                     <span className="sr-only">In progress: </span>
                     {activeDeployCount}
                   </span>
                 ) : null}
                 {failedDeployCount > 0 ? (
-                  <span className="rounded-full bg-rose-500/15 px-1.5 text-[10px] font-semibold tabular-nums text-rose-700 dark:text-rose-300">
+                  <span
+                    className="inline-flex items-center gap-0.5 rounded-full bg-rose-500/15 px-1 text-[10px] font-semibold tabular-nums text-rose-700 dark:text-rose-300"
+                    title="Failed deploys"
+                  >
+                    <AlertTriangleIcon className="size-2.5 shrink-0" aria-hidden="true" />
                     <span className="sr-only">Failed: </span>
                     {failedDeployCount}
                   </span>
