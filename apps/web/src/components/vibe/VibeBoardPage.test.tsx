@@ -243,6 +243,7 @@ vi.mock("../../state/terminal", async (importOriginal) => ({
 vi.mock("../../state/terminalSessions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/terminalSessions")>()),
   useKnownTerminalSessions: () => fixture.boardTerminals,
+  useTerminalMetadataLoaded: () => true,
 }));
 
 vi.mock("../../state/vcs", async (importOriginal) => ({
@@ -4814,6 +4815,22 @@ describe("VibeBoardPage", () => {
         expect(
           distinctRowCenters([desktopHeading, runDevBtn, gitInfoChip, gitOptionsBtn]),
         ).toHaveLength(1);
+
+        // 3. 768px md boundary (and 767px just below it): projectControls stay visible with non-zero geometry
+        for (const boundaryWidth of [767, 768]) {
+          await page.viewport(boundaryWidth, 900);
+          await render();
+          const boundaryHeader = container.querySelector<HTMLElement>("header")!;
+          const controls = boundaryHeader.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-project-controls"]',
+          );
+          expect(controls, `controls at ${boundaryWidth}px`).not.toBeNull();
+          expect(getComputedStyle(controls!).display).not.toBe("none");
+          const controlsRect = controls!.getBoundingClientRect();
+          expect(controlsRect.width, `width at ${boundaryWidth}px`).toBeGreaterThan(20);
+          expect(controlsRect.height, `height at ${boundaryWidth}px`).toBeGreaterThanOrEqual(24);
+          expect(boundaryHeader.scrollWidth).toBeLessThanOrEqual(boundaryHeader.clientWidth);
+        }
       } finally {
         await unmount();
         container.remove();

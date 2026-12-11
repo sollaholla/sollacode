@@ -254,14 +254,51 @@ describe("VibeBoardProjectControls", () => {
 
     const chip = container.querySelector('[data-slot="vibe-git-info-chip"]');
     expect(chip).not.toBeNull();
+    expect(chip?.getAttribute("role")).toBe("group");
+    expect(chip?.getAttribute("tabindex")).toBe("0");
+    expect(chip?.getAttribute("aria-label")).toContain("feature/vibe-chips");
+    expect(chip?.getAttribute("aria-label")).toContain("2 ahead");
+    expect(chip?.getAttribute("aria-label")).toContain("1 behind");
+    expect(chip?.getAttribute("aria-label")).toContain("2 changed files");
     expect(chip?.textContent).toContain("feature/vibe-chips");
     expect(chip?.textContent).toContain("↑2");
     expect(chip?.textContent).toContain("↓1");
-    expect(chip?.textContent).toContain("2");
+    expect(chip?.textContent).toContain("2 ahead");
+    expect(chip?.textContent).toContain("1 behind");
+    expect(chip?.textContent).toContain("2 changed files");
+    expect(chip?.querySelector("button")).toBeNull();
     expect(fixture.vcsQueries).toContainEqual({
       environmentId: ENV_REMOTE,
       cwd: "/srv/acme-repo",
     });
+
+    // Sensitive emails/IPs in branch names are redacted in both aria-label and text, with no nested buttons
+    fixture.vcsStatusByScope.set(
+      `${ENV_REMOTE}:/srv/acme-sensitive`,
+      makeGitStatus({
+        refName: "fix/work@example.com-10.0.0.5",
+        isDefaultRef: false,
+      }),
+    );
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <VibeGitInfoChip
+            environmentId={ENV_REMOTE}
+            gitCwd="/srv/acme-sensitive"
+            projectWorkspaceRoot="/srv/acme-sensitive"
+          />
+        </TooltipProvider>,
+      ),
+    );
+    const redactedChip = container.querySelector('[data-slot="vibe-git-info-chip"]');
+    expect(redactedChip).not.toBeNull();
+    expect(redactedChip?.getAttribute("role")).toBe("group");
+    expect(redactedChip?.getAttribute("aria-label")).not.toContain("work@example.com");
+    expect(redactedChip?.getAttribute("aria-label")).not.toContain("10.0.0.5");
+    expect(redactedChip?.textContent).not.toContain("work@example.com");
+    expect(redactedChip?.textContent).not.toContain("10.0.0.5");
+    expect(redactedChip?.querySelector("button")).toBeNull();
 
     // Non-repo hides cleanly
     fixture.vcsStatusByScope.set(

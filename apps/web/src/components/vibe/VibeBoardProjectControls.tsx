@@ -9,6 +9,7 @@ import {
   type VibeBoardSnapshot,
 } from "@t3tools/contracts";
 import { scriptsForThread } from "@t3tools/shared/projectScripts";
+import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import { sameVibeWorkspacePath } from "@t3tools/shared/vibe";
 import { GitBranchIcon } from "lucide-react";
 import { memo, useMemo } from "react";
@@ -79,7 +80,10 @@ export const VibeGitInfoChip = memo(function VibeGitInfoChip({
     return null;
   }
 
-  const branchLabel = gitStatus.refName ?? "Detached HEAD";
+  const redactedBranchName = gitStatus.refName
+    ? redactSensitiveTextInline(gitStatus.refName)
+    : null;
+  const redactedBranchLabel = redactedBranchName ?? "Detached HEAD";
   const aheadCount = gitStatus.aheadCount;
   const behindCount = gitStatus.behindCount;
   const changedFileCount = gitStatus.workingTree.files.length;
@@ -118,10 +122,11 @@ export const VibeGitInfoChip = memo(function VibeGitInfoChip({
     <Tooltip>
       <TooltipTrigger
         render={
-          <span
+          <div
+            role="group"
             tabIndex={0}
             data-slot="vibe-git-info-chip"
-            aria-label={`Git branch ${branchLabel}, ${workingTreeSummary}, ${syncSummary}`}
+            aria-label={`Git branch ${redactedBranchLabel}, ${workingTreeSummary}, ${syncSummary}`}
             className={cn(
               "inline-flex h-7 min-w-0 max-w-44 shrink-0 cursor-default items-center gap-1 rounded-[10px] border border-border/75 bg-background/70 px-2 text-xs text-foreground transition-colors hover:border-border focus-visible:outline-2 focus-visible:outline-ring",
               className,
@@ -131,31 +136,25 @@ export const VibeGitInfoChip = memo(function VibeGitInfoChip({
       >
         <GitBranchIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
         <span className="min-w-0 max-w-24 truncate font-medium">
-          {gitStatus.refName ? <RedactedInlineText text={gitStatus.refName} /> : "Detached"}
+          {redactedBranchName ?? "Detached"}
         </span>
         {aheadCount > 0 ? (
-          <span
-            aria-hidden="true"
-            className="shrink-0 text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-400"
-          >
-            ↑{aheadCount}
+          <span className="shrink-0 text-[11px] font-medium tabular-nums text-emerald-700 dark:text-emerald-400">
+            <span aria-hidden="true">↑{aheadCount}</span>
+            <span className="sr-only">, {aheadCount} ahead</span>
           </span>
         ) : null}
         {behindCount > 0 ? (
-          <span
-            aria-hidden="true"
-            className="shrink-0 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-400"
-          >
-            ↓{behindCount}
+          <span className="shrink-0 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-400">
+            <span aria-hidden="true">↓{behindCount}</span>
+            <span className="sr-only">, {behindCount} behind</span>
           </span>
         ) : null}
         {hasChanges ? (
-          <span
-            aria-hidden="true"
-            className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-400"
-          >
-            <span className="size-1.5 rounded-full bg-amber-500" />
-            {changedFileCount > 0 ? changedFileCount : null}
+          <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium tabular-nums text-amber-700 dark:text-amber-400">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
+            {changedFileCount > 0 ? <span aria-hidden="true">{changedFileCount}</span> : null}
+            <span className="sr-only">, {workingTreeSummary}</span>
           </span>
         ) : null}
       </TooltipTrigger>
@@ -266,7 +265,7 @@ export const VibeBoardProjectControls = memo(function VibeBoardProjectControls({
                 aria-label={terminalDrawerOpen ? "Hide project terminal" : "Show project terminal"}
                 aria-pressed={terminalDrawerOpen}
                 className={cn(
-                  "max-md:h-7 max-md:w-7 max-md:min-h-7 max-md:min-w-7 max-sm:h-7 max-sm:w-7 max-sm:min-h-7 max-sm:min-w-7 pointer-coarse:max-md:min-h-7 pointer-coarse:max-md:min-w-7",
+                  "max-md:h-7 max-md:w-7 max-md:min-h-7 max-md:min-w-7 max-md:rounded-[8px] max-sm:h-7 max-sm:w-7 max-sm:min-h-7 max-sm:min-w-7 pointer-coarse:max-md:min-h-7 pointer-coarse:max-md:min-w-7",
                   terminalDrawerOpen && "border-primary/45 bg-primary/[0.08] text-foreground",
                 )}
                 onClick={onToggleTerminalDrawer}

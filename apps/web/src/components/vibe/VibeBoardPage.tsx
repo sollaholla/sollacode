@@ -136,6 +136,7 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { useTerminalSessionReconciliation } from "../../hooks/useTerminalSessionReconciliation";
 import { cn } from "../../lib/utils";
 import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
 import {
@@ -153,7 +154,7 @@ import { useProviderUsageStore } from "../../providerUsageStore";
 import { useProjects, useThreadShellsForProjectRefs } from "../../state/entities";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { terminalEnvironment } from "../../state/terminal";
-import { useKnownTerminalSessions } from "../../state/terminalSessions";
+import { useKnownTerminalSessions, useTerminalMetadataLoaded } from "../../state/terminalSessions";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { requestTerminalGeometryActivation } from "../../terminalGeometryActivation";
@@ -1585,6 +1586,20 @@ export function VibeBoardPage({
     environmentId,
     threadId: boardTerminalThreadId,
   });
+  const boardTerminalMetadataLoaded = useTerminalMetadataLoaded(environmentId);
+  const boardTerminalUiState = useTerminalUiStateStore((state) =>
+    selectThreadTerminalUiState(state.terminalUiStateByThreadKey, boardTerminalRef),
+  );
+  const serverBoardTerminalIds = useMemo(
+    () => knownBoardTerminals.map((session) => session.target.terminalId),
+    [knownBoardTerminals],
+  );
+  useTerminalSessionReconciliation(
+    boardTerminalRef,
+    serverBoardTerminalIds,
+    boardTerminalUiState.terminalIds,
+    boardTerminalMetadataLoaded,
+  );
   const boardRunningTerminalIds = useMemo(
     () => selectRunningSubprocessTerminalIds(knownBoardTerminals),
     [knownBoardTerminals],
@@ -3282,7 +3297,7 @@ export function VibeBoardPage({
                         size="xs"
                         variant={isSchedulerEnabled ? "outline" : "default"}
                         aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                        className="h-7 shrink-0 gap-1 px-2 text-xs sm:h-7"
+                        className="h-7 shrink-0 gap-1 px-1.5 text-xs sm:h-7 sm:px-2"
                         onClick={() =>
                           void updateBoard({
                             environmentId,
@@ -3303,7 +3318,7 @@ export function VibeBoardPage({
                       <Button
                         type="button"
                         size="xs"
-                        className="h-7 shrink-0 gap-1 px-2 text-xs sm:h-7"
+                        className="h-7 shrink-0 gap-1 px-1.5 text-xs sm:h-7 sm:px-2"
                         onClick={() => setCreateOpen(true)}
                       >
                         <PlusIcon className="size-3" aria-hidden="true" />
@@ -3316,7 +3331,7 @@ export function VibeBoardPage({
             </div>
 
             {!board && !mobileLayout && projectControls ? (
-              <div className="hidden md:ml-auto md:flex md:items-center">{projectControls}</div>
+              <div className="ml-auto flex items-center">{projectControls}</div>
             ) : null}
 
             {board ? (
@@ -3546,7 +3561,7 @@ export function VibeBoardPage({
                   {!mobileLayout && projectControls ? (
                     <>
                       <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
-                      <div className="hidden items-center md:flex">{projectControls}</div>
+                      <div className="flex items-center">{projectControls}</div>
                     </>
                   ) : null}
 
@@ -5328,7 +5343,6 @@ export function VibeBoardPage({
         {terminalDrawerOpen && project ? (
           <VibeBoardTerminalDrawer
             environmentId={environmentId}
-            projectId={projectId}
             threadId={boardTerminalThreadId}
             cwd={project.workspaceRoot}
             keybindings={boardKeybindings}

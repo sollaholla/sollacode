@@ -1,19 +1,19 @@
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type {
   EnvironmentId,
-  ProjectId,
   ResolvedKeybindingsConfig,
   TerminalOpenInput,
   ThreadId,
 } from "@t3tools/contracts";
 import { projectScriptRuntimeEnv } from "@t3tools/shared/projectScripts";
-import { nextTerminalId } from "@t3tools/shared/terminalLabels";
+import { nextTerminalId, resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabels";
 import { XIcon } from "lucide-react";
-import { memo, useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useTerminalSessionReconciliation } from "../../hooks/useTerminalSessionReconciliation";
 import { terminalEnvironment } from "../../state/terminal";
-import { useKnownTerminalSessions } from "../../state/terminalSessions";
+import { useKnownTerminalSessions, useTerminalMetadataLoaded } from "../../state/terminalSessions";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { requestTerminalGeometryActivation } from "../../terminalGeometryActivation";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../../terminalUiStateStore";
@@ -23,10 +23,10 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 const DEFAULT_BOARD_TERMINAL_COLS = 120;
 const DEFAULT_BOARD_TERMINAL_ROWS = 30;
+const EMPTY_PERSISTED_TERMINAL_IDS: readonly string[] = [];
 
 export interface VibeBoardTerminalDrawerProps {
   readonly environmentId: EnvironmentId;
-  readonly projectId: ProjectId;
   readonly threadId: ThreadId;
   readonly cwd: string;
   readonly keybindings: ResolvedKeybindingsConfig;
@@ -41,7 +41,6 @@ export interface VibeBoardTerminalDrawerProps {
  */
 export const VibeBoardTerminalDrawer = memo(function VibeBoardTerminalDrawer({
   environmentId,
-  projectId: _projectId,
   threadId,
   cwd,
   keybindings,
@@ -66,6 +65,64 @@ export const VibeBoardTerminalDrawer = memo(function VibeBoardTerminalDrawer({
     (state) => state.rejectPendingTerminalOpen,
   );
   const knownSessions = useKnownTerminalSessions({ environmentId, threadId });
+  const terminalMetadataLoaded = useTerminalMetadataLoaded(environmentId);
+  const terminalThreadStateKey = useMemo(() => scopedThreadKey(threadRef), [threadRef]);
+  const suppressedTerminalIds = useTerminalUiStateStore(
+    (state) =>
+      state.suppressedTerminalIdsByThreadKey[terminalThreadStateKey] ??
+      EMPTY_PERSISTED_TERMINAL_IDS,
+  );
+  const closeRetriesInFlightRef = useRef(new Set<string>());
+
+  const serverOrderedTerminalIds = useMemo(
+    () => knownSessions.map((session) => session.target.terminalId),
+    [knownSessions],
+  );
+
+  useTerminalSessionReconciliation(
+    threadRef,
+    serverOrderedTerminalIds,
+    terminalUiState.terminalIds,
+    terminalMetadataLoaded,
+  );
+
+  useEffect(() => {
+    if (!terminalMetadataLoaded || suppressedTerminalIds.length === 0) {
+      return;
+    }
+    const serverTerminalIdSet = new Set(serverOrderedTerminalIds);
+    for (const terminalId of suppressedTerminalIds) {
+      if (!serverTerminalIdSet.has(terminalId) || closeRetriesInFlightRef.current.has(terminalId)) {
+        continue;
+      }
+      closeRetriesInFlightRef.current.add(terminalId);
+      void closeTerminalMutation({
+        environmentId,
+        input: { threadId, terminalId, deleteHistory: true },
+      }).finally(() => {
+        closeRetriesInFlightRef.current.delete(terminalId);
+      });
+    }
+  }, [
+    closeTerminalMutation,
+    environmentId,
+    serverOrderedTerminalIds,
+    suppressedTerminalIds,
+    terminalMetadataLoaded,
+    threadId,
+  ]);
+
+  const terminalLabelsById = useMemo(() => {
+    const next = new Map<string, string>();
+    for (const session of knownSessions) {
+      next.set(
+        session.target.terminalId,
+        resolveTerminalSessionLabel(session.target.terminalId, session.state.summary),
+      );
+    }
+    return next;
+  }, [knownSessions]);
+
   const runtimeEnv = useMemo(() => projectScriptRuntimeEnv({ project: { cwd } }), [cwd]);
 
   const openTerminalWithRollback = useCallback(
@@ -80,10 +137,7 @@ export const VibeBoardTerminalDrawer = memo(function VibeBoardTerminalDrawer({
   );
 
   const handleNewTerminal = useCallback(() => {
-    const knownIds = new Set([
-      ...terminalUiState.terminalIds,
-      ...knownSessions.map((session) => session.target.terminalId),
-    ]);
+    const knownIds = new Set([...terminalUiState.terminalIds, ...serverOrderedTerminalIds]);
     const nextId = nextTerminalId([...knownIds]);
     requestTerminalGeometryActivation(threadRef, nextId, "drawer");
     storeNewTerminal(threadRef, nextId);
@@ -98,9 +152,9 @@ export const VibeBoardTerminalDrawer = memo(function VibeBoardTerminalDrawer({
     });
   }, [
     cwd,
-    knownSessions,
     openTerminalWithRollback,
     runtimeEnv,
+    serverOrderedTerminalIds,
     storeNewTerminal,
     terminalUiState.terminalIds,
     threadId,
@@ -189,6 +243,7 @@ export const VibeBoardTerminalDrawer = memo(function VibeBoardTerminalDrawer({
         activeTerminalId={terminalUiState.activeTerminalId}
         terminalGroups={terminalUiState.terminalGroups}
         activeTerminalGroupId={terminalUiState.activeTerminalGroupId}
+        terminalLabelsById={terminalLabelsById}
         focusRequestId={focusRequestId + localFocusRequestId}
         onSplitTerminal={handleNewTerminal}
         onSplitTerminalVertical={handleNewTerminal}
