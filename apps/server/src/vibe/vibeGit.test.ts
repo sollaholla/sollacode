@@ -16,6 +16,7 @@ import {
   commitVibeWorktreeLeftovers,
   detectVibeWorkspace,
   fastForwardTargetToWorktree,
+  formatCheckedOutAdvanceError,
   inspectReviewerEdit,
   inspectVibeItemChanges,
   isCleanZeroDriftReviewedWorktree,
@@ -714,6 +715,153 @@ describe("fastForwardTargetToWorktree", () => {
       expect(NodeFS.readFileSync(lock, "utf8")).toBe("fixture lock");
     }),
   );
+
+  it.effect(
+    "refreshes a stale target stat cache before read-tree so unmodified files still fast-forward",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const original = git(repo, "rev-parse", "HEAD");
+        const item = makeItemWorktree();
+        write(item, "app.txt", "approved change\n");
+        git(item, "commit", "-am", "item");
+        const candidate = git(item, "rev-parse", "HEAD");
+
+        // Bump mtime/atime without changing content so Git's raw index stat cache
+        // goes stale (`read-tree -m -u` alone would fail with "not uptodate").
+        const targetFile = NodePath.join(repo, "app.txt");
+        const stat = NodeFS.statSync(targetFile);
+        const bumpedSeconds = stat.mtimeMs / 1000 + 60;
+        NodeFS.utimesSync(targetFile, bumpedSeconds, bumpedSeconds);
+
+        const result = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree: item,
+          targetBranch: "main",
+          expectedItemCommit: candidate,
+          expectedTargetCommit: original,
+        });
+
+        expect(result).toMatchObject({ kind: "landed", commit: candidate });
+        expect(git(repo, "rev-parse", "HEAD")).toBe(candidate);
+        expect(read(repo, "app.txt")).toBe("approved change\n");
+        expect(git(repo, "status", "--short")).toBe("");
+      }),
+  );
+
+  it.effect(
+    "reports a friendly message and preserves local edits when the checked-out target has overlapping uncommitted changes",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const original = git(repo, "rev-parse", "HEAD");
+        const item = makeItemWorktree();
+        write(item, "app.txt", "approved change\n");
+        git(item, "commit", "-am", "item");
+        const candidate = git(item, "rev-parse", "HEAD");
+
+        write(repo, "app.txt", "local uncommitted work\n");
+
+        const result = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree: item,
+          targetBranch: "main",
+          expectedItemCommit: candidate,
+          expectedTargetCommit: original,
+        });
+
+        expect(result.kind).toBe("blocked");
+        if (result.kind === "blocked") {
+          expect(result.detail).toContain("Cannot merge into main:");
+          expect(result.detail).toContain("uncommitted local changes in app.txt");
+          expect(result.detail).toContain("Commit, stash, or discard them");
+          expect(result.detail).not.toContain("not uptodate");
+        }
+        expect(git(repo, "rev-parse", "HEAD")).toBe(original);
+        expect(read(repo, "app.txt")).toBe("local uncommitted work\n");
+      }),
+  );
+
+  it.effect(
+    "reports a friendly message and preserves untracked files when they overlap the merge",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const original = git(repo, "rev-parse", "HEAD");
+        const item = makeItemWorktree();
+        write(item, "fresh.txt", "from branch\n");
+        git(item, "add", "fresh.txt");
+        git(item, "commit", "-m", "add fresh file");
+        const candidate = git(item, "rev-parse", "HEAD");
+
+        write(repo, "fresh.txt", "local untracked file\n");
+
+        const result = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree: item,
+          targetBranch: "main",
+          expectedItemCommit: candidate,
+          expectedTargetCommit: original,
+        });
+
+        expect(result.kind).toBe("blocked");
+        if (result.kind === "blocked") {
+          expect(result.detail).toContain("Cannot merge into main:");
+          expect(result.detail).toContain("untracked files in the checked-out workspace");
+          expect(result.detail).toContain("fresh.txt");
+          expect(result.detail).toContain("Move, commit, or remove them");
+        }
+        expect(git(repo, "rev-parse", "HEAD")).toBe(original);
+        expect(read(repo, "fresh.txt")).toBe("local untracked file\n");
+      }),
+  );
+
+  it("formats read-tree plumbing diagnostics cleanly across single, mixed, truncated, and fallback cases", () => {
+    const single = formatCheckedOutAdvanceError("refs/heads/main", {
+      exitCode: 128,
+      stdout: "",
+      stderr: "error: Entry 'src/shaders/core.cginc' not uptodate. Cannot merge.\n",
+    });
+    expect(single).toBe(
+      "Cannot merge into main: the checked-out workspace has uncommitted local changes in src/shaders/core.cginc. Commit, stash, or discard them in the target checkout, then retry.",
+    );
+
+    const mixed = formatCheckedOutAdvanceError("refs/heads/dev", {
+      exitCode: 128,
+      stdout: "",
+      stderr: [
+        "error: Entry 'a.ts' would be overwritten by merge.",
+        "error: Entry 'a.ts' not uptodate. Cannot merge.",
+        "error: Untracked working tree file 'b.ts' would be overwritten by merge.",
+      ].join("\n"),
+    });
+    expect(mixed).toContain("Cannot merge into dev:");
+    expect(mixed).toContain("local changes and untracked files");
+    expect(mixed).toContain("a.ts, b.ts");
+    expect(mixed).toContain("Commit, stash, or move them");
+
+    const many = formatCheckedOutAdvanceError("refs/heads/main", {
+      exitCode: 128,
+      stdout: "",
+      stderr: [
+        "error: Entry 'packages/one/deep/nested/path/file-one.ts' not uptodate. Cannot merge.",
+        "error: Entry 'packages/two/deep/nested/path/file-two.ts' not uptodate. Cannot merge.",
+        "error: Entry 'packages/three/deep/nested/path/file-three.ts' not uptodate. Cannot merge.",
+        "error: Entry 'packages/four/deep/nested/path/file-four.ts' not uptodate. Cannot merge.",
+        "error: Entry 'packages/five/deep/nested/path/file-five.ts' not uptodate. Cannot merge.",
+      ].join("\n"),
+    });
+    expect(many).toContain("and ");
+    expect(many).toContain("more.");
+    expect(many).toContain("Commit, stash, or discard them in the target checkout, then retry.");
+
+    const fallback = formatCheckedOutAdvanceError("refs/heads/main", {
+      exitCode: 128,
+      stdout: "",
+      stderr: "hint: ignore me\nfatal: Not possible to fast-forward, aborting.\n",
+    });
+    expect(fallback).toBe("fatal: Not possible to fast-forward, aborting.");
+  });
 });
 
 describe("cleanUpVibeItem", () => {
