@@ -126,12 +126,20 @@ it("opens the Settings Claude chooser and selects a saved account without starti
   expect(document.body.textContent).toContain("Choose an account on Studio Mac.");
   expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
   const account = document.querySelector<HTMLButtonElement>(
-    '[data-claude-account="claude_2"] button[aria-label="Open settings for Claude 2"]',
+    '[data-claude-account="claude_2"] button[aria-label="Open account settings for Claude 2"]',
   );
   expect(account).not.toBeNull();
   await act(async () => account!.click());
   expect(onSelectAccount).toHaveBeenCalledWith(secondary.instanceId);
   expect(fixture.begin).not.toHaveBeenCalled();
+});
+
+it("omits Settings navigation guidance when only the current Claude account is available", async () => {
+  fixture.providers = [claude];
+  await render(vi.fn());
+  await click("Switch account");
+  expect(document.querySelector("[data-claude-accounts-panel]")).not.toBeNull();
+  expect(document.body.textContent).not.toContain("Open account settings");
 });
 
 it("confirms explicit Claude re-authentication and starts it on the Settings environment", async () => {
@@ -197,4 +205,34 @@ it("requires fresh confirmation when retrying an explicit native account replace
   expect(fixture.begin).toHaveBeenCalledTimes(1);
   await click("Sign out and continue");
   expect(fixture.begin).toHaveBeenCalledTimes(2);
+});
+
+it("offers confirmed repair when the Muse credential needs attention", async () => {
+  const muse = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("muse"),
+    driver: ProviderDriverKind.make("muse"),
+    displayName: "Muse Code",
+    auth: { status: "unknown" },
+  } satisfies ServerProvider;
+  await act(async () =>
+    root.render(
+      <ProviderSettingsSignIn
+        command="muse login"
+        displayName="Muse Code"
+        driver="muse"
+        instanceId={muse.instanceId}
+        supportsAccountSwitch
+        signedIn={false}
+        provider={muse}
+        onSelectClaudeAccount={vi.fn()}
+      />,
+    ),
+  );
+  expect(document.body.textContent).toContain(
+    "The Muse credential file on Studio Mac needs repair.",
+  );
+  await click("Switch account");
+  expect(document.body.textContent).toContain("Sign out and switch provider account?");
+  expect(fixture.begin).not.toHaveBeenCalled();
 });

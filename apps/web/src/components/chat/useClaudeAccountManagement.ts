@@ -9,6 +9,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { toastManager } from "../ui/toast";
 import { chatActionErrorMessage } from "./chatViewHelpers";
+import { useLatestRef } from "../../hooks/useLatestRef";
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -54,12 +55,15 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
   });
   const [pendingAdd, setPendingAdd] = useState<PendingClaudeAccountLogin<Target> | null>(null);
   const pendingAddRef = useRef<object | null>(null);
+  const cancelledLoginCleanupRef = useRef<string | null>(null);
+  const latestSwitch = useLatestRef(providerAccountSwitch);
 
   useLayoutEffect(() => {
     setPendingAdd(null);
     newClaudeAccountLoginRef.current = null;
     return () => {
       pendingAddRef.current = null;
+      cancelledLoginCleanupRef.current = null;
     };
   }, [environmentId, scopeKey, newClaudeAccountLoginRef]);
 
@@ -128,8 +132,8 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
 
   const removeClaudeAccount = useCallback(
     (instanceId: ProviderInstanceId) => {
-      if (instanceId === "claudeAgent") return;
-      updateEnvironmentSettings({ providerInstanceChanges: { [instanceId]: null } });
+      if (instanceId === "claudeAgent") return Promise.resolve(false);
+      return updateEnvironmentSettings({ providerInstanceChanges: { [instanceId]: null } });
     },
     [updateEnvironmentSettings],
   );
@@ -149,9 +153,15 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
     const { instanceId } = pendingLogin;
     if (providerAccountSwitch.status === "cancelled") {
       newClaudeAccountLoginRef.current = null;
-      removeClaudeAccount(instanceId);
-      // Its panel would only describe a login that no longer exists.
-      clearProviderAccountSwitchState(providerAccountSwitch.id);
+      const switchId = providerAccountSwitch.id;
+      cancelledLoginCleanupRef.current = switchId;
+      void removeClaudeAccount(instanceId).then((removed) => {
+        if (cancelledLoginCleanupRef.current !== switchId) return;
+        cancelledLoginCleanupRef.current = null;
+        if (removed && latestSwitch.current?.id === switchId) {
+          clearProviderAccountSwitchState(switchId);
+        }
+      });
       return;
     }
     if (providerAccountSwitch.status !== "succeeded") return;
@@ -166,6 +176,7 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
   }, [
     clearProviderAccountSwitchState,
     environmentId,
+    latestSwitch,
     newClaudeAccountLoginRef,
     onAccountAddedAndSignedIn,
     providerAccountSwitch,

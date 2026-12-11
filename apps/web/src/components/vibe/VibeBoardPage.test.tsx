@@ -1196,7 +1196,7 @@ describe("VibeBoardPage", () => {
       expect(document.body.textContent).toContain("Sign in to Claude with a different login");
 
       const secondAccount = document.querySelector<HTMLButtonElement>(
-        '[data-claude-account="claude_2"] button[aria-label="Use Claude 2"]',
+        '[data-claude-account="claude_2"] button[aria-label="Use account Claude 2"]',
       );
       expect(secondAccount).not.toBeNull();
       await act(async () => secondAccount!.click());

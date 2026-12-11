@@ -437,47 +437,39 @@ export function usePrimaryServerSettingsHydrated(): boolean {
   return useAtomValue(primaryServerConfigAtom) !== null;
 }
 
-/**
- * Returns an updater that routes each key to the correct backing store.
- *
- * Server keys are optimistically patched in atom-backed server state, then
- * persisted via RPC. Client keys go through client persistence.
- */
+/** Apply client settings in a combined edit only after the host accepts its part. */
 function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
   const persistServerSettings = useAtomCommand(
     serverEnvironment.updateSettings,
     "server settings update",
   );
-  const updateSettings = useCallback(
-    (patch: UnifiedSettingsPatch) => {
+  return useCallback(
+    async (patch: UnifiedSettingsPatch): Promise<boolean> => {
       const { serverPatch, clientPatch } = splitEnvironmentSettingsPatch(patch);
-
       if (Object.keys(serverPatch).length > 0) {
-        if (environmentId) {
-          void persistServerSettings({
-            environmentId,
-            input: { patch: serverPatch },
-          }).then((result) => {
-            if (serverPatch.providerInstanceChanges === undefined || result._tag !== "Failure")
-              return;
-            const error = squashAtomCommandFailure(result);
+        const result = environmentId
+          ? await persistServerSettings({ environmentId, input: { patch: serverPatch } })
+          : null;
+        if (result?._tag !== "Success") {
+          if (serverPatch.providerInstanceChanges !== undefined) {
+            const error = result ? squashAtomCommandFailure(result) : null;
             toastManager.add({
               type: "error",
               title: "Could not save provider instance changes",
               description:
                 error instanceof Error ? error.message : "Check the host connection and try again.",
             });
-          });
+          }
+          return false;
         }
       }
       if (Object.keys(clientPatch).length > 0) {
         applyClientSettingsPatch(clientPatch);
       }
+      return true;
     },
     [environmentId, persistServerSettings],
   );
-
-  return updateSettings;
 }
 
 export function useUpdateEnvironmentSettings(environmentId: EnvironmentId) {

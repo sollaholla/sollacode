@@ -11,6 +11,7 @@ import {
   type ServerConfigStreamProviderStatusesEvent,
   type ServerConfigStreamProviderStatusesPatchEvent,
 } from "@t3tools/contracts";
+import { ServerSettingsError } from "@t3tools/contracts/settings";
 import { HttpClient } from "effect/unstable/http";
 
 import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
@@ -290,10 +291,21 @@ export const makeConfigAndProviderServerHandlers = (
       [WS_METHODS.serverUpdateSettings]: ({ patch }) =>
         observeRpcEffect(
           WS_METHODS.serverUpdateSettings,
-          (serverSettingsPatchRequiresTerminalScope(patch)
-            ? ctx.authorizeEffect(AuthTerminalOperateScope, serverSettings.updateSettings(patch))
-            : serverSettings.updateSettings(patch)
-          ).pipe(Effect.map(ServerSettings.redactServerSettingsForClient)),
+          Effect.gen(function* () {
+            if (patch.providerInstances !== undefined) {
+              return yield* new ServerSettingsError({
+                settingsPath: config.settingsPath,
+                operation: "normalize",
+                detail: "Update your Solla Code client to edit provider instances safely.",
+                cause: "The client sent a complete provider map without a revision.",
+              });
+            }
+            const update = serverSettings.updateSettings(patch);
+            const settings = yield* serverSettingsPatchRequiresTerminalScope(patch)
+              ? ctx.authorizeEffect(AuthTerminalOperateScope, update)
+              : update;
+            return ServerSettings.redactServerSettingsForClient(settings);
+          }),
           {
             "rpc.aggregate": "server",
           },

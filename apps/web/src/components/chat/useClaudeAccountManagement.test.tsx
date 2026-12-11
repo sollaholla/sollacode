@@ -259,4 +259,59 @@ describe("useClaudeAccountManagement", () => {
     // The stale ENV_MAC failure must not clear ENV_WIN's in-flight add.
     expect(await controller.addClaudeAccount()).toBe(false);
   });
+  it.each([false, true])(
+    "waits for the cancelled Claude account's removal receipt (accepted: %s)",
+    async (accepted) => {
+      let acknowledge!: (removed: boolean) => void;
+      mocks.updateEnvironmentSettings.mockReturnValueOnce(
+        new Promise((resolve) => {
+          acknowledge = resolve;
+        }),
+      );
+      const clear = vi.fn();
+      const cancelled: ProviderAccountSwitchState = {
+        id: "cancelled-account",
+        instanceId: CLAUDE_2,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        intent: "sign-in",
+        status: "cancelled",
+        message: null,
+        authUrl: null,
+        previousAccountLabel: null,
+        currentAccountLabel: null,
+        startedAt: "2026-11-11T15:00:00.000Z",
+        updatedAt: "2026-11-11T15:00:01.000Z",
+      };
+      const pending = {
+        environmentId: ENV_MAC,
+        instanceId: CLAUDE_2,
+        preferredModel: null,
+        target: undefined,
+      };
+      const newClaudeAccountLoginRef = { current: null as PendingClaudeAccountLogin | null };
+      const begin = vi.fn(async () => undefined);
+      function Harness(props: { providerAccountSwitch: ProviderAccountSwitchState | null }) {
+        useClaudeAccountManagement({
+          environmentId: ENV_MAC,
+          providerStatuses: [baseClaude, addedClaude],
+          providerAccountSwitch: props.providerAccountSwitch,
+          newClaudeAccountLoginRef,
+          beginProviderAccountSwitch: begin,
+          clearProviderAccountSwitchState: clear,
+        });
+        return null;
+      }
+      await act(async () => root.render(<Harness providerAccountSwitch={null} />));
+      newClaudeAccountLoginRef.current = pending;
+      await act(async () => root.render(<Harness providerAccountSwitch={cancelled} />));
+      expect(mocks.updateEnvironmentSettings).toHaveBeenCalledOnce();
+      expect(mocks.updateEnvironmentSettings).toHaveBeenCalledWith({
+        providerInstanceChanges: { [CLAUDE_2]: null },
+      });
+      expect(clear).not.toHaveBeenCalled();
+      await act(async () => acknowledge(accepted));
+      if (accepted) expect(clear).toHaveBeenCalledWith(cancelled.id);
+      else expect(clear).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -2810,6 +2810,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         skills: [],
       } satisfies ServerProvider;
       let current: ServerProvider = snapshot;
+      let liveSignedIn = false;
+      const staleCredentialDetected = yield* Deferred.make<void>();
       // Only what the account switch reads; the login command waits until cancelled.
       const instance = {
         instanceId,
@@ -2825,11 +2827,15 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           logoutArgs: ["-c", "true"],
           loginArgs: ["-c", "sleep 30"],
           statusArgs: ["-c", "true"],
-          parseStatus: () => ({ loggedIn: false, accountLabel: null }),
+          parseStatus: () => ({ loggedIn: liveSignedIn, accountLabel: null }),
         },
       } satisfies Partial<ProviderInstance> as unknown as ProviderInstance;
       yield* buildAppUnderTest({
         layers: {
+          providerRegistry: {
+            refreshInstance: () =>
+              Deferred.succeed(staleCredentialDetected, undefined).pipe(Effect.as([current])),
+          },
           providerInstanceRegistry: {
             getInstance: (id) => Effect.succeed(id === instanceId ? instance : undefined),
           },
@@ -2892,6 +2898,53 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         ),
       );
       assert.isNull(afterLegacy);
+      current = snapshot;
+      liveSignedIn = true;
+      const liveLegacy = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client["server.startProviderAccountSwitch"]({ instanceId }),
+        ),
+      );
+      yield* Deferred.await(staleCredentialDetected);
+      const refused = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverGetProviderAccountSwitch]({
+            instanceId,
+            switchId: liveLegacy.id,
+          }),
+        ),
+      );
+      assert.equal(refused?.status, "failed");
+      assert.include(refused?.message ?? "", "Update your Solla Code client");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("rejects a stale legacy provider map without removing a newly created account", () =>
+    Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provide(ServerSettings.layerTest()),
+      );
+      yield* buildAppUnderTest({ layers: { serverSettings: settings } });
+      const wsUrl = yield* getWsServerUrl("/ws");
+      const original = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverGetSettings]({})),
+      );
+      const created = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverCreateClaudeAccount]({})),
+      );
+      const rejected = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverUpdateSettings]({
+            patch: { providerInstances: original.providerInstances, sparkSummariesEnabled: false },
+          }).pipe(Effect.flip),
+        ),
+      );
+      assert.include(rejected.message, "Update your Solla Code client");
+      const next = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverGetSettings]({})),
+      );
+      assert.isDefined(next.providerInstances[created.instanceId]);
+      assert.equal(next.sparkSummariesEnabled, original.sparkSummariesEnabled);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 

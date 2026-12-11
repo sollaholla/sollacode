@@ -29,6 +29,8 @@ import {
 } from "../../chat/ProviderUsageBar";
 import {
   usePrimaryServerSettingsHydrated,
+  applyClientSettingsPatch,
+  getClientSettings,
   usePrimarySettings,
   useUpdatePrimarySettings,
 } from "../../../hooks/useSettings";
@@ -503,12 +505,18 @@ export function ProviderSettingsPanel() {
     );
   };
 
-  const deleteProviderInstance = (id: ProviderInstanceId) => {
-    updateSettings({
-      providerInstanceChanges: { [id]: null },
-      providerModelPreferences: withoutProviderInstanceKey(settings.providerModelPreferences, id),
-      favorites: withoutProviderInstanceFavorites(settings.favorites ?? [], id),
+  const clearLocalProviderPreferences = (id: ProviderInstanceId) => {
+    const current = getClientSettings();
+    applyClientSettingsPatch({
+      providerModelPreferences: withoutProviderInstanceKey(current.providerModelPreferences, id),
+      favorites: withoutProviderInstanceFavorites(current.favorites ?? [], id),
     });
+  };
+
+  const deleteProviderInstance = async (id: ProviderInstanceId) => {
+    if (await updateSettings({ providerInstanceChanges: { [id]: null } })) {
+      clearLocalProviderPreferences(id);
+    }
   };
 
   const updateProviderModelPreferences = (
@@ -555,7 +563,7 @@ export function ProviderSettingsPanel() {
     });
   };
 
-  const resetDefaultInstance = (driverKind: ProviderDriverKind) => {
+  const resetDefaultInstance = async (driverKind: ProviderDriverKind) => {
     type LegacyProviderSettings = (typeof settings.providers)[keyof typeof settings.providers];
     const defaultLegacyProviders = DEFAULT_UNIFIED_SETTINGS.providers as Record<
       string,
@@ -564,17 +572,13 @@ export function ProviderSettingsPanel() {
     const defaultInstanceId = defaultInstanceIdForDriver(driverKind);
     const defaultLegacyProvider = defaultLegacyProviders[driverKind];
     if (defaultLegacyProvider === undefined) return;
-    updateSettings({
+    const saved = await updateSettings({
       providers: {
         [driverKind]: defaultLegacyProvider,
       } as typeof settings.providers,
       providerInstanceChanges: { [defaultInstanceId]: null },
-      providerModelPreferences: withoutProviderInstanceKey(
-        settings.providerModelPreferences,
-        defaultInstanceId,
-      ),
-      favorites: withoutProviderInstanceFavorites(settings.favorites ?? [], defaultInstanceId),
     });
+    if (saved) clearLocalProviderPreferences(defaultInstanceId);
   };
 
   return (

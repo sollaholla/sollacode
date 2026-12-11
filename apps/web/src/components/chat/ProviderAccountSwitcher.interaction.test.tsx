@@ -136,7 +136,7 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
     // The account in use cannot be picked again.
     await clickRow("claude_work");
     expect(onUseAccount).not.toHaveBeenCalled();
-    await clickButton("Use Claude 2");
+    await clickButton("Use account Claude 2");
     expect(onUseAccount).toHaveBeenCalledWith(signedIn.instanceId, "claude-opus");
 
     await open();
@@ -217,7 +217,7 @@ it("keeps account activation and email reveal on separate native buttons", async
     const list = document.querySelector('ul[aria-label="Claude accounts"]')!;
     expect(list.querySelectorAll("li")).toHaveLength(3);
     const row = list.querySelector('[data-claude-account="claude_account_2"]')!;
-    const use = row.querySelector<HTMLButtonElement>('[aria-label="Use Claude 2"]')!;
+    const use = row.querySelector<HTMLButtonElement>('[aria-label="Use account Claude 2"]')!;
     const reveal = row.querySelector<HTMLButtonElement>(
       '[aria-label="Toggle Claude 2 account visibility"]',
     )!;

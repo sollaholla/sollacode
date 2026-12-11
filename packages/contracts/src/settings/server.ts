@@ -429,7 +429,7 @@ export const ServerSettingsPatch = Schema.Struct({
       kimi: Schema.optionalKey(KimiSettingsPatch),
     }),
   ),
-  // Retained for clients that send a complete replacement.
+  // Retained on the wire so older clients receive an actionable rejection.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
   // Each entry replaces one complete configuration. Null removes that instance.
   providerInstanceChanges: Schema.optionalKey(

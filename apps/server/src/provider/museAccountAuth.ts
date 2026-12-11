@@ -2,13 +2,14 @@ import * as Data from "effect/Data";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
-import { museAuthFilePath, museConfigDir } from "./museProtocol.ts";
+import { museAuthFilePath } from "./museProtocol.ts";
 import type {
   ProviderAccountAuthStatus,
   ProviderInteractiveAccountAuthCapability,
@@ -43,37 +44,37 @@ const decodeMuseAuthFile = Schema.decodeUnknownEffect(
   ),
 );
 
-/**
- * Who is signed in, read from the credential file.
- *
- * Muse has no `status`/`whoami` verb - `muse --help` lists `login`, `logout`
- * and `auth set`, and nothing else reports an account - so the file is the
- * only source. Its presence is the sign-in state and its `user_email` is the
- * label, which is why the provider card can finally name the Meta account
- * instead of saying only that one exists.
- */
+type MuseAuthStatus = ProviderAccountAuthStatus & {
+  readonly credential: "missing" | "empty" | "unreadable" | "present";
+};
+
+const credentialRepairMessage =
+  "The Muse credential file has no usable login or cannot be read. Confirm an account replacement to repair it.";
+
+/** Muse has no status command. Read identity and credential state from its auth file. */
 export const readMuseAuthStatus = Effect.fn("readMuseAuthStatus")(function* (config: {
   readonly environment: NodeJS.ProcessEnv;
-  /**
-   * Passed in rather than taken from context: the driver probe this serves is
-   * typed with an empty requirement set, and it already holds the service
-   * from its enclosing scope.
-   */
   readonly fs: FileSystem.FileSystem;
-}): Effect.fn.Return<ProviderAccountAuthStatus> {
-  const contents = yield* config.fs
+}): Effect.fn.Return<MuseAuthStatus> {
+  const result = yield* config.fs
     .readFileString(museAuthFilePath(config.environment))
-    .pipe(Effect.orElseSucceed(() => ""));
-  if (contents.trim().length === 0) {
-    return { loggedIn: false, accountLabel: null };
+    .pipe(Effect.result);
+  if (result._tag === "Failure") {
+    const credential = result.failure.reason._tag === "NotFound" ? "missing" : "unreadable";
+    return { credential, loggedIn: false, accountLabel: null };
   }
-  const parsed = yield* decodeMuseAuthFile(contents).pipe(Effect.orElseSucceed(() => null));
+  if (result.success.trim().length === 0) {
+    return { credential: "empty", loggedIn: false, accountLabel: null };
+  }
+  const parsed = yield* decodeMuseAuthFile(result.success).pipe(Effect.orElseSucceed(() => null));
   const meta = parsed?.providers?.meta;
+  // Native logout can leave the file behind with an empty providers map.
+  if (parsed?.providers !== undefined && meta === undefined) {
+    return { credential: "empty", loggedIn: false, accountLabel: null };
+  }
   const label = meta?.user_email?.trim() || meta?.user_full_name?.trim() || null;
-  // A credential file that exists but will not parse is still a credential
-  // file. Reporting signed-out there would offer a sign-in the person does
-  // not need and would sign them out of a working account to do it.
-  return { loggedIn: true, accountLabel: label };
+  // Unrecognized nonempty credentials still require confirmation before replacement.
+  return { credential: "present", loggedIn: true, accountLabel: label };
 });
 
 /** Meta's device-code page, as `muse login` prints it. */
@@ -110,12 +111,12 @@ export function makeMuseAccountAuth(config: {
       let loginEnvironment = config.environment;
 
       if (!input.allowLogout) {
-        const existing = yield* fs
-          .exists(credentialPath)
-          .pipe(Effect.mapError(() => authError("Could not check the existing Muse credential.")));
-        if (existing) {
+        const current = yield* readMuseAuthStatus({ environment: config.environment, fs });
+        if (current.credential !== "missing") {
           return yield* authError(
-            "Muse is already signed in. Confirm an account replacement to use a different login.",
+            current.loggedIn
+              ? "Muse is already signed in. Confirm an account replacement to use a different login."
+              : credentialRepairMessage,
           );
         }
 
@@ -123,7 +124,8 @@ export function makeMuseAccountAuth(config: {
         // into an isolated config directory, then install only if the real
         // credential is still absent. Keeping both on the same volume allows
         // an atomic no-replace install.
-        const configDir = museConfigDir(config.environment);
+        const path = yield* Path.Path;
+        const configDir = path.dirname(credentialPath);
         const temporaryConfigHome = yield* Effect.gen(function* () {
           yield* fs.makeDirectory(configDir, { recursive: true, mode: 0o700 });
           return yield* fs.makeTempDirectoryScoped({
@@ -133,7 +135,18 @@ export function makeMuseAccountAuth(config: {
         }).pipe(
           Effect.mapError(() => authError("Could not prepare a private Muse sign-in directory.")),
         );
-        loginEnvironment = { ...config.environment, XDG_CONFIG_HOME: temporaryConfigHome };
+        loginEnvironment = {
+          ...config.environment,
+          XDG_CONFIG_HOME: temporaryConfigHome,
+          HOME: temporaryConfigHome,
+          USERPROFILE: temporaryConfigHome,
+          APPDATA: temporaryConfigHome,
+          LOCALAPPDATA: temporaryConfigHome,
+          // The launcher reads MUSE_AUTH_PATH. The native CLI uses XDG and
+          // otherwise can write to the user's OS credential store.
+          MUSE_AUTH_PATH: museAuthFilePath({ XDG_CONFIG_HOME: temporaryConfigHome }),
+          TBH_CREDENTIAL_BACKEND: "file",
+        };
       }
 
       if (input.allowLogout && input.wasAuthenticated) {

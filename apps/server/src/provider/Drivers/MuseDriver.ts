@@ -144,11 +144,10 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
       const versionReady = installed && versionResult.success.code === 0;
       const available = versionReady;
       const version = versionReady ? parseMuseVersion(versionResult.success.stdout) : null;
-      // Credentials live in the CLI's own config; `muse login` writes them and
-      // nothing here can create them, so the probe only reports whether they
-      // exist.
       const authStatus = yield* readMuseAuthStatus({ environment, fs });
       const authenticated = authStatus.loggedIn;
+      const needsCredentialRepair =
+        authStatus.credential === "empty" || authStatus.credential === "unreadable";
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
       // Muse's catalog is served by the signed-in account over MSP, so it is
       // read from the live host rather than baked into this build. A signed-out
@@ -198,16 +197,18 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
         version,
         status: !input.enabled ? "disabled" : available ? "ready" : "error",
         auth: {
-          status: authenticated ? "authenticated" : installed ? "unauthenticated" : "unknown",
+          status: authenticated
+            ? "authenticated"
+            : installed && !needsCredentialRepair
+              ? "unauthenticated"
+              : "unknown",
           ...(authenticated ? { type: "Meta account" } : {}),
           // The credential file carries the account's email. It was never read
           // before, so a signed-in card could say only *that* an account
           // existed, never which one - the thing you need when the question is
           // whether to switch.
           ...(authenticated && authStatus.accountLabel ? { email: authStatus.accountLabel } : {}),
-          // No `signInCommand`: Muse now has a real `accountAuth` capability,
-          // so the in-app switch-account flow runs `muse login` and shows the
-          // Meta page itself rather than printing a command to retype.
+          ...(installed ? { signInCommand: "muse login" } : {}),
         },
         // Only the states a person can act on. "Still probing" is not one of
         // them, so it stays absent and the picker keeps its plain empty text.
@@ -224,7 +225,9 @@ export const MuseDriver: ProviderDriver<MuseSettings, MuseDriverEnv> = {
             ? {
                 modelAccess: {
                   state: "signed-out" as const,
-                  detail: "Sign in to your Meta account to load Muse models.",
+                  detail: needsCredentialRepair
+                    ? "To repair the Muse credential file, confirm an account replacement in provider settings."
+                    : "Sign in to your Meta account to load Muse models.",
                 },
               }
             : {}),

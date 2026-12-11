@@ -5,13 +5,20 @@ import * as FileSystem from "effect/FileSystem";
 import { expect, vi } from "vite-plus/test";
 
 import { PtyAdapter } from "../terminal/PtyAdapter.ts";
-import { makeMuseAccountAuth } from "./museAccountAuth.ts";
+import { makeMuseAccountAuth, readMuseAuthStatus } from "./museAccountAuth.ts";
 import { museAuthFilePath, museConfigDir } from "./museProtocol.ts";
 
 const authUrl = "https://auth.meta.com/oauth/device/?code=FIXTURE";
 const newCredential = '{"providers":{"meta":{"user_email":"new@example.com"}}}';
 
-it.effect.each(["before sign-in", "during sign-in", "absent"] as const)(
+it.effect.each([
+  "before sign-in",
+  "during sign-in",
+  "absent",
+  "empty",
+  "signed-out file",
+  "confirmed repair",
+] as const)(
   "protects the host Muse credential for a stale signed-out snapshot (%s)",
   (credentialTiming) =>
     Effect.gen(function* () {
@@ -21,22 +28,37 @@ it.effect.each(["before sign-in", "during sign-in", "absent"] as const)(
       const marker = configDir + "/login-started";
       const hostEnvironment = { XDG_CONFIG_HOME: configDir };
       const hostCredential = museAuthFilePath(hostEnvironment);
-      const existingCredential = "credential supplied outside Solla Code";
+      const alreadySignedOut = credentialTiming === "signed-out file";
+      const needsRepair =
+        credentialTiming === "empty" || alreadySignedOut || credentialTiming === "confirmed repair";
+      const existingCredential = alreadySignedOut
+        ? '{"schema_version":1,"providers":{}}'
+        : needsRepair
+          ? ""
+          : "credential supplied outside Solla Code";
       yield* fs.makeDirectory(museConfigDir(hostEnvironment));
-      if (credentialTiming === "before sign-in") {
+      if (credentialTiming === "before sign-in" || needsRepair) {
         yield* fs.writeFileString(hostCredential, existingCredential);
       }
+      const prior = yield* readMuseAuthStatus({ environment: hostEnvironment, fs });
+      if (needsRepair) expect(prior).toMatchObject({ credential: "empty", loggedIn: false });
       yield* fs.writeFileString(
         command,
         `#!/bin/sh
 set -eu
 test "$1" = login
 printf started > "$MUSE_TEST_MARKER"
+if [ "$MUSE_TEST_ISOLATE" = yes ]; then
+  test "$TBH_CREDENTIAL_BACKEND" = file
+  test "$MUSE_AUTH_PATH" = "$XDG_CONFIG_HOME/muse/auth.json"
+  test "$HOME" = "$XDG_CONFIG_HOME"
+fi
 if [ "$MUSE_TEST_RACE" = yes ]; then
   printf '%s' '${existingCredential}' > "$MUSE_TEST_HOST_CREDENTIAL"
 fi
-/bin/mkdir -p "$XDG_CONFIG_HOME/muse"
-printf '%s' '${newCredential}' > "$XDG_CONFIG_HOME/muse/auth.json"
+destination="\${MUSE_AUTH_PATH:-$XDG_CONFIG_HOME/muse/auth.json}"
+/bin/mkdir -p "$(/usr/bin/dirname "$destination")"
+printf '%s' '${newCredential}' > "$destination"
 printf '%s\n' '${authUrl}'
 `,
       );
@@ -47,22 +69,28 @@ printf '%s\n' '${authUrl}'
         environment: {
           ...hostEnvironment,
           MUSE_TEST_MARKER: marker,
+          MUSE_TEST_ISOLATE: credentialTiming === "confirmed repair" ? "no" : "yes",
           MUSE_TEST_RACE: credentialTiming === "during sign-in" ? "yes" : "no",
           MUSE_TEST_HOST_CREDENTIAL: hostCredential,
         },
       })
         .switchAccount({
           wasAuthenticated: false,
-          allowLogout: false,
+          allowLogout: credentialTiming === "confirmed repair",
           onProgress,
           onSubmitCode: () => {},
         })
         .pipe(Effect.result);
-      expect(yield* fs.exists(marker)).toBe(credentialTiming !== "before sign-in");
+      const expectedLaunch =
+        credentialTiming !== "before sign-in" &&
+        (!needsRepair || credentialTiming === "confirmed repair");
+      const expectedSuccess =
+        credentialTiming === "absent" || credentialTiming === "confirmed repair";
+      expect(yield* fs.exists(marker)).toBe(expectedLaunch);
       expect(yield* fs.readFileString(hostCredential)).toBe(
-        credentialTiming === "absent" ? newCredential : existingCredential,
+        expectedSuccess ? newCredential : existingCredential,
       );
-      if (credentialTiming === "absent") {
+      if (expectedSuccess) {
         expect(result).toMatchObject({
           _tag: "Success",
           success: { loggedIn: true, accountLabel: "new@example.com" },
@@ -72,12 +100,16 @@ printf '%s\n' '${authUrl}'
           _tag: "Failure",
           failure: {
             message: expect.stringContaining(
-              credentialTiming === "before sign-in" ? "already signed in" : "was kept",
+              needsRepair
+                ? "no usable login"
+                : credentialTiming === "before sign-in"
+                  ? "already signed in"
+                  : "was kept",
             ),
           },
         });
       }
-      if (credentialTiming !== "before sign-in") {
+      if (expectedLaunch) {
         expect(onProgress).toHaveBeenCalledWith({ authUrl });
       }
     }).pipe(

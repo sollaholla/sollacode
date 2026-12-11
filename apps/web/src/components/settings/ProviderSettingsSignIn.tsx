@@ -141,7 +141,6 @@ function SettingsClaudeAccounts(props: {
             activeSwitch={flow}
             close={close}
             onOpenAccountSettings={onSelectAccount}
-            selectionContext="Open account settings to view or edit a saved login on this host."
             onAddAccount={addClaudeAccount}
             onRemoveAccount={removeClaudeAccount}
             onSignInAccount={accountSwitch.beginProviderAccountSwitch}
@@ -207,7 +206,10 @@ function ProviderSettingsNativeSignIn(
       !isAgentsProjectId(project.id),
   );
   const needsProject = !props.supportsAccountSwitch && !matchingProject;
-  const label = props.signedIn ? "Switch account" : `Sign in to ${props.displayName}`;
+  const needsCredentialRepair =
+    props.driver === "muse" && props.provider?.auth.status === "unknown";
+  const replacesLogin = props.signedIn || needsCredentialRepair;
+  const label = replacesLogin ? "Switch account" : `Sign in to ${props.displayName}`;
 
   const launchTerminalSignIn = async () => {
     if (!environment || launching) return;
@@ -240,7 +242,7 @@ function ProviderSettingsNativeSignIn(
     <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">
-          {props.signedIn ? "Change account" : "Sign in"}
+          {replacesLogin ? "Change account" : "Sign in"}
         </span>
         <Button
           type="button"
@@ -251,7 +253,7 @@ function ProviderSettingsNativeSignIn(
           onClick={() => {
             if (!props.supportsAccountSwitch) {
               void launchTerminalSignIn();
-            } else if (props.signedIn) {
+            } else if (replacesLogin) {
               setConfirmationOpen(true);
             } else {
               setFlowOpen("sign-in");
@@ -267,7 +269,9 @@ function ProviderSettingsNativeSignIn(
           ? "Connect a computer before signing in."
           : needsProject
             ? `${props.displayName} uses a terminal to sign in. Choose a project on ${environment.label} first; sign-in will continue there.`
-            : `Sign-in runs on ${environment.label}, where ${props.displayName} is installed.`}
+            : needsCredentialRepair
+              ? `The Muse credential file on ${environment.label} needs repair. Confirm an account replacement to sign in.`
+              : `Sign-in runs on ${environment.label}, where ${props.displayName} is installed.`}
       </p>
       {error ? (
         <p role="alert" className="mt-2 text-xs text-destructive">

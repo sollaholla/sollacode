@@ -55,6 +55,11 @@ interface AccountSwitchFlow {
   submitAuthCode: ((code: string) => Effect.Effect<void, ProviderAccountSwitchFlowError>) | null;
 }
 
+const alreadySignedInMessage = (legacyClient: boolean | undefined) =>
+  legacyClient
+    ? "Update your Solla Code client to replace a signed-in provider account safely."
+    : "This account is already signed in. To replace it, choose a different login from the account controls.";
+
 interface CommandResult {
   readonly stdout: string;
   readonly stderr: string;
@@ -399,6 +404,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     readonly instanceId: ProviderInstanceId;
     readonly switchId: string;
     readonly capability: ProviderAccountAuthCapability;
+    readonly legacyClient: boolean | undefined;
     readonly wasAuthenticated: boolean;
     readonly intent: ProviderAccountAuthenticationIntent;
   }) {
@@ -478,8 +484,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     }
     if (wasAuthenticated && input.intent === "sign-in") {
       return yield* new ProviderAccountSwitchFlowError({
-        message:
-          "This account is already signed in. To replace it, choose a different login from the account controls.",
+        message: alreadySignedInMessage(input.legacyClient),
       });
     }
     if (wasAuthenticated && input.intent === "reauthenticate") {
@@ -561,9 +566,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
       if (intent === "sign-in" && wasAuthenticated) {
         return yield* new ProviderAccountSwitchError({
           instanceId,
-          reason: legacyClient
-            ? "Update your Solla Code client to replace a signed-in provider account safely."
-            : "This account is already signed in. To replace it, choose a different login from the account controls.",
+          reason: alreadySignedInMessage(legacyClient),
         });
       }
       const willSignOut = intent === "reauthenticate" && wasAuthenticated;
@@ -589,6 +592,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         instanceId,
         switchId,
         capability: instance.accountAuth,
+        legacyClient,
         wasAuthenticated,
         intent,
       }).pipe(

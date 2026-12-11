@@ -220,12 +220,17 @@ function ClaudeAccountRow(props: {
           size="xs"
           variant="outline"
           onClick={props.onOpenSettings}
-          aria-label={`Open settings for ${name}`}
+          aria-label={`Open account settings for ${name}`}
         >
           Open account settings
         </Button>
       ) : !props.signingIn && signedIn && !props.selected && props.onUse ? (
-        <Button size="xs" variant="outline" onClick={props.onUse} aria-label={`Use ${name}`}>
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={props.onUse}
+          aria-label={`Use account ${name}`}
+        >
           Use account
         </Button>
       ) : null}
@@ -299,6 +304,17 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
       if (mounted.current) setAdding(false);
     }
   };
+  const selectionContext =
+    props.selectionContext ??
+    (props.onOpenAccountSettings &&
+    accounts.some(
+      (account) =>
+        account.instanceId !== props.activeInstanceId &&
+        account.instanceId !== signingInId &&
+        account.auth.status === "authenticated",
+    )
+      ? "Open account settings to view or edit a saved login on this host."
+      : undefined);
   const [removalId, setRemovalId] = useState<ProviderInstanceId | null>(null);
   const accountToRemove = accounts.find(
     (provider) =>
@@ -324,10 +340,8 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
           </button>
         ) : null}
       </div>
-      {props.selectionContext ? (
-        <p className="px-0.5 text-xs leading-relaxed text-muted-foreground">
-          {props.selectionContext}
-        </p>
+      {selectionContext ? (
+        <p className="px-0.5 text-xs leading-relaxed text-muted-foreground">{selectionContext}</p>
       ) : null}
       <ul className="flex flex-col gap-1.5" aria-label="Claude accounts">
         {accounts.map((provider) => {
