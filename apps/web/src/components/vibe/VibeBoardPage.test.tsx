@@ -250,7 +250,8 @@ describe("VibeBoardPage", () => {
       patchedGetAnimations = true;
     }
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
-    fixture.updateBoard.mockClear();
+    fixture.updateBoard.mockReset();
+    fixture.updateBoard.mockImplementation(async () => ({ _tag: "Success" }));
     fixture.autoTag.mockClear();
     fixture.autoIntake.mockReset();
     fixture.autoIntake.mockImplementation(async () => ({
@@ -484,7 +485,10 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("shows the benefit and token tradeoff only when Fresh per round is selected", async () => {
+  const freshChatTradeoff =
+    "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
+
+  it("shows the inline tradeoff only when Fresh per round is selected", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: true }));
     const container = document.createElement("div");
     document.body.append(container);
@@ -497,19 +501,88 @@ describe("VibeBoardPage", () => {
         (option) => option.textContent === "Fresh per round",
       );
       expect(freshOption?.getAttribute("aria-checked")).toBe("false");
-      expect(container.textContent).not.toContain("Clean context each round.");
+      expect(container.querySelector('[role="note"]')).toBeNull();
 
       fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: false }));
       await render();
 
       expect(freshOption?.getAttribute("aria-checked")).toBe("true");
-      expect(container.textContent).toContain("may reduce RL mistakes and prompt bias");
-      expect(container.textContent).toContain("fewer prompt cache hits and use more tokens");
+      expect(container.querySelector('[role="note"]')?.textContent).toBe(freshChatTradeoff);
     } finally {
       await unmount();
       container.remove();
     }
   });
+
+  defineTest.runIf(inBrowser)(
+    "describes Fresh per round before selection and supports arrow keys and Escape",
+    async () => {
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ reuseChats: true }));
+      const { page, userEvent } = await import("vite-plus/test/browser");
+      let finishFirstUpdate!: () => void;
+      const firstUpdate = new Promise<{ _tag: string }>((resolve) => {
+        finishFirstUpdate = () => resolve({ _tag: "Success" });
+      });
+      fixture.updateBoard.mockImplementationOnce(() => firstUpdate);
+      await page.viewport(320, 568);
+      await import("../../index.css");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+      try {
+        await render();
+        await act(async () => page.getByRole("button", { name: "2× · A" }).click());
+
+        const group = page.getByRole("radiogroup", { name: "Ticket chat reuse mode" });
+        const reuse = group.getByRole("radio", { name: "Reuse chats" });
+        const fresh = group.getByRole("radio", { name: "Fresh per round" });
+        const tooltip = page.getByRole("tooltip", { name: freshChatTradeoff });
+        await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
+        await expect.element(fresh).not.toBeChecked();
+        await expect.element(tooltip).not.toBeInTheDocument();
+
+        group.element().scrollIntoView({ block: "center" });
+        await act(async () => reuse.element().focus());
+        await act(async () => userEvent.keyboard("{ArrowRight}"));
+        await expect.element(fresh).toHaveFocus();
+        expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, reuseChats: false },
+        });
+        await expect.element(fresh).toBeChecked();
+        await expect.element(tooltip).toBeVisible();
+        await expect.element(tooltip).toHaveTextContent(freshChatTradeoff);
+        await expect.element(fresh).toHaveAttribute("aria-describedby", tooltip.element().id);
+
+        const description = page.getByText(/^Spawns separate top-level threads/);
+        const note = page.getByRole("note");
+        await expect.element(note).toHaveTextContent(freshChatTradeoff);
+        const tooltipBounds = tooltip.element().getBoundingClientRect();
+        expect(
+          tooltipBounds.bottom <= description.element().getBoundingClientRect().top ||
+            tooltipBounds.top >= note.element().getBoundingClientRect().bottom,
+        ).toBe(true);
+
+        await act(async () => userEvent.keyboard("{Escape}"));
+        await expect.element(tooltip).not.toBeInTheDocument();
+        await expect.element(fresh).toHaveFocus();
+        await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
+
+        await act(async () => userEvent.keyboard("{ArrowLeft}"));
+        await expect.element(reuse).toHaveFocus();
+        await expect.element(reuse).toBeChecked();
+        expect(fixture.updateBoard).toHaveBeenLastCalledWith({
+          environmentId: ENV_ID,
+          input: { projectId: PROJECT_ID, reuseChats: true },
+        });
+      } finally {
+        await act(async () => finishFirstUpdate());
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 
   it("renders Running when an item is working/merging and Pausing when paused while an agent is finishing", async () => {
     fixture.boardResult = AsyncResult.success(
