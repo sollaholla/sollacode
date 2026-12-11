@@ -105,6 +105,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { VibeCollapsibleText } from "./VibeCollapsibleText";
+import { VibeInlineTagAdder } from "./VibeInlineTagAdder";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   readImageFilesToUploads,
@@ -630,7 +631,6 @@ export function VibeItemDetailPanel({
   const [title, setTitle] = useState(item.title);
   const [description, setDescription] = useState(item.description);
   const [editingBrief, setEditingBrief] = useState(false);
-  const [tagDraft, setTagDraft] = useState("");
   const [saving, setSaving] = useState(false);
   type PauseDecisionTracker = {
     readonly itemId: VibeItem["itemId"];
@@ -777,7 +777,6 @@ export function VibeItemDetailPanel({
     setTitle(item.title);
     setDescription(item.description);
     setEditingBrief(false);
-    setTagDraft("");
     setConfirmDelete(false);
     setError(null);
     setVisibleScreenshotCount(SCREENSHOT_PAGE_SIZE);
@@ -1146,10 +1145,8 @@ export function VibeItemDetailPanel({
     if (!cleaned || itemTags.length >= VIBE_MAX_TAGS_PER_ITEM) return;
     const canonical = allowedTagByLower.get(cleaned.toLowerCase()) ?? (cleaned as VibeTag);
     if (itemTags.some((existing) => existing.toLowerCase() === canonical.toLowerCase())) {
-      setTagDraft("");
       return;
     }
-    setTagDraft("");
     await handleUpdateMetadata({ tags: [...itemTags, canonical] });
   }
 
@@ -2218,22 +2215,12 @@ export function VibeItemDetailPanel({
                 );
               })}
               {itemTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
-                <input
-                  type="text"
-                  value={tagDraft}
-                  onChange={(event) => setTagDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" || event.key === ",") {
-                      event.preventDefault();
-                      void handleAddTag(tagDraft);
-                    }
-                  }}
-                  onBlur={() => {
-                    if (tagDraft.trim()) void handleAddTag(tagDraft);
-                  }}
-                  placeholder="+ Add tag"
-                  aria-label="Add custom tag"
-                  className="h-7 w-28 min-w-0 max-w-full rounded-full border border-dashed border-border/80 bg-transparent px-2 text-base md:pointer-fine:h-6 md:pointer-fine:w-24 md:pointer-fine:text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                <VibeInlineTagAdder
+                  onAddTag={handleAddTag}
+                  pillSize="xs"
+                  inputAriaLabel="Add custom tag"
+                  placeholder="Add tag…"
+                  resetKey={item.itemId}
                 />
               ) : null}
             </div>

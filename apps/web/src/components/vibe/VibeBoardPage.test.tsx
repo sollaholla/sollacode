@@ -1848,10 +1848,61 @@ describe("VibeBoardPage", () => {
         document.querySelector('[role="tabpanel"]#vibe-create-tabpanel-manual'),
       ).not.toBeNull();
       expect(titleInput?.hasAttribute("autofocus")).toBe(false);
+      const addTagTrigger = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Add tag"]',
+      );
+      expect(addTagTrigger).not.toBeNull();
+      expect(addTagTrigger?.classList.contains("rounded-full")).toBe(true);
+      expect(addTagTrigger?.classList.contains("text-[11px]/4")).toBe(true);
+      expect(addTagTrigger?.classList.contains("text-base")).toBe(false);
+      expect(addTagTrigger?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(document.querySelector('input[aria-label="Add tag"]')).toBeNull();
+
+      await act(async () => {
+        addTagTrigger!.click();
+      });
       const tagInput = document.querySelector<HTMLInputElement>('input[aria-label="Add tag"]');
+      expect(tagInput).not.toBeNull();
+      expect(document.activeElement).toBe(tagInput);
       expect(tagInput?.classList.contains("text-base")).toBe(true);
       expect(tagInput?.classList.contains("h-8")).toBe(true);
       expect(tagInput?.classList.contains("h-11")).toBe(false);
+
+      // Escape dismisses only the inline tag editor without closing the Create Item dialog.
+      await act(async () => {
+        tagInput?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.querySelector('[data-slot="dialog-popup"]')).not.toBeNull();
+      expect(document.querySelector('input[aria-label="Add tag"]')).toBeNull();
+
+      // Re-opening and committing a tag adds the pill and collapses back to the compact trigger.
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('button[aria-label="Add tag"]')!.click();
+      });
+      const activeTagInput = document.querySelector<HTMLInputElement>(
+        'input[aria-label="Add tag"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          activeTagInput,
+          "frontend",
+        );
+        activeTagInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        activeTagInput.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+      });
+      expect(document.querySelector('button[aria-label="Remove tag frontend"]')).not.toBeNull();
+      expect(document.querySelector('input[aria-label="Add tag"]')).toBeNull();
+
+      // Return focus to manualTab so the ArrowLeft keyboard test below runs from manualTab.
+      await act(async () => {
+        manualTab?.focus();
+      });
 
       // Manual description textarea also preserves responsive min-height, fine-pointer resize, and scrollable expansion.
       expect(descriptionTextarea?.className).toContain("min-w-0");

@@ -933,11 +933,26 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
           /\b(min-h-11|h-11|max-md:min-h-11|pointer-coarse:min-h-11)\b/,
         );
       }
+      const addTagTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Add tag"]',
+      );
+      expect(addTagTrigger).not.toBeNull();
+      expect(addTagTrigger?.classList.contains("rounded-full")).toBe(true);
+      expect(addTagTrigger?.classList.contains("text-[10px]/4")).toBe(true);
+      expect(addTagTrigger?.classList.contains("text-base")).toBe(false);
+      expect(addTagTrigger?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(container.querySelector('input[aria-label="Add custom tag"]')).toBeNull();
+
+      await act(async () => {
+        addTagTrigger!.click();
+      });
       const input = container.querySelector<HTMLInputElement>(
         'input[aria-label="Add custom tag"]',
       )!;
+      expect(input).not.toBeNull();
+      expect(document.activeElement).toBe(input);
       expect(input.classList.contains("text-base")).toBe(true);
-      expect(input.classList.contains("h-7")).toBe(true);
+      expect(input.classList.contains("h-8")).toBe(true);
       expect(input.classList.contains("h-11")).toBe(false);
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
@@ -953,6 +968,7 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, tags: ["road", "props", "phone"] },
       });
+      expect(container.querySelector('input[aria-label="Add custom tag"]')).toBeNull();
     } finally {
       await unmount();
     }
@@ -2260,8 +2276,17 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
         input: { itemId: ITEM_ID, tags: ["collision", "ui", "backend"] },
       });
 
-      // Typing uppercase curated tag normalizes to canonical lowercase casing.
+      // Clicking the compact "+ Add tag" pill opens the input, and typing an uppercase curated tag normalizes to canonical lowercase casing.
       fixture.noopCommand.mockClear();
+      const addTagTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Add tag"]',
+      );
+      expect(addTagTrigger).not.toBeNull();
+      expect(addTagTrigger?.classList.contains("text-[10px]/4")).toBe(true);
+      expect(addTagTrigger?.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      await act(async () => {
+        addTagTrigger!.click();
+      });
       const input = container.querySelector<HTMLInputElement>(
         'input[aria-label="Add custom tag"]',
       )!;
@@ -2279,6 +2304,7 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
         environmentId: ENV_ID,
         input: { itemId: ITEM_ID, tags: ["collision", "ui", "testing"] },
       });
+      expect(container.querySelector('input[aria-label="Add custom tag"]')).toBeNull();
     } finally {
       await unmount();
     }
