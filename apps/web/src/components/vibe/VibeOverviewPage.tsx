@@ -30,12 +30,17 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { isElectron } from "../../env";
 import { useProjectOverviews } from "../../lib/projectStatisticsState";
 import { cn } from "../../lib/utils";
 import { useProjects } from "../../state/entities";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { vibeEnvironment } from "../../state/vibe";
 import { useVibeNavigationStore } from "../../vibeStore";
+import {
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+  COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+} from "../../workspaceTitlebar";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SidebarTrigger } from "../ui/sidebar";
@@ -434,7 +439,11 @@ export function VibeOverviewPage() {
   }, [boardsByEnv, generatedAt, projectsByEnv, statsByEnvAndProject, vibeEnvironments]);
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background max-md:pb-safe">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background outline-none max-md:pb-safe"
+    >
       {vibeEnvironments.map((env) => (
         <EnvironmentVibeOverviewWatcher
           key={env.environmentId}
@@ -442,51 +451,106 @@ export function VibeOverviewPage() {
           onBoardsChange={handleEnvBoardsChange}
         />
       ))}
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
-            <div className="flex min-w-0 items-center gap-3">
-              <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
-              <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
-                <KanbanSquareIcon className="size-4.5" />
-              </div>
-              <div className="min-w-0">
-                <h1 className="text-lg font-semibold tracking-tight text-foreground">Vibe</h1>
-                <p className="text-xs text-muted-foreground">
-                  Autonomous Kanban boards with Builder, Advisor, and independent Reviewer models.
-                </p>
-              </div>
+      <header
+        data-slot="vibe-overview-header"
+        className={cn(
+          "shrink-0 border-b border-border/70 bg-background transition-[padding-left] duration-200 ease-linear motion-reduce:transition-none",
+          "pl-[calc(env(safe-area-inset-left)+0.5rem)] pr-[calc(env(safe-area-inset-right)+0.5rem)] sm:pl-[calc(env(safe-area-inset-left)+1.5rem)] sm:pr-[calc(env(safe-area-inset-right)+1.5rem)]",
+          isElectron
+            ? cn(
+                "drag-region wco:pr-[var(--workspace-native-controls-inset)]",
+                COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+              )
+            : COLLAPSED_SIDEBAR_TITLEBAR_INSET_MD_CLASS,
+        )}
+      >
+        <div className="mx-auto flex h-12 w-full max-w-6xl items-center justify-between gap-2 md:h-[var(--workspace-topbar-height)]">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
+            <SidebarTrigger
+              className="size-8 shrink-0 sm:size-8 md:hidden"
+              aria-label="Toggle sidebar"
+            />
+            <div
+              aria-hidden="true"
+              className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary sm:size-8"
+            >
+              <KanbanSquareIcon className="size-3.5 sm:size-4" />
             </div>
-            <div className="flex items-center gap-2">
-              {totalProjects > 0 ? (
-                <div className="hidden items-center gap-3 rounded-xl border border-border/75 bg-card/70 px-3 py-1.5 text-xs sm:flex">
-                  <span className="text-muted-foreground">
-                    <span className="font-semibold tabular-nums text-foreground">
-                      {totalProjects}
-                    </span>{" "}
-                    {totalProjects === 1 ? "project" : "projects"}
-                  </span>
-                  <span className="h-3.5 w-px bg-border/80" />
-                  <span className="text-muted-foreground">
-                    <span className="font-semibold tabular-nums text-foreground">
-                      {formatTokenCount(totalTokens30d)}
-                    </span>{" "}
-                    tokens (30d)
-                  </span>
-                </div>
-              ) : null}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="max-md:min-h-9"
-                onClick={() => projectOverviews.refresh()}
-              >
-                <RefreshCwIcon className="size-3.5" />
-                Refresh stats
-              </Button>
+            <div className="flex min-w-0 items-baseline gap-2.5">
+              <h1 className="truncate text-sm font-semibold tracking-tight text-foreground sm:text-base">
+                Vibe
+              </h1>
+              <p className="hidden truncate text-xs text-muted-foreground lg:block">
+                Autonomous Kanban boards with Builder, Advisor, and Reviewer models
+              </p>
             </div>
           </div>
+
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {totalProjects > 0 ? (
+              <div
+                data-testid="vibe-overview-summary"
+                className="hidden items-center gap-2.5 text-xs text-muted-foreground sm:flex"
+              >
+                <span>
+                  <span className="font-medium tabular-nums text-foreground">{totalProjects}</span>{" "}
+                  {totalProjects === 1 ? "project" : "projects"}
+                </span>
+                <span aria-hidden="true" className="h-3 w-px bg-border/70" />
+                <span>
+                  <span className="font-medium tabular-nums text-foreground">
+                    {formatTokenCount(totalTokens30d)}
+                  </span>{" "}
+                  tokens (30d)
+                </span>
+                <span aria-hidden="true" className="ml-0.5 h-3.5 w-px bg-border/70" />
+              </div>
+            ) : null}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Refresh stats"
+              aria-busy={projectOverviews.isLoading || undefined}
+              title="Refresh stats"
+              className="h-8 w-8 shrink-0 gap-1.5 px-0 text-xs text-muted-foreground hover:text-foreground sm:h-7 sm:w-auto sm:px-2.5"
+              onClick={() => projectOverviews.refresh()}
+            >
+              <RefreshCwIcon
+                className={cn(
+                  "size-3.5",
+                  projectOverviews.isLoading && "animate-spin motion-reduce:animate-none",
+                )}
+                aria-hidden="true"
+              />
+              <span className="sr-only sm:not-sr-only">Refresh</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <div
+        data-slot="vibe-overview-scrollport"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+      >
+        <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 px-4 py-4 sm:gap-5 sm:px-6 sm:py-6">
+          {totalProjects > 0 ? (
+            <div
+              data-testid="vibe-overview-mobile-summary"
+              className="flex items-center justify-between gap-2 text-xs text-muted-foreground sm:hidden"
+            >
+              <span>
+                <span className="font-medium tabular-nums text-foreground">{totalProjects}</span>{" "}
+                {totalProjects === 1 ? "project" : "projects"}
+              </span>
+              <span>
+                <span className="font-medium tabular-nums text-foreground">
+                  {formatTokenCount(totalTokens30d)}
+                </span>{" "}
+                tokens (30d)
+              </span>
+            </div>
+          ) : null}
 
           {vibeEnvironments.length === 0 ? (
             <div className="rounded-2xl border border-border/80 bg-card p-8 text-center text-sm text-muted-foreground">
@@ -509,6 +573,6 @@ export function VibeOverviewPage() {
           )}
         </div>
       </div>
-    </div>
+    </main>
   );
 }

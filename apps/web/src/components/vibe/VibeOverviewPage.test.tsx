@@ -16,6 +16,8 @@ const fixture = vi.hoisted(() => ({
   overviewAtom: { _tag: "overview" },
   overviewResult: null as unknown,
   navigate: vi.fn(),
+  refresh: vi.fn(),
+  isLoading: false,
   configs: new Map<
     string,
     { readonly vibeBoards?: boolean; readonly environment: { readonly label: string } }
@@ -67,7 +69,8 @@ vi.mock("../../lib/projectStatisticsState", () => ({
   useProjectOverviews: () => ({
     overviews: fixture.projectOverviews,
     environments: [{ result: { generatedAt: "2026-12-10T12:00:00.000Z" } }],
-    refresh: vi.fn(),
+    isLoading: fixture.isLoading,
+    refresh: fixture.refresh,
   }),
 }));
 
@@ -107,6 +110,8 @@ describe("VibeOverviewPage", () => {
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     fixture.navigate.mockReset();
+    fixture.refresh.mockReset();
+    fixture.isLoading = false;
     fixture.configs = new Map([
       ["env-1", { vibeBoards: true, environment: { label: "Studio Mac" } }],
     ]);
@@ -159,7 +164,21 @@ describe("VibeOverviewPage", () => {
     }
   });
 
-  it("reserves the mobile bottom safe area outside the overview scrollport", async () => {
+  it("pins a single-row top bar above the scrollport with compact controls and no double top safe-area inset", async () => {
+    fixture.projects = [
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-1" as ProjectId,
+        title: "Acme",
+        workspaceRoot: "/Users/me/acme",
+      },
+    ];
+    fixture.projectOverviews = [
+      {
+        project: { environmentId: "env-1" as EnvironmentId, id: "proj-1" as ProjectId },
+        statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 12_500 }] } },
+      },
+    ];
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -172,26 +191,169 @@ describe("VibeOverviewPage", () => {
         ),
       );
 
-      const content = container.querySelector("h1")?.closest(".max-w-6xl");
-      const scrollport = content?.closest(".overflow-y-auto");
-      expect(scrollport?.parentElement?.classList.contains("max-md:pb-safe")).toBe(true);
+      const main = container.querySelector<HTMLElement>("main#main-content");
+      const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]');
+      const scrollport = container.querySelector<HTMLElement>(
+        '[data-slot="vibe-overview-scrollport"]',
+      );
+      expect(main).not.toBeNull();
+      expect(header).not.toBeNull();
+      expect(scrollport).not.toBeNull();
+      expect(main?.classList.contains("max-md:pb-safe")).toBe(true);
+      expect(header?.parentElement).toBe(main);
+      expect(scrollport?.parentElement).toBe(main);
+      expect(header?.className).not.toContain("safe-area-inset-top");
+      expect(header?.className).toContain("data-sidebar-state=collapsed");
+      expect(header?.firstElementChild?.className).not.toContain("flex-wrap");
+
+      const content = scrollport?.querySelector(".max-w-6xl");
       expect(content?.classList.contains("py-4")).toBe(true);
       expect(content?.classList.contains("sm:py-6")).toBe(true);
+
       const sidebarToggle = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Toggle sidebar"]',
       );
+      expect(sidebarToggle?.classList.contains("size-8")).toBe(true);
       expect(sidebarToggle?.classList.contains("size-11")).toBe(false);
-      const refreshButton = Array.from(
-        container.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((button) => button.textContent?.includes("Refresh stats"));
+
+      const refreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh stats"]',
+      );
+      expect(refreshButton).not.toBeNull();
+      expect(refreshButton?.className).toContain("border-transparent");
+      expect(refreshButton?.className).not.toContain("border-input");
       expect(refreshButton?.className).not.toMatch(
-        /\b(min-h-11|h-11|max-md:min-h-11|pointer-coarse:min-h-11)\b/,
+        /\b(max-md:min-h-9|min-h-11|h-11|max-md:min-h-11|pointer-coarse:min-h-11)\b/,
+      );
+      expect(refreshButton?.getAttribute("aria-busy")).toBeNull();
+
+      await act(async () => {
+        refreshButton?.click();
+      });
+      expect(fixture.refresh).toHaveBeenCalledTimes(1);
+
+      expect(
+        container.querySelector('[data-testid="vibe-overview-summary"]')?.textContent,
+      ).toContain("1 project");
+      expect(
+        container.querySelector('[data-testid="vibe-overview-mobile-summary"]')?.textContent,
+      ).toContain("12.5K tokens (30d)");
+
+      fixture.isLoading = true;
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const loadingRefreshButton = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Refresh stats"]',
+      );
+      expect(loadingRefreshButton?.getAttribute("aria-busy")).toBe("true");
+      expect(loadingRefreshButton?.querySelector("svg")?.getAttribute("class")).toContain(
+        "animate-spin",
       );
     } finally {
       await act(async () => root.unmount());
       container.remove();
     }
   });
+
+  defineTest.runIf(inBrowser)(
+    "browser geometry keeps the top bar single-row and compact across mobile and desktop viewports",
+    async () => {
+      fixture.projects = [
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-1" as ProjectId,
+          title: "Acme",
+          workspaceRoot: "/Users/me/acme",
+        },
+        {
+          environmentId: "env-1" as EnvironmentId,
+          id: "proj-2" as ProjectId,
+          title: "Studio",
+          workspaceRoot: "/Users/me/studio",
+        },
+      ];
+      fixture.projectOverviews = [
+        {
+          project: { environmentId: "env-1" as EnvironmentId, id: "proj-1" as ProjectId },
+          statistics: { tokens: { daily: [{ day: "2026-12-10", tokens: 25_000 }] } },
+        },
+      ];
+      await import("../../index.css");
+      const { page } = await import("vite-plus/test/browser");
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        await page.viewport(375, 812);
+        await act(async () =>
+          root.render(
+            <SidebarProvider className="h-full">
+              <VibeOverviewPage />
+            </SidebarProvider>,
+          ),
+        );
+
+        const header = container.querySelector<HTMLElement>('[data-slot="vibe-overview-header"]')!;
+        const sidebarToggle = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle sidebar"]',
+        )!;
+        const heading = header.querySelector<HTMLElement>("h1")!;
+        const refreshButton = container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Refresh stats"]',
+        )!;
+        const desktopSummary = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-overview-summary"]',
+        )!;
+        const mobileSummary = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-overview-mobile-summary"]',
+        )!;
+
+        const headerRect = header.getBoundingClientRect();
+        const toggleRect = sidebarToggle.getBoundingClientRect();
+        const headingRect = heading.getBoundingClientRect();
+        const refreshRect = refreshButton.getBoundingClientRect();
+
+        expect(headerRect.height).toBeLessThanOrEqual(52);
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth + 1);
+        // Sidebar trigger, Vibe heading, and Refresh button stay aligned on one horizontal row.
+        const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
+        expect(Math.abs(centerY(toggleRect) - centerY(headingRect))).toBeLessThanOrEqual(4);
+        expect(Math.abs(centerY(refreshRect) - centerY(headingRect))).toBeLessThanOrEqual(4);
+        expect(refreshRect.left).toBeGreaterThan(headingRect.right);
+        // Compact 32x32 visual chrome on mobile (not inflated to 44px).
+        expect(toggleRect.width).toBeCloseTo(32, 0);
+        expect(toggleRect.height).toBeCloseTo(32, 0);
+        expect(refreshRect.width).toBeCloseTo(32, 0);
+        expect(refreshRect.height).toBeCloseTo(32, 0);
+        // Mobile shows the compact summary row below the header; desktop inline summary is hidden.
+        expect(getComputedStyle(desktopSummary).display).toBe("none");
+        expect(getComputedStyle(mobileSummary).display).not.toBe("none");
+
+        // Desktop viewport: single-row bar with inline summary and labeled refresh button.
+        await page.viewport(1280, 800);
+        const desktopHeaderRect = header.getBoundingClientRect();
+        const desktopRefreshRect = refreshButton.getBoundingClientRect();
+        const desktopHeadingRect = heading.getBoundingClientRect();
+        expect(desktopHeaderRect.height).toBeLessThanOrEqual(56);
+        expect(
+          Math.abs(centerY(desktopRefreshRect) - centerY(desktopHeadingRect)),
+        ).toBeLessThanOrEqual(4);
+        expect(desktopRefreshRect.width).toBeGreaterThan(56);
+        expect(desktopRefreshRect.height).toBeCloseTo(28, 0);
+        expect(getComputedStyle(desktopSummary).display).not.toBe("none");
+        expect(getComputedStyle(mobileSummary).display).toBe("none");
+      } finally {
+        await act(async () => root.unmount());
+        container.remove();
+      }
+    },
+  );
 
   defineTest.runIf(inBrowser)("browser geometry clips project links during scrolling", async () => {
     fixture.projects = Array.from({ length: 24 }, (_, index) => ({
