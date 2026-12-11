@@ -3962,4 +3962,272 @@ describe("VibeBoardPage", () => {
       }
     },
   );
+
+  it("consolidates queue-hold, attention, and ready-to-release banners in one severity-ordered region below model settings", async () => {
+    const priorityBlocker: VibeItem = {
+      ...makeItem("blocker-1", "working"),
+      title: "Fix priority merge conflict",
+      mergePriority: true,
+    };
+    const attentionItem: VibeItem = {
+      ...makeItem("attention-1", "needs-you"),
+      title: "Handle reviewer edit decision",
+      attention: {
+        kind: "reviewer-edited",
+        message:
+          "The reviewer changed files it was only meant to read, so its grades were thrown away.",
+        at: "2026-12-10T11:05:00.000Z",
+      },
+    };
+    const readyItem: VibeItem = {
+      ...makeItem("ready-1", "ready-to-release"),
+      title: "Ship consolidated status bar",
+      workspaceKind: "worktree",
+      repositoryRoot: "/Users/me/acme",
+    };
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      // No active banners -> no empty alerts landmark rendered.
+      fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
+      await render();
+      expect(container.querySelector('[data-testid="vibe-board-alerts"]')).toBeNull();
+
+      // Queue hold + attention + ready-to-release all active simultaneously.
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({
+          usesWorktrees: true,
+          releaseApproval: "manual",
+          items: [priorityBlocker, attentionItem, readyItem],
+        }),
+        repositoryRoot: "/Users/me/acme",
+      });
+      await render();
+
+      const assertConsolidatedStack = (anchorBeforeAlerts: Element) => {
+        const alertsRegion = container.querySelector<HTMLElement>(
+          'section[aria-label="Board alerts"][data-slot="vibe-board-alerts"][data-testid="vibe-board-alerts"]',
+        );
+        expect(alertsRegion).not.toBeNull();
+
+        // All board alerts sit below the summary bar / model settings drawer, never split above it.
+        expect(
+          anchorBeforeAlerts.compareDocumentPosition(alertsRegion!) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+
+        const holdBanner = alertsRegion!.querySelector<HTMLElement>(
+          '[data-testid="vibe-queue-hold-banner"]',
+        );
+        const attentionBanner = alertsRegion!.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-attention-banner"]',
+        );
+        const releaseBanner = alertsRegion!.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-release-banner"]',
+        );
+        expect(holdBanner).not.toBeNull();
+        expect(attentionBanner).not.toBeNull();
+        expect(releaseBanner).not.toBeNull();
+
+        // Direct contiguous children in severity order: queue-hold -> attention -> ready-to-release.
+        expect(Array.from(alertsRegion!.children)).toEqual([
+          holdBanner,
+          attentionBanner,
+          releaseBanner,
+        ]);
+
+        // Preserved ARIA roles, labels, and copy.
+        const holdStatus = holdBanner!.querySelector('[role="status"][aria-label="Queue hold"]');
+        expect(holdStatus?.textContent).toContain(
+          "Priority merge blocker · Fix priority merge conflict",
+        );
+        const attentionStatus = attentionBanner!.querySelector(
+          '[role="status"][aria-label="Board attention"]',
+        );
+        expect(attentionStatus?.textContent).toContain(
+          "The reviewer changed files it was only meant to read",
+        );
+        expect(attentionStatus?.textContent).toContain("Handle reviewer edit decision");
+        const releaseStatus = releaseBanner!.querySelector(
+          '[role="status"][aria-label="Ready to release"]',
+        );
+        expect(releaseStatus?.textContent).toContain("Passed review and ready to ship.");
+        expect(releaseStatus?.textContent).toContain("Ship consolidated status bar");
+      };
+
+      const summaryBar = container.querySelector('[data-slot="vibe-board-summary-bar"]')!;
+      expect(container.querySelector("#vibe-board-model-settings")).toBeNull();
+      assertConsolidatedStack(summaryBar);
+
+      // Expanding #vibe-board-model-settings keeps every alert banner together directly below it.
+      const modelsToggle = container.querySelector<HTMLButtonElement>(
+        '[data-testid="vibe-board-models-toggle"]',
+      )!;
+      await act(async () => modelsToggle.click());
+      const modelSettings = container.querySelector("#vibe-board-model-settings")!;
+      expect(modelSettings).not.toBeNull();
+      assertConsolidatedStack(modelSettings);
+
+      // Verify interactive actions inside the consolidated banners.
+      const openBlockerButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="vibe-queue-hold-banner"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === "Open blocker");
+      expect(openBlockerButton).toBeDefined();
+      await act(async () => openBlockerButton!.click());
+      expect(
+        container.querySelector('[role="dialog"][aria-label="Item details"]')?.textContent,
+      ).toContain("Fix priority merge conflict");
+
+      const inspectItemButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="vibe-board-attention-banner"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === "Inspect item");
+      expect(inspectItemButton).toBeDefined();
+      await act(async () => inspectItemButton!.click());
+      expect(
+        container.querySelector('[role="dialog"][aria-label="Item details"]')?.textContent,
+      ).toContain("Handle reviewer edit decision");
+
+      const reviewChangesButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          '[data-testid="vibe-board-release-banner"] button',
+        ),
+      ).find((button) => button.textContent?.trim() === "Review changes");
+      expect(reviewChangesButton).toBeDefined();
+      await act(async () => reviewChangesButton!.click());
+      expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("current");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "stacks consolidated board alert banners contiguously without double borders or overflow on desktop and mobile",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+      const priorityBlocker: VibeItem = {
+        ...makeItem("geo-blocker", "working"),
+        title: "Resolve release blocker in shared pipeline",
+        mergePriority: true,
+      };
+      const attentionItem: VibeItem = {
+        ...makeItem("geo-attention", "needs-you"),
+        title: "Verify reviewer file edits",
+        attention: {
+          kind: "reviewer-edited",
+          message:
+            "The reviewer changed files it was only meant to read, so its grades were thrown away.",
+          at: "2026-12-10T11:05:00.000Z",
+        },
+      };
+      const readyItem: VibeItem = {
+        ...makeItem("geo-ready", "ready-to-release"),
+        title: "Release consolidated banners",
+        workspaceKind: "worktree",
+        repositoryRoot: "/Users/me/acme",
+      };
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({
+          usesWorktrees: true,
+          releaseApproval: "manual",
+          items: [priorityBlocker, attentionItem, readyItem],
+        }),
+        repositoryRoot: "/Users/me/acme",
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      const assertStackGeometry = (aboveElement: Element) => {
+        const alertsRegion = container.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-alerts"]',
+        )!;
+        const holdBanner = alertsRegion.querySelector<HTMLElement>(
+          '[data-testid="vibe-queue-hold-banner"]',
+        )!;
+        const attentionBanner = alertsRegion.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-attention-banner"]',
+        )!;
+        const releaseBanner = alertsRegion.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-release-banner"]',
+        )!;
+
+        const aboveRect = aboveElement.getBoundingClientRect();
+        const alertsRect = alertsRegion.getBoundingClientRect();
+        const holdRect = holdBanner.getBoundingClientRect();
+        const attentionRect = attentionBanner.getBoundingClientRect();
+        const releaseRect = releaseBanner.getBoundingClientRect();
+
+        // Unified stack sits directly below the header/settings anchor and banners touch cleanly.
+        expect(Math.abs(alertsRect.top - aboveRect.bottom)).toBeLessThanOrEqual(1);
+        expect(Math.abs(holdRect.top - alertsRect.top)).toBeLessThanOrEqual(1);
+        expect(Math.abs(attentionRect.top - holdRect.bottom)).toBeLessThanOrEqual(1);
+        expect(Math.abs(releaseRect.top - attentionRect.bottom)).toBeLessThanOrEqual(1);
+
+        // No double borders: outer region has no borders; each banner only renders a bottom divider.
+        const regionStyle = getComputedStyle(alertsRegion);
+        expect(regionStyle.borderTopWidth).toBe("0px");
+        expect(regionStyle.borderBottomWidth).toBe("0px");
+        for (const banner of [holdBanner, attentionBanner, releaseBanner]) {
+          const style = getComputedStyle(banner);
+          expect(style.borderTopWidth).toBe("0px");
+          expect(style.borderBottomWidth).toBe("1px");
+          expect(banner.scrollWidth).toBeLessThanOrEqual(banner.clientWidth + 1);
+        }
+
+        // Action buttons stay compact and proportional (never bloated to 44px).
+        const actionButtons = Array.from(
+          alertsRegion.querySelectorAll<HTMLButtonElement>("button"),
+        );
+        expect(actionButtons.length).toBeGreaterThanOrEqual(4);
+        for (const button of actionButtons) {
+          const rect = button.getBoundingClientRect();
+          expect(rect.height).toBeGreaterThanOrEqual(20);
+          expect(rect.height).toBeLessThanOrEqual(36);
+        }
+      };
+
+      try {
+        // Desktop viewport: collapsed and expanded model settings drawer.
+        await page.viewport(1280, 800);
+        await render();
+        const summaryBar = container.querySelector('[data-slot="vibe-board-summary-bar"]')!;
+        assertStackGeometry(summaryBar);
+
+        const desktopModelsToggle = container.querySelector<HTMLButtonElement>(
+          '[data-testid="vibe-board-models-toggle"]',
+        )!;
+        await act(async () => desktopModelsToggle.click());
+        const desktopSettings = container.querySelector("#vibe-board-model-settings")!;
+        assertStackGeometry(desktopSettings);
+        await act(async () => desktopModelsToggle.click());
+
+        // Narrow mobile viewport: collapsed and expanded model settings drawer.
+        await page.viewport(375, 812);
+        await render();
+        const header = container.querySelector("header")!;
+        assertStackGeometry(header);
+
+        const mobileModelsToggle = header.querySelector<HTMLButtonElement>(
+          'button[aria-label="Models and board settings"]',
+        )!;
+        await act(async () => mobileModelsToggle.click());
+        const mobileSettings = container.querySelector("#vibe-board-model-settings")!;
+        assertStackGeometry(mobileSettings);
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });
