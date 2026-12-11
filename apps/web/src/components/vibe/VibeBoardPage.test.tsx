@@ -11,9 +11,11 @@ import {
   type ProviderApiKeyAccounts,
   type ProviderInstanceConfig,
   type ProjectId,
+  type ProjectScript,
   type ServerProvider,
   type ServerSettings,
   type ThreadId,
+  type VcsStatusResult,
   type VibeBoardSnapshot,
   type VibeItem,
   type VibeItemId,
@@ -35,6 +37,9 @@ import {
 const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
   boardAtom: { _tag: "board" },
+  serverConfigAtom: { _tag: "serverConfig" },
+  vcsActionStateAtom: { _tag: "vcsActionState" },
+  terminalMetadataAtom: { _tag: "terminalMetadata" },
   boardResult: null as unknown,
   refreshBoard: vi.fn(),
   configs: new Map<
@@ -57,8 +62,37 @@ const fixture = vi.hoisted(() => ({
     readonly title: string;
     readonly workspaceRoot: string;
     readonly defaultModelSelection: null;
+    readonly scripts?: ReadonlyArray<ProjectScript>;
   }>,
   projectThreads: [] as Array<Record<string, unknown>>,
+  vcsStatusByScope: new Map<string, VcsStatusResult | null>(),
+  defaultVcsStatus: null as VcsStatusResult | null,
+  vcsStatusQueries: [] as Array<{ readonly environmentId: string; readonly cwd: string }>,
+  refreshVcsStatus: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  vcsPull: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success",
+    value: { status: "pulled", refName: "main", upstreamRef: "origin/main" },
+  })),
+  updateProject: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  terminalOpen: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  terminalWrite: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  terminalClose: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  boardTerminals: [] as Array<{
+    readonly target: {
+      readonly environmentId: EnvironmentId;
+      readonly threadId: ThreadId;
+      readonly terminalId: string;
+    };
+    readonly state: {
+      readonly hasRunningSubprocess: boolean;
+      readonly working?: boolean;
+    };
+  }>,
+  fileScripts: [] as Array<{
+    readonly name: string;
+    readonly command: string;
+  }>,
+  refreshFileScripts: vi.fn(),
   updateBoard:
     vi.fn<
       (
@@ -124,6 +158,10 @@ vi.mock("@effect/atom-react", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@effect/atom-react")>()),
   useAtomValue: (atom: unknown) => {
     if (atom === fixture.configsAtom) return fixture.configs;
+    if (atom === fixture.serverConfigAtom) return null;
+    if (atom === fixture.vcsActionStateAtom) {
+      return { isRunning: false, operation: null, error: null };
+    }
     return fixture.boardResult;
   },
   useAtomRefresh: () => fixture.refreshBoard,
@@ -188,6 +226,8 @@ vi.mock("../../state/server", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/server")>()),
   environmentServerConfigsAtom: fixture.configsAtom,
   serverEnvironment: {
+    configValueAtom: () => fixture.serverConfigAtom,
+    upsertKeybinding: { _tag: "upsertKeybinding" },
     refreshProviders: { _tag: "refreshProviders" },
     consumeProviderUsageReset: { _tag: "consumeProviderUsageReset" },
     updateSettings: { _tag: "updateSettings" },
@@ -198,6 +238,120 @@ vi.mock("../../state/server", async (importOriginal) => ({
     submitProviderAccountSwitchCode: { _tag: "submitProviderAccountSwitchCode" },
     cancelProviderAccountSwitch: { _tag: "cancelProviderAccountSwitch" },
   },
+}));
+
+vi.mock("../../state/projects", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/projects")>()),
+  projectEnvironment: {
+    update: { _tag: "updateProject" },
+  },
+}));
+
+vi.mock("../../state/terminal", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/terminal")>()),
+  terminalEnvironment: {
+    open: { _tag: "terminalOpen" },
+    write: { _tag: "terminalWrite" },
+    close: { _tag: "terminalClose" },
+    metadata: () => fixture.terminalMetadataAtom,
+  },
+}));
+
+vi.mock("../../state/terminalSessions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/terminalSessions")>()),
+  useKnownTerminalSessions: () => fixture.boardTerminals,
+  useTerminalMetadataLoaded: () => true,
+}));
+
+vi.mock("../../state/vcs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/vcs")>()),
+  vcsEnvironment: {
+    status: (target: {
+      readonly environmentId: string;
+      readonly input: { readonly cwd: string };
+    }) => ({
+      _tag: "vcsStatus",
+      environmentId: target.environmentId,
+      cwd: target.input.cwd,
+    }),
+    refreshStatus: { _tag: "refreshVcsStatus" },
+    init: { _tag: "vcsInit" },
+    pull: { _tag: "vcsPull" },
+  },
+  vcsActionManager: {
+    stateAtom: () => fixture.vcsActionStateAtom,
+    runStackedAction: () => ({ _tag: "runStackedAction" }),
+    track: async (
+      _registry: unknown,
+      _scope: unknown,
+      _meta: unknown,
+      execute: () => Promise<unknown>,
+    ) => execute(),
+    resetError: vi.fn(),
+  },
+}));
+
+vi.mock("../../state/query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/query")>()),
+  useEnvironmentQuery: (
+    atom: {
+      readonly _tag?: string;
+      readonly environmentId?: string;
+      readonly cwd?: string;
+    } | null,
+  ) => {
+    if (atom?._tag === "vcsStatus" && atom.environmentId && atom.cwd) {
+      fixture.vcsStatusQueries.push({ environmentId: atom.environmentId, cwd: atom.cwd });
+      const key = `${atom.environmentId}:${atom.cwd}`;
+      const status = fixture.vcsStatusByScope.has(key)
+        ? (fixture.vcsStatusByScope.get(key) ?? null)
+        : fixture.defaultVcsStatus;
+      return {
+        data: status,
+        error: null,
+        isPending: false,
+        refresh: vi.fn(),
+      };
+    }
+    return {
+      data: null,
+      error: null,
+      isPending: false,
+      refresh: vi.fn(),
+    };
+  },
+}));
+
+vi.mock("../../hooks/useT3ProjectFileScripts", () => ({
+  useT3ProjectFileScripts: () => ({
+    scripts: fixture.fileScripts,
+    refresh: fixture.refreshFileScripts,
+  }),
+}));
+
+vi.mock("./VibeBoardTerminalDrawer", () => ({
+  VibeBoardTerminalDrawer: ({
+    environmentId,
+    threadId,
+    cwd,
+    onHide,
+  }: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly cwd: string;
+    readonly onHide: () => void;
+  }) => (
+    <div
+      data-slot="vibe-board-terminal-drawer"
+      data-environment-id={environmentId}
+      data-thread-id={threadId}
+      data-cwd={cwd}
+    >
+      <button type="button" aria-label="Hide project terminal" onClick={onHide}>
+        Hide terminal
+      </button>
+    </div>
+  ),
 }));
 
 vi.mock("../../state/vibe", () => ({
@@ -235,6 +389,12 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "clearInterruptHold") return fixture.clearInterruptHold;
     if (cmd?._tag === "clearDone") return fixture.clearDone;
     if (cmd?._tag === "cleanupStorage") return fixture.cleanupStorage;
+    if (cmd?._tag === "updateProject") return fixture.updateProject;
+    if (cmd?._tag === "terminalOpen") return fixture.terminalOpen;
+    if (cmd?._tag === "terminalWrite") return fixture.terminalWrite;
+    if (cmd?._tag === "terminalClose") return fixture.terminalClose;
+    if (cmd?._tag === "refreshVcsStatus") return fixture.refreshVcsStatus;
+    if (cmd?._tag === "vcsPull") return fixture.vcsPull;
     return fixture.noopCommand;
   },
 }));
@@ -448,6 +608,24 @@ describe("VibeBoardPage", () => {
       },
     ];
     fixture.projectThreads = [];
+    fixture.vcsStatusByScope.clear();
+    fixture.defaultVcsStatus = null;
+    fixture.vcsStatusQueries.length = 0;
+    fixture.refreshVcsStatus.mockClear();
+    fixture.vcsPull.mockClear();
+    fixture.updateProject.mockReset();
+    fixture.updateProject.mockImplementation(async () => ({ _tag: "Success" }));
+    fixture.terminalOpen.mockReset();
+    fixture.terminalOpen.mockImplementation(async () => ({ _tag: "Success" }));
+    fixture.terminalWrite.mockReset();
+    fixture.terminalWrite.mockImplementation(async () => ({ _tag: "Success" }));
+    fixture.terminalClose.mockClear();
+    fixture.boardTerminals = [];
+    fixture.fileScripts = [];
+    fixture.refreshFileScripts.mockClear();
+    if (typeof window.localStorage?.removeItem === "function") {
+      window.localStorage.removeItem("t3code:last-invoked-script-by-project");
+    }
     fixture.nowMs = Date.parse("2026-12-10T12:00:00.000Z");
   });
 
@@ -2781,7 +2959,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("defaults worktree release approval toggle to Auto-merge and allows switching to Manual", async () => {
+  it("defaults worktree release approval toggle to Auto-merge and uses consistent Auto-merge / Manual release labels on header and Done column", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ usesWorktrees: true }));
 
     const container = document.createElement("div");
@@ -2790,6 +2968,15 @@ describe("VibeBoardPage", () => {
 
     try {
       await render();
+
+      // Desktop board header Release button shows Auto-merge (not bare Auto) when auto-merge is active.
+      const desktopReleaseButton = [
+        ...container.querySelectorAll<HTMLButtonElement>("button"),
+      ].find(
+        (button) =>
+          button.className.includes("max-md:hidden") && button.textContent?.includes("Release"),
+      );
+      expect(desktopReleaseButton?.textContent).toContain("Auto-merge");
 
       const toggle = container.querySelector<HTMLButtonElement>(
         'button[role="switch"][aria-label="Toggle automatic merge"]',
@@ -2809,6 +2996,17 @@ describe("VibeBoardPage", () => {
           releaseApproval: "manual",
         },
       });
+
+      // Manual release state uses consistent "Manual release" wording (not bare "Manual").
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({ usesWorktrees: true, releaseApproval: "manual" }),
+      );
+      await render();
+      const manualToggle = container.querySelector<HTMLButtonElement>(
+        'button[role="switch"][aria-label="Toggle automatic merge"]',
+      );
+      expect(manualToggle?.getAttribute("aria-checked")).toBe("false");
+      expect(manualToggle?.textContent).toContain("Manual release");
     } finally {
       await unmount();
       container.remove();
@@ -4465,4 +4663,382 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("renders project actions and Git info/actions chips in the Vibe header, runs scripts without leaving the board, and respects board repositoryRoot across remote environments", async () => {
+    const remoteEnvId = "env-remote" as EnvironmentId;
+    const devScript: ProjectScript = {
+      id: "dev",
+      name: "Dev",
+      command: "pnpm dev",
+      icon: "play",
+      runOnWorktreeCreate: false,
+    };
+    const testScript: ProjectScript = {
+      id: "test",
+      name: "Test",
+      command: "pnpm test",
+      icon: "test",
+      runOnWorktreeCreate: false,
+    };
+    fixture.configs = new Map([
+      [remoteEnvId, { providers: [], environment: { label: "Remote Linux" } }],
+    ]);
+    fixture.projects = [
+      {
+        environmentId: remoteEnvId,
+        id: PROJECT_ID,
+        title: "Acme App",
+        workspaceRoot: "/srv/acme",
+        defaultModelSelection: null,
+        scripts: [devScript, testScript],
+      },
+    ];
+    fixture.vcsStatusByScope.set(`${remoteEnvId}:/srv/acme/packages/app`, {
+      isRepo: true,
+      refName: "main",
+      isDefaultRef: true,
+      hasUpstream: true,
+      hasPrimaryRemote: true,
+      aheadCount: 2,
+      behindCount: 1,
+      aheadOfDefaultCount: 0,
+      hasWorkingTreeChanges: true,
+      workingTree: {
+        files: [
+          { path: "src/index.ts", insertions: 12, deletions: 4 },
+          { path: "src/app.ts", insertions: 3, deletions: 1 },
+        ],
+        insertions: 15,
+        deletions: 5,
+      },
+      pr: null,
+    });
+    const baseSnapshot = makeSnapshot({ status: "running", usesWorktrees: true, items: [] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      gitRepoPath: "./packages/app",
+      repositoryRoot: "/srv/acme/packages/app",
+      board: {
+        ...baseSnapshot.board,
+        gitRepoPath: "./packages/app",
+      },
+    });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render(remoteEnvId);
+
+      const header = container.querySelector("header")!;
+      expect(header.querySelector('[data-slot="vibe-board-project-controls"]')).not.toBeNull();
+
+      // Git info chip & Git actions use the remote environment and board repositoryRoot
+      const gitInfoChip = header.querySelector('[data-slot="vibe-git-info-chip"]');
+      expect(gitInfoChip).not.toBeNull();
+      expect(gitInfoChip?.textContent).toContain("main");
+      expect(gitInfoChip?.textContent).toContain("↑2");
+      expect(gitInfoChip?.textContent).toContain("↓1");
+      expect(gitInfoChip?.textContent).toContain("2");
+      expect(header.querySelector('[aria-label="Git actions"]')).not.toBeNull();
+      expect(fixture.vcsStatusQueries).toContainEqual({
+        environmentId: remoteEnvId,
+        cwd: "/srv/acme/packages/app",
+      });
+
+      // Running a configured project action opens the in-board terminal drawer and writes the command
+      const runDevButton = header.querySelector<HTMLButtonElement>('button[aria-label="Run Dev"]');
+      expect(runDevButton).not.toBeNull();
+      await act(async () => runDevButton!.click());
+
+      expect(fixture.terminalOpen).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId: remoteEnvId,
+          input: expect.objectContaining({
+            threadId: `vibe-board-${PROJECT_ID}`,
+            cwd: "/srv/acme",
+          }),
+        }),
+      );
+      expect(fixture.terminalWrite).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId: remoteEnvId,
+          input: expect.objectContaining({
+            threadId: `vibe-board-${PROJECT_ID}`,
+            data: "pnpm dev\r",
+          }),
+        }),
+      );
+
+      const drawer = container.querySelector('[data-slot="vibe-board-terminal-drawer"]');
+      expect(drawer).not.toBeNull();
+      expect(drawer?.getAttribute("data-environment-id")).toBe(remoteEnvId);
+      expect(drawer?.getAttribute("data-cwd")).toBe("/srv/acme");
+
+      // Hiding the drawer removes it while keeping a header toggle when sessions exist
+      fixture.boardTerminals = [
+        {
+          target: {
+            environmentId: remoteEnvId,
+            threadId: `vibe-board-${PROJECT_ID}` as ThreadId,
+            terminalId: "term-1",
+          },
+          state: { hasRunningSubprocess: true },
+        },
+      ];
+      const hideBtn = drawer!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Hide project terminal"]',
+      )!;
+      await act(async () => hideBtn.click());
+      expect(container.querySelector('[data-slot="vibe-board-terminal-drawer"]')).toBeNull();
+
+      const reopenBtn = header.querySelector<HTMLButtonElement>(
+        'button[aria-label="Show project terminal"]',
+      );
+      expect(reopenBtn).not.toBeNull();
+      await act(async () => reopenBtn!.click());
+      expect(container.querySelector('[data-slot="vibe-board-terminal-drawer"]')).not.toBeNull();
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("degrades cleanly when a project has no scripts and is not a Git repo, and lets users add an action", async () => {
+    fixture.projects = [
+      {
+        environmentId: ENV_ID,
+        id: PROJECT_ID,
+        title: "Plain Folder",
+        workspaceRoot: "/Users/me/plain",
+        defaultModelSelection: null,
+        scripts: [],
+      },
+    ];
+    fixture.vcsStatusByScope.set(`${ENV_ID}:/Users/me/plain`, {
+      isRepo: false,
+      refName: null,
+      isDefaultRef: false,
+      hasUpstream: false,
+      hasPrimaryRemote: false,
+      aheadCount: 0,
+      behindCount: 0,
+      aheadOfDefaultCount: 0,
+      hasWorkingTreeChanges: false,
+      workingTree: { files: [], insertions: 0, deletions: 0 },
+      pr: null,
+    });
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ status: "running", usesWorktrees: false, items: [] }),
+    );
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const header = container.querySelector("header")!;
+      // Git info chip and Git actions stay cleanly hidden on non-Git projects
+      expect(header.querySelector('[data-slot="vibe-git-info-chip"]')).toBeNull();
+      expect(header.querySelector('[aria-label="Git actions"]')).toBeNull();
+      expect(header.textContent).not.toContain("Initialize Git");
+
+      // Project actions button is still available and can open the Add Action dialog
+      const actionsBtn = header.querySelector<HTMLButtonElement>('button[aria-label="Actions"]');
+      expect(actionsBtn).not.toBeNull();
+      await act(async () => actionsBtn!.click());
+
+      const addActionMenuItem = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+      ).find((item) => item.textContent?.includes("Add action"));
+      expect(addActionMenuItem).toBeDefined();
+      await act(async () => addActionMenuItem!.click());
+
+      const nameInput = document.querySelector<HTMLInputElement>("#script-name");
+      const commandInput = document.querySelector<HTMLTextAreaElement>("#script-command");
+      expect(nameInput).not.toBeNull();
+      expect(commandInput).not.toBeNull();
+
+      const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      const textareaSetter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+      await act(async () => {
+        inputSetter?.call(nameInput, "Lint");
+        nameInput!.dispatchEvent(new Event("input", { bubbles: true }));
+        textareaSetter?.call(commandInput, "pnpm lint");
+        commandInput!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      const saveBtn = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+        (button) => button.textContent?.trim() === "Save action",
+      );
+      expect(saveBtn).toBeDefined();
+      await act(async () => saveBtn!.click());
+
+      expect(fixture.updateProject).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          scripts: [
+            expect.objectContaining({
+              id: "lint",
+              name: "Lint",
+              command: "pnpm lint",
+            }),
+          ],
+        },
+      });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  defineTest.runIf(inBrowser)(
+    "keeps project actions and Git info/actions chips proportional and overflow-free across mobile (375px) and desktop (1280px) viewports",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const devScript: ProjectScript = {
+        id: "dev",
+        name: "Dev",
+        command: "pnpm dev",
+        icon: "play",
+        runOnWorktreeCreate: false,
+      };
+      fixture.projects = [
+        {
+          environmentId: ENV_ID,
+          id: PROJECT_ID,
+          title: "Acme App",
+          workspaceRoot: "/Users/me/acme",
+          defaultModelSelection: null,
+          scripts: [devScript],
+        },
+      ];
+      fixture.vcsStatusByScope.set(`${ENV_ID}:/Users/me/acme`, {
+        isRepo: true,
+        refName: "main",
+        isDefaultRef: true,
+        hasUpstream: true,
+        hasPrimaryRemote: true,
+        aheadCount: 2,
+        behindCount: 0,
+        aheadOfDefaultCount: 0,
+        hasWorkingTreeChanges: true,
+        workingTree: {
+          files: [{ path: "src/index.ts", insertions: 10, deletions: 2 }],
+          insertions: 10,
+          deletions: 2,
+        },
+        pr: null,
+      });
+      const baseSnapshot = makeSnapshot({ status: "running", usesWorktrees: true, items: [] });
+      fixture.boardResult = AsyncResult.success({
+        ...baseSnapshot,
+        repositoryRoot: "/Users/me/acme",
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      const distinctRowCenters = (elements: ReadonlyArray<Element>) => {
+        const centers: number[] = [];
+        for (const element of elements) {
+          const rect = element.getBoundingClientRect();
+          const centerY = rect.top + rect.height / 2;
+          if (!centers.some((existing) => Math.abs(existing - centerY) <= 4)) {
+            centers.push(centerY);
+          }
+        }
+        return centers;
+      };
+
+      try {
+        // 1. Mobile (375px): compact 28px controls in Row 1, zero horizontal overflow, <= 92px total header
+        await page.viewport(375, 812);
+        await render();
+        const mobileHeader = container.querySelector<HTMLElement>("header")!;
+        expect(mobileHeader.scrollWidth).toBeLessThanOrEqual(mobileHeader.clientWidth);
+        expect(mobileHeader.getBoundingClientRect().height).toBeLessThanOrEqual(92);
+
+        const mobileActionsBtn = mobileHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Actions"]',
+        )!;
+        const mobileGitBtn = mobileHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Git actions"]',
+        )!;
+        const mobileHeading = mobileHeader.querySelector<HTMLElement>("h1")!;
+        expect(mobileActionsBtn).not.toBeNull();
+        expect(mobileGitBtn).not.toBeNull();
+        for (const control of [mobileActionsBtn, mobileGitBtn]) {
+          const rect = control.getBoundingClientRect();
+          expect(rect.height).toBeGreaterThanOrEqual(24);
+          expect(rect.height).toBeLessThanOrEqual(30);
+          expect(rect.width).toBeLessThanOrEqual(30);
+        }
+        expect(distinctRowCenters([mobileHeading, mobileActionsBtn, mobileGitBtn])).toHaveLength(1);
+
+        // 2. Desktop (1280px): single-row header with project actions, Git info chip, and Git actions
+        await page.viewport(1280, 800);
+        await render();
+        const desktopHeader = container.querySelector<HTMLElement>("header")!;
+        const summaryBar = container.querySelector<HTMLElement>(
+          '[data-slot="vibe-board-summary-bar"]',
+        )!;
+        expect(desktopHeader.scrollWidth).toBeLessThanOrEqual(desktopHeader.clientWidth);
+        expect(
+          desktopHeader.getBoundingClientRect().height + summaryBar.getBoundingClientRect().height,
+        ).toBeLessThanOrEqual(116);
+
+        const runDevBtn = desktopHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Run Dev"]',
+        )!;
+        const gitInfoChip = desktopHeader.querySelector<HTMLElement>(
+          '[data-slot="vibe-git-info-chip"]',
+        )!;
+        const gitOptionsBtn = desktopHeader.querySelector<HTMLButtonElement>(
+          'button[aria-label="Git action options"]',
+        )!;
+        const desktopHeading = desktopHeader.querySelector<HTMLElement>("h1")!;
+        expect(runDevBtn).not.toBeNull();
+        expect(gitInfoChip).not.toBeNull();
+        expect(gitOptionsBtn).not.toBeNull();
+
+        for (const control of [runDevBtn, gitInfoChip, gitOptionsBtn]) {
+          const rect = control.getBoundingClientRect();
+          expect(rect.height).toBeGreaterThanOrEqual(24);
+          expect(rect.height).toBeLessThanOrEqual(32);
+        }
+        expect(
+          distinctRowCenters([desktopHeading, runDevBtn, gitInfoChip, gitOptionsBtn]),
+        ).toHaveLength(1);
+
+        // 3. 768px md boundary (and 767px just below it): projectControls stay visible with non-zero geometry
+        for (const boundaryWidth of [767, 768]) {
+          await page.viewport(boundaryWidth, 900);
+          await render();
+          const boundaryHeader = container.querySelector<HTMLElement>("header")!;
+          const controls = boundaryHeader.querySelector<HTMLElement>(
+            '[data-slot="vibe-board-project-controls"]',
+          );
+          expect(controls, `controls at ${boundaryWidth}px`).not.toBeNull();
+          expect(getComputedStyle(controls!).display).not.toBe("none");
+          const controlsRect = controls!.getBoundingClientRect();
+          expect(controlsRect.width, `width at ${boundaryWidth}px`).toBeGreaterThan(20);
+          expect(controlsRect.height, `height at ${boundaryWidth}px`).toBeGreaterThanOrEqual(24);
+          expect(boundaryHeader.scrollWidth).toBeLessThanOrEqual(boundaryHeader.clientWidth);
+        }
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });

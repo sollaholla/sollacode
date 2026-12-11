@@ -2,10 +2,8 @@ import {
   CommandId,
   MessageId,
   type EnvironmentId,
-  type KeybindingCommand,
   type ModelSelection,
   type OrchestrationThreadActivity,
-  type ProjectId,
   type ProjectScript,
   type ProviderInteractionMode,
   type RuntimeMode,
@@ -16,38 +14,24 @@ import {
 } from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
-  mapAtomCommandResult,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { liveBackgroundTasks } from "@t3tools/client-runtime/state/thread-activity";
 import { backgroundHeldMessageId, backgroundSendInterruption } from "@t3tools/shared/heldMessages";
 import { projectScriptRuntimeEnv, scriptsForThread } from "@t3tools/shared/projectScripts";
-import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
-import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/unstable/reactivity";
 import { useCallback, useMemo, type Dispatch, type RefObject, type SetStateAction } from "react";
 
-import { isElectron } from "../../env";
-import { decodeProjectScriptKeybindingRule } from "~/lib/projectScriptKeybindings";
+import { useProjectScriptMutations } from "../../hooks/useProjectScriptMutations";
 import { newMessageId } from "~/lib/utils";
 import { projectActionRequestMessage } from "../../projectActionRequest";
-import {
-  buildProjectScript,
-  commandForProjectScript,
-  nextProjectScriptId,
-  resolveProjectScriptTerminalTarget,
-  withoutExclusiveScriptFlags,
-} from "../../projectScripts";
+import { resolveProjectScriptTerminalTarget } from "../../projectScripts";
 import {
   THREAD_TERMINAL_SURFACE_ID,
   useRightPanelStore,
   type RightPanelSurface,
 } from "../../rightPanelStore";
 import { readThreadShells } from "../../state/entities";
-import { projectEnvironment } from "../../state/projects";
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { requestTerminalGeometryActivation } from "../../terminalGeometryActivation";
 import { useTerminalUiStateStore } from "../../terminalUiStateStore";
 import { DEFAULT_THREAD_TERMINAL_ID, type Project, type Thread } from "../../types";
@@ -190,10 +174,13 @@ export function useChatProjectScripts(
     startThreadTurn,
   } = input;
 
-  const updateProject = useAtomCommand(projectEnvironment.update, { reportFailure: false });
-  const upsertKeybinding = useAtomCommand(serverEnvironment.upsertKeybinding, {
-    reportFailure: false,
-  });
+  const { saveProjectScript, updateProjectScript, deleteProjectScript } = useProjectScriptMutations(
+    {
+      environmentId,
+      project: activeProject,
+      activeThreadId,
+    },
+  );
 
   const runProjectScript = useCallback(
     async (
@@ -336,168 +323,6 @@ export function useChatProjectScripts(
       terminalMainSurfaceActive,
       writeTerminal,
     ],
-  );
-
-  const persistProjectScripts = useCallback(
-    async (persistInput: {
-      projectId: ProjectId;
-      projectCwd: string;
-      previousScripts: ReadonlyArray<ProjectScript>;
-      nextScripts: ReadonlyArray<ProjectScript>;
-      keybinding?: string | null;
-      keybindingCommand: KeybindingCommand;
-    }): Promise<AtomCommandResult<void, unknown>> => {
-      const updateResult = mapAtomCommandResult(
-        await updateProject({
-          environmentId,
-          input: {
-            projectId: persistInput.projectId,
-            scripts: persistInput.nextScripts,
-          },
-        }),
-        () => undefined,
-      );
-      if (updateResult._tag === "Failure") {
-        return updateResult;
-      }
-
-      const keybindingRule = decodeProjectScriptKeybindingRule({
-        keybinding: persistInput.keybinding,
-        command: persistInput.keybindingCommand,
-      });
-
-      if (isElectron && keybindingRule) {
-        return mapAtomCommandResult(
-          await upsertKeybinding({
-            environmentId,
-            input: keybindingRule,
-          }),
-          () => undefined,
-        );
-      }
-      return updateResult;
-    },
-    [environmentId, updateProject, upsertKeybinding],
-  );
-
-  const saveProjectScript = useCallback(
-    async (scriptInput: NewProjectScriptInput): Promise<AtomCommandResult<void, unknown>> => {
-      if (!activeProject) {
-        return AsyncResult.success(undefined);
-      }
-      const nextId = nextProjectScriptId(
-        scriptInput.name,
-        activeProject.scripts.map((script) => script.id),
-      );
-      const nextScript = {
-        ...buildProjectScript(nextId, scriptInput),
-        ...(isAgentsProjectId(activeProject.id) && activeThreadId
-          ? { ownerThreadId: activeThreadId }
-          : {}),
-      };
-      const nextScripts = [
-        ...activeProject.scripts.map((script) =>
-          script.ownerThreadId === nextScript.ownerThreadId
-            ? withoutExclusiveScriptFlags(script, scriptInput)
-            : script,
-        ),
-        nextScript,
-      ];
-
-      return persistProjectScripts({
-        projectId: activeProject.id,
-        projectCwd: activeProject.workspaceRoot,
-        previousScripts: activeProject.scripts,
-        nextScripts,
-        keybinding: scriptInput.keybinding,
-        keybindingCommand: commandForProjectScript(nextId),
-      });
-    },
-    [activeProject, activeThreadId, persistProjectScripts],
-  );
-
-  const updateProjectScript = useCallback(
-    async (
-      scriptId: string,
-      scriptInput: NewProjectScriptInput,
-    ): Promise<AtomCommandResult<void, unknown>> => {
-      if (!activeProject) {
-        return AsyncResult.success(undefined);
-      }
-      const existingScript = scriptsForThread(
-        activeProject.scripts,
-        activeProject.id,
-        activeThreadId,
-      ).find((script) => script.id === scriptId);
-      if (!existingScript) {
-        return AsyncResult.failure(Cause.fail(new Error("Script not found.")));
-      }
-
-      const updatedScript = {
-        ...buildProjectScript(existingScript.id, scriptInput),
-        ...(existingScript.ownerThreadId ? { ownerThreadId: existingScript.ownerThreadId } : {}),
-      };
-      const nextScripts = activeProject.scripts.map((script) =>
-        script.id === scriptId
-          ? updatedScript
-          : script.ownerThreadId === existingScript.ownerThreadId
-            ? withoutExclusiveScriptFlags(script, scriptInput)
-            : script,
-      );
-
-      return persistProjectScripts({
-        projectId: activeProject.id,
-        projectCwd: activeProject.workspaceRoot,
-        previousScripts: activeProject.scripts,
-        nextScripts,
-        keybinding: scriptInput.keybinding,
-        keybindingCommand: commandForProjectScript(scriptId),
-      });
-    },
-    [activeProject, activeThreadId, persistProjectScripts],
-  );
-
-  const deleteProjectScript = useCallback(
-    async (scriptId: string): Promise<AtomCommandResult<void, unknown>> => {
-      if (!activeProject) {
-        return AsyncResult.success(undefined);
-      }
-      if (
-        !scriptsForThread(activeProject.scripts, activeProject.id, activeThreadId).some(
-          (script) => script.id === scriptId,
-        )
-      ) {
-        return AsyncResult.success(undefined);
-      }
-      const nextScripts = activeProject.scripts.filter((script) => script.id !== scriptId);
-      const deletedName = activeProject.scripts.find((s) => s.id === scriptId)?.name;
-
-      const result = await persistProjectScripts({
-        projectId: activeProject.id,
-        projectCwd: activeProject.workspaceRoot,
-        previousScripts: activeProject.scripts,
-        nextScripts,
-        keybinding: null,
-        keybindingCommand: commandForProjectScript(scriptId),
-      });
-      if (result._tag === "Success") {
-        toastManager.add({
-          type: "success",
-          title: `Deleted action "${deletedName ?? "Unknown"}"`,
-        });
-      } else if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: "Could not delete action",
-            description: error instanceof Error ? error.message : "An unexpected error occurred.",
-          }),
-        );
-      }
-      return result;
-    },
-    [activeProject, activeThreadId, persistProjectScripts],
   );
 
   useProjectActionReadyNotice({
