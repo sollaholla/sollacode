@@ -233,7 +233,7 @@ async function checkPhone(width, height) {
     await checkNoticeReason(page, attentionReason);
     await checkNoticeReason(page, pauseReason);
     await checkBounds(inspect, { maxHeight: 38 });
-    await checkBounds(page.getByRole("button", { name: "Inspect blocker", exact: true }), {
+    await checkBounds(page.getByRole("button", { name: "Open blocker", exact: true }), {
       maxHeight: 38,
     });
     if (width === 390)

@@ -3,39 +3,82 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { cleanupReleaseArtifacts } from "./storage/releaseRetention.ts";
+import {
+  cleanupReleaseArtifacts,
+  cleanupReleaseRoot,
+  type RemovedReleaseArtifact,
+} from "./storage/releaseRetention.ts";
 import { storageCleanupEnabled } from "./storage/storageCleanupSettings.ts";
 import { openStoragePaths } from "./storage/openStoragePaths.ts";
 import { availableStorageBytes } from "./storage/availableStorage.ts";
 
 const { values } = NodeUtil.parseArgs({
-  options: { artifact: { type: "string" }, settings: { type: "string" } },
+  options: {
+    artifact: { type: "string" },
+    "release-root": { type: "string" },
+    settings: { type: "string" },
+  },
 });
-const artifactPath = values.artifact;
-if (!artifactPath) throw new Error("--artifact is required");
+const artifactPath = values.artifact?.trim() || undefined;
+const releaseRoot = values["release-root"]?.trim() || undefined;
+if (!artifactPath && !releaseRoot) throw new Error("--artifact or --release-root is required");
+const configuredHome = process.env.T3CODE_HOME?.trim() || undefined;
+// Only fall back to the default settings path when --settings is omitted; an explicit blank
+// --settings value passes "" to storageCleanupEnabled so it fails closed.
 const settingsPath =
-  values.settings ??
-  NodePath.join(
-    process.env.T3CODE_HOME || NodePath.join(NodeOS.homedir(), ".solla-code"),
-    "userdata",
-    "settings.json",
-  );
+  values.settings !== undefined
+    ? values.settings.trim()
+    : NodePath.join(
+        configuredHome ?? NodePath.join(NodeOS.homedir(), ".solla-code"),
+        "userdata",
+        "settings.json",
+      );
 
-async function maintainRelease(artifact: string) {
-  const beforeBytes = await availableStorageBytes(NodePath.dirname(artifact));
-  const removed = await cleanupReleaseArtifacts({
-    artifactPath: artifact,
-    nowMs: Date.now(),
-    isEnabled: () => storageCleanupEnabled(settingsPath),
-    openPaths: openStoragePaths,
-  });
-  const afterBytes = await availableStorageBytes(NodePath.dirname(artifact));
-  process.stdout.write(
-    `${JSON.stringify({ event: "release storage cleanup", removed, availableBytesDelta: afterBytes - beforeBytes })}\n`,
-  );
+async function maintainRelease() {
+  const storageProbePath = releaseRoot ?? NodePath.dirname(artifactPath!);
+  const beforeBytes = await availableStorageBytes(storageProbePath);
+  const removed: Array<RemovedReleaseArtifact> = [];
+  const onRemoved = (entry: RemovedReleaseArtifact) => {
+    removed.push(entry);
+  };
+  let cleanupError: unknown;
+  try {
+    if (releaseRoot) {
+      await cleanupReleaseRoot({
+        releaseRoot,
+        ...(artifactPath ? { preserveArtifactPath: artifactPath } : {}),
+        nowMs: Date.now(),
+        isEnabled: () => storageCleanupEnabled(settingsPath),
+        openPaths: openStoragePaths,
+        onRemoved,
+      });
+    } else {
+      await cleanupReleaseArtifacts({
+        artifactPath: artifactPath!,
+        nowMs: Date.now(),
+        isEnabled: () => storageCleanupEnabled(settingsPath),
+        openPaths: openStoragePaths,
+        onRemoved,
+      });
+    }
+  } catch (error: unknown) {
+    cleanupError = error;
+  }
+
+  if (cleanupError === undefined || removed.length > 0) {
+    const afterBytes = await availableStorageBytes(storageProbePath).catch(() => beforeBytes);
+    process.stdout.write(
+      `${JSON.stringify({ event: "release storage cleanup", removed, availableBytesDelta: afterBytes - beforeBytes })}\n`,
+    );
+  }
+  if (cleanupError !== undefined) {
+    throw cleanupError;
+  }
 }
 
-void maintainRelease(artifactPath).catch((error: unknown) => {
-  // Cleanup is best effort and must never turn a healthy installation into a rollback.
+void maintainRelease().catch((error: unknown) => {
+  // Post-install shell callers use `|| true` so cleanup never triggers a rollback, while
+  // programmatic callers (such as pre-build headroom recovery) observe non-zero exit status.
   process.stderr.write(`Release cleanup skipped: ${String(error)}\n`);
+  process.exitCode = 1;
 });
