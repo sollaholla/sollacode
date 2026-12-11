@@ -91,6 +91,14 @@ const fixture = vi.hoisted(() => ({
   ),
   getProviderAccountSwitch: vi.fn(async () => ({ _tag: "Success" as const, value: null })),
   clearInterruptHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  clearDone: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success" as const,
+    value: { deletedCount: 2 },
+  })),
+  cleanupStorage: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success" as const,
+    value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+  })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
 }));
@@ -189,6 +197,8 @@ vi.mock("../../state/vibe", () => ({
     startItem: { _tag: "startItem" },
     moveItem: { _tag: "moveItem" },
     clearInterruptHold: { _tag: "clearInterruptHold" },
+    clearDone: { _tag: "clearDone" },
+    cleanupStorage: { _tag: "cleanupStorage" },
   },
 }));
 
@@ -204,6 +214,8 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "startProviderAccountSwitch") return fixture.startProviderAccountSwitch;
     if (cmd?._tag === "getProviderAccountSwitch") return fixture.getProviderAccountSwitch;
     if (cmd?._tag === "clearInterruptHold") return fixture.clearInterruptHold;
+    if (cmd?._tag === "clearDone") return fixture.clearDone;
+    if (cmd?._tag === "cleanupStorage") return fixture.cleanupStorage;
     return fixture.noopCommand;
   },
 }));
@@ -3196,6 +3208,73 @@ describe("VibeBoardPage", () => {
       // Unsaved draft tag and in-progress input must survive the live snapshot update.
       expect(manageDialog.textContent).toContain("terrain");
       expect(addInput.value).toBe("clouds");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("shows compact Clear done confirmation and kept-worktree cleanup controls without 44px button bloat", async () => {
+    fixture.clearDone.mockClear();
+    fixture.cleanupStorage.mockClear();
+    const shippedItem: VibeItem = {
+      ...makeItem("item-shipped-1", "done"),
+      title: "Landed storage feature",
+      workspaceKind: "worktree",
+      mergedCommit: "abcdef123456",
+      completedAt: "2026-12-10T11:00:00.000Z",
+    };
+    const snapshot: VibeBoardSnapshot = {
+      ...makeSnapshot({ items: [shippedItem] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 2,
+    };
+    fixture.boardResult = AsyncResult.success(snapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      expect(cleanupBtn!.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+      expect(container.textContent).toContain("2 kept worktrees");
+
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID },
+      });
+
+      const clearBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clear",
+      );
+      expect(clearBtn).toBeDefined();
+      expect(clearBtn!.className).not.toMatch(/\b(min-h-11|h-11|size-11)\b/);
+
+      await act(async () => {
+        clearBtn!.click();
+      });
+      const confirmDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Clear finished items?"),
+      );
+      expect(confirmDialog).toBeDefined();
+      const confirmBtn = Array.from(
+        confirmDialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Clear 1 done"));
+      expect(confirmBtn).toBeDefined();
+      await act(async () => {
+        confirmBtn!.click();
+      });
+      expect(fixture.clearDone).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID },
+      });
     } finally {
       await unmount();
       container.remove();

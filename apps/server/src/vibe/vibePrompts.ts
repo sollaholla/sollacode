@@ -79,6 +79,7 @@ export function vibeWorkerStartPrompt(
     "- Confirm every acceptance criterion and obvious edge case (empty/null states, error paths, concurrency/locks, and cross-surface parity across contracts/server/web/mobile/docs where applicable).",
     "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an empty diff or unverified fix.",
     "- For UI changes, check light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics.",
+    "- Stop any dev servers or background watchers you started, and delete stray untracked temporary files, scratch scripts, or screenshots before calling `vibe_submit_work`.",
     item.workspace.kind === "worktree" && item.workspace.baseBranch
       ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` critically once for regressions or missed cleanup before handing in.`
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
@@ -448,6 +449,7 @@ export function vibeDeployAgentPrompt(input: {
         ]
       : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
+    "- Storage hygiene: Check available disk space before large builds or packaging steps, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
     ...(input.workflowFiles.length > 0
       ? [
           "",

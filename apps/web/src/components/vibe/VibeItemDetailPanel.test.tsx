@@ -24,6 +24,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 const fixture = vi.hoisted(() => ({
   itemImagesAtom: { _tag: "vibe-item-images" },
+  itemDetailAtom: { _tag: "vibe-item-detail" },
+  itemDetail: null as null | {
+    readonly item: VibeItem;
+    readonly notes: ReadonlyArray<VibeNote>;
+    readonly reviews: ReadonlyArray<VibeReview>;
+  },
   narrow: false,
   inspectReviewerEdit: vi.fn(),
   retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
@@ -46,6 +52,9 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
     useAtomValue: (atom: unknown) => {
       if (atom === fixture.itemImagesAtom) {
         return AsyncResult.success({ images: fixture.itemImages });
+      }
+      if (atom === fixture.itemDetailAtom) {
+        return fixture.itemDetail ? AsyncResult.success(fixture.itemDetail) : AsyncResult.initial();
       }
       return actual.useAtomValue(atom as never);
     },
@@ -85,6 +94,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 vi.mock("../../state/vibe", () => ({
   vibeEnvironment: {
     itemImages: () => fixture.itemImagesAtom,
+    itemDetail: () => fixture.itemDetailAtom,
     updateItem: { _tag: "updateItem" },
     moveItem: { _tag: "moveItem" },
     deleteItem: { _tag: "deleteItem" },
@@ -2266,6 +2276,55 @@ describe("VibeItemDetailPanel deploy recovery & activation holds", () => {
       });
     } finally {
       await unmount();
+    }
+  });
+
+  it("renders a Low disk badge for low-disk pauses and hydrates full findings for Done items", async () => {
+    const lowDiskItem = makeItem({
+      status: "needs-you",
+      attention: {
+        kind: "low-disk",
+        message: "Only 1.50 GiB of disk space is free.",
+        at: "2026-12-10T12:00:00.000Z",
+      },
+    });
+    const first = await renderPanel({ item: lowDiskItem });
+    try {
+      expect(first.container.textContent).toContain("Low disk");
+    } finally {
+      await first.unmount();
+    }
+
+    const doneItem = makeItem({ status: "done", completedAt: "2026-12-10T12:00:00.000Z" });
+    const compactedReview: VibeReview = {
+      ...makeReview(),
+      status: "passed",
+      grades: [{ discipline: "Programming", grade: "A", findings: "" }],
+    };
+    const fullReview: VibeReview = {
+      ...makeReview(),
+      status: "passed",
+      grades: [{ discipline: "Programming", grade: "A", findings: "Hydrated full finding text." }],
+    };
+    fixture.itemDetail = {
+      item: doneItem,
+      notes: [
+        makeNote({ noteId: "n-1" as VibeNote["noteId"], text: "Earlier hydrated note" }),
+        makeNote({ noteId: "n-2" as VibeNote["noteId"], text: "Latest hydrated note" }),
+      ],
+      reviews: [fullReview],
+    };
+    const second = await renderPanel({
+      item: doneItem,
+      notes: [makeNote({ noteId: "n-2" as VibeNote["noteId"], text: "Latest hydrated note" })],
+      reviews: [compactedReview],
+    });
+    try {
+      expect(second.container.textContent).toContain("Hydrated full finding text.");
+      expect(second.container.textContent).toContain("Earlier hydrated note");
+    } finally {
+      fixture.itemDetail = null;
+      await second.unmount();
     }
   });
 });

@@ -279,6 +279,9 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.vibeOverviewSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeBoardSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeItemImages]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeItemDetail]: AuthOrchestrationReadScope,
+  [WS_METHODS.vibeClearDone]: AuthOrchestrationOperateScope,
+  [WS_METHODS.vibeCleanupStorage]: AuthOrchestrationOperateScope,
   [WS_METHODS.vibeRepositorySuggestions]: AuthOrchestrationReadScope,
   [WS_METHODS.vibeReleasePreview]: AuthOrchestrationReadScope,
   // Board changes start, stop and steer agent chats in the project, the same

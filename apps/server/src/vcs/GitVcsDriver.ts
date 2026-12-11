@@ -892,6 +892,32 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
         );
       },
     ),
+
+    deleteCheckpointRefsByPrefix: Effect.fn(
+      "GitVcsDriver.checkpoints.deleteCheckpointRefsByPrefix",
+    )(function* (input) {
+      const prefix = input.refPrefix.trim();
+      if (!prefix.startsWith("refs/t3/checkpoints/")) return;
+      const listed = yield* execute({
+        operation: "GitVcsDriver.checkpoints.deleteCheckpointRefsByPrefix",
+        cwd: input.cwd,
+        args: ["for-each-ref", "--format=%(refname)", prefix],
+        allowNonZeroExit: true,
+      });
+      if (listed.exitCode !== 0) return;
+      const refs = listed.stdout
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter((line) => line.startsWith(prefix));
+      if (refs.length === 0) return;
+      yield* execute({
+        operation: "GitVcsDriver.checkpoints.deleteCheckpointRefsByPrefix",
+        cwd: input.cwd,
+        args: ["update-ref", "--stdin"],
+        stdin: `${refs.map((ref) => `delete ${ref}`).join("\n")}\n`,
+        allowNonZeroExit: true,
+      });
+    }),
   };
 
   return {

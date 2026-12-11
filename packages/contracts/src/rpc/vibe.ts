@@ -11,11 +11,14 @@ import {
   VibeBoardSnapshot,
   VibeBoardStreamItem,
   VibeBoardUpdateInput,
+  VibeClearDoneInput,
+  VibeClearDoneResult,
   VibeDeployAttemptsInput,
   VibeDeployAttemptsPage,
   VibeError,
   VibeItem,
   VibeItemAcceptInput,
+  VibeItemDetailResult,
   VibeReviewerEditDecisionInput,
   VibeReviewerEditDiff,
   VibeReviewerEditRef,
@@ -37,6 +40,7 @@ import {
   VibeReleaseRejectInput,
   VibeReleaseShipInput,
   VibeReleaseShipResult,
+  VibeStorageCleanupResult,
   VibeTagRenameInput,
 } from "../vibe.ts";
 import { WS_METHODS } from "./methods.ts";
@@ -136,6 +140,27 @@ export const WsVibeItemStartRpc = Rpc.make(WS_METHODS.vibeItemStart, {
 export const WsVibeItemImagesRpc = Rpc.make(WS_METHODS.vibeItemImages, {
   payload: VibeItemImagesInput,
   success: VibeItemImagesResult,
+  error: VibeRpcError,
+});
+
+/** Full detail (notes and review findings) for one Vibe item. */
+export const WsVibeItemDetailRpc = Rpc.make(WS_METHODS.vibeItemDetail, {
+  payload: VibeItemRef,
+  success: VibeItemDetailResult,
+  error: VibeRpcError,
+});
+
+/** Deletes finished Done items from a board to free board capacity and storage. */
+export const WsVibeClearDoneRpc = Rpc.make(WS_METHODS.vibeClearDone, {
+  payload: VibeClearDoneInput,
+  success: VibeClearDoneResult,
+  error: VibeRpcError,
+});
+
+/** Cleans up kept and orphaned Vibe worktrees/branches for a project safely. */
+export const WsVibeCleanupStorageRpc = Rpc.make(WS_METHODS.vibeCleanupStorage, {
+  payload: VibeBoardRef,
+  success: VibeStorageCleanupResult,
   error: VibeRpcError,
 });
 

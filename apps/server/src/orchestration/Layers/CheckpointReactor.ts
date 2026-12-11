@@ -2,6 +2,7 @@ import {
   CommandId,
   type CheckpointRef,
   EventId,
+  isVibeReadOnlyThreadId,
   MessageId,
   type ProjectId,
   ThreadId,
@@ -381,6 +382,9 @@ const make = Effect.gen(function* () {
   // Captures a real git checkpoint when a turn completes via a runtime event.
   const captureCheckpointFromTurnCompletion = Effect.fn("captureCheckpointFromTurnCompletion")(
     function* (event: Extract<ProviderRuntimeEvent, { type: "turn.completed" }>) {
+      if (isVibeReadOnlyThreadId(event.threadId)) {
+        return;
+      }
       const turnId = toTurnId(event.turnId);
       if (!turnId) {
         return;
@@ -456,6 +460,9 @@ const make = Effect.gen(function* () {
     event: Extract<OrchestrationEvent, { type: "thread.turn-diff-completed" }>,
   ) {
     const { threadId, turnId, checkpointTurnCount, status } = event.payload;
+    if (isVibeReadOnlyThreadId(threadId)) {
+      return;
+    }
 
     // Only replace placeholders; skip events from our own real captures.
     if (status !== "missing") {
@@ -508,6 +515,9 @@ const make = Effect.gen(function* () {
 
   const ensurePreTurnBaselineFromTurnStart = Effect.fn("ensurePreTurnBaselineFromTurnStart")(
     function* (event: Extract<ProviderRuntimeEvent, { type: "turn.started" }>) {
+      if (isVibeReadOnlyThreadId(event.threadId)) {
+        return;
+      }
       const turnId = toTurnId(event.turnId);
       if (!turnId) {
         return;
@@ -672,6 +682,9 @@ const make = Effect.gen(function* () {
     }
 
     const threadId = event.payload.threadId;
+    if (isVibeReadOnlyThreadId(threadId)) {
+      return;
+    }
     const thread = yield* resolveThreadDetail(threadId);
     if (!thread) {
       return;

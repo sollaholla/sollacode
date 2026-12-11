@@ -1,4 +1,5 @@
 import { toSafeThreadAttachmentSegment } from "../attachmentStore.ts";
+import { VibeStore } from "../persistence/Services/VibeStore.ts";
 import { makeOrchestrationCommandLifecycleDispatcher } from "../orchestration/dispatchCommandWithLifecycle.ts";
 import {
   assembleProjectStatistics,
@@ -77,6 +78,7 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+    const vibeStore = yield* Effect.serviceOption(VibeStore);
     const threadSubscriptionRegistry = yield* ThreadSubscriptionRegistry.ThreadSubscriptionRegistry;
     const orchestrationEngine = yield* OrchestrationEngine.OrchestrationEngineService;
     const pausedThreadResumer = yield* PausedThreadResumer;
@@ -214,6 +216,11 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
               { concurrency: 16 },
             );
             const attachmentBytes = attachmentBytesByThreadSegment(files);
+            const attachmentBytesById = new Map<string, number>();
+            for (const file of files) {
+              const id = path.parse(file.name).name;
+              attachmentBytesById.set(id, (attachmentBytesById.get(id) ?? 0) + file.bytes);
+            }
             const rows = yield* readRows().pipe(
               Effect.mapError(
                 (cause) =>
@@ -223,11 +230,46 @@ export const makeOrchestrationRpcHandlers = (ctx: WsRpcSessionContext) =>
                   }),
               ),
             );
+            const vibeProjectAttachments = Option.isSome(vibeStore)
+              ? yield* vibeStore.value
+                  .listAllProjectAttachmentIds()
+                  .pipe(Effect.orElseSucceed(() => []))
+              : [];
+            const threadSegmentsByProject = new Map<string, Set<string>>();
+            for (const thread of rows.threads) {
+              const segment = toSafeThreadAttachmentSegment(thread.threadId);
+              if (segment === null) continue;
+              let set = threadSegmentsByProject.get(thread.projectId);
+              if (!set) {
+                set = new Set();
+                threadSegmentsByProject.set(thread.projectId, set);
+              }
+              set.add(segment);
+            }
+            const vibeExtraBytesByProject = new Map<string, number>();
+            for (const entry of vibeProjectAttachments) {
+              const threadSegments = threadSegmentsByProject.get(entry.projectId);
+              let extra = 0;
+              for (const attachmentId of entry.attachmentIds) {
+                // Only count files not already matched by a live thread segment.
+                const matchedThread =
+                  threadSegments !== undefined &&
+                  [...threadSegments].some((seg) =>
+                    attachmentId.toLowerCase().startsWith(`${seg}-`),
+                  );
+                if (!matchedThread) {
+                  extra += attachmentBytesById.get(attachmentId) ?? 0;
+                }
+              }
+              if (extra > 0) vibeExtraBytesByProject.set(entry.projectId, extra);
+            }
             const nowEpochMs = yield* DateTime.now.pipe(Effect.map(DateTime.toEpochMillis));
             return assembleProjectStatistics({
               rows,
               attachmentBytes: (threadId) =>
                 attachmentBytes.get(toSafeThreadAttachmentSegment(threadId) ?? "") ?? 0,
+              projectExtraAttachmentBytes: (projectId) =>
+                vibeExtraBytesByProject.get(projectId) ?? 0,
               nowEpochMs,
             });
           }),
