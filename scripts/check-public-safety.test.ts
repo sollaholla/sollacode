@@ -57,6 +57,18 @@ describe("findProblem", () => {
     }
   });
 
+  it("allows upstream npm deprecation notices in pnpm-lock.yaml while still catching credentials and real emails elsewhere", () => {
+    const deprecation = `    deprecated: Please update or contact ${"maintainer"}@${"pkg-registry.io"}`;
+    expect(findProblem(deprecation, rules, "pnpm-lock.yaml")).toBeNull();
+    expect(findProblem(deprecation, rules, "apps/web/src/app.ts")).toContain("email");
+    expect(
+      findProblem(`    note: contact ${"person"}@${"company.io"}`, rules, "pnpm-lock.yaml"),
+    ).toContain("email");
+    expect(
+      findProblem(`    deprecated: leaked ${"ghp_"}${"a".repeat(24)}`, rules, "pnpm-lock.yaml"),
+    ).toContain("GitHub");
+  });
+
   it("catches credentials in new text", () => {
     expect(findProblem(`token: ${"ghp_"}${"a".repeat(24)}`, rules)).toContain("GitHub");
     expect(findProblem(`key: ${"sk-ant-"}${"a".repeat(24)}`, rules)).toContain("API key");
