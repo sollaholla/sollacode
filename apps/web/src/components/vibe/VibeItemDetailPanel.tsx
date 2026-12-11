@@ -799,6 +799,7 @@ export function VibeItemDetailPanel({
     null,
   );
   const [visibleScreenshotCount, setVisibleScreenshotCount] = useState(SCREENSHOT_PAGE_SIZE);
+  const lastScreenshotScrollLoadCountRef = useRef<number | null>(null);
   const [visibleNoteCount, setVisibleNoteCount] = useState(ACTIVITY_PAGE_SIZE);
   const attachmentInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -833,6 +834,7 @@ export function VibeItemDetailPanel({
     setConfirmDelete(false);
     setError(null);
     setVisibleScreenshotCount(SCREENSHOT_PAGE_SIZE);
+    lastScreenshotScrollLoadCountRef.current = null;
     setVisibleNoteCount(ACTIVITY_PAGE_SIZE);
   }, [item.itemId, item.title, item.description]);
 
@@ -2570,33 +2572,39 @@ export function VibeItemDetailPanel({
                   </span>
                 ) : null}
               </div>
-              <div
-                onScroll={(event) => {
-                  const target = event.currentTarget;
-                  if (
-                    target.scrollTop > 0 &&
-                    visibleScreenshotCount < images.length &&
-                    target.scrollHeight - target.scrollTop - target.clientHeight < 100
-                  ) {
-                    setVisibleScreenshotCount((prev) =>
-                      Math.min(images.length, prev + SCREENSHOT_PAGE_SIZE),
-                    );
-                  }
-                }}
-                className="max-h-[16.5rem] overflow-y-auto rounded-xl border border-border/60 bg-muted/15 p-2"
-              >
-                <div className="grid grid-cols-2 gap-2">
-                  {images.slice(0, visibleScreenshotCount).map((image, index) => (
-                    <VibeScreenshotTile
-                      key={`${image.threadId}:${image.attachmentId}`}
-                      environmentId={environmentId}
-                      image={image}
-                      onOpen={() => openGalleryAt(screenshotGalleryEntries, index)}
-                    />
-                  ))}
+              <div className="overflow-hidden rounded-xl border border-border/60 bg-muted/15">
+                <div
+                  role="region"
+                  aria-label="Verification screenshots"
+                  onScroll={(event) => {
+                    const target = event.currentTarget;
+                    if (
+                      target.scrollTop > 0 &&
+                      visibleScreenshotCount < images.length &&
+                      lastScreenshotScrollLoadCountRef.current !== visibleScreenshotCount &&
+                      target.scrollHeight - target.scrollTop - target.clientHeight < 100
+                    ) {
+                      lastScreenshotScrollLoadCountRef.current = visibleScreenshotCount;
+                      setVisibleScreenshotCount((prev) =>
+                        Math.min(images.length, prev + SCREENSHOT_PAGE_SIZE),
+                      );
+                    }
+                  }}
+                  className="max-h-[16.5rem] overflow-y-auto p-2"
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    {images.slice(0, visibleScreenshotCount).map((image, index) => (
+                      <VibeScreenshotTile
+                        key={`${image.threadId}:${image.attachmentId}`}
+                        environmentId={environmentId}
+                        image={image}
+                        onOpen={() => openGalleryAt(screenshotGalleryEntries, index)}
+                      />
+                    ))}
+                  </div>
                 </div>
                 {visibleScreenshotCount < images.length ? (
-                  <div className="mt-2 flex justify-center">
+                  <div className="flex justify-center border-t border-border/60 bg-background/40 px-2 py-1.5">
                     <Button
                       type="button"
                       size="xs"
