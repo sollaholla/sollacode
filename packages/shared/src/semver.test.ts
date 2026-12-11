@@ -2,8 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   compareSemverVersions,
+  compareStrictSemverVersions,
   normalizeSemverVersion,
   parseSemver,
+  parseStrictSemver,
   satisfiesSemverRange,
 } from "./semver.ts";
 
@@ -78,5 +80,72 @@ describe("semver helpers", () => {
     expect(source).not.toContain(": boolean");
     expect(recreated("24.10.0", ">=24.10")).toBe(true);
     expect(recreated("24.9.9", ">=24.10")).toBe(false);
+  });
+
+  it("parses and compares strict SemVer 2.0.0 versions with BigInt precision", () => {
+    expect(parseStrictSemver("v1.2.3-rc.1+build.42")).toEqual({
+      major: 1n,
+      minor: 2n,
+      patch: 3n,
+      prerelease: ["rc", "1"],
+    });
+
+    // Rejects leading zeroes in core/numeric prerelease segments and malformed build metadata.
+    for (const invalid of [
+      "",
+      "v",
+      "01.2.3",
+      "1.02.3",
+      "1.2.03",
+      "1.0.0-01",
+      "1.0.0-rc.01",
+      "1.0.0-",
+      "1.0.0-alpha..1",
+      "1.0.0+",
+      "1.0.0+.",
+      "1.0.0+a..b",
+      "1.2",
+      "not-semver",
+    ]) {
+      expect(parseStrictSemver(invalid)).toBeNull();
+    }
+
+    // Core major/minor/patch ordering and build-metadata invariance.
+    expect(compareStrictSemverVersions("1.0.0", "2.0.0")).toBe(-1);
+    expect(compareStrictSemverVersions("2.0.0", "1.9.9")).toBe(1);
+    expect(compareStrictSemverVersions("1.2.0", "1.10.0")).toBe(-1);
+    expect(compareStrictSemverVersions("1.10.0", "1.2.9")).toBe(1);
+    expect(compareStrictSemverVersions("0.1.1012", "0.1.1014")).toBe(-1);
+    expect(compareStrictSemverVersions("v0.1.1012", "0.1.1012+build.1")).toBe(0);
+
+    // Prerelease precedence: prerelease < release, numeric < alphanumeric, lexical ASCII, tuple length.
+    expect(compareStrictSemverVersions("1.0.0-rc.1", "1.0.0")).toBe(-1);
+    expect(compareStrictSemverVersions("1.0.0", "1.0.0-rc.1")).toBe(1);
+    expect(compareStrictSemverVersions("1.0.0-1", "1.0.0-alpha")).toBe(-1);
+    expect(compareStrictSemverVersions("1.0.0-alpha", "1.0.0-1")).toBe(1);
+    expect(compareStrictSemverVersions("1.0.0-alpha", "1.0.0-beta")).toBe(-1);
+    expect(compareStrictSemverVersions("1.0.0-beta", "1.0.0-alpha")).toBe(1);
+    expect(compareStrictSemverVersions("1.0.0-alpha", "1.0.0-alpha.1")).toBe(-1);
+    expect(compareStrictSemverVersions("1.0.0-alpha.1", "1.0.0-alpha")).toBe(1);
+    expect(compareStrictSemverVersions("0.1.1014-rc.2", "0.1.1014-rc.10")).toBe(-1);
+
+    // BigInt precision for > MAX_SAFE_INTEGER numeric prerelease IDs (e.g. 17-digit timestamps).
+    expect(
+      compareStrictSemverVersions("0.1.1014-20261211104049051", "0.1.1014-20261211104049052"),
+    ).toBe(-1);
+    expect(
+      compareStrictSemverVersions("0.1.1014-20261211104049052", "0.1.1014-20261211104049051"),
+    ).toBe(1);
+    expect(
+      compareStrictSemverVersions("0.1.1014-20261211104049051", "0.1.1014-20261211104049051"),
+    ).toBe(0);
+
+    // Fails closed on invalid left or right operand.
+    expect(() => compareStrictSemverVersions("01.0.0", "1.0.0")).toThrow(
+      /Invalid semantic version/,
+    );
+    expect(() => compareStrictSemverVersions("1.0.0", "1.0.0+a..b")).toThrow(
+      /Invalid semantic version/,
+    );
   });
 });

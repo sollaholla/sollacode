@@ -17,7 +17,6 @@ import {
   assertSufficientDiskHeadroom,
   assertSufficientReleaseDiskHeadroom,
   buildInstallerArgs,
-  compareSemverVersions,
   parseProcessTable,
   parseStorageMaintenanceOutput,
   reclaimReleaseArtifacts,
@@ -375,7 +374,12 @@ describe("build-install-desktop-release", () => {
       }),
     ).not.toThrow();
     expect(() =>
-      assertMatchingPackageVersions({ serverVersion: "0.1.1013", desktopVersion: "0.1.1014" }),
+      assertMatchingPackageVersions({
+        serverVersion: "0.1.1013",
+        desktopVersion: "0.1.1014",
+        webVersion: "0.1.1013",
+        contractsVersion: "0.1.1013",
+      }),
     ).toThrow(/Release package version mismatch/);
     expect(() =>
       assertMatchingPackageVersions({
@@ -393,6 +397,14 @@ describe("build-install-desktop-release", () => {
         contractsVersion: "0.1.1012",
       }),
     ).toThrow(/packages\/contracts\/package\.json is 0\.1\.1012/);
+    expect(() =>
+      assertMatchingPackageVersions({
+        serverVersion: "   ",
+        desktopVersion: "   ",
+        webVersion: "   ",
+        contractsVersion: "   ",
+      }),
+    ).toThrow(/Release package version is empty in apps\/server\/package\.json/);
 
     expect(resolveForbidVersionDowngrade(undefined)).toBe(false);
     expect(resolveForbidVersionDowngrade("0")).toBe(false);
@@ -401,21 +413,11 @@ describe("build-install-desktop-release", () => {
     expect(resolveForbidVersionDowngrade("true")).toBe(true);
     expect(() => resolveForbidVersionDowngrade("always")).toThrow(/version-downgrade guard/);
 
-    expect(compareSemverVersions("0.1.1012", "0.1.1012")).toBe(0);
-    expect(compareSemverVersions("v0.1.1012", "0.1.1012+build.1")).toBe(0);
-    expect(compareSemverVersions("0.1.1012", "0.1.1014")).toBe(-1);
-    expect(compareSemverVersions("0.1.1014", "0.1.1012")).toBe(1);
-    expect(compareSemverVersions("0.1.1014-rc.1", "0.1.1014")).toBe(-1);
-    expect(compareSemverVersions("0.1.1014-rc.2", "0.1.1014-rc.10")).toBe(-1);
-    expect(() => compareSemverVersions("not-semver", "0.1.1012")).toThrow(
-      /Invalid semantic version/,
-    );
-
     // Same-version reinstall (normal Vibe release without package.json bump) and upgrades pass.
     expect(() =>
       assertNotDowngradingInstalledApp({
         appPath: "/Applications/Solla Code.app",
-        checkoutVersion: "0.1.1012",
+        checkoutVersion: " 0.1.1012 ",
         readInstalledVersion: () => "0.1.1012",
       }),
     ).not.toThrow();
@@ -426,21 +428,115 @@ describe("build-install-desktop-release", () => {
         readInstalledVersion: () => "0.1.1014",
       }),
     ).not.toThrow();
-    // Downgrade and unreadable installed version fail closed.
+    // Downgrade (including large >MAX_SAFE_INTEGER numeric prerelease IDs), unreadable, and invalid versions fail closed.
     expect(() =>
       assertNotDowngradingInstalledApp({
         appPath: "/Applications/Solla Code.app",
-        checkoutVersion: "0.1.1012",
+        checkoutVersion: " 0.1.1012 ",
         readInstalledVersion: () => "0.1.1014",
       }),
-    ).toThrow(/Refusing to downgrade installed Solla Code.*from 0\.1\.1014 to 0\.1\.1012/);
+    ).toThrow(/Refusing to downgrade installed Solla Code.*from 0\.1\.1014 to 0\.1\.1012 \(/);
+    expect(() =>
+      assertNotDowngradingInstalledApp({
+        appPath: "/Applications/Solla Code.app",
+        checkoutVersion: "0.1.1014-20261211104049051",
+        readInstalledVersion: () => "0.1.1014-20261211104049052",
+      }),
+    ).toThrow(/Refusing to downgrade installed Solla Code/);
     expect(() =>
       assertNotDowngradingInstalledApp({
         appPath: "/Applications/Solla Code.app",
         checkoutVersion: "0.1.1012",
         readInstalledVersion: () => "",
       }),
-    ).toThrow(/Could not determine installed Solla Code version/);
+    ).toThrow(
+      /Could not determine installed Solla Code version.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
+    );
+    expect(() =>
+      assertNotDowngradingInstalledApp({
+        appPath: "/Applications/Solla Code.app",
+        checkoutVersion: "01.2.3",
+        readInstalledVersion: () => "0.1.1012",
+      }),
+    ).toThrow(/Invalid checkout version in package\.json.*T3CODE_FORBID_VERSION_DOWNGRADE=1/);
+    expect(() =>
+      assertNotDowngradingInstalledApp({
+        appPath: "/Applications/Solla Code.app",
+        checkoutVersion: "0.1.1012",
+        readInstalledVersion: () => "1.0.0+a..b",
+      }),
+    ).toThrow(
+      /Invalid installed Solla Code version in .*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
+    );
+
+    // Exercise the real default PlistBuddy reader on macOS against temporary Info.plist fixtures.
+    if (NodeFS.existsSync("/usr/libexec/PlistBuddy")) {
+      const plistRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "solla-plist-test-"));
+      try {
+        const fakeApp = NodePath.join(plistRoot, "Solla Code.app");
+        const contentsDir = NodePath.join(fakeApp, "Contents");
+        const infoPlistPath = NodePath.join(contentsDir, "Info.plist");
+        NodeFS.mkdirSync(contentsDir, { recursive: true });
+
+        // Missing Info.plist fails closed with contextual error (no leaked PlistBuddy error).
+        expect(() =>
+          assertNotDowngradingInstalledApp({
+            appPath: fakeApp,
+            checkoutVersion: "0.1.1012",
+          }),
+        ).toThrow(
+          /Could not determine installed Solla Code version.*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
+        );
+
+        // Valid plist missing CFBundleShortVersionString fails closed.
+        NodeFS.writeFileSync(
+          infoPlistPath,
+          '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleName</key><string>Solla Code</string></dict></plist>\n',
+        );
+        expect(() =>
+          assertNotDowngradingInstalledApp({
+            appPath: fakeApp,
+            checkoutVersion: "0.1.1012",
+          }),
+        ).toThrow(
+          /Could not determine installed Solla Code version.*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
+        );
+
+        // Valid plist with CFBundleShortVersionString = 0.1.1014 allows 0.1.1014 and rejects 0.1.1012.
+        NodeFS.writeFileSync(
+          infoPlistPath,
+          '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.1.1014</string></dict></plist>\n',
+        );
+        expect(() =>
+          assertNotDowngradingInstalledApp({
+            appPath: fakeApp,
+            checkoutVersion: "0.1.1014",
+          }),
+        ).not.toThrow();
+        expect(() =>
+          assertNotDowngradingInstalledApp({
+            appPath: fakeApp,
+            checkoutVersion: "0.1.1012",
+          }),
+        ).toThrow(/Refusing to downgrade installed Solla Code.*from 0\.1\.1014 to 0\.1\.1012/);
+
+        // Valid plist with invalid semver fails closed identifying Info.plist.
+        NodeFS.writeFileSync(
+          infoPlistPath,
+          '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>not-a-semver</string></dict></plist>\n',
+        );
+        expect(() =>
+          assertNotDowngradingInstalledApp({
+            appPath: fakeApp,
+            checkoutVersion: "0.1.1012",
+          }),
+        ).toThrow(
+          /Invalid installed Solla Code version in .*Info\.plist.*T3CODE_FORBID_VERSION_DOWNGRADE=1/,
+        );
+      } finally {
+        NodeFS.rmSync(plistRoot, { recursive: true, force: true });
+      }
+    }
 
     expect(() =>
       assertExpectedReleaseVersion({ actualVersion: "0.1.1013", expectedVersion: undefined }),

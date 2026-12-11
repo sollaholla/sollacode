@@ -9,6 +9,8 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import { compareStrictSemverVersions, parseStrictSemver } from "@t3tools/shared/semver";
+
 import {
   installWindowsReleaseOverSshIfAvailable,
   runWindowsThenMacRelease,
@@ -95,19 +97,19 @@ export function assertCleanReleaseCheckout(input: {
 export function assertMatchingPackageVersions(input: {
   readonly serverVersion: string;
   readonly desktopVersion: string;
-  readonly webVersion?: string;
-  readonly contractsVersion?: string;
+  readonly webVersion: string;
+  readonly contractsVersion: string;
 }): void {
   const manifests: ReadonlyArray<readonly [string, string]> = [
     ["apps/server/package.json", input.serverVersion.trim()],
     ["apps/desktop/package.json", input.desktopVersion.trim()],
-    ...(input.webVersion !== undefined
-      ? ([["apps/web/package.json", input.webVersion.trim()]] as const)
-      : []),
-    ...(input.contractsVersion !== undefined
-      ? ([["packages/contracts/package.json", input.contractsVersion.trim()]] as const)
-      : []),
+    ["apps/web/package.json", input.webVersion.trim()],
+    ["packages/contracts/package.json", input.contractsVersion.trim()],
   ];
+  const emptyManifest = manifests.find(([, version]) => version.length === 0);
+  if (emptyManifest) {
+    throw new Error(`Release package version is empty in ${emptyManifest[0]}.`);
+  }
   const [, expected] = manifests[0]!;
   if (manifests.some(([, version]) => version !== expected)) {
     const summary = manifests.map(([file, version]) => `${file} is ${version}`).join(", ");
@@ -115,106 +117,54 @@ export function assertMatchingPackageVersions(input: {
   }
 }
 
-interface ParsedSemver {
-  readonly major: number;
-  readonly minor: number;
-  readonly patch: number;
-  readonly prerelease: ReadonlyArray<string>;
-}
-
-function parseSemver(raw: string): ParsedSemver | undefined {
-  const trimmed = raw.trim().replace(/^v/i, "");
-  const match =
-    /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/.exec(
-      trimmed,
-    );
-  if (!match) return undefined;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  if (
-    !Number.isSafeInteger(major) ||
-    !Number.isSafeInteger(minor) ||
-    !Number.isSafeInteger(patch)
-  ) {
-    return undefined;
-  }
-  const prerelease = match[4] ? match[4].split(".") : [];
-  return { major, minor, patch, prerelease };
-}
-
-export function compareSemverVersions(left: string, right: string): number {
-  const parsedLeft = parseSemver(left);
-  if (!parsedLeft) {
-    throw new Error(`Invalid semantic version: ${left}`);
-  }
-  const parsedRight = parseSemver(right);
-  if (!parsedRight) {
-    throw new Error(`Invalid semantic version: ${right}`);
-  }
-  if (parsedLeft.major !== parsedRight.major) {
-    return parsedLeft.major < parsedRight.major ? -1 : 1;
-  }
-  if (parsedLeft.minor !== parsedRight.minor) {
-    return parsedLeft.minor < parsedRight.minor ? -1 : 1;
-  }
-  if (parsedLeft.patch !== parsedRight.patch) {
-    return parsedLeft.patch < parsedRight.patch ? -1 : 1;
-  }
-  if (parsedLeft.prerelease.length === 0 && parsedRight.prerelease.length === 0) {
-    return 0;
-  }
-  if (parsedLeft.prerelease.length === 0) return 1;
-  if (parsedRight.prerelease.length === 0) return -1;
-  const maxLen = Math.max(parsedLeft.prerelease.length, parsedRight.prerelease.length);
-  for (let index = 0; index < maxLen; index += 1) {
-    const leftId = parsedLeft.prerelease[index];
-    const rightId = parsedRight.prerelease[index];
-    if (leftId === undefined) return -1;
-    if (rightId === undefined) return 1;
-    if (leftId === rightId) continue;
-    const leftNumeric = /^\d+$/.test(leftId);
-    const rightNumeric = /^\d+$/.test(rightId);
-    if (leftNumeric && rightNumeric) {
-      const leftNum = Number(leftId);
-      const rightNum = Number(rightId);
-      if (leftNum !== rightNum) return leftNum < rightNum ? -1 : 1;
-    } else if (leftNumeric) {
-      return -1;
-    } else if (rightNumeric) {
-      return 1;
-    } else {
-      return leftId < rightId ? -1 : 1;
-    }
-  }
-  return 0;
-}
-
+/**
+ * Guards the local macOS app bundle (`/Applications/Solla Code.app` or
+ * `T3CODE_DESKTOP_APP_PATH`) against silent semver downgrades when
+ * `T3CODE_FORBID_VERSION_DOWNGRADE=1` is enabled. Same-version reinstalls are
+ * allowed. Remote Windows SSH peers are not checked by this guard.
+ */
 export function assertNotDowngradingInstalledApp(input: {
   readonly appPath: string;
   readonly checkoutVersion: string;
   readonly readInstalledVersion?: (appPath: string) => string | undefined;
 }): void {
+  const checkoutVersion = input.checkoutVersion.trim();
+  if (!parseStrictSemver(checkoutVersion)) {
+    throw new Error(
+      `Invalid checkout version in package.json (${JSON.stringify(checkoutVersion)}) while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
+    );
+  }
+
+  const infoPlistPath = NodePath.join(input.appPath, "Contents", "Info.plist");
   const readInstalledVersion =
     input.readInstalledVersion ??
-    ((appPath: string) => {
-      const infoPlistPath = NodePath.join(appPath, "Contents", "Info.plist");
-      const raw = NodeChildProcess.execFileSync(
-        "/usr/libexec/PlistBuddy",
-        ["-c", "Print :CFBundleShortVersionString", infoPlistPath],
-        { encoding: "utf8" },
-      ).trim();
-      return raw.length > 0 ? raw : undefined;
+    ((_appPath: string) => {
+      try {
+        const raw = NodeChildProcess.execFileSync(
+          "/usr/libexec/PlistBuddy",
+          ["-c", "Print :CFBundleShortVersionString", infoPlistPath],
+          { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        ).trim();
+        return raw.length > 0 ? raw : undefined;
+      } catch {
+        return undefined;
+      }
     });
+
   const installedVersion = readInstalledVersion(input.appPath)?.trim();
   if (!installedVersion) {
     throw new Error(
-      `Could not determine installed Solla Code version from ${input.appPath} while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
+      `Could not determine installed Solla Code version from ${infoPlistPath} while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
     );
   }
-  if (compareSemverVersions(input.checkoutVersion, installedVersion) < 0) {
+  if (!parseStrictSemver(installedVersion)) {
     throw new Error(
-      `Refusing to downgrade installed Solla Code at ${input.appPath} from ${installedVersion} to ${input.checkoutVersion} (T3CODE_FORBID_VERSION_DOWNGRADE=1).`,
+      `Invalid installed Solla Code version in ${infoPlistPath} (${JSON.stringify(installedVersion)}) while T3CODE_FORBID_VERSION_DOWNGRADE=1 is enabled.`,
+    );
+  }
+  if (compareStrictSemverVersions(checkoutVersion, installedVersion) < 0) {
+    throw new Error(
+      `Refusing to downgrade installed Solla Code at ${input.appPath} from ${installedVersion} to ${checkoutVersion} (T3CODE_FORBID_VERSION_DOWNGRADE=1).`,
     );
   }
 }
