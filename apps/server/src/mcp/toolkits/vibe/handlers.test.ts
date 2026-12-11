@@ -471,27 +471,36 @@ it.effect(
               deployCompletedAt: null,
               deployFailureAcknowledgedAt: null,
             }),
+          releaseHistory: (input) => {
+            assert.strictEqual(input.projectId, projectId);
+            assert.strictEqual(input.failuresOnly, true);
+            return Effect.succeed({ releases: [], next: null });
+          },
           acknowledgeDeployFailure: (input) =>
-            Effect.succeed({
-              releaseId: input.releaseId,
-              projectId,
-              baseBranch: "main",
-              releaseVersion: "v1.0.0" as never,
-              status: "shipped" as const,
-              autoApproved: false,
-              itemIds: [],
-              itemTitles: [],
-              landedCommits: [],
-              createdAt: "2026-12-10T00:00:00.000Z",
-              shippedAt: "2026-12-10T00:05:00.000Z",
-              deployStatus: "failed" as const,
-              deployThreadId: input.deployThreadId,
-              deploySummary: null,
-              deployError: null,
-              deployStartedAt: null,
-              deployCompletedAt: input.deployCompletedAt,
-              deployFailureAcknowledgedAt: "2026-12-10T00:10:00.000Z",
-            }),
+            input.projectId !== projectId
+              ? Effect.fail(
+                  new VibeInvalidRequestError({ detail: "Release belongs to another board." }),
+                )
+              : Effect.succeed({
+                  releaseId: input.releaseId,
+                  projectId,
+                  baseBranch: "main",
+                  releaseVersion: "v1.0.0" as never,
+                  status: "shipped" as const,
+                  autoApproved: false,
+                  itemIds: [],
+                  itemTitles: [],
+                  landedCommits: [],
+                  createdAt: "2026-12-10T00:00:00.000Z",
+                  shippedAt: "2026-12-10T00:05:00.000Z",
+                  deployStatus: "failed" as const,
+                  deployThreadId: input.deployThreadId,
+                  deploySummary: null,
+                  deployError: null,
+                  deployStartedAt: null,
+                  deployCompletedAt: input.deployCompletedAt,
+                  deployFailureAcknowledgedAt: "2026-12-10T00:10:00.000Z",
+                }),
         }),
       );
 
@@ -540,6 +549,21 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.strictEqual(deployed.action, "deploy_release");
       assert.strictEqual(deployed.release?.deployStatus, "queued");
+
+      const history = yield* handleVibeBoard({
+        action: "release_history",
+        failuresOnly: true,
+      }).pipe(Effect.provide(layer));
+      assert.deepStrictEqual(history.releaseHistory, { releases: [], next: null });
+      const mismatch = yield* Effect.flip(
+        handleVibeBoard({
+          action: "acknowledge_deploy_failure",
+          projectId: ProjectId.make("different-project"),
+          releaseId: "rel-1" as never,
+          deployCompletedAt: null,
+        }).pipe(Effect.provide(layer)),
+      );
+      assert.strictEqual(mismatch.detail, "Release belongs to another board.");
 
       const acknowledged = yield* handleVibeBoard({
         action: "acknowledge_deploy_failure",

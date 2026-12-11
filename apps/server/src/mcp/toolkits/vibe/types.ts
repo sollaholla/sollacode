@@ -26,7 +26,9 @@ import {
   VibeItemType,
   VibeOverview,
   VibeReleaseApprovalMode,
+  VibeReleaseHistoryCursor,
   VibeReleaseHistoryEntry,
+  VibeReleaseHistoryPage,
   VibeReleaseId,
   VibeReleasePreviewResult,
   VibeReleaseShipResult,
@@ -158,6 +160,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "reject_release",
   "deploy_release",
   "acknowledge_deploy_failure",
+  "release_history",
   "auto_tag",
   "rename_tag",
 ]);
@@ -166,7 +169,7 @@ export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 export const VibeBoardToolInput = Schema.Struct({
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'manual'|'auto', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs), release_history (page through releases or current deploy failures). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'manual'|'auto', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -186,13 +189,19 @@ export const VibeBoardToolInput = Schema.Struct({
   releaseId: Schema.optional(Schema.NullOr(VibeReleaseId)).annotate({
     description: "Target release id for deploy_release or acknowledge_deploy_failure.",
   }),
+  before: Schema.optionalKey(VibeReleaseHistoryCursor).annotate({
+    description: "For release_history: pass the next cursor from the previous page.",
+  }),
+  failuresOnly: Schema.optionalKey(Schema.Boolean).annotate({
+    description: "For release_history: return only current, unacknowledged deploy failures.",
+  }),
   deployCompletedAt: Schema.optional(Schema.NullOr(IsoDateTime)).annotate({
     description:
-      "For acknowledge_deploy_failure: deployCompletedAt from the failed release in get_board. Pass null if the release has no completion time.",
+      "For acknowledge_deploy_failure: deployCompletedAt from the failed release in release_history. Pass null if the release has no completion time.",
   }),
   deployThreadId: Schema.optional(Schema.NullOr(ThreadId)).annotate({
     description:
-      "For acknowledge_deploy_failure: deployThreadId from the failed release in get_board, if any.",
+      "For acknowledge_deploy_failure: deployThreadId from the failed release in release_history, if any.",
   }),
   beforeItemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
@@ -354,6 +363,7 @@ export const VibeBoardToolResult = Schema.Struct({
   providers: Schema.optional(Schema.Array(ProviderUsageSummary)),
   releasePreview: Schema.optional(VibeReleasePreviewResult),
   releaseShip: Schema.optional(VibeReleaseShipResult),
+  releaseHistory: Schema.optionalKey(VibeReleaseHistoryPage),
   release: Schema.optional(VibeReleaseHistoryEntry),
   autoTag: Schema.optional(
     Schema.Struct({

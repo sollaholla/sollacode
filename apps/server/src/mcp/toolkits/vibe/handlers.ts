@@ -553,6 +553,17 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         release,
       };
     }
+    case "release_history": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const releaseHistory = yield* boards
+        .releaseHistory({
+          projectId,
+          ...(input.before === undefined ? {} : { before: input.before }),
+          ...(input.failuresOnly === undefined ? {} : { failuresOnly: input.failuresOnly }),
+        })
+        .pipe(Effect.mapError(mapErr));
+      return { action: input.action, detail: "Loaded release history.", releaseHistory };
+    }
     case "acknowledge_deploy_failure": {
       if (input.releaseId == null || input.deployCompletedAt === undefined) {
         return yield* new VibeToolError({
@@ -560,8 +571,10 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           detail: "releaseId and deployCompletedAt are required for acknowledge_deploy_failure.",
         });
       }
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const release = yield* boards
         .acknowledgeDeployFailure({
+          projectId,
           releaseId: input.releaseId,
           deployCompletedAt: input.deployCompletedAt,
           deployThreadId: input.deployThreadId ?? null,

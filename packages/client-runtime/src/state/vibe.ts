@@ -115,6 +115,18 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeReleaseReject,
       scheduler: mutationScheduler,
     }),
+    releaseHistory: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:vibe:release-history",
+      tag: WS_METHODS.vibeReleaseHistorySubscribe,
+      idleTtlMs: 0,
+      transform: resubscribeVmStreamOnApplicationActive,
+    }),
+    deployAttempts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:vibe:deploy-attempts",
+      tag: WS_METHODS.vibeReleaseDeployAttempts,
+      staleTimeMs: 0,
+      idleTtlMs: VIBE_STREAM_IDLE_TTL_MS,
+    }),
     acknowledgeDeployFailure: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:release-acknowledge-deploy-failure",
       tag: WS_METHODS.vibeReleaseAcknowledgeDeployFailure,

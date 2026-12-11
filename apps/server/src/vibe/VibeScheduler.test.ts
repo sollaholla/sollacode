@@ -2312,6 +2312,30 @@ describe("VibeBoards", () => {
         const queued = yield* boards.deployRelease({ releaseId: shipped.releaseId });
         assert.strictEqual(queued.deployStatus, "queued");
         assert.strictEqual(queued.deployFailureAcknowledgedAt, null);
+        assert.strictEqual(queued.hasPreviousDeployAttempts, true);
+        const history = yield* boards.deployAttempts({ projectId, releaseId: shipped.releaseId });
+        const archived = history.attempts[0];
+        assert.ok(archived);
+        assert.deepStrictEqual(history.attempts, [
+          {
+            attemptId: archived.attemptId,
+            deployStatus: "failed",
+            deployThreadId: firstThreadId,
+            deploySummary: failedRelease.deploySummary,
+            deployError: failedRelease.deployError,
+            deployStartedAt: failedRelease.deployStartedAt,
+            deployCompletedAt: failedRelease.deployCompletedAt,
+            deployFailureAcknowledgedAt: acknowledged.deployFailureAcknowledgedAt,
+          },
+        ]);
+        assert.deepStrictEqual(
+          (yield* boards.deployAttempts({
+            projectId,
+            releaseId: shipped.releaseId,
+            beforeAttemptId: archived.attemptId,
+          })).attempts,
+          [],
+        );
         const invalidWhileQueued = yield* Effect.flip(boards.acknowledgeDeployFailure(attempt));
         assert.strictEqual(invalidWhileQueued._tag, "VibeInvalidRequestError");
         yield* scheduler.drain;

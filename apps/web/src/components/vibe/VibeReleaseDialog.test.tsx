@@ -122,6 +122,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       Element.prototype.getAnimations = () => [];
     }
     fixture.lastChatMarkdownProps = null;
+    fixture.acknowledgeCommand.mockClear();
     fixture.previewResult = AsyncResult.success(
       makePreview(
         "### Verdict\n\n- **Approved** after checking `VibeItemDetailPanel.tsx`\n- See [Report](https://example.com/release/report)",
@@ -204,8 +205,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       shippedAt: "2026-12-10T10:05:00.000Z",
       deployStatus: "failed",
       deployThreadId: "vibe-deploy:rel-deploy-1:abc" as ThreadId,
-      deploySummary: "Smoke check failed",
-      deployError: "Timeout reaching staging",
+      deploySummary: "Smoke check failed. Contact work@example.com.",
+      deployError: "Timeout reaching staging at https://staging.acme.internal.",
       deployStartedAt: "2026-12-10T10:06:00.000Z",
       deployCompletedAt: "2026-12-10T10:07:00.000Z",
       deployFailureAcknowledgedAt: null,
@@ -230,7 +231,17 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               deployMode="manual"
               deployWorkflowFiles={[".github/workflows/deploy.yml" as VibeDeployWorkflowFile]}
               deployPrompt="Run production smoke check."
-              recentReleases={[entry]}
+              recentReleases={[
+                entry,
+                {
+                  ...entry,
+                  releaseId: "rel-running" as VibeReleaseId,
+                  releaseVersion: "v2.1.0",
+                  deployStatus: "running",
+                  deploySummary: null,
+                  deployError: null,
+                },
+              ]}
               onOpenThread={onOpenThread}
             />
           </TooltipProvider>,
@@ -259,6 +270,10 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(document.body.textContent).toContain("Timeout reaching staging");
       expect(document.body.textContent).toContain("Smoke check failed");
       expect(document.body.textContent).toContain("Deploy started");
+      expect(document.body.textContent).not.toContain("staging.acme.internal");
+      expect(document.body.textContent).not.toContain("work@example.com");
+      expect(deployTab?.textContent).toContain("In progress: 1");
+      expect(deployTab?.textContent).toContain("Failed: 1");
 
       // Release approval toggle and Refresh diff are hidden on the Deploy tab.
       expect(document.body.textContent).not.toContain("Approve manually");
@@ -349,43 +364,60 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         },
       });
 
-      // Acknowledgment uses the displayed attempt. The live board update clears the alert.
-      const findAction = (label: string) =>
-        Array.from(document.body.querySelectorAll("button")).find(
-          (button) => button.textContent?.trim() === label,
-        );
-      expect(deployTab?.textContent).toBe("Deploy1");
-      expect(document.body.textContent).toContain("Deploy failed");
-      await act(async () => findAction("Acknowledge")!.click());
-      expect(fixture.acknowledgeCommand).toHaveBeenCalledExactlyOnceWith({
-        environmentId: ENV_ID,
-        input: {
-          releaseId: shippedRelease.releaseId,
-          deployCompletedAt: shippedRelease.deployCompletedAt,
-          deployThreadId: shippedRelease.deployThreadId,
-        },
-      });
-      await render({
-        ...shippedRelease,
-        deployFailureAcknowledgedAt: "2026-12-10T10:08:00.000Z",
-      });
-      expect(deployTab?.textContent).not.toBe("Deploy1");
-      expect(document.body.textContent).not.toContain("Deploy failed");
-      expect(document.body.textContent).toContain("Failure acknowledged");
-      expect(document.body.textContent).toContain("Smoke check failed");
-      const error = [...document.querySelectorAll("div")].find(
-        (node) => node.textContent === "Timeout reaching staging",
-      );
-      expect(error?.className).toContain("text-muted-foreground");
-      expect(findAction("Acknowledge")).toBeUndefined();
-
       await act(async () =>
         [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
           .find((button) => button.textContent?.includes("History"))!
           .click(),
       );
-      expect(document.body.textContent).toContain("Failure acknowledged");
+      const clearAlert = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Clear deploy alert for release v2.0.0"]',
+      )!;
+      const otherControls = [...document.querySelectorAll("button")];
+      expect(clearAlert.className).toContain("pointer-coarse:min-h-11");
+      let finishAcknowledge!: (result: { _tag: string }) => void;
+      fixture.acknowledgeCommand.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishAcknowledge = resolve;
+          }),
+      );
+      await act(async () => {
+        clearAlert.focus();
+        clearAlert.click();
+      });
+      expect(document.activeElement).toBe(clearAlert);
+      expect(clearAlert.textContent).toContain("Clearing alert");
+      expect(clearAlert.getAttribute("aria-disabled")).toBe("true");
+      expect(
+        otherControls.find((button) => button.textContent?.includes("Refresh diff"))?.disabled,
+      ).toBe(false);
+      expect(fixture.acknowledgeCommand).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          releaseId: shippedRelease.releaseId,
+          deployCompletedAt: shippedRelease.deployCompletedAt,
+          deployThreadId: shippedRelease.deployThreadId,
+        },
+      });
+      await act(async () => finishAcknowledge({ _tag: "Success" }));
+      await render({
+        ...shippedRelease,
+        deployFailureAcknowledgedAt: "2026-12-10T10:08:00.000Z",
+      });
+      expect(document.activeElement?.textContent).toBe("Failure acknowledged");
+      expect(deployTab?.textContent).not.toContain("Failed: ");
+      expect(deployTab?.textContent).toContain("In progress: 1");
+      expect(document.body.textContent).not.toContain("Deploy failed");
+      expect(document.body.textContent).toContain("Smoke check failed");
       expect(document.body.textContent).toContain("Deploy started");
+      expect(document.body.textContent).not.toContain("staging.acme.internal");
+      expect(document.body.textContent).not.toContain("work@example.com");
+      const error = [...document.querySelectorAll<HTMLElement>(".wrap-anywhere")].find((node) =>
+        node.textContent?.startsWith("Timeout reaching staging"),
+      );
+      expect(error?.className).toContain("text-muted-foreground");
+      expect(clearAlert.isConnected).toBe(false);
 
       // Retry Deploy triggers deployRelease and Open Deploy chat invokes onOpenThread.
       fixture.noopCommand.mockClear();

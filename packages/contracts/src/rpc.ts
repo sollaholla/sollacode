@@ -265,6 +265,8 @@ import {
   WsVibeItemUpdateRpc,
   WsVibeOverviewSubscribeRpc,
   WsVibeReleaseDeployRpc,
+  WsVibeReleaseHistorySubscribeRpc,
+  WsVibeReleaseDeployAttemptsRpc,
   WsVibeReleaseAcknowledgeDeployFailureRpc,
   WsVibeReleasePreviewRpc,
   WsVibeReleaseRejectRpc,
@@ -541,5 +543,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVibeReleaseShipRpc,
   WsVibeReleaseRejectRpc,
   WsVibeReleaseDeployRpc,
+  WsVibeReleaseHistorySubscribeRpc,
+  WsVibeReleaseDeployAttemptsRpc,
   WsVibeReleaseAcknowledgeDeployFailureRpc,
 );

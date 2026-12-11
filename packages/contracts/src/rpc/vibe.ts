@@ -11,6 +11,8 @@ import {
   VibeBoardSnapshot,
   VibeBoardStreamItem,
   VibeBoardUpdateInput,
+  VibeDeployAttemptsInput,
+  VibeDeployAttemptsPage,
   VibeError,
   VibeItem,
   VibeItemAcceptInput,
@@ -24,6 +26,8 @@ import {
   VibeReleaseAcknowledgeDeployFailureInput,
   VibeReleaseDeployInput,
   VibeReleaseHistoryEntry,
+  VibeReleaseHistoryInput,
+  VibeReleaseHistoryPage,
   VibeReleasePreviewResult,
   VibeReleaseRejectInput,
   VibeReleaseShipInput,
@@ -157,6 +161,19 @@ export const WsVibeReleaseShipRpc = Rpc.make(WS_METHODS.vibeReleaseShip, {
 export const WsVibeReleaseRejectRpc = Rpc.make(WS_METHODS.vibeReleaseReject, {
   payload: VibeReleaseRejectInput,
   success: VibeItem,
+  error: VibeRpcError,
+});
+
+export const WsVibeReleaseHistorySubscribeRpc = Rpc.make(WS_METHODS.vibeReleaseHistorySubscribe, {
+  payload: VibeReleaseHistoryInput,
+  success: VibeReleaseHistoryPage,
+  error: VibeRpcError,
+  stream: true,
+});
+
+export const WsVibeReleaseDeployAttemptsRpc = Rpc.make(WS_METHODS.vibeReleaseDeployAttempts, {
+  payload: VibeDeployAttemptsInput,
+  success: VibeDeployAttemptsPage,
   error: VibeRpcError,
 });
 

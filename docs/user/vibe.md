@@ -8,6 +8,8 @@ Tap **Filter** to narrow the board by type, priority, or custom tag. The pencil 
 
 The sliders button in the board toolbar opens **Models and board settings**. Its label shows the concurrent-agent limit and target grade, and its badge counts roles with unapplied changes.
 
-## Acknowledge a failed deploy
+## Clear a failed deploy alert
 
-Open **Release**, choose **Deploy** or **History**, and select **Acknowledge** on the failed release. This clears its alert for everyone viewing the board and keeps the error, summary, timestamps, and deploy chat in the release entry. Use **Retry Deploy** to run it again. If the retry fails, Vibe shows a new alert.
+Open **Release → Deploy** to find failures that still need attention, including older releases. Select **Clear deploy alert** to clear the alert for everyone on the board. The release keeps its error, summary, timestamps, and deploy chat.
+
+Open **History** and use **Older releases** to browse past releases. **Retry Deploy** starts a new attempt. Select **Previous deploy attempts** on that release to see the earlier result. If the new attempt fails, Vibe raises a fresh alert.

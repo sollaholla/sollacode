@@ -1964,10 +1964,8 @@ export function VibeBoardPage({
       ).length,
     [recentReleases],
   );
-  const failedDeployCount = useMemo(
-    () => recentReleases.filter(hasUnacknowledgedDeployFailure).length,
-    [recentReleases],
-  );
+  const failedDeployCount =
+    snapshot?.failedDeployCount ?? recentReleases.filter(hasUnacknowledgedDeployFailure).length;
   const openReleaseDialog = (
     preferredTab?: "current" | "deploy" | "history",
     resolveDetailFocus?: () => HTMLButtonElement | null,
@@ -3635,6 +3633,7 @@ export function VibeBoardPage({
           deployPrompt={board?.deployPrompt ?? null}
           deployModelSelection={board?.deployModelSelection ?? null}
           recentReleases={snapshot.recentReleases ?? []}
+          failedDeployTotal={snapshot.failedDeployCount}
           instanceEntries={instanceEntries}
           envProviders={envProviders}
           environmentSettings={environmentSettings}
