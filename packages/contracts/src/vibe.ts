@@ -402,6 +402,7 @@ export const VibeBoardSnapshot = Schema.Struct({
   items: Schema.Array(VibeItem),
   pendingInterrupts: Schema.optionalKey(Schema.Boolean),
   interruptStopUnconfirmed: Schema.optionalKey(Schema.Boolean),
+  unconfirmedInterruptThreadIds: Schema.optionalKey(Schema.Array(ThreadId)),
   deployHolds: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({

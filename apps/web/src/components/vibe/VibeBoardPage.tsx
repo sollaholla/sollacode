@@ -1264,6 +1264,10 @@ export function VibeBoardPage({
   const shipRelease = useAtomCommand(vibeEnvironment.shipRelease, { reportFailure: false });
   const acceptItem = useAtomCommand(vibeEnvironment.acceptItem, { reportFailure: false });
   const startItem = useAtomCommand(vibeEnvironment.startItem, { reportFailure: false });
+  const clearInterruptHold = useAtomCommand(vibeEnvironment.clearInterruptHold, {
+    reportFailure: false,
+  });
+  const [clearingInterruptHold, setClearingInterruptHold] = useState(false);
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -1906,9 +1910,56 @@ export function VibeBoardPage({
   const pendingInterrupts = snapshot?.pendingInterrupts === true;
   const heldByBlocker = (item: VibeItem) =>
     !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId);
+  const unconfirmedInterruptThreads = useMemo(() => {
+    const threadIds = snapshot?.unconfirmedInterruptThreadIds ?? [];
+    if (threadIds.length === 0) return [];
+    const items = snapshot?.items ?? [];
+    const reviews = snapshot?.reviews ?? [];
+    return threadIds.map((threadId) => {
+      const workerItem = items.find((item) => item.workerThreadId === threadId);
+      if (workerItem) return { threadId, label: `${workerItem.title} (Builder)` };
+      const advisorItem = items.find((item) => item.advisorThreadId === threadId);
+      if (advisorItem) return { threadId, label: `${advisorItem.title} (Advisor)` };
+      const review = reviews.find((entry) => entry.reviewerThreadId === threadId);
+      if (review) {
+        const reviewItem = items.find((item) => item.itemId === review.itemId);
+        return {
+          threadId,
+          label: reviewItem ? `${reviewItem.title} (Reviewer)` : "Reviewer chat",
+        };
+      }
+      return { threadId, label: `Chat ${threadId.slice(0, 12)}` };
+    });
+  }, [snapshot?.items, snapshot?.reviews, snapshot?.unconfirmedInterruptThreadIds]);
+  const handleClearInterruptHold = async () => {
+    if (clearingInterruptHold) return;
+    setClearingInterruptHold(true);
+    try {
+      const result = await clearInterruptHold({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not release interrupt hold",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      } else {
+        toastManager.add({
+          type: "success",
+          title: "Interrupt hold released",
+          description: "The queue can now continue with prioritized work.",
+        });
+      }
+    } finally {
+      setClearingInterruptHold(false);
+    }
+  };
   const queueHoldMessage = pendingInterrupts
     ? snapshot?.interruptStopUnconfirmed
-      ? "A provider stop could not be confirmed. Check the interrupted chats. Vibe will retry while the queue stays held."
+      ? "A provider stop could not be confirmed. Check the interrupted chats below, then confirm stopped to release the hold."
       : "Waiting for the interrupted chats to stop."
     : blocker?.status === "needs-you"
       ? "The blocker needs your input."
@@ -2466,23 +2517,51 @@ export function VibeBoardPage({
 
         {blocker || pendingInterrupts ? (
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs">
-            <div role="status" aria-label="Queue hold" className="min-w-0 space-y-0.5">
+            <div role="status" aria-label="Queue hold" className="min-w-0 space-y-1">
               <div className="font-semibold">
                 {blocker ? `Queue held for ${blocker.title}` : "Queue held while chats stop"}
               </div>
               <div className="text-muted-foreground">{queueHoldMessage}</div>
+              {snapshot?.interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  {unconfirmedInterruptThreads.map(({ threadId, label }) => (
+                    <Link
+                      key={threadId}
+                      to="/$environmentId/$threadId"
+                      params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
+                      className="inline-flex min-h-11 items-center gap-1 rounded-md border border-amber-500/40 bg-background/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent md:pointer-fine:min-h-0"
+                    >
+                      {label}
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
             </div>
-            {blocker ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
-                onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
-              >
-                Open blocker
-              </Button>
-            ) : null}
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {snapshot?.interruptStopUnconfirmed ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={clearingInterruptHold}
+                  className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+                  onClick={() => void handleClearInterruptHold()}
+                >
+                  Confirm stopped & release hold
+                </Button>
+              ) : null}
+              {blocker ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+                  onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
+                >
+                  Open blocker
+                </Button>
+              ) : null}
+            </div>
           </div>
         ) : null}
 

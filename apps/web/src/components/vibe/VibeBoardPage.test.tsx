@@ -50,6 +50,7 @@ const fixture = vi.hoisted(() => ({
     value: { threadId: "thread-intake-1" as ThreadId },
   })),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
+  clearInterruptHold: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
 }));
@@ -108,6 +109,7 @@ vi.mock("../../state/vibe", () => ({
     acceptItem: { _tag: "acceptItem" },
     startItem: { _tag: "startItem" },
     moveItem: { _tag: "moveItem" },
+    clearInterruptHold: { _tag: "clearInterruptHold" },
   },
 }));
 
@@ -118,6 +120,7 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
     if (cmd?._tag === "createItem") return fixture.createItem;
+    if (cmd?._tag === "clearInterruptHold") return fixture.clearInterruptHold;
     return fixture.noopCommand;
   },
 }));
@@ -1627,6 +1630,47 @@ describe("VibeBoardPage", () => {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
       });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("links unconfirmed interrupted chats and lets the user confirm stopped to release the hold", async () => {
+    fixture.clearInterruptHold.mockClear();
+    const workerThreadId = "thread-paused-worker-1" as ThreadId;
+    const pausedItem: VibeItem = {
+      ...makeItem("item-paused-1", "queued"),
+      title: "Paused feature",
+      workerThreadId,
+    };
+    const baseSnapshot = makeSnapshot({ items: [pausedItem] });
+    fixture.boardResult = AsyncResult.success({
+      ...baseSnapshot,
+      pendingInterrupts: true,
+      interruptStopUnconfirmed: true,
+      unconfirmedInterruptThreadIds: [workerThreadId],
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const holdRegion = container.querySelector('[role="status"][aria-label="Queue hold"]');
+      expect(holdRegion).not.toBeNull();
+      expect(holdRegion?.textContent).toContain("Paused feature (Builder)");
+      const chatLink = holdRegion?.querySelector("a");
+      expect(chatLink?.textContent).toContain("Paused feature (Builder)");
+
+      const releaseButton = Array.from(
+        container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((button) => button.textContent?.includes("Confirm stopped & release hold"));
+      expect(releaseButton).toBeDefined();
+      await act(async () => {
+        releaseButton!.click();
+      });
+      expect(fixture.clearInterruptHold).toHaveBeenCalledTimes(1);
     } finally {
       await unmount();
       container.remove();

@@ -120,5 +120,10 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeReleaseDeploy,
       scheduler: mutationScheduler,
     }),
+    clearInterruptHold: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:interrupts-clear",
+      tag: WS_METHODS.vibeClearInterruptHold,
+      scheduler: mutationScheduler,
+    }),
   };
 }

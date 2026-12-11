@@ -656,18 +656,6 @@ function ReleaseHistoryRow({
 
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-border/75 bg-card/80 p-3">
-      {onViewDetails ? (
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          touchTarget
-          className="self-start"
-          onClick={onViewDetails}
-        >
-          View release details
-        </Button>
-      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {entry.releaseVersion ? (
@@ -793,8 +781,13 @@ function ReleaseHistoryRow({
         </div>
       ) : null}
 
-      {canTriggerDeploy || (entry.deployThreadId && onOpenThread) ? (
+      {canTriggerDeploy || (entry.deployThreadId && onOpenThread) || onViewDetails ? (
         <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border/50 pt-2">
+          {onViewDetails ? (
+            <Button type="button" size="xs" variant="outline" touchTarget onClick={onViewDetails}>
+              View release details
+            </Button>
+          ) : null}
           {entry.deployThreadId && onOpenThread ? (
             <Button
               type="button"
@@ -971,6 +964,13 @@ export function VibeReleaseDialog({
       ? {
           ...savedFocused,
           ...liveFocused,
+          itemIds: liveFocused.itemIds.length > 0 ? liveFocused.itemIds : savedFocused.itemIds,
+          itemTitles:
+            liveFocused.itemTitles.length > 0 ? liveFocused.itemTitles : savedFocused.itemTitles,
+          landedCommits:
+            liveFocused.landedCommits.length > 0
+              ? liveFocused.landedCommits
+              : savedFocused.landedCommits,
           ...(liveFocused.deployStatus === savedFocused.deployStatus &&
           liveFocused.deployThreadId === savedFocused.deployThreadId
             ? {
@@ -2072,36 +2072,44 @@ export function VibeReleaseDialog({
                       : "No releases shipped yet."}
                 </div>
               ) : null}
-              {historyEntries.map((entry) => (
-                <ReleaseHistoryRow
-                  key={entry.releaseId}
-                  entry={entry}
-                  onViewDetails={
-                    historyReleaseId === undefined
-                      ? () => setHistoryReleaseId(entry.releaseId)
-                      : undefined
-                  }
-                  deployConfigured={deployConfigured}
-                  busy={busy}
-                  onInspectItem={
-                    onInspectItem
-                      ? (itemId) => {
-                          onOpenChange(false);
-                          onInspectItem(itemId);
-                        }
-                      : undefined
-                  }
-                  onDeployRelease={(releaseId) => void handleDeployRelease(releaseId)}
-                  onOpenThread={
-                    onOpenThread
-                      ? (threadId) => {
-                          onOpenChange(false);
-                          onOpenThread(threadId);
-                        }
-                      : undefined
-                  }
-                />
-              ))}
+              {historyEntries.map((entry) => {
+                const isStrippedSummary =
+                  entry.itemIds.length === 0 &&
+                  entry.itemTitles.length === 0 &&
+                  entry.landedCommits.length === 0 &&
+                  entry.deployError === null &&
+                  entry.deploySummary === null;
+                return (
+                  <ReleaseHistoryRow
+                    key={entry.releaseId}
+                    entry={entry}
+                    onViewDetails={
+                      historyReleaseId === undefined && isStrippedSummary
+                        ? () => setHistoryReleaseId(entry.releaseId)
+                        : undefined
+                    }
+                    deployConfigured={deployConfigured}
+                    busy={busy}
+                    onInspectItem={
+                      onInspectItem
+                        ? (itemId) => {
+                            onOpenChange(false);
+                            onInspectItem(itemId);
+                          }
+                        : undefined
+                    }
+                    onDeployRelease={(releaseId) => void handleDeployRelease(releaseId)}
+                    onOpenThread={
+                      onOpenThread
+                        ? (threadId) => {
+                            onOpenChange(false);
+                            onOpenThread(threadId);
+                          }
+                        : undefined
+                    }
+                  />
+                );
+              })}
             </div>
           ) : (
             <>

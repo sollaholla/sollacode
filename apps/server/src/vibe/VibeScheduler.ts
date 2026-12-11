@@ -619,7 +619,16 @@ export const make = Effect.gen(function* () {
               return null;
             }
           }
-          yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("saving the item")));
+          yield* (
+            next.status === "done"
+              ? store.withTransaction(
+                  Effect.gen(function* () {
+                    yield* store.saveItem(next);
+                    yield* store.deleteDeployHoldsForItem(next.itemId);
+                  }),
+                )
+              : store.saveItem(next)
+          ).pipe(Effect.mapError(storeFailure("saving the item")));
           return next;
         }),
       )

@@ -660,7 +660,14 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               initialHistoryReleaseId={olderRelease.releaseId}
               recentReleases={[
                 otherRelease,
-                { ...olderRelease, deployError: null, deploySummary: null },
+                {
+                  ...olderRelease,
+                  itemIds: [],
+                  itemTitles: [],
+                  landedCommits: [],
+                  deployError: null,
+                  deploySummary: null,
+                },
               ]}
               onOpenChange={() => {}}
               environmentId={ENV_ID}
@@ -674,6 +681,8 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       const panel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
       expect(panel?.textContent).toContain("v1.0.0");
+      expect(panel?.textContent).toContain("Older shipped change");
+      expect(panel?.textContent).toContain("abc1234");
       expect(panel?.textContent).toContain("Registry returned 503 for v1.0.0.");
       expect(panel?.textContent).not.toContain("v2.0.0");
       expect(panel?.textContent).toContain("Show all releases");
@@ -685,7 +694,17 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               open
               initialTab="history"
               heldReleaseIds={[olderRelease.releaseId]}
-              recentReleases={[otherRelease, olderRelease]}
+              recentReleases={[
+                otherRelease,
+                {
+                  ...olderRelease,
+                  itemIds: [],
+                  itemTitles: [],
+                  landedCommits: [],
+                  deployError: null,
+                  deploySummary: null,
+                },
+              ]}
               onOpenChange={() => {}}
               environmentId={ENV_ID}
               projectId={PROJECT_ID}
@@ -705,7 +724,30 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       });
       const filteredPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
       expect(filteredPanel?.textContent).toContain("v1.0.0");
+      expect(filteredPanel?.textContent).toContain("View release details");
       expect(filteredPanel?.textContent).not.toContain("v2.0.0");
+
+      // Full top-20 History rows already render inline details and do not show a redundant View release details button.
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="history"
+              recentReleases={[otherRelease]}
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        );
+      });
+      const fullHistoryPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(fullHistoryPanel?.textContent).toContain("v2.0.0");
+      expect(fullHistoryPanel?.textContent).not.toContain("View release details");
     } finally {
       await act(async () => {
         root.unmount();

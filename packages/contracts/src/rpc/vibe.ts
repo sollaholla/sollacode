@@ -166,3 +166,10 @@ export const WsVibeReleaseDeployRpc = Rpc.make(WS_METHODS.vibeReleaseDeploy, {
   success: VibeReleaseHistoryEntry,
   error: VibeRpcError,
 });
+
+/** Confirms that unconfirmed interrupted chats have been checked and releases the interrupt hold. */
+export const WsVibeClearInterruptHoldRpc = Rpc.make(WS_METHODS.vibeClearInterruptHold, {
+  payload: VibeBoardRef,
+  success: Schema.Void,
+  error: VibeRpcError,
+});

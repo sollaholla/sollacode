@@ -283,6 +283,8 @@ export interface VibeBoardsShape {
     reason: string,
     detail?: string,
   ) => Effect.Effect<void, VibeError>;
+  /** Clears unconfirmed pending-interrupt holds after the person verifies the chats are stopped. */
+  readonly clearInterruptHold: (projectId: ProjectId) => Effect.Effect<void, VibeError>;
   /** MCP: the Deploy Agent submits the final outcome of a release deployment. */
   readonly submitDeployResult: (input: {
     readonly threadId: ThreadId;
@@ -656,6 +658,7 @@ export const make = Effect.gen(function* () {
         releases,
         pendingInterrupts,
         interruptStopUnconfirmed,
+        unconfirmedInterruptThreadIds,
         deployHolds,
         heldReleases,
       ] = yield* Effect.all([
@@ -665,6 +668,7 @@ export const make = Effect.gen(function* () {
         store.listReleases(projectId, 20),
         store.hasPendingInterrupts(projectId),
         store.hasFailedInterrupts(projectId),
+        store.listUnconfirmedInterruptThreads(projectId),
         store.listDeployHolds(projectId),
         store.listHeldReleases(projectId),
       ]).pipe(Effect.mapError(storeFailure("reading the board")));
@@ -682,6 +686,7 @@ export const make = Effect.gen(function* () {
         items: items.map(toVibeItem),
         pendingInterrupts,
         interruptStopUnconfirmed,
+        ...(unconfirmedInterruptThreadIds.length > 0 ? { unconfirmedInterruptThreadIds } : {}),
         deployHolds,
         notes,
         reviews: reviews.map(toVibeReview),
@@ -1855,7 +1860,16 @@ export const make = Effect.gen(function* () {
           mergePriority: nextStatus === "done" ? false : item.mergePriority,
           updatedAt: now,
         };
-        yield* store.saveItem(next).pipe(Effect.mapError(storeFailure("accepting the item")));
+        yield* (
+          next.status === "done"
+            ? store.withTransaction(
+                Effect.gen(function* () {
+                  yield* store.saveItem(next);
+                  yield* store.deleteDeployHoldsForItem(next.itemId);
+                }),
+              )
+            : store.saveItem(next)
+        ).pipe(Effect.mapError(storeFailure("accepting the item")));
 
         if (shouldMergeNow) {
           yield* store
@@ -3065,6 +3079,9 @@ export const make = Effect.gen(function* () {
     };
     if (prior === undefined) yield* store.insertItem(next);
     else yield* store.saveItem(next);
+    if (!overflow) {
+      yield* store.deleteDeployHoldsForItem(next.itemId);
+    }
     yield* store.saveDeployHold(release.releaseId, next.itemId);
     yield* writeNote({
       item: next,
@@ -3194,6 +3211,16 @@ export const make = Effect.gen(function* () {
       Effect.flatMap((record) => (record === null ? Effect.void : finishChange(record.projectId))),
     );
 
+  const clearInterruptHold: VibeBoardsShape["clearInterruptHold"] = (projectId) =>
+    withLock(
+      Effect.gen(function* () {
+        yield* requireProject(projectId);
+        yield* store
+          .clearPendingInterrupts(projectId)
+          .pipe(Effect.mapError(storeFailure("clearing the interrupt hold")));
+      }),
+    ).pipe(Effect.tap(() => finishChange(projectId)));
+
   const submitDeployResult: VibeBoardsShape["submitDeployResult"] = (input) =>
     withLock(
       Effect.gen(function* () {
@@ -3273,6 +3300,7 @@ export const make = Effect.gen(function* () {
     submitReleaseDecision,
     submitDeployResult,
     failDeploy,
+    clearInterruptHold,
   } satisfies VibeBoardsShape;
 });
 

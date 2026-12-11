@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import * as PubSub from "effect/PubSub";
 import {
   ChatImageAttachment,
@@ -484,6 +485,7 @@ export function extractToolResultImages(
 
 const makeVibeStore = Effect.gen(function* () {
   const interruptChanges = yield* PubSub.unbounded<ProjectId>();
+  const runtimeEpoch = NodeCrypto.randomUUID();
   const sql = yield* SqlClient.SqlClient;
 
   const getBoardRow = SqlSchema.findOneOption({
@@ -1293,7 +1295,7 @@ const makeVibeStore = Effect.gen(function* () {
       ),
     interruptChanges,
     interruptPreviouslyFailed: (commandId) =>
-      sql`SELECT 1 FROM vibe_pending_interrupts WHERE command_id = ${commandId} AND failed = 1 LIMIT 1`.pipe(
+      sql`SELECT 1 FROM vibe_pending_interrupts WHERE command_id = ${commandId} AND failed = 1 AND failed_epoch = ${runtimeEpoch} LIMIT 1`.pipe(
         Effect.map((rows) => rows.length > 0),
         Effect.mapError(mapStoreError("VibeStore.interruptPreviouslyFailed")),
       ),
@@ -1302,9 +1304,13 @@ const makeVibeStore = Effect.gen(function* () {
         ? sql<{
             projectId: ProjectId;
           }>`DELETE FROM vibe_pending_interrupts WHERE command_id = ${commandId} AND thread_id = ${threadId} RETURNING project_id AS "projectId"`
-        : sql<{
-            projectId: ProjectId;
-          }>`UPDATE vibe_pending_interrupts SET failed = ${dispatchFailed ? 2 : 1} WHERE command_id = ${commandId} AND thread_id = ${threadId} AND (failed = 0 OR (failed = 2 AND ${!dispatchFailed})) RETURNING project_id AS "projectId"`
+        : dispatchFailed
+          ? sql<{
+              projectId: ProjectId;
+            }>`UPDATE vibe_pending_interrupts SET failed = 2 WHERE command_id = ${commandId} AND thread_id = ${threadId} AND failed = 0 RETURNING project_id AS "projectId"`
+          : sql<{
+              projectId: ProjectId;
+            }>`UPDATE vibe_pending_interrupts SET failed = 1, failed_epoch = ${runtimeEpoch} WHERE command_id = ${commandId} AND thread_id = ${threadId} AND (failed <> 1 OR failed_epoch IS NULL OR failed_epoch <> ${runtimeEpoch}) RETURNING project_id AS "projectId"`
       ).pipe(
         Effect.flatMap((rows) =>
           Effect.forEach(rows, (row) => PubSub.publish(interruptChanges, row.projectId), {
@@ -1317,6 +1323,27 @@ const makeVibeStore = Effect.gen(function* () {
       sql`SELECT 1 FROM vibe_pending_interrupts WHERE project_id = ${projectId} AND failed <> 0 LIMIT 1`.pipe(
         Effect.map((rows) => rows.length > 0),
         Effect.mapError(mapStoreError("VibeStore.hasFailedInterrupts")),
+      ),
+    listUnconfirmedInterruptThreads: (projectId) =>
+      sql<{ threadId: ThreadId }>`
+        SELECT thread_id AS "threadId" FROM vibe_pending_interrupts
+        WHERE project_id = ${projectId} AND failed <> 0
+        ORDER BY thread_id
+      `.pipe(
+        Effect.map((rows) => rows.map((row) => row.threadId)),
+        Effect.mapError(mapStoreError("VibeStore.listUnconfirmedInterruptThreads")),
+      ),
+    clearPendingInterrupts: (projectId) =>
+      sql<{ projectId: ProjectId }>`
+        DELETE FROM vibe_pending_interrupts
+        WHERE project_id = ${projectId} AND failed <> 0
+        RETURNING project_id AS "projectId"
+      `.pipe(
+        Effect.tap((rows) =>
+          rows.length > 0 ? PubSub.publish(interruptChanges, projectId) : Effect.void,
+        ),
+        Effect.map((rows) => rows.length),
+        Effect.mapError(mapStoreError("VibeStore.clearPendingInterrupts")),
       ),
     getDeployHold: (releaseId) =>
       sql<{
@@ -1335,6 +1362,11 @@ const makeVibeStore = Effect.gen(function* () {
       sql`DELETE FROM vibe_deploy_holds WHERE release_id = ${releaseId}`.pipe(
         Effect.asVoid,
         Effect.mapError(mapStoreError("VibeStore.deleteDeployHold")),
+      ),
+    deleteDeployHoldsForItem: (itemId) =>
+      sql`DELETE FROM vibe_deploy_holds WHERE item_id = ${itemId}`.pipe(
+        Effect.asVoid,
+        Effect.mapError(mapStoreError("VibeStore.deleteDeployHoldsForItem")),
       ),
     listDeployHolds: (projectId) =>
       sql<{ releaseId: VibeReleaseId; itemId: VibeItemId }>`

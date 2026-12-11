@@ -109,6 +109,14 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
         observeRpcEffect(WS_METHODS.vibeReleaseDeploy, thenWake(boards.deployRelease(input)), {
           "rpc.aggregate": "vibe-release",
         }),
+      [WS_METHODS.vibeClearInterruptHold]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.vibeClearInterruptHold,
+          thenWake(boards.clearInterruptHold(input.projectId)),
+          {
+            "rpc.aggregate": "vibe-board",
+          },
+        ),
     };
     return handlers;
   });

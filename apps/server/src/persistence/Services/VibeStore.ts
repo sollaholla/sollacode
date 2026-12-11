@@ -227,6 +227,12 @@ export interface VibeStoreShape {
   readonly hasFailedInterrupts: (
     projectId: ProjectId,
   ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly listUnconfirmedInterruptThreads: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
+  readonly clearPendingInterrupts: (
+    projectId: ProjectId,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
   readonly getDeployHold: (
     releaseId: VibeReleaseId,
   ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
@@ -236,6 +242,9 @@ export interface VibeStoreShape {
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly deleteDeployHold: (
     releaseId: VibeReleaseId,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deleteDeployHoldsForItem: (
+    itemId: VibeItemId,
   ) => Effect.Effect<void, ProjectionRepositoryError>;
   readonly listDeployHolds: (
     projectId: ProjectId,

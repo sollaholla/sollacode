@@ -1,5 +1,6 @@
 import { VibeStoreLive } from "../../persistence/Layers/VibeStore.ts";
 import { VIBE_PAUSE_COMMAND_PREFIX, VibeStore } from "../../persistence/Services/VibeStore.ts";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -167,6 +168,7 @@ describe("ProviderCommandReactor", () => {
     | ThreadWorkObligationRepository
     | ActionApprovalBroker.ActionApprovalBroker
     | VibeStore
+    | SqlClient.SqlClient
     | ServerSettingsService,
     unknown
   > | null = null;
@@ -990,7 +992,7 @@ describe("ProviderCommandReactor", () => {
       Layer.provideMerge(threadWorkPersistenceLayer),
       Layer.provideMerge(RuntimeLeaseRegistryLive),
     );
-    const vibeStoreLayer = VibeStoreLive.pipe(Layer.provide(SqlitePersistenceMemory));
+    const vibeStoreLayer = VibeStoreLive.pipe(Layer.provideMerge(SqlitePersistenceMemory));
     const providerCommandReactorLayer = makeProviderCommandReactorLive(
       input?.providerSilenceRestartMs === undefined &&
         input?.providerMidTurnSilenceRestartMs === undefined &&
@@ -1070,6 +1072,7 @@ describe("ProviderCommandReactor", () => {
     const projectionTurns = await runtime.runPromise(Effect.service(ProjectionTurnRepository));
     const threadWorkScheduler = await runtime.runPromise(Effect.service(ThreadWorkScheduler));
     const vibeStore = await runtime.runPromise(Effect.service(VibeStore));
+    const vibeSql = await runtime.runPromise(Effect.service(SqlClient.SqlClient));
     const actionApprovalBroker = await runtime.runPromise(
       Effect.service(ActionApprovalBroker.ActionApprovalBroker),
     );
@@ -1115,6 +1118,7 @@ describe("ProviderCommandReactor", () => {
     return {
       engine,
       vibeStore,
+      vibeSql,
       /** Promise-shaped dispatch, so a test needs no manual runner of its own. */
       dispatch: (command: Parameters<typeof engine.dispatch>[0]) =>
         Effect.runPromise(engine.dispatch(command)),
@@ -14992,6 +14996,150 @@ describe("ProviderCommandReactor", () => {
       createdAt: "2026-01-01T00:01:00.000Z",
     });
     await waitFor(() => harness.stopSession.mock.calls.length === 2);
+    await harness.drain();
+
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);
+    expect(await Effect.runPromise(harness.vibeStore.hasFailedInterrupts(projectId))).toBe(false);
+  });
+
+  it("recovers a Vibe pause hold after a failed stop when the user confirms stopped or after a server restart with a vanished session", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+    const projectId = asProjectId("project-1");
+    const threadId = ThreadId.make("thread-1");
+    const attempt1 = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}vanish-1`);
+    const attempt2 = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}vanish-2`);
+    const postRestart = CommandId.make(`${VIBE_PAUSE_COMMAND_PREFIX}restart-1`);
+
+    await Effect.runPromise(
+      harness.vibeStore.insertBoardIfMissing({
+        projectId,
+        status: "running",
+        maxConcurrentAgents: 1,
+        targetGrade: "A",
+        maxReviewRounds: 4,
+        modelSelection: null,
+        advisorModelSelection: null,
+        reviewerModelSelection: null,
+        releaseModelSelection: null,
+        releaseApproval: "manual",
+        targetBranch: null,
+        autoReleaseReview: true,
+        deployMode: "manual",
+        deployWorkflowFiles: [],
+        deployPrompt: null,
+        deployModelSelection: null,
+        autoDequeue: true,
+        reuseChats: true,
+        tagStyles: {},
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.vibeStore.savePendingInterrupt({
+        projectId,
+        threadId,
+        commandId: attempt1,
+        requestedAt: now,
+      }),
+    );
+
+    harness.stopSession.mockImplementation((() =>
+      Effect.fail(
+        new ProviderAdapterRequestError({
+          provider: "codex",
+          method: "session.stop",
+          detail: "teardown timed out",
+        }),
+      )) as unknown as (input: unknown) => Effect.Effect<void>);
+    harness.runtimeSessions.push({
+      threadId,
+      provider: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "running",
+      runtimeMode: "approval-required",
+      activeTurnId: asTurnId("provider-turn-1"),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-vibe-vanish-session"),
+      threadId,
+      session: {
+        threadId,
+        status: "running",
+        providerName: "codex",
+        runtimeMode: "approval-required",
+        activeTurnId: asTurnId("turn-1"),
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: attempt1,
+      threadId,
+      createdAt: now,
+    });
+    await waitFor(() => harness.stopSession.mock.calls.length === 1);
+    await harness.drain();
+
+    // Session vanishes within the same runtime epoch: hold stays escalated with the thread identified,
+    // and explicit user confirmation releases the hold.
+    harness.runtimeSessions.length = 0;
+    const [pending1] = await Effect.runPromise(harness.vibeStore.listPendingInterrupts(projectId));
+    expect(pending1).toBeDefined();
+    expect(
+      await Effect.runPromise(
+        harness.vibeStore.claimInterruptAttempt({
+          previous: pending1!,
+          commandId: attempt2,
+          now: "2026-01-01T00:01:00.000Z",
+          nextAttemptAt: "2026-01-01T00:02:00.000Z",
+        }),
+      ),
+    ).toBe(true);
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: attempt2,
+      threadId,
+      createdAt: "2026-01-01T00:01:00.000Z",
+    });
+    await harness.drain();
+
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(true);
+    expect(
+      await Effect.runPromise(harness.vibeStore.listUnconfirmedInterruptThreads(projectId)),
+    ).toEqual([threadId]);
+
+    expect(await Effect.runPromise(harness.vibeStore.clearPendingInterrupts(projectId))).toBe(1);
+    expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);
+    expect(
+      await Effect.runPromise(harness.vibeStore.listUnconfirmedInterruptThreads(projectId)),
+    ).toEqual([]);
+
+    // After a server restart (persisted failed_epoch from a previous runtime epoch), a retry with no live session clears automatically.
+    await Effect.runPromise(
+      harness.vibeStore.savePendingInterrupt({
+        projectId,
+        threadId,
+        commandId: postRestart,
+        requestedAt: now,
+      }),
+    );
+    await Effect.runPromise(
+      harness.vibeSql`UPDATE vibe_pending_interrupts SET failed = 1, failed_epoch = 'previous-server-epoch' WHERE command_id = ${postRestart}`,
+    );
+    await harness.dispatch({
+      type: "thread.turn.interrupt",
+      commandId: postRestart,
+      threadId,
+      createdAt: "2026-01-01T00:03:00.000Z",
+    });
     await harness.drain();
 
     expect(await Effect.runPromise(harness.vibeStore.hasPendingInterrupts(projectId))).toBe(false);

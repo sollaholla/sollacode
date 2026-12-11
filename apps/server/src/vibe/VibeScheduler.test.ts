@@ -1362,7 +1362,7 @@ describe("VibeScheduler deploy failure recovery", () => {
   );
 
   it.effect(
-    "reconciles a successful Retry Deploy with its matching hold without clearing another release's hold",
+    "reconciles a successful Retry Deploy after recovery-only escalation without resurrecting stale holds or clearing another release's hold",
     () =>
       deployRecoveryFixture((world) =>
         Effect.gen(function* () {
@@ -1371,71 +1371,119 @@ describe("VibeScheduler deploy failure recovery", () => {
           const store = yield* VibeStore;
           const pausedWork = yield* startItem(world, "Paused feature");
 
-          const releaseA = yield* launchTestDeploy("v7.0.0");
+          // R1 fails -> creates recovery item I.
+          const release1 = yield* launchTestDeploy("v7.0.0");
           yield* boards.submitDeployResult({
-            threadId: releaseA.threadId,
+            threadId: release1.threadId,
             status: "failed",
             failureCategory: "rollout",
-            summary: "Release A rollout failed.",
+            summary: "Release 1 rollout failed.",
           });
-          const releaseB = yield* launchTestDeploy("v7.1.0");
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+
+          const snap1 = yield* boards.snapshot(projectId);
+          const recovery = snap1.items.find(
+            (item) => item.deployRecovery?.releaseId === release1.releaseId,
+          );
+          assert.ok(recovery);
+          assert.strictEqual(recovery.status, "working");
+          assert.ok(recovery.worktreePath);
+
+          // I completes, passes review, and lands -> its (R1, I) hold row must be cleared.
+          NodeFS.writeFileSync(
+            NodePath.join(recovery.worktreePath, "retry-fix.txt"),
+            "Fixed deploy config",
+          );
+          const review = yield* handInAndOpenReview(world, recovery.itemId);
+          yield* gradeAndSettle(world, review, passingGrades);
+          yield* scheduler.drain;
+          assert.strictEqual((yield* getItem(recovery.itemId)).status, "done");
+          assert.deepStrictEqual(yield* store.listDeployHolds(projectId), []);
+          assert.strictEqual(yield* store.getDeployHold(release1.releaseId), null);
+
+          // Ship I in a recovery-only release R2 that fails -> I reopens in needs-you with ONLY (R2, I).
+          const release2 = yield* launchTestDeploy("v7.0.1", [recovery.itemId]);
           yield* boards.submitDeployResult({
-            threadId: releaseB.threadId,
+            threadId: release2.threadId,
             status: "failed",
             failureCategory: "verification",
-            summary: "Release B verification failed.",
+            summary: "Recovery-only R2 failed.",
           });
           yield* scheduler.drain;
 
-          const snapBefore = yield* boards.snapshot(projectId);
-          const holdA = snapBefore.items.find(
-            (item) => item.deployRecovery?.releaseId === releaseA.releaseId,
-          );
-          const holdB = snapBefore.items.find(
-            (item) => item.deployRecovery?.releaseId === releaseB.releaseId,
-          );
-          assert.ok(holdA && holdB);
-          // Escalate holdA to needs-you to verify successful Retry Deploy clears manual holds too.
-          const now = DateTime.formatIso(yield* DateTime.now);
-          yield* store.saveItem({
-            ...(yield* getItem(holdA.itemId)),
-            status: "needs-you",
-            attention: { kind: "turn-failed", message: "Manual escalation", at: now },
-          });
+          const escalated = yield* getItem(recovery.itemId);
+          assert.strictEqual(escalated.status, "needs-you");
+          assert.strictEqual(escalated.mergePriority, true);
+          assert.isNotTrue(escalated.deployRecovery?.capacityHold);
+          assert.deepStrictEqual(yield* store.listDeployHolds(projectId), [
+            { releaseId: release2.releaseId, itemId: recovery.itemId },
+          ]);
 
-          yield* boards.deployRelease({ releaseId: releaseA.releaseId });
+          // A second failure of R2 must NOT trip shared=true -> overflow=true on a non-full board.
+          yield* boards.deployRelease({ releaseId: release2.releaseId });
           yield* scheduler.drain;
-          const retryA = Option.getOrUndefined(yield* store.getRelease(releaseA.releaseId));
-          assert.ok(retryA?.deployThreadId);
+          const retry2Fail = Option.getOrUndefined(yield* store.getRelease(release2.releaseId));
+          assert.ok(retry2Fail?.deployThreadId);
           yield* boards.submitDeployResult({
-            threadId: retryA.deployThreadId,
+            threadId: retry2Fail.deployThreadId,
+            status: "failed",
+            failureCategory: "verification",
+            summary: "Recovery-only R2 failed again.",
+          });
+          assert.isNotTrue((yield* getItem(recovery.itemId)).deployRecovery?.capacityHold);
+          assert.deepStrictEqual(yield* store.listDeployHolds(projectId), [
+            { releaseId: release2.releaseId, itemId: recovery.itemId },
+          ]);
+
+          // Fail an unrelated release R3 so a second distinct hold exists.
+          const release3 = yield* launchTestDeploy("v7.1.0");
+          yield* boards.submitDeployResult({
+            threadId: release3.threadId,
+            status: "failed",
+            failureCategory: "rollout",
+            summary: "Release 3 rollout failed.",
+          });
+          yield* scheduler.drain;
+          const hold3 = (yield* boards.snapshot(projectId)).items.find(
+            (item) => item.deployRecovery?.releaseId === release3.releaseId,
+          );
+          assert.ok(hold3);
+
+          // Retry Deploy on R2 succeeds -> clears I (done, mergePriority=false) without clearing R3.
+          yield* boards.deployRelease({ releaseId: release2.releaseId });
+          yield* scheduler.drain;
+          const retry2Ok = Option.getOrUndefined(yield* store.getRelease(release2.releaseId));
+          assert.ok(retry2Ok?.deployThreadId);
+          yield* boards.submitDeployResult({
+            threadId: retry2Ok.deployThreadId,
             status: "succeeded",
-            summary: "Release A succeeded on retry.",
+            summary: "Release 2 succeeded on retry.",
           });
           yield* scheduler.drain;
 
-          const doneA = yield* getItem(holdA.itemId);
-          assert.strictEqual(doneA.status, "done");
-          assert.strictEqual(doneA.mergePriority, false);
-          assert.strictEqual(doneA.attention, null);
-          // Release B's hold remains active, so ordinary work stays queued.
-          assert.strictEqual((yield* getItem(holdB.itemId)).mergePriority, true);
+          const doneRecovery = yield* getItem(recovery.itemId);
+          assert.strictEqual(doneRecovery.status, "done");
+          assert.strictEqual(doneRecovery.mergePriority, false);
+          assert.strictEqual(doneRecovery.attention, null);
+          assert.strictEqual((yield* getItem(hold3.itemId)).mergePriority, true);
           assert.strictEqual((yield* getItem(pausedWork.itemId)).status, "queued");
 
-          yield* boards.deployRelease({ releaseId: releaseB.releaseId });
+          // Retry Deploy on R3 succeeds -> clears R3 and resumes paused work.
+          yield* boards.deployRelease({ releaseId: release3.releaseId });
           yield* scheduler.drain;
-          const retryB = Option.getOrUndefined(yield* store.getRelease(releaseB.releaseId));
-          assert.ok(retryB?.deployThreadId);
+          const retry3Ok = Option.getOrUndefined(yield* store.getRelease(release3.releaseId));
+          assert.ok(retry3Ok?.deployThreadId);
           yield* boards.submitDeployResult({
-            threadId: retryB.deployThreadId,
+            threadId: retry3Ok.deployThreadId,
             status: "succeeded",
-            summary: "Release B succeeded on retry.",
+            summary: "Release 3 succeeded on retry.",
           });
           yield* scheduler.drain;
           yield* scheduler.drain;
 
-          assert.strictEqual((yield* getItem(holdB.itemId)).status, "done");
-          assert.strictEqual((yield* getItem(holdB.itemId)).mergePriority, false);
+          assert.strictEqual((yield* getItem(hold3.itemId)).status, "done");
+          assert.strictEqual((yield* getItem(hold3.itemId)).mergePriority, false);
           assert.strictEqual((yield* getItem(pausedWork.itemId)).status, "working");
         }),
       ),
