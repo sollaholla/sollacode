@@ -2,6 +2,7 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   ProviderAccountSwitchError,
+  type ProviderAccountAuthenticationIntent,
   ProviderDriverKind,
   type ProviderAccountSwitchState,
   type ProviderInstanceId,
@@ -61,9 +62,10 @@ interface CommandResult {
 }
 
 export interface ProviderAccountSwitchShape {
-  readonly start: (
-    instanceId: ProviderInstanceId,
-  ) => Effect.Effect<ProviderAccountSwitchState, ProviderAccountSwitchError>;
+  readonly start: (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly intent: ProviderAccountAuthenticationIntent;
+  }) => Effect.Effect<ProviderAccountSwitchState, ProviderAccountSwitchError>;
   readonly get: (input: {
     readonly instanceId: ProviderInstanceId;
     readonly switchId?: string;
@@ -397,6 +399,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     readonly switchId: string;
     readonly capability: ProviderAccountAuthCapability;
     readonly wasAuthenticated: boolean;
+    readonly intent: ProviderAccountAuthenticationIntent;
   }) {
     if ("switchAccount" in input.capability) {
       if (!authPty)
@@ -405,6 +408,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         });
       const status = yield* input.capability
         .switchAccount({
+          allowLogout: input.intent === "reauthenticate",
           wasAuthenticated: input.wasAuthenticated,
           onProgress: (progress) => {
             const flow = flows.get(input.instanceId);
@@ -463,7 +467,25 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
       });
       return;
     }
-    if (input.wasAuthenticated) {
+    let wasAuthenticated = input.wasAuthenticated;
+    if (!wasAuthenticated) {
+      const current = yield* runCollectedCommand({
+        capability: input.capability,
+        args: input.capability.statusArgs,
+      });
+      wasAuthenticated = input.capability.parseStatus(current.stdout, current.stderr).loggedIn;
+    }
+    if (wasAuthenticated && input.intent === "sign-in") {
+      return yield* new ProviderAccountSwitchFlowError({
+        message:
+          "This account is already signed in. To replace it, choose a different login from the account controls.",
+      });
+    }
+    if (wasAuthenticated && input.intent === "reauthenticate") {
+      yield* updateState(input.instanceId, input.switchId, {
+        status: "logging_out",
+        message: "Signing out of the current account…",
+      });
       const logout = yield* runCollectedCommand({
         capability: input.capability,
         args: input.capability.logoutArgs,
@@ -505,7 +527,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
   });
 
   const start: ProviderAccountSwitchShape["start"] = Effect.fn("ProviderAccountSwitch.start")(
-    function* (instanceId) {
+    function* ({ instanceId, intent }) {
       if (!instanceRegistry) {
         return yield* new ProviderAccountSwitchError({
           instanceId,
@@ -526,28 +548,37 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         });
       }
       const snapshot = yield* instance.snapshot.getSnapshot;
-      const previousAccountLabel = accountLabel(snapshot);
       const existing = flows.get(instanceId);
       if (existing && activeStatuses.has(existing.state.status)) {
-        return existing.state;
+        if (existing.state.intent === intent) return existing.state;
+        return yield* new ProviderAccountSwitchError({
+          instanceId,
+          reason: "A different sign-in action is in progress for this account.",
+        });
       }
-
+      const wasAuthenticated = snapshot.auth.status === "authenticated";
+      if (intent === "sign-in" && wasAuthenticated) {
+        return yield* new ProviderAccountSwitchError({
+          instanceId,
+          reason:
+            "This account is already signed in. To replace it, choose a different login from the account controls.",
+        });
+      }
+      const willSignOut = intent === "reauthenticate" && wasAuthenticated;
       const startedAt = nowIso();
       const switchId = NodeCrypto.randomUUID();
       const state: ProviderAccountSwitchState = {
         id: switchId,
         instanceId,
         driver: instance.driverKind,
-        status: snapshot.auth.status === "authenticated" ? "logging_out" : "starting_login",
+        intent,
+        status: willSignOut ? "logging_out" : "starting_login",
         startedAt,
         updatedAt: startedAt,
         authUrl: null,
-        previousAccountLabel,
+        previousAccountLabel: wasAuthenticated ? accountLabel(snapshot) : null,
         currentAccountLabel: null,
-        message:
-          snapshot.auth.status === "authenticated"
-            ? "Signing out of the current account…"
-            : "Starting provider login…",
+        message: willSignOut ? "Signing out of the current account…" : "Starting provider login…",
       };
       const flow: AccountSwitchFlow = { state, interrupt: null, submitAuthCode: null };
       flows.set(instanceId, flow);
@@ -556,7 +587,8 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         instanceId,
         switchId,
         capability: instance.accountAuth,
-        wasAuthenticated: snapshot.auth.status === "authenticated",
+        wasAuthenticated,
+        intent,
       }).pipe(
         Effect.catchCause((cause) =>
           providerRegistry.refreshInstance(instanceId).pipe(

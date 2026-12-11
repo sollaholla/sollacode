@@ -45,6 +45,8 @@ type ConfigAndProviderServerHandlers = Pick<
   | typeof WS_METHODS.serverRefreshProviders
   | typeof WS_METHODS.serverConsumeProviderUsageReset
   | typeof WS_METHODS.serverStartProviderAccountSwitch
+  | typeof WS_METHODS.serverLegacyStartProviderAccountSwitch
+  | typeof WS_METHODS.serverCreateClaudeAccount
   | typeof WS_METHODS.serverGetProviderAccountSwitch
   | typeof WS_METHODS.serverOpenProviderAccountSwitchAuthLink
   | typeof WS_METHODS.serverSubmitProviderAccountSwitchCode
@@ -190,9 +192,19 @@ export const makeConfigAndProviderServerHandlers = (
       [WS_METHODS.serverStartProviderAccountSwitch]: (input) =>
         observeRpcEffect(
           WS_METHODS.serverStartProviderAccountSwitch,
-          providerAccountSwitch.start(input.instanceId),
+          providerAccountSwitch.start(input),
           { "rpc.aggregate": "server" },
         ),
+      [WS_METHODS.serverLegacyStartProviderAccountSwitch]: (input) =>
+        observeRpcEffect(
+          WS_METHODS.serverLegacyStartProviderAccountSwitch,
+          providerAccountSwitch.start({ ...input, intent: "sign-in" }),
+          { "rpc.aggregate": "server" },
+        ),
+      [WS_METHODS.serverCreateClaudeAccount]: () =>
+        observeRpcEffect(WS_METHODS.serverCreateClaudeAccount, serverSettings.createClaudeAccount, {
+          "rpc.aggregate": "server",
+        }),
       [WS_METHODS.serverGetProviderAccountSwitch]: (input) =>
         observeRpcEffect(
           WS_METHODS.serverGetProviderAccountSwitch,

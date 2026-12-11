@@ -30,8 +30,9 @@ Remote control opens above the login panel, so you can complete browser sign-in 
 your phone when remote control is available and authorized. Closing remote control returns you to
 the login panel.
 
-A sign-in keeps running on the host when you reload or reconnect, and the panel comes back. If you
-closed it, the login's row reads **Finish signing in**; choose it to reopen the panel.
+A sign-in keeps running on the host when you reload or reconnect. In Settings, reopen the
+provider’s configuration to see an active Claude sign-in. If you hid the panel in the chooser,
+choose **Finish signing in** on that login’s row to reopen it.
 
 An active turn is not interrupted. After the provider confirms the new login, Solla Code refreshes
 the account status and quota information automatically. The current conversation remains selected,
@@ -48,22 +49,26 @@ provider reports one, switch models or accounts, or resume.
 
 Claude can keep several subscription logins side by side. The account control beside the composer
 lists every Claude login with its plan, its email (blurred until you click it), and its own usage:
-the session, weekly and Fable limits Claude reports for that login. The login this chat uses has a
-gold check. The usage strip above the composer shows only that login, so it never repeats Claude.
+the session, weekly and Fable limits Claude reports for that login. The login this chat uses is marked **Selected**. The usage strip above the composer shows only that login, so it never repeats Claude.
 
-- **Use another login for this chat:** choose its row. The choice applies when you send or apply it,
-  and the chat continues with its full history on the other login.
-- **Add a login:** choose **Add account** and finish the browser login. The new login appears as
-  **Claude 2** (then **Claude 3**, and so on) and this chat switches to it. Cancelling that first
-  sign-in removes it again; if the sign-in fails, it stays in the list with **Sign in** so you can retry.
-- **A login that is not signed in** shows **Sign in**. Use × to remove a secondary login that isn’t selected or signing in.
-- **Sign in to the current login with a different account** with the link under **Add account**.
-- **Rename or remove** logins under **Manage** (Settings → Providers).
+- **Use account** selects a signed-in login for the chat. Apply the choice or send a message
+  to continue with the same history.
+- **Add account** creates another login on the current host. After you sign in, the chat or
+  board stages the newly added login for the model you were configuring. Cancelling the
+  first sign-in removes the new entry. If it fails, choose **Try again** or use **Sign in**
+  from the chooser.
+- **Sign in** appears for signed-out logins, including the selected login. It starts a
+  login with no permission to sign out an existing account.
+- **Sign in with a different login** opens a confirmation that names the provider instance
+  and host before you can replace its current login.
+- **Manage** opens Settings → Providers on the primary environment. On a connected environment,
+  use the chooser to add, select, sign in to, or remove secondary logins there.
 
-On a Vibe board, choosing a Claude login from the header stages it for Builder. Choosing it in a
-role's own account control stages it for that role. Select **Apply** on the role card to use the
-new selection. In **Settings → Providers**, **Switch account** on a Claude card opens the same
-login list. Choosing a saved login there opens its provider settings.
+On a Vibe board, the header chooser names Builder and the board’s host before you act. A role's
+own chooser names that role. Select **Apply** on the role card to save the change. A Deep Code
+key selection applies to new work on the provider instance and host named in its dialog.
+In **Settings → Providers**, the Claude card opens the same login list. Choosing a saved login
+there opens its provider settings.
 
 If two logins turn out to be the same Claude account, the second one is marked "same as" the first.
 
@@ -74,8 +79,7 @@ state. Conversations, settings, skills, and plugins are shared with your main Cl
 continues with its full history on the other login. The prompt cache does not carry over, so the
 first message after a switch costs more. Sonnet and Haiku 5.5 sign their thinking per account, so a
 chat with that history may need to compact or restart on the new login. MCP servers you added at
-Claude's user scope stay with the main login. Removing a login leaves its folder on disk, so adding it
-back with the same name is still signed in.
+Claude's user scope stay with the main login. Removing a login leaves its folder on disk. A newly added login gets its own credential folder.
 
 Phones can pick any login from the model picker and use the same account control in the browser.
 

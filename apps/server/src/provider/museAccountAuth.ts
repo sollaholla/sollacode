@@ -105,7 +105,7 @@ export function makeMuseAccountAuth(config: {
     switchAccount: Effect.fn("MuseAccountAuth.switchAccount")(function* (input) {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-      if (input.wasAuthenticated) {
+      if (input.allowLogout && input.wasAuthenticated) {
         // Best effort. A logout that fails must not strand the person on the
         // old account with no way forward - `muse login` overwrites the
         // credential anyway, so the switch can still succeed without it.

@@ -767,6 +767,42 @@ it.layer(NodeServices.layer)("server settings", (it) => {
     }).pipe(Effect.provide(makeServerSettingsLayer())),
   );
 
+  it.effect("allocates concurrent Claude accounts without overwriting other instance edits", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const codex = ProviderInstanceId.make("codex");
+      const codexConfig = { driver: ProviderDriverKind.make("codex"), displayName: "Codex Work" };
+
+      const [first, , second] = yield* Effect.all(
+        [
+          service.createClaudeAccount,
+          service.updateSettings({ providerInstanceChanges: { [codex]: codexConfig } }),
+          service.createClaudeAccount,
+        ],
+        { concurrency: "unbounded" },
+      );
+      assert.notEqual(first.instanceId, second.instanceId);
+      const saved = yield* service.getSettings;
+      const accounts = [
+        saved.providerInstances[first.instanceId]!,
+        saved.providerInstances[second.instanceId]!,
+      ];
+      assert.deepEqual(accounts.map((account) => account.displayName).sort(), [
+        "Claude 2",
+        "Claude 3",
+      ]);
+      assert.notDeepEqual(accounts[0]?.config, accounts[1]?.config);
+      assert.deepEqual(saved.providerInstances[codex], codexConfig);
+
+      const removed = yield* service.updateSettings({
+        providerInstanceChanges: { [first.instanceId]: null },
+      });
+      assert.isUndefined(removed.providerInstances[first.instanceId]);
+      assert.deepEqual(removed.providerInstances[second.instanceId], accounts[1]);
+      assert.deepEqual(removed.providerInstances[codex], codexConfig);
+    }).pipe(Effect.provide(makeServerSettingsLayer())),
+  );
+
   it.effect("replaces provider instance maps when clearing optional fields", () =>
     Effect.gen(function* () {
       const serverSettings = yield* ServerSettingsModule.ServerSettingsService;

@@ -1,5 +1,7 @@
 import {
   EnvironmentId,
+  ProviderInstanceId,
+  type ProviderAccountSwitchState,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerLifecycleWelcomePayload,
@@ -7,6 +9,8 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import { Atom, AtomRegistry } from "effect/unstable/reactivity";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -15,14 +19,19 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
+  RelayConnectionTarget,
+  SshConnectionTarget,
+  type ConnectionTarget,
   type PreparedConnection,
 } from "../connection/model.ts";
+import { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import {
   applyServerConfigProjection,
+  createServerEnvironmentAtoms,
   makeEnvironmentServerConfigState,
   projectServerWelcome,
   resolveServerConfigValue,
@@ -380,4 +389,132 @@ describe("server state projection", () => {
       expect(yield* Queue.poll(savedConfigs)).toEqual(Option.none());
     }),
   );
+});
+
+it("dispatches account authentication and key changes through the requested environment session", async () => {
+  const relay = new RelayConnectionTarget({
+    environmentId: EnvironmentId.make("relay"),
+    label: "Relay",
+    viaEnvironmentId: TARGET.environmentId,
+    viaLabel: TARGET.label,
+    viaHttpBaseUrl: TARGET.httpBaseUrl,
+    viaConnectionId: null,
+  });
+  const ssh = new SshConnectionTarget({
+    environmentId: EnvironmentId.make("ssh"),
+    label: "SSH",
+    connectionId: "ssh-1",
+  });
+  const calls: unknown[] = [];
+  const instanceId = ProviderInstanceId.make("claudeAgent");
+  const flow = {
+    id: "auth-flow",
+    instanceId,
+    status: "waiting_for_code",
+  } as ProviderAccountSwitchState;
+  const supervisorFor = (target: ConnectionTarget) =>
+    Effect.gen(function* () {
+      const receive = (tag: string, value: unknown) => (input: unknown) =>
+        Effect.sync(() => {
+          calls.push({ target, tag, input });
+          return value;
+        });
+      const client = {
+        [WS_METHODS.serverStartProviderAccountSwitch]: receive(
+          WS_METHODS.serverStartProviderAccountSwitch,
+          flow,
+        ),
+        [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: receive(
+          WS_METHODS.serverOpenProviderAccountSwitchAuthLink,
+          flow,
+        ),
+        [WS_METHODS.serverSubmitProviderAccountSwitchCode]: receive(
+          WS_METHODS.serverSubmitProviderAccountSwitchCode,
+          flow,
+        ),
+        [WS_METHODS.serverUpdateSettings]: receive(
+          WS_METHODS.serverUpdateSettings,
+          CONFIG.settings,
+        ),
+      } as unknown as WsRpcProtocolClient;
+      return EnvironmentSupervisor.EnvironmentSupervisor.of({
+        target,
+        state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+        session: yield* SubscriptionRef.make(Option.some(session(client))),
+        prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+        connect: Effect.void,
+        disconnect: Effect.void,
+        retryNow: Effect.void,
+      });
+    });
+  const supervisors = new Map(
+    await Effect.runPromise(
+      Effect.forEach([TARGET, relay, ssh], (target) =>
+        supervisorFor(target).pipe(
+          Effect.map((supervisor) => [target.environmentId, supervisor] as const),
+        ),
+      ),
+    ),
+  );
+  const run: EnvironmentRegistry["Service"]["run"] = (id, effect) =>
+    Effect.provideService(
+      effect,
+      EnvironmentSupervisor.EnvironmentSupervisor,
+      supervisors.get(id)!,
+    );
+  const runtime = Atom.runtime(
+    Layer.mergeAll(
+      Layer.succeed(EnvironmentRegistry, { run } as EnvironmentRegistry["Service"]),
+      Layer.succeed(
+        Persistence.EnvironmentCacheStore,
+        {} as Persistence.EnvironmentCacheStore["Service"],
+      ),
+    ),
+  );
+  const server = createServerEnvironmentAtoms(runtime, {
+    initialConfigValueAtom: () => Atom.make(null as ServerConfig | null),
+  });
+  const atoms = AtomRegistry.make();
+  try {
+    const start = { instanceId, intent: "sign-in" } as const;
+    const open = { instanceId, switchId: flow.id };
+    const code = { ...open, code: "fixture-code" };
+    for (const target of [TARGET, relay, ssh]) {
+      const environmentId = target.environmentId;
+      expect(
+        (await server.startProviderAccountSwitch.run(atoms, { environmentId, input: start }))._tag,
+      ).toBe("Success");
+      expect(
+        (await server.openProviderAccountSwitchAuthLink.run(atoms, { environmentId, input: open }))
+          ._tag,
+      ).toBe("Success");
+      expect(
+        (await server.submitProviderAccountSwitchCode.run(atoms, { environmentId, input: code }))
+          ._tag,
+      ).toBe("Success");
+    }
+    const key = {
+      patch: {
+        providerApiKeyAccountAction: {
+          action: "select",
+          instanceId: ProviderInstanceId.make("deepcode"),
+          id: "remote-key",
+        },
+      },
+    } as const;
+    expect(
+      (await server.updateSettings.run(atoms, { environmentId: relay.environmentId, input: key }))
+        ._tag,
+    ).toBe("Success");
+    expect(calls).toEqual([
+      ...[TARGET, relay, ssh].flatMap((target) => [
+        { target, tag: WS_METHODS.serverStartProviderAccountSwitch, input: start },
+        { target, tag: WS_METHODS.serverOpenProviderAccountSwitchAuthLink, input: open },
+        { target, tag: WS_METHODS.serverSubmitProviderAccountSwitchCode, input: code },
+      ]),
+      { target: relay, tag: WS_METHODS.serverUpdateSettings, input: key },
+    ]);
+  } finally {
+    atoms.dispose();
+  }
 });

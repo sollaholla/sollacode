@@ -182,7 +182,7 @@ describe("useChatProviderAccountSwitch", () => {
     });
     expect(commandMocks.start).toHaveBeenCalledWith({
       environmentId: ENV_MAC,
-      input: { instanceId: CODEX_ID },
+      input: { instanceId: CODEX_ID, intent: "sign-in" },
     });
     expect(latest!.providerAccountSwitch).toEqual(switchState);
 
@@ -205,43 +205,91 @@ describe("useChatProviderAccountSwitch", () => {
     });
   });
 
-  it("offers local code entry for a relayed or tunneled environment with a loopback proxy", async () => {
-    commandMocks.preparedConnection.mockImplementation((environmentId) => {
-      const label = "Studio";
-      const httpBaseUrl = "http://localhost:4000";
-      const socketUrl = "ws://localhost:4000/ws";
-      return Option.some({
-        environmentId,
-        label,
-        httpBaseUrl,
-        socketUrl,
-        httpAuthorization: null,
-        target:
-          environmentId === ENV_MAC
-            ? {
-                _tag: "PrimaryConnectionTarget",
-                environmentId,
-                label,
-                httpBaseUrl,
-                wsBaseUrl: socketUrl,
-              }
-            : {
-                _tag: "RelayConnectionTarget",
-                environmentId,
-                label,
-                viaEnvironmentId: ENV_MAC,
-                viaLabel: "Studio Mac",
-                viaHttpBaseUrl: httpBaseUrl,
-                viaConnectionId: null,
-              },
+  it.each(["relay", "ssh"] as const)(
+    "opens the authentication URL locally or on the host and submits code through the %s target",
+    async (mode) => {
+      const flow = makeSwitchState(CLAUDE_ID, { status: "waiting_for_code", intent: "sign-in" });
+      commandMocks.start.mockResolvedValue({ _tag: "Success", value: flow });
+      commandMocks.get.mockImplementation(async ({ input }) => ({
+        _tag: "Success",
+        value: input.switchId === flow.id ? flow : null,
+      }));
+      commandMocks.openLink.mockResolvedValue({ _tag: "Success", value: flow });
+      commandMocks.submitCode.mockResolvedValue({ _tag: "Success", value: flow });
+      commandMocks.preparedConnection.mockImplementation((environmentId) => {
+        const label = "Studio";
+        const httpBaseUrl = "http://localhost:4000";
+        const socketUrl = "ws://localhost:4000/ws";
+        const base = { environmentId, label };
+        return Option.some({
+          ...base,
+          httpBaseUrl,
+          socketUrl,
+          httpAuthorization: null,
+          target:
+            environmentId === ENV_MAC
+              ? { ...base, _tag: "PrimaryConnectionTarget", httpBaseUrl, wsBaseUrl: socketUrl }
+              : mode === "ssh"
+                ? { ...base, _tag: "SshConnectionTarget", connectionId: "ssh-studio" }
+                : {
+                    ...base,
+                    _tag: "RelayConnectionTarget",
+                    viaEnvironmentId: ENV_MAC,
+                    viaLabel: "Studio Mac",
+                    viaHttpBaseUrl: httpBaseUrl,
+                    viaConnectionId: null,
+                  },
+        });
       });
-    });
+      const open = vi.spyOn(window, "open").mockReturnValue(null);
+      try {
+        await act(async () => root.render(<Harness environmentId={ENV_MAC} />));
+        expect(latest!.providerAuthOpensHere).toBe(false);
+        await act(async () => root.render(<Harness environmentId={ENV_WIN} />));
+        await act(async () => latest!.beginProviderAccountSwitch(CLAUDE_ID));
+        expect(latest!.providerAuthOpensHere).toBe(true);
+        expect(commandMocks.preparedConnection).toHaveBeenLastCalledWith(ENV_WIN);
+        await act(async () => {
+          latest!.openProviderAuthenticationLinkHere();
+          latest!.openProviderAuthenticationLink();
+          await latest!.submitActiveProviderAuthenticationCode("browser-code");
+        });
+        expect(open).toHaveBeenCalledWith(flow.authUrl, "_blank", "noopener,noreferrer");
+        const input = { instanceId: CLAUDE_ID, switchId: flow.id };
+        expect(commandMocks.openLink).toHaveBeenCalledWith({ environmentId: ENV_WIN, input });
+        expect(commandMocks.submitCode).toHaveBeenCalledWith({
+          environmentId: ENV_WIN,
+          input: { ...input, code: "browser-code" },
+        });
+      } finally {
+        open.mockRestore();
+      }
+    },
+  );
 
-    await act(async () => root.render(<Harness environmentId={ENV_MAC} />));
-    expect(latest!.providerAuthOpensHere).toBe(false);
+  it("chooses an account for expired Claude login and retries a failed first sign-in safely", async () => {
+    const failed = makeSwitchState(CLAUDE_ID, { status: "failed", intent: "sign-in" });
+    commandMocks.start.mockResolvedValue({ _tag: "Success", value: failed });
     await act(async () => root.render(<Harness environmentId={ENV_WIN} />));
-    expect(latest!.providerAuthOpensHere).toBe(true);
-    expect(commandMocks.preparedConnection).toHaveBeenLastCalledWith(ENV_WIN);
+    await act(async () => latest!.requestProviderAccountSwitch(CLAUDE_ID, "choose"));
+    expect(latest!.pendingProviderAccountAction).toEqual({
+      instanceId: CLAUDE_ID,
+      surface: "claude",
+    });
+    expect(commandMocks.start).not.toHaveBeenCalled();
+    await act(async () => {
+      latest!.clearPendingProviderAccountSwitch();
+      await latest!.beginProviderAccountSwitch(CLAUDE_ID);
+    });
+    await act(async () => latest!.retryProviderAccountSwitch());
+    expect(latest!.pendingProviderAccountAction).toBeNull();
+    expect(commandMocks.start).toHaveBeenCalledTimes(2);
+    for (const [arg] of commandMocks.start.mock.calls) {
+      expect(arg).toEqual({
+        environmentId: ENV_WIN,
+        input: { instanceId: CLAUDE_ID, intent: "sign-in" },
+      });
+    }
   });
 
   it("does not poll the previous switch ID on the newly selected environment", async () => {
@@ -280,7 +328,10 @@ describe("useChatProviderAccountSwitch", () => {
     await act(async () => {
       latest!.requestProviderAccountSwitch(CODEX_ID);
     });
-    expect(latest!.pendingProviderAccountSwitchInstanceId).toBe(CODEX_ID);
+    expect(latest!.pendingProviderAccountAction).toEqual({
+      instanceId: CODEX_ID,
+      surface: "confirmation",
+    });
 
     let inFlightPromise!: Promise<void>;
     await act(async () => {
@@ -291,7 +342,7 @@ describe("useChatProviderAccountSwitch", () => {
     await act(async () => {
       root.render(<Harness environmentId={ENV_WIN} />);
     });
-    expect(latest!.pendingProviderAccountSwitchInstanceId).toBeNull();
+    expect(latest!.pendingProviderAccountAction).toBeNull();
     expect(latest!.providerAccountSwitch).toBeNull();
 
     // Now the stale ENV_MAC RPC resolves — it must NOT leak into ENV_WIN.

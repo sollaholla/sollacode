@@ -1,15 +1,13 @@
 import { PullRequestThreadDialog } from "../../PullRequestThreadDialog";
 import { ChatOverviewCollapsedToggle, ChatOverviewPanel } from "../../chat/ChatOverviewPanel";
-import { ProviderAccountSwitchConfirmation } from "../../chat/ProviderAccountSwitchConfirmation";
+import { ProviderAccountActionDialog } from "../../chat/ProviderAccountActionDialog";
 import { SwitchUsageLockedThreadsDialog } from "../../chat/SwitchUsageLockedThreadsDialog";
 import { ThreadPreviewMiniPlayer } from "../../preview/ThreadPreviewMiniPlayer";
-import { ProviderApiKeyAccountDialog } from "../../settings/ProviderApiKeyAccounts";
 import { EMPTY_OVERVIEW_SIDE_CHATS, EMPTY_OVERVIEW_TERMINALS } from "../chatViewTypes";
 import type { ChatViewActions } from "../useChatViewActions";
 import type { ChatViewRightPanel } from "../useChatViewRightPanel";
 import type { ChatViewThreadState } from "../useChatViewThreadState";
 import type { ChatViewTimelineState } from "../useChatViewTimelineState";
-import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../../ui/dialog";
 import type { ActiveChatThread } from "./ChatViewHeader";
 
 export interface ChatViewPaneOverlaysProps {
@@ -61,8 +59,8 @@ export function ChatViewPaneOverlays({
     isDraftHeroState,
     turnDiffSummaries,
     gitStatusQuery,
-    pendingProviderAccountSwitchInstanceId,
-    beginProviderAccountSwitch,
+    pendingProviderAccountAction,
+    confirmProviderAccountSwitch,
     clearPendingProviderAccountSwitch,
     visibleProviderStatus,
     activeThreadWorktreePath,
@@ -95,13 +93,8 @@ export function ChatViewPaneOverlays({
     setPendingUsageLockedSwitch,
     resumeUsageLockedChoices,
     applySimilarConfigChoices,
-    pausedAccountPickerInstanceId,
-    closePauseAccountPicker,
     renderUsageClaudeAccounts,
   } = actions;
-  const pausedAccount = providerStatuses.find(
-    (provider) => provider.instanceId === pausedAccountPickerInstanceId,
-  );
 
   return (
     <>
@@ -181,42 +174,16 @@ export function ChatViewPaneOverlays({
         )
       ) : null}
 
-      {pausedAccount ? (
-        <Dialog open onOpenChange={(open) => !open && closePauseAccountPicker()}>
-          <DialogPopup className="max-h-[90dvh] max-w-sm overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Switch Claude account</DialogTitle>
-              <DialogDescription>Choose a login for this chat.</DialogDescription>
-            </DialogHeader>
-            <div className="px-5 pb-5">
-              {renderUsageClaudeAccounts(pausedAccount, closePauseAccountPicker)}
-            </div>
-          </DialogPopup>
-        </Dialog>
-      ) : null}
-
-      {pendingProviderAccountSwitchInstanceId !== null &&
-      providerStatuses.find(
-        (provider) => provider.instanceId === pendingProviderAccountSwitchInstanceId,
-      )?.driver === "deepcode" ? (
-        <ProviderApiKeyAccountDialog
-          environmentId={environmentId}
-          instanceId={pendingProviderAccountSwitchInstanceId}
-          onClose={clearPendingProviderAccountSwitch}
-        />
-      ) : (
-        <ProviderAccountSwitchConfirmation
-          open={pendingProviderAccountSwitchInstanceId !== null}
-          environmentLabel={activeEnvironment?.label ?? null}
-          authenticationPaused={activeProviderAuthenticationPaused}
-          onClose={clearPendingProviderAccountSwitch}
-          onConfirm={() => {
-            const instanceId = pendingProviderAccountSwitchInstanceId;
-            clearPendingProviderAccountSwitch();
-            if (instanceId) void beginProviderAccountSwitch(instanceId);
-          }}
-        />
-      )}
+      <ProviderAccountActionDialog
+        environmentId={environmentId}
+        environmentLabel={activeEnvironment?.label ?? null}
+        pending={pendingProviderAccountAction}
+        providers={providerStatuses}
+        authenticationPaused={activeProviderAuthenticationPaused}
+        onClose={clearPendingProviderAccountSwitch}
+        onConfirm={confirmProviderAccountSwitch}
+        renderClaudeAccounts={renderUsageClaudeAccounts}
+      />
 
       <SwitchUsageLockedThreadsDialog
         open={pendingUsageLockedSwitch !== null && pendingUsageLockedSwitch.threads.length > 0}

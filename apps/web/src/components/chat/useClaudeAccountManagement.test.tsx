@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("~/state/server", () => ({
   serverEnvironment: {
-    updateSettings: "updateSettings",
+    createClaudeAccount: "createClaudeAccount",
   },
 }));
 
@@ -88,7 +88,10 @@ describe("useClaudeAccountManagement", () => {
   });
 
   it("persists a new Claude account to the target environmentId, begins login, and selects it on success", async () => {
-    mocks.persistUpdateSettings.mockResolvedValue({ _tag: "Success", value: undefined });
+    mocks.persistUpdateSettings.mockResolvedValue({
+      _tag: "Success",
+      value: { instanceId: CLAUDE_2 },
+    });
     const beginProviderAccountSwitch = vi.fn(async () => undefined);
     const clearProviderAccountSwitchState = vi.fn();
     const onAccountAddedAndSignedIn = vi.fn();
@@ -102,7 +105,6 @@ describe("useClaudeAccountManagement", () => {
       const loginRef = useRef<PendingClaudeAccountLogin | null>(null);
       controller = useClaudeAccountManagement({
         environmentId: props.environmentId,
-        settings: { providerInstances: {} },
         providerStatuses: props.providerStatuses,
         providerAccountSwitch: props.providerAccountSwitch,
         newClaudeAccountLoginRef: loginRef,
@@ -125,20 +127,13 @@ describe("useClaudeAccountManagement", () => {
     });
 
     await act(async () => {
-      expect(controller.addClaudeAccount()).toBe(true);
+      expect(controller.addClaudeAccount({ preferredModel: "claude-opus-4-6" })).toBe(true);
       expect(controller.addClaudeAccount()).toBe(false);
     });
 
     expect(mocks.persistUpdateSettings).toHaveBeenCalledTimes(1);
-    const call = mocks.persistUpdateSettings.mock.calls[0]?.[0] as {
-      environmentId: EnvironmentId;
-      input: { patch: { providerInstances: Record<string, unknown> } };
-    };
-    expect(call.environmentId).toBe(ENV_MAC);
-    const createdInstanceId = Object.keys(
-      call.input.patch.providerInstances,
-    )[0] as ProviderInstanceId;
-    expect(createdInstanceId).toBeTruthy();
+    expect(mocks.persistUpdateSettings).toHaveBeenCalledWith({ environmentId: ENV_MAC, input: {} });
+    const createdInstanceId = CLAUDE_2;
 
     // Server publishes the new instance -> login starts directly without confirmation.
     const createdProvider: ServerProvider = { ...addedClaude, instanceId: createdInstanceId };
@@ -177,7 +172,7 @@ describe("useClaudeAccountManagement", () => {
         />,
       );
     });
-    expect(onAccountAddedAndSignedIn).toHaveBeenCalledWith(createdInstanceId, "claude-sonnet-4-6");
+    expect(onAccountAddedAndSignedIn).toHaveBeenCalledWith(createdInstanceId, "claude-opus-4-6");
   });
 
   it("ignores stale persist failures after environmentId changes", async () => {
@@ -194,7 +189,6 @@ describe("useClaudeAccountManagement", () => {
       const loginRef = useRef<PendingClaudeAccountLogin | null>(null);
       controller = useClaudeAccountManagement({
         environmentId: props.environmentId,
-        settings: { providerInstances: {} },
         providerStatuses: [baseClaude],
         providerAccountSwitch: null,
         newClaudeAccountLoginRef: loginRef,
@@ -211,7 +205,7 @@ describe("useClaudeAccountManagement", () => {
     await act(async () => {
       controller.addClaudeAccount();
     });
-    expect(controller.addedClaudeAccountId).not.toBeNull();
+    expect(controller.addedClaudeAccountId).toBeNull();
 
     await act(async () => {
       root.render(<Harness environmentId={ENV_WIN} />);
@@ -222,15 +216,13 @@ describe("useClaudeAccountManagement", () => {
     const winPromise = new Promise(() => undefined);
     mocks.persistUpdateSettings.mockReturnValueOnce(winPromise);
     await act(async () => {
-      controller.addClaudeAccount();
+      expect(controller.addClaudeAccount()).toBe(true);
     });
-    const winAddedId = controller.addedClaudeAccountId;
-    expect(winAddedId).not.toBeNull();
 
     await act(async () => {
       resolvePersist({ _tag: "Failure" });
     });
     // The stale ENV_MAC failure must not clear ENV_WIN's in-flight add.
-    expect(controller.addedClaudeAccountId).toBe(winAddedId);
+    expect(controller.addClaudeAccount()).toBe(false);
   });
 });

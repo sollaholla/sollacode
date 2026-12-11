@@ -5,7 +5,6 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 import {
-  CheckIcon,
   LoaderCircleIcon,
   LogInIcon,
   PlusIcon,
@@ -13,7 +12,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { memo, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
@@ -30,17 +29,22 @@ import { Button } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { deriveProviderUsageSummaries, ProviderUsageAccountMeters } from "./ProviderUsageBar";
+import {
+  providerAccountActionSurface,
+  type RequestProviderAccountAction,
+} from "./providerAccountActions";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 
 export interface ProviderAccountSwitcherProps {
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly activeInstanceId: ProviderInstanceId;
   readonly activeSwitch: ProviderAccountSwitchState | null;
-  readonly onSwitchUser: (instanceId: ProviderInstanceId) => void;
+  readonly onSwitchUser: RequestProviderAccountAction;
   /** Where the usage readings shown beside each account were recorded. */
   readonly environmentId?: EnvironmentId;
   /** The composer's model, kept when the other account offers it. */
   readonly activeModel?: string;
+  readonly selectionContext?: string;
   readonly onUseAccount?: (instanceId: ProviderInstanceId, model: string) => void;
   /** Starts login directly: an account with no login has nothing to sign out of. */
   readonly onSignInAccount?: (instanceId: ProviderInstanceId) => void;
@@ -106,163 +110,114 @@ function accountPlan(provider: ServerProvider): string | null {
 function ClaudeAccountRow(props: {
   readonly provider: ServerProvider;
   readonly summary: Parameters<typeof ProviderUsageAccountMeters>[0]["summary"] | undefined;
-  readonly active: boolean;
+  readonly selected: boolean;
   readonly signingIn: boolean;
   readonly duplicateOf: string | null;
-  readonly tabIndex: 0 | -1;
-  readonly radioRef: (node: HTMLButtonElement | null) => void;
-  readonly onRadioFocus: () => void;
-  readonly onRadioKeyDown: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
-  readonly onSelect: () => void;
+  readonly onUse: (() => void) | undefined;
   readonly onShowSignIn: (() => void) | undefined;
-  readonly onSignIn: () => void;
+  readonly onSignIn: (() => void) | undefined;
   readonly onRemove: (() => void) | undefined;
 }) {
   const { provider } = props;
+  const name = accountName(provider);
   const signedIn = provider.auth.status === "authenticated";
   const signedOut = provider.auth.status === "unauthenticated";
-  const plan = accountPlan(provider);
-  const shortPlan = plan
-    ? plan.replace(/^Claude\s+/iu, "").replace(/\s+subscription$/iu, "")
-    : null;
-  const selectable = signedIn && !props.active && !props.signingIn;
-  const reopensSignIn = props.signingIn && props.onShowSignIn !== undefined;
-  const activate = reopensSignIn ? props.onShowSignIn : selectable ? props.onSelect : undefined;
-  const statusLabel = props.active
-    ? "In use"
-    : props.signingIn
-      ? reopensSignIn
-        ? "Finish signing in"
-        : "Signing in"
-      : signedOut
-        ? "Not signed in"
-        : signedIn
-          ? "Signed in"
-          : "Checking sign-in";
-  const radioAriaLabel = [accountName(provider), shortPlan, statusLabel].filter(Boolean).join(", ");
+  const plan = accountPlan(provider)
+    ?.replace(/^Claude\s+/iu, "")
+    .replace(/\s+subscription$/iu, "");
+  const status = props.signingIn
+    ? "Signing in…"
+    : signedOut
+      ? "Signed out"
+      : signedIn
+        ? "Signed in"
+        : "Checking sign-in…";
 
   return (
-    <div
+    <li
       className={cn(
-        "group relative flex flex-col gap-2 rounded-xl border px-3 py-2.5 transition-colors",
-        props.active ? "border-gold-500/40 bg-gold-500/[0.07]" : "border-border/60 bg-muted/20",
-        activate !== undefined && "hover:border-border hover:bg-muted/50",
-        "has-[[role=radio]:focus-visible]:ring-2 has-[[role=radio]:focus-visible]:ring-ring",
+        "flex flex-col gap-2 rounded-xl border px-3 py-2.5",
+        props.selected ? "border-gold-500/40 bg-gold-500/[0.07]" : "border-border/60 bg-muted/20",
       )}
+      data-claude-account={provider.instanceId}
     >
-      {/* Keep the radio control a DOM sibling of secondary actions (reveal,
-          Sign in, Remove) so interactive buttons are never nested inside
-          role="radio". */}
-      <button
-        ref={props.radioRef}
-        type="button"
-        role="radio"
-        aria-checked={props.active}
-        aria-disabled={activate === undefined && !props.active}
-        aria-label={radioAriaLabel}
-        tabIndex={props.tabIndex}
-        data-claude-account={provider.instanceId}
-        onFocus={props.onRadioFocus}
-        onClick={activate}
-        onKeyDown={props.onRadioKeyDown}
-        className={cn(
-          "absolute inset-0 z-0 rounded-[inherit] bg-transparent outline-none",
-          activate !== undefined ? "cursor-pointer" : "cursor-default",
-        )}
-      />
-      {/* An open reveal confirmation makes the row tall; keep the icon by the name. */}
-      <div className="pointer-events-none relative z-10 flex min-w-0 items-center gap-2.5 has-[[role=group]]:items-start">
+      <div className="flex min-w-0 items-start gap-2.5">
         <ProviderInstanceIcon
           driverKind={provider.driver}
-          displayName={accountName(provider)}
+          displayName={name}
           accentColor={provider.accentColor}
           className="size-6 shrink-0"
           iconClassName="size-5"
         />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate text-sm font-medium text-foreground">
-              {accountName(provider)}
-            </span>
-            {shortPlan ? (
-              <span className="shrink-0 rounded-full border border-border/70 px-1.5 py-px text-[10px] leading-tight text-muted-foreground">
-                {shortPlan}
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="max-w-full truncate text-sm font-medium">{name}</span>
+            {plan ? (
+              <span className="rounded-full border border-border/70 px-1.5 text-[10px]">
+                {plan}
               </span>
             ) : null}
+          </div>
+          <span className="text-[11px] text-muted-foreground">
+            {status}
+            {props.selected ? " · Selected" : ""}
           </span>
           {signedIn && provider.auth.email?.trim() && !props.signingIn ? (
-            // Blurred like every account shown in the app; revealing it sits
-            // above the sibling radio hit area without triggering selection.
-            <span className="pointer-events-auto relative z-10 flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-2 self-start">
+            <div className="max-w-full self-start">
               <RedactedSensitiveText
                 value={provider.auth.email}
-                ariaLabel={`Toggle ${accountName(provider)} account visibility`}
+                ariaLabel={`Toggle ${name} account visibility`}
                 revealTooltip="Click to reveal account"
                 hideTooltip="Click to hide account"
                 confirmationMode="inline"
                 confirmationMessage="Show the email? Make sure nobody else can see your screen."
                 className="max-w-full truncate font-sans text-[11px] leading-normal"
               />
-              {props.duplicateOf ? (
-                <span className="shrink-0 text-[11px] text-amber-700 dark:text-amber-400">
-                  same as {props.duplicateOf}
-                </span>
-              ) : null}
+            </div>
+          ) : null}
+          {props.duplicateOf ? (
+            <span className="text-[11px] text-amber-700 dark:text-amber-400">
+              Same as {props.duplicateOf}
             </span>
-          ) : (
-            <span className="truncate text-[11px] text-muted-foreground">
-              {props.signingIn
-                ? reopensSignIn
-                  ? "Finish signing in"
-                  : "Signing in…"
-                : signedOut
-                  ? "Not signed in"
-                  : signedIn
-                    ? "Signed in"
-                    : "Checking sign-in…"}
-            </span>
-          )}
+          ) : null}
         </div>
-        {props.active ? (
-          <CheckIcon className="size-4 shrink-0 text-gold-600 dark:text-gold-400" aria-hidden />
-        ) : props.signingIn ? (
-          <LoaderCircleIcon
-            className="size-4 shrink-0 animate-spin text-muted-foreground"
-            aria-hidden
-          />
-        ) : signedOut || props.onRemove ? (
-          <span className="pointer-events-auto relative z-10 flex shrink-0 items-center gap-1 max-md:gap-1.5">
-            {signedOut ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                className="relative h-6 max-md:min-h-8 border-gold-500/40 px-2 text-[11px] text-foreground hover:bg-gold-500/10 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
-                onClick={props.onSignIn}
-              >
-                Sign in
-              </Button>
-            ) : null}
-            {props.onRemove ? (
-              <button
-                type="button"
-                className="relative flex size-6 max-md:size-8 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
-                aria-label={`Remove ${accountName(provider)}`}
-                title="Remove"
-                onClick={() => props.onRemove?.()}
-              >
-                <XIcon className="size-3.5" aria-hidden />
-              </button>
-            ) : null}
-          </span>
+        {!props.selected && !props.signingIn && props.onRemove ? (
+          <button
+            type="button"
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-9"
+            aria-label={`Remove ${name}`}
+            title="Remove"
+            onClick={props.onRemove}
+          >
+            <XIcon className="size-3.5" aria-hidden />
+          </button>
         ) : null}
       </div>
-      {signedIn && props.summary ? (
-        <div className="pointer-events-none relative z-10">
-          <ProviderUsageAccountMeters summary={props.summary} />
-        </div>
+      {signedIn && props.summary ? <ProviderUsageAccountMeters summary={props.summary} /> : null}
+      {props.signingIn && props.onShowSignIn ? (
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={props.onShowSignIn}
+          aria-label={`Finish signing in to ${name}`}
+        >
+          Finish signing in
+        </Button>
+      ) : !props.signingIn && signedOut && props.onSignIn ? (
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={props.onSignIn}
+          aria-label={`Sign in to ${name}`}
+        >
+          Sign in
+        </Button>
+      ) : !props.signingIn && signedIn && !props.selected && props.onUse ? (
+        <Button size="xs" variant="outline" onClick={props.onUse} aria-label={`Use ${name}`}>
+          Use account
+        </Button>
       ) : null}
-    </div>
+    </li>
   );
 }
 
@@ -278,9 +233,8 @@ export type ClaudeAccountsPanelProps = Omit<ProviderAccountSwitcherProps, "activ
 };
 
 /**
- * Every Claude login with its usage, the one in use checked. Shared by the
- * composer's account button, the paused-chat card and the usage card, so all
- * three switch accounts the same way.
+ * Lists Claude logins and their usage. The selected account and each login’s
+ * authentication status are independent.
  */
 export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
   const persistedByAccountKey = useProviderUsageStore((state) => state.byAccountKey);
@@ -309,32 +263,14 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
   };
   const active = accounts.find((provider) => provider.instanceId === props.activeInstanceId);
   const reauthTarget =
-    active ??
-    (props.reauthInstanceId !== undefined
-      ? accounts.find((provider) => provider.instanceId === props.reauthInstanceId)
-      : undefined);
+    props.reauthInstanceId === undefined
+      ? active
+      : accounts.find((provider) => provider.instanceId === props.reauthInstanceId);
   const [removalId, setRemovalId] = useState<ProviderInstanceId | null>(null);
   const accountToRemove = accounts.find(
     (provider) =>
       provider.instanceId === removalId && provider.instanceId !== props.activeInstanceId,
   );
-  const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  const activeAccountIndex = accounts.findIndex(
-    (provider) => provider.instanceId === props.activeInstanceId,
-  );
-  const [focusedRadioIndex, setFocusedRadioIndex] = useState<number | null>(null);
-  const resolvedTabStopIndex =
-    focusedRadioIndex !== null && focusedRadioIndex >= 0 && focusedRadioIndex < accounts.length
-      ? focusedRadioIndex
-      : activeAccountIndex >= 0
-        ? activeAccountIndex
-        : 0;
-  const moveRadioFocus = (nextIndex: number) => {
-    if (accounts.length === 0) return;
-    const bounded = ((nextIndex % accounts.length) + accounts.length) % accounts.length;
-    setFocusedRadioIndex(bounded);
-    radioRefs.current[bounded]?.focus();
-  };
   return (
     <div className="flex flex-col gap-3" data-claude-accounts-panel>
       <div className="flex items-center justify-between gap-2 px-0.5">
@@ -355,66 +291,61 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
           </button>
         ) : null}
       </div>
-      <div className="flex flex-col gap-1.5" role="radiogroup" aria-label="Claude accounts">
-        {accounts.map((provider, index) => (
-          <ClaudeAccountRow
-            key={provider.instanceId}
-            provider={provider}
-            summary={summaries.find((summary) => summary.provider === provider)}
-            active={provider.instanceId === props.activeInstanceId}
-            signingIn={signingInId === provider.instanceId}
-            duplicateOf={duplicateOf(provider)}
-            tabIndex={index === resolvedTabStopIndex ? 0 : -1}
-            radioRef={(node) => {
-              radioRefs.current[index] = node;
-            }}
-            onRadioFocus={() => setFocusedRadioIndex(index)}
-            onRadioKeyDown={(event) => {
-              if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-                event.preventDefault();
-                moveRadioFocus(index + 1);
-              } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-                event.preventDefault();
-                moveRadioFocus(index - 1);
-              } else if (event.key === "Home") {
-                event.preventDefault();
-                moveRadioFocus(0);
-              } else if (event.key === "End") {
-                event.preventDefault();
-                moveRadioFocus(accounts.length - 1);
-              }
-            }}
-            onShowSignIn={
-              props.onShowAccountSwitch
-                ? () => {
-                    props.close();
-                    props.onShowAccountSwitch?.();
-                  }
-                : undefined
-            }
-            onSelect={() => {
-              const model = accountModel(provider, props.activeModel);
-              props.close();
-              if (model !== undefined) props.onUseAccount?.(provider.instanceId, model);
-            }}
-            onSignIn={() => {
-              props.close();
-              props.onSignInAccount?.(provider.instanceId);
-            }}
-            onRemove={
-              provider.instanceId !== "claudeAgent" && props.onRemoveAccount
-                ? () => {
-                    if (provider.auth.status === "unauthenticated") {
-                      props.onRemoveAccount?.(provider.instanceId);
-                    } else {
-                      setRemovalId(provider.instanceId);
+      {props.selectionContext ? (
+        <p className="px-0.5 text-xs leading-relaxed text-muted-foreground">
+          {props.selectionContext}
+        </p>
+      ) : null}
+      <ul className="flex flex-col gap-1.5" aria-label="Claude accounts">
+        {accounts.map((provider) => {
+          const model = accountModel(provider, props.activeModel);
+          return (
+            <ClaudeAccountRow
+              key={provider.instanceId}
+              provider={provider}
+              summary={summaries.find((summary) => summary.provider === provider)}
+              selected={provider.instanceId === props.activeInstanceId}
+              signingIn={signingInId === provider.instanceId}
+              duplicateOf={duplicateOf(provider)}
+              onShowSignIn={
+                props.onShowAccountSwitch
+                  ? () => {
+                      props.close();
+                      props.onShowAccountSwitch?.();
                     }
-                  }
-                : undefined
-            }
-          />
-        ))}
-      </div>
+                  : undefined
+              }
+              onUse={
+                model !== undefined && props.onUseAccount
+                  ? () => {
+                      props.close();
+                      props.onUseAccount?.(provider.instanceId, model);
+                    }
+                  : undefined
+              }
+              onSignIn={
+                props.onSignInAccount
+                  ? () => {
+                      props.close();
+                      props.onSignInAccount?.(provider.instanceId);
+                    }
+                  : undefined
+              }
+              onRemove={
+                provider.instanceId !== "claudeAgent" && props.onRemoveAccount
+                  ? () => {
+                      if (provider.auth.status === "unauthenticated") {
+                        props.onRemoveAccount?.(provider.instanceId);
+                      } else {
+                        setRemovalId(provider.instanceId);
+                      }
+                    }
+                  : undefined
+              }
+            />
+          );
+        })}
+      </ul>
       <div className="flex flex-col gap-1.5">
         {props.onAddAccount ? (
           <Button
@@ -439,7 +370,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
             disabled={signingInId !== null}
             onClick={() => {
               props.close();
-              props.onSwitchUser(reauthTarget.instanceId);
+              props.onSwitchUser(reauthTarget.instanceId, "reauthenticate");
             }}
           >
             Sign in to {accountName(reauthTarget)} with a different login
@@ -489,7 +420,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
   const isSwitching =
     props.activeSwitch?.instanceId === props.activeInstanceId &&
     activeSwitchStatuses.has(props.activeSwitch.status);
-  const isClaude = activeProvider.driver === "claudeAgent";
+  const isClaude = providerAccountActionSurface(activeProvider, "choose") === "claude";
 
   return (
     <Popover open={open} onOpenChange={setOpen}>

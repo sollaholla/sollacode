@@ -262,8 +262,7 @@ export function buildEnableProviderInstancePatch(
       ...(nextConfig !== undefined ? { config: nextConfig } : {}),
     };
     return {
-      providerInstances: {
-        ...settings.providerInstances,
+      providerInstanceChanges: {
         [instanceId]: nextInstance,
       },
     };
@@ -285,8 +284,7 @@ export function buildEnableProviderInstancePatch(
   // Instance-only drivers (such as Kimi) default to disabled until an explicit
   // instance entry exists.
   return {
-    providerInstances: {
-      ...settings.providerInstances,
+    providerInstanceChanges: {
       [instanceId]: {
         driver,
         enabled: true,

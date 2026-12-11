@@ -199,12 +199,8 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
     // keeps the type boundary honest and guards against any future drift in
     // the slug rules.
     const brandedId = ProviderInstanceId.make(instanceId);
-    const nextMap = {
-      ...settings.providerInstances,
-      [brandedId]: nextInstance,
-    };
     try {
-      updateSettings({ providerInstances: nextMap });
+      updateSettings({ providerInstanceChanges: { [brandedId]: nextInstance } });
       toastManager.add({
         type: "success",
         title: "Provider instance added",

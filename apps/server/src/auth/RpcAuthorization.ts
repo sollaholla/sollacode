@@ -47,6 +47,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverConsumeProviderUsageReset]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverStartProviderAccountSwitch]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverLegacyStartProviderAccountSwitch]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverCreateClaudeAccount]: AuthTerminalOperateScope,
   [WS_METHODS.serverGetProviderAccountSwitch]: AuthOrchestrationReadScope,
   [WS_METHODS.serverOpenProviderAccountSwitchAuthLink]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverSubmitProviderAccountSwitchCode]: AuthOrchestrationOperateScope,
@@ -326,6 +328,7 @@ const PRIVILEGED_ORCHESTRATOR_PATCH_KEYS = new Set<string>([
 export function serverSettingsPatchRequiresTerminalScope(patch: ServerSettingsPatch): boolean {
   if (
     patch.providerInstances !== undefined ||
+    patch.providerInstanceChanges !== undefined ||
     patch.providerApiKeyAccountAction !== undefined ||
     patch.threadModelPolicies !== undefined ||
     patch.archivedThreadAutoDelete !== undefined ||

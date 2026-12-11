@@ -3,7 +3,9 @@ import { isOrchestratorProjectId } from "@t3tools/shared/orchestratorIds";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
+  PROVIDER_DISPLAY_NAMES,
   type EnvironmentId,
+  type ProviderAccountAuthenticationIntent,
   type ProviderAccountSwitchState,
   type ProviderDriverKind,
   type ProviderInstanceId,
@@ -14,7 +16,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { LogInIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useProviderSignInRequestStore } from "../../providerSignInRequestStore";
 import { useListedProjects } from "../../state/entities";
@@ -83,21 +85,19 @@ function SettingsClaudeAccounts(props: {
   readonly signedIn: boolean;
   readonly onSelectAccount: (instanceId: ProviderInstanceId) => void;
 }) {
-  const [open, setOpen] = useState(false);
   const { environmentId, environmentLabel, provider, onSelectAccount } = props;
-  const settings = useEnvironmentSettings(environmentId);
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? EMPTY_PROVIDERS;
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
   const accountSwitch = useChatProviderAccountSwitch({
     environmentId,
-    providerStatuses: open ? providers : EMPTY_PROVIDERS,
-    activeProviderStatus: open ? provider : null,
+    providerStatuses: providers,
+    activeProviderStatus: provider,
+    discoverOtherClaudeAccounts: false,
     newClaudeAccountLoginRef,
   });
   const { addClaudeAccount, removeClaudeAccount } = useClaudeAccountManagement({
     environmentId,
-    settings,
     providerStatuses: providers,
     newClaudeAccountLoginRef,
     providerAccountSwitch: accountSwitch.providerAccountSwitch,
@@ -107,13 +107,17 @@ function SettingsClaudeAccounts(props: {
   });
   const flow = accountSwitch.providerAccountSwitch;
   const showFlow = flow !== null && !accountSwitch.providerAccountSwitchHidden;
-  const pendingId = accountSwitch.pendingProviderAccountSwitchInstanceId;
 
   return (
     <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-foreground">Account</span>
-        <Button type="button" size="sm" variant="outline" onClick={() => setOpen(true)}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => accountSwitch.requestProviderAccountSwitch(provider.instanceId)}
+        >
           <LogInIcon className="size-3.5" />
           {props.signedIn ? "Switch account" : `Sign in to ${provider.displayName}`}
         </Button>
@@ -121,41 +125,29 @@ function SettingsClaudeAccounts(props: {
       <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
         Sign-in runs on {environmentLabel}, where {provider.displayName} is installed.
       </p>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogPopup className="max-h-[90dvh] max-w-sm overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle>Switch Claude account</DialogTitle>
-            <DialogDescription>Choose an account on {environmentLabel}.</DialogDescription>
-          </DialogHeader>
-          <div className="px-5 pb-5">
-            <ClaudeAccountsPanel
-              environmentId={environmentId}
-              providers={providers}
-              activeInstanceId={props.signedIn ? provider.instanceId : null}
-              reauthInstanceId={provider.instanceId}
-              activeSwitch={flow}
-              close={() => setOpen(false)}
-              onUseAccount={(instanceId) => onSelectAccount(instanceId)}
-              onAddAccount={addClaudeAccount}
-              onRemoveAccount={removeClaudeAccount}
-              onSignInAccount={(instanceId) =>
-                void accountSwitch.beginProviderAccountSwitch(instanceId)
-              }
-              onSwitchUser={accountSwitch.requestProviderAccountSwitch}
-              onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
-            />
-          </div>
-        </DialogPopup>
-      </Dialog>
-      <ProviderAccountSwitchConfirmation
-        open={pendingId !== null}
+      <ProviderAccountActionDialog
+        environmentId={environmentId}
         environmentLabel={environmentLabel}
-        authenticationPaused={false}
+        pending={accountSwitch.pendingProviderAccountAction}
+        providers={providers}
         onClose={accountSwitch.clearPendingProviderAccountSwitch}
-        onConfirm={() => {
-          accountSwitch.clearPendingProviderAccountSwitch();
-          if (pendingId !== null) void accountSwitch.beginProviderAccountSwitch(pendingId);
-        }}
+        onConfirm={accountSwitch.confirmProviderAccountSwitch}
+        renderClaudeAccounts={(target, close) => (
+          <ClaudeAccountsPanel
+            environmentId={environmentId}
+            providers={providers}
+            activeInstanceId={provider.instanceId}
+            reauthInstanceId={target.instanceId}
+            activeSwitch={flow}
+            close={close}
+            onUseAccount={(instanceId) => onSelectAccount(instanceId)}
+            onAddAccount={addClaudeAccount}
+            onRemoveAccount={removeClaudeAccount}
+            onSignInAccount={accountSwitch.beginProviderAccountSwitch}
+            onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+            onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
+          />
+        )}
       />
       {showFlow ? (
         <Dialog open onOpenChange={(next) => !next && accountSwitch.dismissProviderAccountSwitch()}>
@@ -182,7 +174,7 @@ function SettingsClaudeAccounts(props: {
                     ? accountSwitch.openProviderAuthenticationLinkHere
                     : undefined
                 }
-                onRetry={() => void accountSwitch.beginProviderAccountSwitch(flow.instanceId)}
+                onRetry={accountSwitch.retryProviderAccountSwitch}
                 onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
               />
             </div>
@@ -204,7 +196,7 @@ function ProviderSettingsNativeSignIn(
   const navigate = useNavigate();
   const requestSignIn = useProviderSignInRequestStore((state) => state.request);
   const [confirmationOpen, setConfirmationOpen] = useState(false);
-  const [flowOpen, setFlowOpen] = useState(false);
+  const [flowOpen, setFlowOpen] = useState<ProviderAccountAuthenticationIntent | null>(null);
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const matchingProject = projects.find(
@@ -261,7 +253,7 @@ function ProviderSettingsNativeSignIn(
             } else if (props.signedIn) {
               setConfirmationOpen(true);
             } else {
-              setFlowOpen(true);
+              setFlowOpen("sign-in");
             }
           }}
         >
@@ -285,10 +277,17 @@ function ProviderSettingsNativeSignIn(
         open={confirmationOpen}
         environmentLabel={environment?.label ?? null}
         authenticationPaused={false}
+        displayName={props.displayName}
+        providerName={
+          props.provider
+            ? (PROVIDER_DISPLAY_NAMES[props.provider.driver] ?? props.provider.driver)
+            : props.driver
+        }
+        instanceId={props.instanceId}
         onClose={() => setConfirmationOpen(false)}
         onConfirm={() => {
           setConfirmationOpen(false);
-          setFlowOpen(true);
+          setFlowOpen("reauthenticate");
         }}
       />
       {flowOpen && environment ? (
@@ -299,21 +298,35 @@ function ProviderSettingsNativeSignIn(
           instanceId={props.instanceId}
           displayName={props.displayName}
           provider={props.provider}
-          onClose={() => setFlowOpen(false)}
+          {...(flowOpen === "reauthenticate"
+            ? {
+                intent: "reauthenticate" as const,
+                onRetryReauthentication: () => {
+                  setFlowOpen(null);
+                  setConfirmationOpen(true);
+                },
+              }
+            : { intent: "sign-in" as const })}
+          onClose={() => setFlowOpen(null)}
         />
       ) : null}
     </div>
   );
 }
 
-export function ProviderSettingsAuthDialog(props: {
-  readonly environmentId: EnvironmentId;
-  readonly environmentLabel: string;
-  readonly instanceId: ProviderInstanceId;
-  readonly displayName: string;
-  readonly provider: ServerProvider | null;
-  readonly onClose: () => void;
-}) {
+export function ProviderSettingsAuthDialog(
+  props: {
+    readonly environmentId: EnvironmentId;
+    readonly environmentLabel: string;
+    readonly instanceId: ProviderInstanceId;
+    readonly displayName: string;
+    readonly provider: ServerProvider | null;
+    readonly onClose: () => void;
+  } & (
+    | { readonly intent?: "sign-in" }
+    | { readonly intent: "reauthenticate"; readonly onRetryReauthentication: () => void }
+  ),
+) {
   const start = useAtomCommand(serverEnvironment.startProviderAccountSwitch, {
     reportFailure: false,
   });
@@ -347,7 +360,7 @@ export function ProviderSettingsAuthDialog(props: {
     setBusy(true);
     const result = await start({
       environmentId: props.environmentId,
-      input: { instanceId: props.instanceId },
+      input: { instanceId: props.instanceId, intent: props.intent ?? "sign-in" },
     });
     if (!mountedRef.current || generation !== generationRef.current) return;
     setBusy(false);
@@ -356,13 +369,21 @@ export function ProviderSettingsAuthDialog(props: {
     } else {
       setFlow(result.value);
     }
-  }, [props.environmentId, props.instanceId, start]);
+  }, [props.environmentId, props.instanceId, props.intent, start]);
 
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
     void begin();
   }, [begin]);
+
+  const retry = () => {
+    if (props.intent === "reauthenticate") {
+      props.onRetryReauthentication();
+    } else {
+      void begin();
+    }
+  };
 
   const activeId = flow && isProviderAccountSwitchActive(flow) ? flow.id : null;
   useEffect(() => {
@@ -455,7 +476,7 @@ export function ProviderSettingsAuthDialog(props: {
               onCancel={() => void actOnFlow("cancel")}
               onDismiss={props.onClose}
               onOpenAuthLink={() => void actOnFlow("open")}
-              onRetry={() => void begin()}
+              onRetry={retry}
               onSubmitAuthCode={(code) => actOnFlow("code", code)}
             />
           ) : (
@@ -467,7 +488,7 @@ export function ProviderSettingsAuthDialog(props: {
                 <Button variant="ghost" onClick={props.onClose}>
                   Close
                 </Button>
-                {!busy ? <Button onClick={() => void begin()}>Try again</Button> : null}
+                {!busy ? <Button onClick={retry}>Try again</Button> : null}
               </div>
             </div>
           )}

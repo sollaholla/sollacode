@@ -125,12 +125,12 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
     // Sorted by name, whatever order the host sent.
     expect(rows).toEqual(["claude_work", "claude_account_2", "claude_account_3"]);
     expect(document.body.textContent).toContain("Max");
-    expect(document.body.textContent).toContain("Not signed in");
+    expect(document.body.textContent).toContain("Signed out");
 
     // The account in use cannot be picked again.
     await clickRow("claude_work");
     expect(onUseAccount).not.toHaveBeenCalled();
-    await clickRow("claude_account_2");
+    await clickButton("Use Claude 2");
     expect(onUseAccount).toHaveBeenCalledWith(signedIn.instanceId, "claude-opus");
 
     await open();
@@ -153,7 +153,8 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
   }
 });
 
-it("keeps role=radio free of nested interactive controls and supports roving tabindex with Arrow/Home/End keys", async () => {
+it("keeps account activation and email reveal on separate native buttons", async () => {
+  const onUseAccount = vi.fn();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const container = document.createElement("div");
   document.body.append(container);
@@ -181,7 +182,7 @@ it("keeps role=radio free of nested interactive controls and supports roving tab
           activeSwitch={null}
           activeModel="claude-opus"
           onSwitchUser={() => undefined}
-          onUseAccount={() => undefined}
+          onUseAccount={onUseAccount}
           onSignInAccount={() => undefined}
           onRemoveAccount={() => undefined}
           onManageAccounts={() => undefined}
@@ -194,83 +195,23 @@ it("keeps role=radio free of nested interactive controls and supports roving tab
     if (!trigger) throw new Error("Missing switcher trigger");
     await act(async () => trigger.click());
 
-    const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    expect(radios).toHaveLength(3);
-
-    // Zero nested buttons or interactive elements inside any role="radio".
-    for (const radio of radios) {
-      expect(radio.tagName).toBe("BUTTON");
-      expect(radio.querySelectorAll("button, a, input, [tabindex]")).toHaveLength(0);
-    }
-
-    // Secondary buttons (reveal, Sign in, Remove) exist as siblings outside role="radio".
-    const revealButtons = [...document.querySelectorAll("button")].filter((button) =>
-      button.getAttribute("aria-label")?.includes("account visibility"),
-    );
-    expect(revealButtons.length).toBeGreaterThanOrEqual(2);
-    for (const button of revealButtons) {
-      expect(button.closest('[role="radio"]')).toBeNull();
-    }
-    const removeButton = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Remove Claude 3"]',
-    );
-    expect(removeButton).not.toBeNull();
-    expect(removeButton?.closest('[role="radio"]')).toBeNull();
-    expect(removeButton?.className).toContain("focus-visible:ring-2");
-    expect(removeButton?.className).toContain("pointer-coarse:after:min-h-10");
-    expect(removeButton?.className).toContain("max-md:size-8");
-    const signInButton = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent?.trim() === "Sign in",
-    );
-    expect(signInButton).not.toBeNull();
-    expect(signInButton?.closest('[role="radio"]')).toBeNull();
-    expect(signInButton?.className).toContain("max-md:min-h-8");
-    expect(signInButton?.className).toContain("pointer-coarse:after:min-h-10");
-    const manageButton = [...document.querySelectorAll("button")].find(
-      (button) => button.textContent?.trim() === "Manage",
-    );
-    expect(manageButton).not.toBeNull();
-    expect(manageButton?.className).toContain("min-h-6");
-    expect(manageButton?.className).toContain("max-md:min-h-8");
-    expect(manageButton?.className).toContain("focus-visible:ring-2");
-    expect(manageButton?.className).toContain("pointer-coarse:after:min-h-10");
-    const switchLoginButton = [...document.querySelectorAll("button")].find((button) =>
-      button.textContent?.includes("with a different login"),
-    );
-    expect(switchLoginButton).not.toBeNull();
-    expect(switchLoginButton?.className).toContain("min-h-6");
-    expect(switchLoginButton?.className).toContain("max-md:min-h-8");
-    expect(switchLoginButton?.className).toContain("focus-visible:ring-2");
-    expect(switchLoginButton?.className).toContain("pointer-coarse:after:min-h-10");
-
-    // Roving tabindex: only the active radio starts with tabIndex=0.
-    expect(radios.map((radio) => radio.tabIndex)).toEqual([0, -1, -1]);
-
-    // ArrowDown, End, Home, ArrowUp move focus and roving tabIndex across radios.
-    await act(async () => {
-      radios[0]!.focus();
-      radios[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    });
-    expect(document.activeElement).toBe(radios[1]);
-    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, 0, -1]);
-
-    await act(async () => {
-      radios[1]!.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
-    });
-    expect(document.activeElement).toBe(radios[2]);
-    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, -1, 0]);
-
-    await act(async () => {
-      radios[2]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
-    });
-    expect(document.activeElement).toBe(radios[0]);
-    expect(radios.map((radio) => radio.tabIndex)).toEqual([0, -1, -1]);
-
-    await act(async () => {
-      radios[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
-    });
-    expect(document.activeElement).toBe(radios[2]);
-    expect(radios.map((radio) => radio.tabIndex)).toEqual([-1, -1, 0]);
+    const list = document.querySelector('ul[aria-label="Claude accounts"]')!;
+    expect(list.querySelectorAll("li")).toHaveLength(3);
+    const row = list.querySelector('[data-claude-account="claude_account_2"]')!;
+    const use = row.querySelector<HTMLButtonElement>('[aria-label="Use Claude 2"]')!;
+    const reveal = row.querySelector<HTMLButtonElement>(
+      '[aria-label="Toggle Claude 2 account visibility"]',
+    )!;
+    expect(use).toBeInstanceOf(HTMLButtonElement);
+    expect(reveal).toBeInstanceOf(HTMLButtonElement);
+    expect(use.contains(reveal)).toBe(false);
+    expect(reveal.contains(use)).toBe(false);
+    expect(use.tabIndex).toBe(0);
+    await act(async () => reveal.click());
+    expect(document.body.textContent).toContain("Show the email?");
+    expect(onUseAccount).not.toHaveBeenCalled();
+    await act(async () => use.click());
+    expect(onUseAccount).toHaveBeenCalledWith(signedIn.instanceId, model.slug);
   } finally {
     await act(async () => root.unmount());
     container.remove();

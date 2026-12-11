@@ -117,8 +117,8 @@ import { useVibeNavigationStore } from "../../vibeStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { usePrimaryEnvironmentId } from "../../state/environments";
-import { ProviderApiKeyAccountDialog } from "../settings/ProviderApiKeyAccounts";
-import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
+import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
+import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
 import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -242,8 +242,21 @@ function sameNullableSelection(left: ModelSelection | null, right: ModelSelectio
   return selectionSignature(left) === selectionSignature(right);
 }
 
+type VibeClaudeAccountTarget =
+  | "builder"
+  | "advisor"
+  | "reviewer"
+  | "release"
+  | "deploy"
+  | "autoIntake";
+
+function roleAccountSelectionContext(role: string, environmentLabel: string | undefined) {
+  return `Choose an account for ${role} on ${environmentLabel ?? "this environment"}. Select Apply to save the draft.`;
+}
+
 function RoleModelCard({
   environmentId,
+  environmentLabel,
   role,
   subtitle,
   icon,
@@ -271,6 +284,7 @@ function RoleModelCard({
   onShowAccountSwitch,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string | undefined;
   readonly role: string;
   readonly subtitle: string;
   readonly icon: ReactNode;
@@ -290,9 +304,9 @@ function RoleModelCard({
   readonly onChangeDraft: (next: ModelSelection | null) => void;
   readonly onApply: () => void;
   readonly onRevert: () => void;
-  readonly onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
+  readonly onSwitchProviderAccount: RequestProviderAccountAction;
   readonly onSignInAccount: (instanceId: ProviderInstanceId) => void;
-  readonly onAddAccount: () => void;
+  readonly onAddAccount: (preferredModel: string) => void;
   readonly onRemoveAccount: (instanceId: ProviderInstanceId) => void;
   readonly onManageAccounts: (() => void) | undefined;
   readonly onShowAccountSwitch: () => void;
@@ -486,7 +500,8 @@ function RoleModelCard({
                 onChangeDraft(nextSelection);
               }}
               onSignInAccount={onSignInAccount}
-              onAddAccount={onAddAccount}
+              onAddAccount={() => onAddAccount(effectiveSelection.model)}
+              selectionContext={roleAccountSelectionContext(role, environmentLabel)}
               onRemoveAccount={onRemoveAccount}
               onManageAccounts={onManageAccounts}
               onShowAccountSwitch={onShowAccountSwitch}
@@ -1100,9 +1115,6 @@ export function VibeBoardPage({
   const createAutoTabRef = useRef<HTMLButtonElement | null>(null);
   const createManualTabRef = useRef<HTMLButtonElement | null>(null);
   const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
-  const pendingClaudeAccountTargetRef = useRef<
-    "builder" | "advisor" | "reviewer" | "release" | "deploy" | "autoIntake"
-  >("builder");
 
   useEffect(() => {
     setDraftBuilder(undefined);
@@ -1286,27 +1298,6 @@ export function VibeBoardPage({
     newClaudeAccountLoginRef,
   });
 
-  const modelPickerSignIn = useCallback(
-    (instanceId: ProviderInstanceId) => {
-      const provider = envProviders.find((entry) => entry.instanceId === instanceId);
-      if (provider?.driver === "claudeAgent" && provider.auth.status === "unauthenticated") {
-        void accountSwitch.beginProviderAccountSwitch(instanceId);
-        return;
-      }
-      accountSwitch.requestProviderAccountSwitch(instanceId);
-    },
-    [
-      accountSwitch.beginProviderAccountSwitch,
-      accountSwitch.requestProviderAccountSwitch,
-      envProviders,
-    ],
-  );
-  const apiKeyAccountSwitchInstanceId = envProviders.find(
-    (provider) =>
-      provider.instanceId === accountSwitch.pendingProviderAccountSwitchInstanceId &&
-      provider.driver === "deepcode",
-  )?.instanceId;
-
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const openProviderSettings = useCallback(() => {
     void navigate({ to: "/settings/providers" });
@@ -1315,9 +1306,7 @@ export function VibeBoardPage({
     primaryEnvironmentId === environmentId ? openProviderSettings : undefined;
 
   const handleClaudeAccountAddedAndSignedIn = useCallback(
-    (instanceId: ProviderInstanceId, model: string) => {
-      const target = pendingClaudeAccountTargetRef.current;
-      pendingClaudeAccountTargetRef.current = "builder";
+    (target: VibeClaudeAccountTarget, instanceId: ProviderInstanceId, model: string) => {
       const nextSelection = createModelSelection(instanceId, model);
       switch (target) {
         case "advisor": {
@@ -1379,22 +1368,23 @@ export function VibeBoardPage({
 
   const claudeAccounts = useClaudeAccountManagement({
     environmentId,
-    settings: environmentSettings,
     providerStatuses: envProviders,
     providerAccountSwitch: accountSwitch.providerAccountSwitch,
     newClaudeAccountLoginRef,
     beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
     clearProviderAccountSwitchState: accountSwitch.clearProviderAccountSwitchState,
-    onAccountAddedAndSignedIn: handleClaudeAccountAddedAndSignedIn,
-    activeModel: effectiveBuilderSelection.model,
   });
 
   const { addClaudeAccount } = claudeAccounts;
   const triggerAddClaudeAccount = useCallback(
-    (target: "builder" | "advisor" | "reviewer" | "release" | "deploy" | "autoIntake") => {
-      if (addClaudeAccount()) pendingClaudeAccountTargetRef.current = target;
+    (target: VibeClaudeAccountTarget, preferredModel: string) => {
+      addClaudeAccount({
+        preferredModel,
+        onSignedIn: (instanceId, model) =>
+          handleClaudeAccountAddedAndSignedIn(target, instanceId, model),
+      });
     },
-    [addClaudeAccount],
+    [addClaudeAccount, handleClaudeAccountAddedAndSignedIn],
   );
 
   const renderUsageClaudeAccounts = useCallback(
@@ -1417,7 +1407,8 @@ export function VibeBoardPage({
         }}
         onSwitchUser={accountSwitch.requestProviderAccountSwitch}
         onSignInAccount={(instanceId) => void accountSwitch.beginProviderAccountSwitch(instanceId)}
-        onAddAccount={() => triggerAddClaudeAccount("builder")}
+        onAddAccount={() => triggerAddClaudeAccount("builder", effectiveBuilderSelection.model)}
+        selectionContext={roleAccountSelectionContext("Builder", config?.environment.label)}
         onRemoveAccount={claudeAccounts.removeClaudeAccount}
         onManageAccounts={manageProviderAccounts}
         onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
@@ -1430,6 +1421,7 @@ export function VibeBoardPage({
       accountSwitch.requestProviderAccountSwitch,
       accountSwitch.showProviderAccountSwitch,
       claudeAccounts.removeClaudeAccount,
+      config?.environment.label,
       effectiveBuilderSelection,
       envProviders,
       environmentId,
@@ -2552,6 +2544,7 @@ export function VibeBoardPage({
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4">
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={config?.environment.label}
                 role="Builder"
                 subtitle="Writes code and implements each item"
                 icon={<HammerIcon className="size-3.5" />}
@@ -2575,11 +2568,11 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftBuilder(undefined)}
-                onSwitchProviderAccount={modelPickerSignIn}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onAddAccount={() => triggerAddClaudeAccount("builder")}
+                onAddAccount={(model) => triggerAddClaudeAccount("builder", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
@@ -2587,6 +2580,7 @@ export function VibeBoardPage({
 
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={config?.environment.label}
                 role="Advisor"
                 subtitle="Guides Builder on start & when grades stall"
                 icon={<CompassIcon className="size-3.5" />}
@@ -2613,11 +2607,11 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftAdvisor(undefined)}
-                onSwitchProviderAccount={modelPickerSignIn}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onAddAccount={() => triggerAddClaudeAccount("advisor")}
+                onAddAccount={(model) => triggerAddClaudeAccount("advisor", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
@@ -2625,6 +2619,7 @@ export function VibeBoardPage({
 
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={config?.environment.label}
                 role="Reviewer"
                 subtitle="Independently grades every submitted round"
                 icon={<ShieldCheckIcon className="size-3.5" />}
@@ -2650,11 +2645,11 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftReviewer(undefined)}
-                onSwitchProviderAccount={modelPickerSignIn}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onAddAccount={() => triggerAddClaudeAccount("reviewer")}
+                onAddAccount={(model) => triggerAddClaudeAccount("reviewer", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
@@ -2662,6 +2657,7 @@ export function VibeBoardPage({
 
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={config?.environment.label}
                 role="Release"
                 subtitle="Audits final merges, conflicts & version tags"
                 icon={<RocketIcon className="size-3.5" />}
@@ -2687,11 +2683,11 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftRelease(undefined)}
-                onSwitchProviderAccount={modelPickerSignIn}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onAddAccount={() => triggerAddClaudeAccount("release")}
+                onAddAccount={(model) => triggerAddClaudeAccount("release", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
@@ -2701,6 +2697,7 @@ export function VibeBoardPage({
             {snapshot?.usesWorktrees ? (
               <RoleModelCard
                 environmentId={environmentId}
+                environmentLabel={config?.environment.label}
                 role="Deploy"
                 subtitle="Runs release deploy workflows & verification"
                 icon={<CloudUploadIcon className="size-3.5" />}
@@ -2726,11 +2723,11 @@ export function VibeBoardPage({
                   })
                 }
                 onRevert={() => setDraftDeploy(undefined)}
-                onSwitchProviderAccount={modelPickerSignIn}
+                onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
                 onSignInAccount={(instanceId) =>
                   void accountSwitch.beginProviderAccountSwitch(instanceId)
                 }
-                onAddAccount={() => triggerAddClaudeAccount("deploy")}
+                onAddAccount={(model) => triggerAddClaudeAccount("deploy", model)}
                 onRemoveAccount={claudeAccounts.removeClaudeAccount}
                 onManageAccounts={manageProviderAccounts}
                 onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
@@ -3735,28 +3732,15 @@ export function VibeBoardPage({
         </DialogContent>
       </Dialog>
 
-      {/* Provider account switch dialogs */}
-      {apiKeyAccountSwitchInstanceId ? (
-        <ProviderApiKeyAccountDialog
-          environmentId={environmentId}
-          instanceId={apiKeyAccountSwitchInstanceId}
-          onClose={accountSwitch.clearPendingProviderAccountSwitch}
-        />
-      ) : (
-        <ProviderAccountSwitchConfirmation
-          open={accountSwitch.pendingProviderAccountSwitchInstanceId !== null}
-          environmentLabel={config?.environment.label ?? null}
-          authenticationPaused={false}
-          onClose={accountSwitch.clearPendingProviderAccountSwitch}
-          onConfirm={() => {
-            const targetId = accountSwitch.pendingProviderAccountSwitchInstanceId;
-            accountSwitch.clearPendingProviderAccountSwitch();
-            if (targetId) {
-              void accountSwitch.beginProviderAccountSwitch(targetId);
-            }
-          }}
-        />
-      )}
+      <ProviderAccountActionDialog
+        environmentId={environmentId}
+        environmentLabel={config?.environment.label ?? null}
+        providers={envProviders}
+        pending={accountSwitch.pendingProviderAccountAction}
+        onClose={accountSwitch.clearPendingProviderAccountSwitch}
+        onConfirm={accountSwitch.confirmProviderAccountSwitch}
+        renderClaudeAccounts={renderUsageClaudeAccounts}
+      />
       {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
         <ProviderAccountSwitchOverlay
           environmentLabel={config?.environment.label}
@@ -3776,13 +3760,7 @@ export function VibeBoardPage({
               ? accountSwitch.openProviderAuthenticationLinkHere
               : undefined
           }
-          onRetry={() => {
-            if (accountSwitch.providerAccountSwitch) {
-              accountSwitch.retryProviderAccountSwitch(
-                accountSwitch.providerAccountSwitch.instanceId,
-              );
-            }
-          }}
+          onRetry={accountSwitch.retryProviderAccountSwitch}
           onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
         />
       ) : null}
@@ -3917,7 +3895,7 @@ export function VibeBoardPage({
                         triggerVariant="outline"
                         triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         triggerAriaLabel="Auto-route model"
-                        onSwitchProviderAccount={modelPickerSignIn}
+                        onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveAutoIntakeSelection,
@@ -3965,7 +3943,10 @@ export function VibeBoardPage({
                         onSignInAccount={(instanceId) =>
                           void accountSwitch.beginProviderAccountSwitch(instanceId)
                         }
-                        onAddAccount={() => triggerAddClaudeAccount("autoIntake")}
+                        onAddAccount={() =>
+                          triggerAddClaudeAccount("autoIntake", effectiveAutoIntakeSelection.model)
+                        }
+                        selectionContext={`Choose an account for Auto-route on ${config?.environment.label ?? "this environment"}. Your selection is saved for this project.`}
                         onRemoveAccount={claudeAccounts.removeClaudeAccount}
                         onManageAccounts={manageProviderAccounts}
                         onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}

@@ -91,10 +91,12 @@ describe("provider setup", () => {
       options: all,
       selection: new Set(all.map((candidate) => candidate.driver).filter((d) => d !== claude)),
     });
-    expect(Object.keys(patch?.providerInstances ?? {})).toEqual([
+    expect(Object.keys(patch?.providerInstanceChanges ?? {})).toEqual([
       defaultInstanceIdForDriver(claude),
     ]);
-    expect(patch?.providerInstances?.[defaultInstanceIdForDriver(claude)]?.enabled).toBe(false);
+    expect(patch?.providerInstanceChanges?.[defaultInstanceIdForDriver(claude)]?.enabled).toBe(
+      false,
+    );
 
     const unchanged = buildProviderSetupEnablementPatch({
       settings: DEFAULT_SERVER_SETTINGS,

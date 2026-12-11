@@ -16,7 +16,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   ServerSettings,
-  type ServerSettingsPatch,
+  ServerSettingsPatch,
 } from "@t3tools/contracts";
 import {
   type ClientSettingsPatch,
@@ -221,7 +221,7 @@ export function applyClientSettingsPatch(patch: ClientSettingsPatch): void {
 
 // ── Key sets for routing patches ─────────────────────────────────────
 
-const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettings.fields));
+const SERVER_SETTINGS_KEYS = new Set<string>(Struct.keys(ServerSettingsPatch.fields));
 
 export function splitEnvironmentSettingsPatch(patch: UnifiedSettingsPatch): {
   serverPatch: ServerSettingsPatch;

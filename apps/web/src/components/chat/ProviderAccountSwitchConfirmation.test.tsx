@@ -27,6 +27,9 @@ it.each(["Primary host", "Remote Windows", null])(
       root.render(
         <ProviderAccountSwitchConfirmation
           open
+          displayName="Work"
+          providerName="Claude"
+          instanceId="claude_work"
           environmentLabel={environmentLabel}
           authenticationPaused={false}
           onConfirm={confirm}
@@ -34,7 +37,11 @@ it.each(["Primary host", "Remote Windows", null])(
         />,
       ),
     );
-    expect(document.body.textContent).toContain("This signs out the current provider account.");
+    expect(document.body.textContent).toContain(
+      "This signs out Work (claude_work) on " + (environmentLabel ?? "the host machine"),
+    );
+    expect(document.body.textContent).toContain("This instance uses Claude.");
+    expect(document.body.textContent).not.toContain("This chat");
     expect(confirm).not.toHaveBeenCalled();
     const buttons = Array.from(document.querySelectorAll("button"));
     await act(async () => buttons.find((button) => button.textContent === "Cancel")!.click());

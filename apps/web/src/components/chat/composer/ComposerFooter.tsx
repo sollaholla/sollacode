@@ -1,3 +1,4 @@
+import type { RequestProviderAccountAction } from "../providerAccountActions";
 import { usePrimaryEnvironmentId } from "../../../state/environments";
 import type {
   ApprovalRequestId,
@@ -307,7 +308,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   onApplySettings: () => void;
   onRevertSettings: () => void;
   onPromoteQueued: () => void;
-  onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
+  onSwitchProviderAccount: RequestProviderAccountAction;
   activeModel: string;
   onUseProviderAccount: (instanceId: ProviderInstanceId, model: string) => void;
   onSignInProviderAccount: (instanceId: ProviderInstanceId) => void;
@@ -426,7 +427,7 @@ export interface ComposerFooterProps {
   activeThreadId: ThreadId | null;
   onOpenModelRestrictions: () => void;
   onProviderModelSelect: (instanceId: ProviderInstanceId, model: string) => void;
-  onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
+  onSwitchProviderAccount: RequestProviderAccountAction;
   showPlanSidebarToggle: boolean;
   interactionMode: ProviderInteractionMode;
   planSidebarLabel: string;
@@ -597,19 +598,7 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
               ? { onManageModelRestrictions: props.onOpenModelRestrictions }
               : {})}
             onInstanceModelChange={props.onProviderModelSelect}
-            onSwitchProviderAccount={(instanceId) => {
-              const provider = props.providerStatuses.find(
-                (entry) => entry.instanceId === instanceId,
-              );
-              if (
-                provider?.driver === "claudeAgent" &&
-                provider.auth.status === "unauthenticated"
-              ) {
-                props.onSignInProviderAccount(instanceId);
-                return;
-              }
-              props.onSwitchProviderAccount(instanceId);
-            }}
+            onSwitchProviderAccount={props.onSwitchProviderAccount}
           />
         )}
 

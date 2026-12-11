@@ -435,8 +435,12 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverStartProviderAccountSwitch,
       concurrency: {
         mode: "singleFlight",
-        key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}`,
+        key: ({ environmentId, input }) => `${environmentId}:${input.instanceId}:${input.intent}`,
       },
+    }),
+    createClaudeAccount: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:create-claude-account",
+      tag: WS_METHODS.serverCreateClaudeAccount,
     }),
     getProviderAccountSwitch: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:get-provider-account-switch",

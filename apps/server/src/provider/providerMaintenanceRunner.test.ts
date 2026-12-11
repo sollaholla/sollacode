@@ -1267,6 +1267,7 @@ describe("providerMaintenanceRunner install auto-enable and detection watchdog",
         ready: Effect.void,
         getSettings: Ref.get(settingsRef),
         getProviderApiKey: () => Effect.succeed(null),
+        createClaudeAccount: Effect.die(new Error("unused in this test")),
         updateSettings: (patch) =>
           Effect.gen(function* () {
             yield* Ref.update(patchesRef, (patches) => [...patches, patch]);
@@ -1358,7 +1359,7 @@ describe("providerMaintenanceRunner install auto-enable and detection watchdog",
         OPENCODE_INSTANCE_ID,
       ),
       {
-        providerInstances: {
+        providerInstanceChanges: {
           [OPENCODE_INSTANCE_ID]: {
             driver: OPENCODE_DRIVER,
             enabled: true,
@@ -1393,7 +1394,7 @@ describe("providerMaintenanceRunner install auto-enable and detection watchdog",
         instanceOnlyId,
       ),
       {
-        providerInstances: {
+        providerInstanceChanges: {
           [instanceOnlyId]: {
             driver: instanceOnlyDriver,
             enabled: true,

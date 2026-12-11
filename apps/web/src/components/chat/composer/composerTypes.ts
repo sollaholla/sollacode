@@ -1,3 +1,4 @@
+import type { RequestProviderAccountAction } from "../providerAccountActions";
 import type {
   ApprovalRequestId,
   EnvironmentId,
@@ -261,7 +262,7 @@ export interface ChatComposerProps {
   ) => void;
   onPushToTalkToggle: () => void;
   activeProviderAccountSwitch: ProviderAccountSwitchState | null;
-  onSwitchProviderAccount: (instanceId: ProviderInstanceId) => void;
+  onSwitchProviderAccount: RequestProviderAccountAction;
   onSignInProviderAccount: (instanceId: ProviderInstanceId) => void;
   onAddProviderAccount: () => void;
   onRemoveProviderAccount: (instanceId: ProviderInstanceId) => void;

@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  ProviderAccountAuthenticationIntent,
   ProviderAccountSwitchState,
   ProviderInstanceId,
   ServerProvider,
@@ -21,6 +22,11 @@ import { serverEnvironment } from "../../state/server";
 import { usePreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { toastManager } from "../ui/toast";
+import {
+  providerAccountActionSurface,
+  type ProviderAccountActionSurface,
+  type RequestProviderAccountAction,
+} from "./providerAccountActions";
 import { chatActionErrorMessage } from "./chatViewHelpers";
 import {
   isProviderAccountSwitchActive,
@@ -30,13 +36,21 @@ import {
 export interface PendingClaudeAccountLogin {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
+  readonly preferredModel: string | null;
+  readonly onSignedIn: ((instanceId: ProviderInstanceId, model: string) => void) | undefined;
 }
 
 export interface UseChatProviderAccountSwitchInput {
   readonly environmentId: EnvironmentId;
   readonly providerStatuses: ReadonlyArray<ServerProvider>;
+  readonly discoverOtherClaudeAccounts?: boolean;
   readonly activeProviderStatus: ServerProvider | null;
   readonly newClaudeAccountLoginRef: RefObject<PendingClaudeAccountLogin | null>;
+}
+
+export interface PendingProviderAccountAction {
+  readonly instanceId: ProviderInstanceId;
+  readonly surface: Exclude<ProviderAccountActionSurface, "sign-in">;
 }
 
 export interface ChatProviderAccountSwitchController {
@@ -44,14 +58,15 @@ export interface ChatProviderAccountSwitchController {
   readonly providerAccountSwitchCancelling: boolean;
   readonly providerAccountSwitchHidden: boolean;
   readonly providerAccountSwitchSubmittingCode: boolean;
-  readonly pendingProviderAccountSwitchInstanceId: ProviderInstanceId | null;
+  readonly pendingProviderAccountAction: PendingProviderAccountAction | null;
   readonly providerAuthOpensHere: boolean;
   readonly beginProviderAccountSwitch: (instanceId: ProviderInstanceId) => Promise<void>;
-  readonly requestProviderAccountSwitch: (instanceId: ProviderInstanceId) => void;
+  readonly requestProviderAccountSwitch: RequestProviderAccountAction;
+  readonly confirmProviderAccountSwitch: () => void;
   readonly clearPendingProviderAccountSwitch: () => void;
   readonly dismissProviderAccountSwitch: () => void;
   readonly clearProviderAccountSwitchState: (dismissedId?: string | null) => void;
-  readonly retryProviderAccountSwitch: (instanceId: ProviderInstanceId) => void;
+  readonly retryProviderAccountSwitch: () => void;
   readonly showProviderAccountSwitch: () => void;
   readonly cancelActiveProviderAccountSwitch: () => Promise<void>;
   readonly submitActiveProviderAuthenticationCode: (code: string) => Promise<boolean>;
@@ -67,7 +82,13 @@ export interface ChatProviderAccountSwitchController {
 export function useChatProviderAccountSwitch(
   input: UseChatProviderAccountSwitchInput,
 ): ChatProviderAccountSwitchController {
-  const { environmentId, providerStatuses, activeProviderStatus, newClaudeAccountLoginRef } = input;
+  const {
+    environmentId,
+    providerStatuses,
+    activeProviderStatus,
+    newClaudeAccountLoginRef,
+    discoverOtherClaudeAccounts = true,
+  } = input;
 
   const startProviderAccountSwitch = useAtomCommand(serverEnvironment.startProviderAccountSwitch, {
     reportFailure: false,
@@ -94,8 +115,8 @@ export function useChatProviderAccountSwitch(
   const [providerAccountSwitchHidden, setProviderAccountSwitchHidden] = useState(false);
   const [providerAccountSwitchSubmittingCode, setProviderAccountSwitchSubmittingCode] =
     useState(false);
-  const [pendingProviderAccountSwitchInstanceId, setPendingProviderAccountSwitchInstanceId] =
-    useState<ProviderInstanceId | null>(null);
+  const [pendingProviderAccountAction, setPendingProviderAccountAction] =
+    useState<PendingProviderAccountAction | null>(null);
   const dismissedProviderAccountSwitchIdRef = useRef<string | null>(null);
   const environmentGenerationRef = useRef(0);
   const [stateEnvironmentId, setStateEnvironmentId] = useState(environmentId);
@@ -117,15 +138,15 @@ export function useChatProviderAccountSwitch(
   // Reset before effects can poll a switch from the previous environment.
   if (stateEnvironmentId !== environmentId) {
     setStateEnvironmentId(environmentId);
-    setPendingProviderAccountSwitchInstanceId(null);
+    setPendingProviderAccountAction(null);
     setProviderAccountSwitch(null);
     setProviderAccountSwitchHidden(false);
     setProviderAccountSwitchCancelling(false);
     setProviderAccountSwitchSubmittingCode(false);
   }
 
-  const beginProviderAccountSwitch = useCallback(
-    async (instanceId: ProviderInstanceId) => {
+  const startProviderAuthentication = useCallback(
+    async (instanceId: ProviderInstanceId, intent: ProviderAccountAuthenticationIntent) => {
       const generation = environmentGenerationRef.current;
       dismissedProviderAccountSwitchIdRef.current = null;
       setProviderAccountSwitchHidden(false);
@@ -133,7 +154,7 @@ export function useChatProviderAccountSwitch(
       setProviderAccountSwitchSubmittingCode(false);
       const result = await startProviderAccountSwitch({
         environmentId,
-        input: { instanceId },
+        input: { instanceId, intent },
       });
       if (!mountedRef.current || environmentGenerationRef.current !== generation) {
         return;
@@ -152,12 +173,38 @@ export function useChatProviderAccountSwitch(
     [environmentId, startProviderAccountSwitch],
   );
 
-  const requestProviderAccountSwitch = useCallback((instanceId: ProviderInstanceId) => {
-    setPendingProviderAccountSwitchInstanceId(instanceId);
-  }, []);
+  const routeProviderAccountAction = useCallback(
+    async (
+      instanceId: ProviderInstanceId,
+      intent: NonNullable<Parameters<RequestProviderAccountAction>[1]>,
+    ) => {
+      const provider = providerStatuses.find((entry) => entry.instanceId === instanceId);
+      if (!provider) return;
+      const surface = providerAccountActionSurface(provider, intent);
+      if (surface === "sign-in") {
+        await startProviderAuthentication(instanceId, "sign-in");
+      } else {
+        setPendingProviderAccountAction({ instanceId, surface });
+      }
+    },
+    [providerStatuses, startProviderAuthentication],
+  );
+  const requestProviderAccountSwitch = useCallback<RequestProviderAccountAction>(
+    (instanceId, intent = "choose") => void routeProviderAccountAction(instanceId, intent),
+    [routeProviderAccountAction],
+  );
+  const beginProviderAccountSwitch = useCallback(
+    (instanceId: ProviderInstanceId) => routeProviderAccountAction(instanceId, "sign-in"),
+    [routeProviderAccountAction],
+  );
+  const confirmProviderAccountSwitch = useCallback(() => {
+    if (pendingProviderAccountAction?.surface !== "confirmation") return;
+    setPendingProviderAccountAction(null);
+    void startProviderAuthentication(pendingProviderAccountAction.instanceId, "reauthenticate");
+  }, [pendingProviderAccountAction, startProviderAuthentication]);
 
   const clearPendingProviderAccountSwitch = useCallback(() => {
-    setPendingProviderAccountSwitchInstanceId(null);
+    setPendingProviderAccountAction(null);
   }, []);
 
   const clearProviderAccountSwitchState = useCallback((dismissedId?: string | null) => {
@@ -170,10 +217,15 @@ export function useChatProviderAccountSwitch(
     setProviderAccountSwitchSubmittingCode(false);
   }, []);
 
-  const retryProviderAccountSwitch = useCallback((instanceId: ProviderInstanceId) => {
-    setProviderAccountSwitch(null);
-    setPendingProviderAccountSwitchInstanceId(instanceId);
-  }, []);
+  const retryProviderAccountSwitch = useCallback(() => {
+    if (!providerAccountSwitch) return;
+    if (providerAccountSwitch.intent === "reauthenticate") {
+      setProviderAccountSwitch(null);
+      requestProviderAccountSwitch(providerAccountSwitch.instanceId, "reauthenticate");
+    } else {
+      requestProviderAccountSwitch(providerAccountSwitch.instanceId, "sign-in");
+    }
+  }, [providerAccountSwitch, requestProviderAccountSwitch]);
 
   /**
    * Service a sign-in asked for from the provider settings route.
@@ -406,6 +458,7 @@ export function useChatProviderAccountSwitch(
 
   const accountSwitchDiscoveryIds = useMemo(() => {
     const ids = activeProviderStatus ? [activeProviderStatus.instanceId] : [];
+    if (!discoverOtherClaudeAccounts) return ids;
     for (const provider of providerStatuses) {
       if (
         provider.enabled &&
@@ -417,7 +470,7 @@ export function useChatProviderAccountSwitch(
       }
     }
     return ids;
-  }, [activeProviderStatus, providerStatuses]);
+  }, [activeProviderStatus, discoverOtherClaudeAccounts, providerStatuses]);
   const accountSwitchDiscoveryKey = accountSwitchDiscoveryIds.join("\0");
   const accountSwitchOwnInstanceId = activeProviderStatus?.instanceId ?? null;
 
@@ -508,10 +561,11 @@ export function useChatProviderAccountSwitch(
     providerAccountSwitchCancelling,
     providerAccountSwitchHidden,
     providerAccountSwitchSubmittingCode,
-    pendingProviderAccountSwitchInstanceId,
+    pendingProviderAccountAction,
     providerAuthOpensHere,
     beginProviderAccountSwitch,
     requestProviderAccountSwitch,
+    confirmProviderAccountSwitch,
     clearPendingProviderAccountSwitch,
     dismissProviderAccountSwitch,
     clearProviderAccountSwitchState,

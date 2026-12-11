@@ -6,7 +6,11 @@ import {
   VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
+  type ModelSelection,
   type ProviderInstanceConfig,
+  type ProviderAccountSwitchState,
+  type ProviderApiKeyAccounts,
+  type ServerSettings,
   type ProjectId,
   type ServerProvider,
   type ThreadId,
@@ -32,6 +36,12 @@ const fixture = vi.hoisted(() => ({
     }
   >(),
   providerInstances: {} as Record<string, ProviderInstanceConfig>,
+  keyAccountsByEnvironment: new Map<string, ServerSettings["providerApiKeyAccounts"]>(),
+  updateProviderSettings: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
+  createClaudeAccount: vi.fn(async (_args?: unknown) => ({
+    _tag: "Success",
+    value: { instanceId: ProviderInstanceId.make("claude_added") },
+  })),
   projects: [] as Array<{
     readonly environmentId: EnvironmentId;
     readonly id: ProjectId;
@@ -40,28 +50,30 @@ const fixture = vi.hoisted(() => ({
     readonly defaultModelSelection: null;
   }>,
   projectThreads: [] as Array<Record<string, unknown>>,
-  updateBoard: vi.fn(async () => ({ _tag: "Success" })),
+  updateBoard: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
   autoTag: vi.fn(async () => ({ _tag: "Success" })),
   autoIntake: vi.fn(async (_args?: unknown) => ({
     _tag: "Success" as const,
     value: { threadId: "thread-intake-1" as ThreadId },
   })),
   createItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" as const })),
-  startProviderAccountSwitch: vi.fn(async (_args?: unknown) => ({
-    _tag: "Success" as const,
-    value: {
-      id: "switch-1",
-      instanceId: ProviderInstanceId.make("codex"),
-      driver: ProviderDriverKind.make("codex"),
-      status: "waiting_for_authentication" as const,
-      message: null,
-      authUrl: "https://example.com/auth",
-      previousAccountLabel: null,
-      currentAccountLabel: null,
-      startedAt: "2026-12-10T12:00:00.000Z",
-      updatedAt: "2026-12-10T12:00:00.000Z",
-    },
-  })),
+  startProviderAccountSwitch: vi.fn(
+    async (_args?: unknown): Promise<{ _tag: "Success"; value: ProviderAccountSwitchState }> => ({
+      _tag: "Success" as const,
+      value: {
+        id: "switch-1",
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: ProviderDriverKind.make("codex"),
+        status: "waiting_for_authentication" as const,
+        message: null,
+        authUrl: "https://example.com/auth",
+        previousAccountLabel: null,
+        currentAccountLabel: null,
+        startedAt: "2026-12-10T12:00:00.000Z",
+        updatedAt: "2026-12-10T12:00:00.000Z",
+      },
+    }),
+  ),
   getProviderAccountSwitch: vi.fn(async () => ({ _tag: "Success" as const, value: null })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   nowMs: Date.parse("2026-12-10T12:00:00.000Z"),
@@ -87,10 +99,19 @@ vi.mock("../../hooks/useNowMinute", () => ({
 }));
 
 vi.mock("../../hooks/useSettings", () => ({
-  useEnvironmentSettings: () => ({
-    providers: {},
-    providerInstances: fixture.providerInstances,
-  }),
+  useEnvironmentSettings: (
+    id: EnvironmentId,
+    select?: (
+      settings: Pick<ServerSettings, "providers" | "providerInstances" | "providerApiKeyAccounts">,
+    ) => unknown,
+  ) => {
+    const settings = {
+      providers: {} as ServerSettings["providers"],
+      providerInstances: fixture.providerInstances,
+      providerApiKeyAccounts: fixture.keyAccountsByEnvironment.get(id) ?? {},
+    };
+    return select ? select(settings) : settings;
+  },
   useUpdateEnvironmentSettings: () => vi.fn(),
 }));
 
@@ -110,6 +131,7 @@ vi.mock("../../state/server", () => ({
     refreshProviders: { _tag: "refreshProviders" },
     consumeProviderUsageReset: { _tag: "consumeProviderUsageReset" },
     updateSettings: { _tag: "updateSettings" },
+    createClaudeAccount: { _tag: "createClaudeAccount" },
     startProviderAccountSwitch: { _tag: "startProviderAccountSwitch" },
     getProviderAccountSwitch: { _tag: "getProviderAccountSwitch" },
     openProviderAccountSwitchAuthLink: { _tag: "openProviderAccountSwitchAuthLink" },
@@ -134,6 +156,8 @@ vi.mock("../../state/vibe", () => ({
 
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: { readonly _tag?: string }) => {
+    if (cmd?._tag === "updateSettings") return fixture.updateProviderSettings;
+    if (cmd?._tag === "createClaudeAccount") return fixture.createClaudeAccount;
     if (cmd?._tag === "updateBoard") return fixture.updateBoard;
     if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
@@ -202,6 +226,8 @@ function makeItem(id: string, status: VibeItem["status"]): VibeItem {
 function makeSnapshot(overrides: {
   readonly status?: "running" | "paused";
   readonly autoDequeue?: boolean;
+  readonly builder?: ModelSelection;
+  readonly reviewer?: ModelSelection;
   readonly items?: ReadonlyArray<VibeItem>;
 }): VibeBoardSnapshot {
   return {
@@ -211,9 +237,9 @@ function makeSnapshot(overrides: {
       maxConcurrentAgents: 2,
       targetGrade: "A",
       maxReviewRounds: 6,
-      modelSelection: null,
+      modelSelection: overrides.builder ?? null,
       advisorModelSelection: null,
-      reviewerModelSelection: null,
+      reviewerModelSelection: overrides.reviewer ?? null,
       releaseModelSelection: null,
       releaseApproval: "manual",
       targetBranch: null,
@@ -279,7 +305,10 @@ describe("VibeBoardPage", () => {
     }
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
     fixture.providerInstances = {};
+    fixture.keyAccountsByEnvironment.clear();
     fixture.updateBoard.mockClear();
+    fixture.updateProviderSettings.mockClear();
+    fixture.createClaudeAccount.mockClear();
     fixture.autoTag.mockClear();
     fixture.autoIntake.mockReset();
     fixture.autoIntake.mockImplementation(async () => ({
@@ -1107,6 +1136,18 @@ describe("VibeBoardPage", () => {
     };
 
     const REMOTE_ENV_ID = "env-remote" as EnvironmentId;
+    const savedKey = (name: string, id: string): ProviderApiKeyAccounts => ({
+      activeAccountId: null,
+      accounts: [{ id, name, credentialId: id, baseUrl: "https://example.com", keySuffix: "1234" }],
+    });
+    fixture.keyAccountsByEnvironment.set(ENV_ID, {
+      [deepCode.instanceId]: savedKey("Local key", "local"),
+    });
+    fixture.keyAccountsByEnvironment.set(REMOTE_ENV_ID, {
+      [deepCode.instanceId]: savedKey("Remote key", "remote"),
+    });
+    const remoteClaude: ServerProvider = { ...claudePrimary, auth: { status: "unauthenticated" } };
+    const remoteDeepCode = { ...deepCode, displayName: "Deep Code Work" };
     fixture.configs = new Map([
       [
         ENV_ID,
@@ -1118,7 +1159,7 @@ describe("VibeBoardPage", () => {
       [
         REMOTE_ENV_ID,
         {
-          providers: [codexProvider, claudePrimary],
+          providers: [codexProvider, remoteClaude, remoteDeepCode],
           environment: { label: "Remote Workstation" },
         },
       ],
@@ -1155,7 +1196,7 @@ describe("VibeBoardPage", () => {
       expect(document.body.textContent).toContain("Sign in to Claude with a different login");
 
       const secondAccount = document.querySelector<HTMLButtonElement>(
-        '[data-claude-account="claude_2"]',
+        '[data-claude-account="claude_2"] button[aria-label="Use Claude 2"]',
       );
       expect(secondAccount).not.toBeNull();
       await act(async () => secondAccount!.click());
@@ -1194,9 +1235,14 @@ describe("VibeBoardPage", () => {
       await clickByText("Sign out and continue");
       expect(fixture.startProviderAccountSwitch).toHaveBeenCalledWith({
         environmentId: ENV_ID,
-        input: { instanceId: codexProvider.instanceId },
+        input: { instanceId: codexProvider.instanceId, intent: "reauthenticate" },
       });
 
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          builder: { instanceId: remoteClaude.instanceId, model: "claude-sonnet-4-6" },
+        }),
+      );
       await render(REMOTE_ENV_ID);
       expect(document.querySelector("[data-provider-account-switch-overlay]")).toBeNull();
       const remoteCodexTrigger = container.querySelector<HTMLButtonElement>(
@@ -1209,7 +1255,154 @@ describe("VibeBoardPage", () => {
       await clickByText("Sign out and continue");
       expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
         environmentId: REMOTE_ENV_ID,
-        input: { instanceId: codexProvider.instanceId },
+        input: { instanceId: codexProvider.instanceId, intent: "reauthenticate" },
+      });
+
+      fixture.startProviderAccountSwitch.mockResolvedValueOnce({
+        _tag: "Success",
+        value: {
+          id: "claude-first-login",
+          message: "Could not sign in",
+          previousAccountLabel: null,
+          currentAccountLabel: null,
+          startedAt: "2026-12-10T12:00:00.000Z",
+          updatedAt: "2026-12-10T12:00:00.000Z",
+          instanceId: remoteClaude.instanceId,
+          driver: remoteClaude.driver,
+          intent: "sign-in",
+          status: "failed",
+          authUrl: null,
+        },
+      });
+      const remoteClaudeTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="claudeAgent"]',
+      )!;
+      await act(async () => remoteClaudeTrigger.click());
+      await clickByText("Switch account");
+      expect(document.body.textContent).toContain("Builder on Remote Workstation");
+      expect(document.querySelector('[data-claude-account="claudeAgent"]')?.textContent).toContain(
+        "Signed out · Selected",
+      );
+      await clickByText("Sign in");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: { instanceId: remoteClaude.instanceId, intent: "sign-in" },
+      });
+      await clickByText("Try again");
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: { instanceId: remoteClaude.instanceId, intent: "sign-in" },
+      });
+      expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
+
+      const remoteKeyTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-provider-usage-compact-driver="deepcode"]',
+      )!;
+      await act(async () => remoteKeyTrigger.click());
+      await clickByText("Switch account");
+      expect(document.body.textContent).toContain(
+        "Deep Code Work (deepcode) on Remote Workstation",
+      );
+      expect(document.body.textContent).toContain("Remote key");
+      expect(document.body.textContent).not.toContain("Local key");
+      await clickByText("Use this key");
+      expect(fixture.updateProviderSettings).toHaveBeenLastCalledWith({
+        environmentId: REMOTE_ENV_ID,
+        input: {
+          patch: {
+            providerApiKeyAccountAction: {
+              action: "select",
+              instanceId: deepCode.instanceId,
+              id: "remote",
+            },
+          },
+        },
+      });
+      // Return to the local board with distinct Builder and Reviewer models.
+      const opus = {
+        slug: "claude-opus-4-6",
+        name: "Opus 4.6",
+        isCustom: false,
+        capabilities: null,
+      };
+      const claudeWithModels = { ...claudePrimary, models: [...claudePrimary.models, opus] };
+      const localConfig = fixture.configs.get(ENV_ID)!;
+      fixture.configs = new Map(fixture.configs).set(ENV_ID, {
+        ...localConfig,
+        providers: [claudeWithModels],
+      });
+      fixture.boardResult = AsyncResult.success(
+        makeSnapshot({
+          builder: { instanceId: claudePrimary.instanceId, model: "claude-sonnet-4-6" },
+          reviewer: { instanceId: claudePrimary.instanceId, model: opus.slug },
+        }),
+      );
+      await render(ENV_ID);
+      const reviewerModel = container.querySelector('[aria-label="Reviewer model"]')!;
+      const reviewerCard = Array.from(container.querySelectorAll("div")).findLast(
+        (element) =>
+          element.contains(reviewerModel) &&
+          element.querySelector('button[aria-label="Provider account and switch-user controls"]'),
+      )!;
+      const reviewerTrigger = reviewerCard.querySelector<HTMLButtonElement>(
+        'button[aria-label="Provider account and switch-user controls"]',
+      )!;
+      await act(async () => reviewerTrigger.click());
+      expect(document.body.textContent).toContain("Reviewer on Studio Mac");
+      await clickByText("Add account");
+      expect(fixture.createClaudeAccount).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {},
+      });
+
+      const addedId = ProviderInstanceId.make("claude_added");
+      fixture.providerInstances = {
+        ...fixture.providerInstances,
+        [addedId]: { driver: claudeWithModels.driver, displayName: "Claude 3", config: {} },
+      };
+      fixture.startProviderAccountSwitch.mockResolvedValueOnce({
+        _tag: "Success",
+        value: {
+          id: "added-account-login",
+          instanceId: addedId,
+          driver: claudeWithModels.driver,
+          status: "succeeded",
+          intent: "sign-in",
+          message: null,
+          authUrl: null,
+          previousAccountLabel: null,
+          currentAccountLabel: null,
+          startedAt: "2026-12-10T12:00:00.000Z",
+          updatedAt: "2026-12-10T12:00:00.000Z",
+        },
+      });
+      fixture.configs = new Map(fixture.configs).set(ENV_ID, {
+        ...localConfig,
+        providers: [
+          claudeWithModels,
+          { ...claudeWithModels, instanceId: addedId, displayName: "Claude 3" },
+        ],
+      });
+      await render(ENV_ID);
+      expect(fixture.startProviderAccountSwitch).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { instanceId: addedId, intent: "sign-in" },
+      });
+      expect(container.querySelector('[aria-label="Reviewer model"]')?.textContent).toContain(
+        "Opus 4.6",
+      );
+      expect(container.querySelector('[aria-label="Builder model"]')?.textContent).toContain(
+        "Sonnet 4.6",
+      );
+      await clickByText("Apply");
+      expect(fixture.updateBoard.mock.calls.at(-1)?.[0]).toMatchObject({
+        environmentId: ENV_ID,
+        input: expect.objectContaining({
+          reviewerModelSelection: expect.objectContaining({
+            instanceId: addedId,
+            model: opus.slug,
+          }),
+        }),
       });
     } finally {
       await unmount();

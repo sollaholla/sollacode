@@ -36,6 +36,7 @@ function makeLayer(overrides?: {
         ready: Effect.void,
         getSettings: Ref.get(ref),
         getProviderApiKey: () => Effect.succeed(null),
+        createClaudeAccount: Effect.die(new Error("unused in this test")),
         updateSettings: (patch) =>
           Effect.gen(function* () {
             const next = yield* Ref.updateAndGet(ref, (current) =>

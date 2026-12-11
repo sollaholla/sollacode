@@ -454,7 +454,9 @@ export function makeAntigravityAccountAuth(config: {
         if (!allowLogout) {
           complete(
             authError(
-              "Antigravity kept the previous session open after sign-out. Try signing out in the host CLI.",
+              input.allowLogout
+                ? "Antigravity kept the previous session open after sign-out. Try signing out in the host CLI."
+                : "Antigravity did not offer first-time sign-in. Use Switch user to replace an existing login.",
             ),
           );
           return;
@@ -589,7 +591,7 @@ export function makeAntigravityAccountAuth(config: {
       yield* reapStaleSollaAgyAuthProcesses({ includeLiveParentAuthProcesses: true }).pipe(
         Effect.ignore,
       );
-      const status = yield* Effect.scoped(attempt(input, true));
+      const status = yield* Effect.scoped(attempt(input, input.allowLogout));
       if (status !== null) return status;
       const fresh = yield* Effect.scoped(attempt(input, false));
       if (fresh === null) return yield* authError("Antigravity did not open its sign-in prompt.");

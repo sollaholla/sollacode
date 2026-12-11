@@ -190,9 +190,7 @@ export function ChatViewTimelinePane({
           onOpenAuthLinkHere={
             providerAuthOpensHere ? openProviderAuthenticationLinkHere : undefined
           }
-          onRetry={() => {
-            retryProviderAccountSwitch(providerAccountSwitch.instanceId);
-          }}
+          onRetry={retryProviderAccountSwitch}
           onSubmitAuthCode={submitActiveProviderAuthenticationCode}
         />
       ) : null}

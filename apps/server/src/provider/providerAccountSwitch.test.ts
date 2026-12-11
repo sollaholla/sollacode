@@ -81,6 +81,71 @@ describe("provider account switch", () => {
     }),
   );
 
+  it.live("rejects sign-in-only when the CLI sees credentials after a signed-out snapshot", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("claude_work");
+      const driver = ProviderDriverKind.make("claudeAgent");
+      const snapshot: ServerProvider = {
+        instanceId,
+        driver,
+        displayName: "Claude Work",
+        enabled: true,
+        installed: true,
+        version: "1.0.0",
+        status: "ready",
+        auth: { status: "unauthenticated" },
+        checkedAt: "2026-12-06T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      };
+      const checked = yield* Deferred.make<void>();
+      const statusOutputs: string[] = [];
+      const service = yield* makeProviderAccountSwitch().pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            Layer.succeed(PtyAdapter, { spawn: () => Effect.die("Login must not start") }),
+            Layer.succeed(ProviderInstanceRegistry, {
+              getInstance: () =>
+                Effect.succeed({
+                  instanceId,
+                  driverKind: driver,
+                  snapshot: { getSnapshot: Effect.succeed(snapshot) },
+                  accountAuth: {
+                    binaryPath: "/usr/bin/printf",
+                    environment: {},
+                    statusArgs: ["already-authenticated"],
+                    logoutArgs: ["unexpected-logout"],
+                    loginArgs: ["unexpected-login"],
+                    parseStatus: (stdout: string) => {
+                      statusOutputs.push(stdout);
+                      return { loggedIn: stdout === "already-authenticated", accountLabel: null };
+                    },
+                  },
+                } as never),
+              listInstances: Effect.succeed([]),
+              listUnavailable: Effect.succeed([]),
+              streamChanges: Stream.empty,
+              subscribeChanges: Effect.die("unused"),
+            }),
+            Layer.succeed(ProviderRegistry, {
+              refreshInstance: () =>
+                Deferred.succeed(checked, undefined).pipe(Effect.as([snapshot])),
+            } as never),
+          ),
+        ),
+      );
+      const started = yield* service.start({ instanceId, intent: "sign-in" });
+      yield* Deferred.await(checked);
+      yield* Effect.yieldNow;
+      const final = yield* service.get({ instanceId, switchId: started.id });
+      expect(statusOutputs).toEqual(["already-authenticated"]);
+      expect(final?.status).toBe("failed");
+      expect(final?.message).toMatch(/already signed in/i);
+    }),
+  );
+
   it.live(
     "recycles warm sessions and refreshes sibling Antigravity instances after switching accounts",
     () =>
@@ -167,7 +232,7 @@ describe("provider account switch", () => {
           ),
         );
 
-        const started = yield* service.start(primaryId);
+        const started = yield* service.start({ instanceId: primaryId, intent: "reauthenticate" });
         yield* Deferred.await(done);
         // Yield once so `updateState(..., { status: "succeeded" })` commits after sibling refresh.
         yield* Effect.yieldNow;

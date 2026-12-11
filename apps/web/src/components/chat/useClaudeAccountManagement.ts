@@ -4,24 +4,21 @@ import type {
   ProviderInstanceId,
   ServerProvider,
 } from "@t3tools/contracts";
-import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
-import { nextClaudeAccountInstance } from "../../providerInstances";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { PendingClaudeAccountLogin } from "./useChatProviderAccountSwitch";
 
 export interface UseClaudeAccountManagementInput {
   readonly environmentId: EnvironmentId;
-  readonly settings: Pick<UnifiedSettings, "providerInstances">;
   readonly providerStatuses: ReadonlyArray<ServerProvider>;
   readonly providerAccountSwitch: ProviderAccountSwitchState | null;
   readonly newClaudeAccountLoginRef: RefObject<PendingClaudeAccountLogin | null>;
   readonly beginProviderAccountSwitch: (instanceId: ProviderInstanceId) => Promise<void>;
   readonly clearProviderAccountSwitchState: (dismissedId?: string | null) => void;
-  readonly onAccountAddedAndSignedIn: (instanceId: ProviderInstanceId, model: string) => void;
+  readonly onAccountAddedAndSignedIn?: PendingClaudeAccountLogin["onSignedIn"];
   readonly activeModel?: string | null;
 }
 
@@ -33,7 +30,6 @@ export interface UseClaudeAccountManagementInput {
 export function useClaudeAccountManagement(input: UseClaudeAccountManagementInput) {
   const {
     environmentId,
-    settings,
     providerStatuses,
     providerAccountSwitch,
     newClaudeAccountLoginRef,
@@ -44,14 +40,12 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
   } = input;
 
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
-  const persistAddClaudeAccount = useAtomCommand(
-    serverEnvironment.updateSettings,
+  const createClaudeAccount = useAtomCommand(
+    serverEnvironment.createClaudeAccount,
     "add Claude account",
   );
   const [pendingAdd, setPendingAdd] = useState<PendingClaudeAccountLogin | null>(null);
-  const pendingAddRef = useRef<PendingClaudeAccountLogin | null>(null);
-  const addedClaudeAccountId =
-    pendingAdd?.environmentId === environmentId ? pendingAdd.instanceId : null;
+  const pendingAddRef = useRef<object | null>(null);
 
   useLayoutEffect(() => {
     setPendingAdd(null);
@@ -61,51 +55,43 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
     };
   }, [environmentId, newClaudeAccountLoginRef]);
 
-  const clearPendingAdd = useCallback((request: PendingClaudeAccountLogin) => {
-    if (pendingAddRef.current !== request) return;
-    pendingAddRef.current = null;
-    setPendingAdd(null);
-  }, []);
-
-  const addClaudeAccount = useCallback(() => {
-    if (pendingAddRef.current !== null) return false;
-    const { instanceId, config } = nextClaudeAccountInstance([
-      ...Object.keys(settings.providerInstances ?? {}),
-      ...providerStatuses.map((provider) => provider.instanceId),
-    ]);
-    const request = { environmentId, instanceId };
-    pendingAddRef.current = request;
-    setPendingAdd(request);
-    void persistAddClaudeAccount({
-      environmentId,
-      input: {
-        patch: {
-          providerInstances: { ...settings.providerInstances, [instanceId]: config },
-        },
-      },
-    }).then((result) => {
-      if (result._tag !== "Success") clearPendingAdd(request);
-    });
-    return true;
-  }, [
-    clearPendingAdd,
-    environmentId,
-    persistAddClaudeAccount,
-    providerStatuses,
-    settings.providerInstances,
-  ]);
+  const addClaudeAccount = useCallback(
+    (options?: {
+      readonly preferredModel?: string | null;
+      readonly onSignedIn?: PendingClaudeAccountLogin["onSignedIn"];
+    }) => {
+      if (pendingAddRef.current !== null) return false;
+      const request = {};
+      pendingAddRef.current = request;
+      void createClaudeAccount({ environmentId, input: {} }).then((result) => {
+        if (pendingAddRef.current !== request) return;
+        if (result._tag !== "Success") {
+          pendingAddRef.current = null;
+          return;
+        }
+        setPendingAdd({
+          environmentId,
+          instanceId: result.value.instanceId,
+          preferredModel: options?.preferredModel ?? activeModel ?? null,
+          onSignedIn: options?.onSignedIn ?? onAccountAddedAndSignedIn,
+        });
+      });
+      return true;
+    },
+    [activeModel, createClaudeAccount, environmentId, onAccountAddedAndSignedIn],
+  );
 
   // Login needs the server to have built the new instance first.
   useEffect(() => {
     if (pendingAdd === null || pendingAdd.environmentId !== environmentId) return;
     if (providerStatuses.some((provider) => provider.instanceId === pendingAdd.instanceId)) {
-      clearPendingAdd(pendingAdd);
+      pendingAddRef.current = null;
+      setPendingAdd(null);
       newClaudeAccountLoginRef.current = pendingAdd;
       void beginProviderAccountSwitch(pendingAdd.instanceId);
     }
   }, [
     beginProviderAccountSwitch,
-    clearPendingAdd,
     environmentId,
     newClaudeAccountLoginRef,
     pendingAdd,
@@ -114,17 +100,21 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
 
   useEffect(() => {
     if (pendingAdd === null) return;
-    const timeoutId = window.setTimeout(() => clearPendingAdd(pendingAdd), 15_000);
+    const request = pendingAddRef.current;
+    const timeoutId = window.setTimeout(() => {
+      if (pendingAddRef.current !== request) return;
+      pendingAddRef.current = null;
+      setPendingAdd(null);
+    }, 15_000);
     return () => window.clearTimeout(timeoutId);
-  }, [clearPendingAdd, pendingAdd]);
+  }, [pendingAdd]);
 
   const removeClaudeAccount = useCallback(
     (instanceId: ProviderInstanceId) => {
-      if (instanceId === "claudeAgent" || !settings.providerInstances?.[instanceId]) return;
-      const { [instanceId]: _removed, ...rest } = settings.providerInstances;
-      updateEnvironmentSettings({ providerInstances: rest });
+      if (instanceId === "claudeAgent") return;
+      updateEnvironmentSettings({ providerInstanceChanges: { [instanceId]: null } });
     },
-    [settings.providerInstances, updateEnvironmentSettings],
+    [updateEnvironmentSettings],
   );
 
   // The first sign-in of an account added from the switcher decides what
@@ -152,16 +142,14 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
     if (account === undefined || account.models.length === 0) return;
     newClaudeAccountLoginRef.current = null;
     const model =
-      account.models.find((candidate) => candidate.slug === activeModel)?.slug ??
+      account.models.find((candidate) => candidate.slug === pendingLogin.preferredModel)?.slug ??
       account.models.find((candidate) => candidate.isDefault === true)?.slug ??
       account.models[0]?.slug;
-    if (model !== undefined) onAccountAddedAndSignedIn(instanceId, model);
+    if (model !== undefined) pendingLogin.onSignedIn?.(instanceId, model);
   }, [
-    activeModel,
     clearProviderAccountSwitchState,
     environmentId,
     newClaudeAccountLoginRef,
-    onAccountAddedAndSignedIn,
     providerAccountSwitch,
     providerStatuses,
     removeClaudeAccount,
@@ -169,7 +157,8 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
 
   return {
     updateEnvironmentSettings,
-    addedClaudeAccountId,
+    addedClaudeAccountId:
+      pendingAdd?.environmentId === environmentId ? pendingAdd.instanceId : null,
     addClaudeAccount,
     removeClaudeAccount,
   };

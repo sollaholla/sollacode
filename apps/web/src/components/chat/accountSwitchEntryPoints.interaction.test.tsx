@@ -9,6 +9,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
+import { ProviderAccountRecoveryButton } from "./ProviderAccountActionDialog";
 import { ClaudeAccountsPanel } from "./ProviderAccountSwitcher";
 import { deriveProviderUsageSummaries, ProviderUsageBadgeDetails } from "./ProviderUsageBar";
 
@@ -147,7 +148,7 @@ it("offers re-auth for reauthInstanceId when the active model is on a non-Claude
   );
   await click("Sign in to Claude 2 with a different login");
   expect(close).toHaveBeenCalledTimes(1);
-  expect(onSwitchUser).toHaveBeenCalledWith(claude.instanceId);
+  expect(onSwitchUser).toHaveBeenCalledWith(claude.instanceId, "reauthenticate");
 });
 
 it("confirms removal of a signed-in secondary Claude account", async () => {
@@ -180,4 +181,19 @@ it("confirms removal of a signed-in secondary Claude account", async () => {
   await act(async () => remove!.click());
   await click("Remove account");
   expect(onRemoveAccount).toHaveBeenCalledExactlyOnceWith(claude.instanceId);
+});
+
+it("offers the Claude chooser from the expired-login action", async () => {
+  const request = vi.fn();
+  await act(async () =>
+    root.render(
+      <ProviderAccountRecoveryButton
+        instanceId={claude.instanceId}
+        providers={[claude]}
+        onRequest={request}
+      />,
+    ),
+  );
+  await click("Choose account");
+  expect(request).toHaveBeenCalledWith(claude.instanceId, "choose");
 });

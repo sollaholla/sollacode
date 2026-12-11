@@ -5,6 +5,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ProviderAccountSwitchState,
 } from "@t3tools/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -16,7 +17,14 @@ const fixture = vi.hoisted(() => ({
   environment: { environmentId: "studio", label: "Studio Mac" },
   providers: [] as ServerProvider[],
   begin: vi.fn(async (_args: unknown) => ({ _tag: "Success", value: null })),
-  get: vi.fn(async () => ({ _tag: "Success", value: null })),
+  get: vi.fn(
+    async (
+      _args: unknown,
+    ): Promise<{ _tag: "Success"; value: ProviderAccountSwitchState | null }> => ({
+      _tag: "Success",
+      value: null,
+    }),
+  ),
 }));
 
 vi.mock("@effect/atom-react", async (importOriginal) => ({
@@ -72,6 +80,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   fixture.providers = [claude, secondary];
   fixture.begin.mockClear();
+  fixture.get.mockReset().mockResolvedValue({ _tag: "Success", value: null });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -116,7 +125,9 @@ it("opens the Settings Claude chooser and selects a saved account without starti
   expect(document.querySelector("[data-claude-accounts-panel]")).not.toBeNull();
   expect(document.body.textContent).toContain("Choose an account on Studio Mac.");
   expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
-  const account = document.querySelector<HTMLButtonElement>('[data-claude-account="claude_2"]');
+  const account = document.querySelector<HTMLButtonElement>(
+    '[data-claude-account="claude_2"] button[aria-label="Use Claude 2"]',
+  );
   expect(account).not.toBeNull();
   await act(async () => account!.click());
   expect(onSelectAccount).toHaveBeenCalledWith(secondary.instanceId);
@@ -132,6 +143,58 @@ it("confirms explicit Claude re-authentication and starts it on the Settings env
   await click("Sign out and continue");
   expect(fixture.begin).toHaveBeenCalledWith({
     environmentId: EnvironmentId.make("studio"),
-    input: { instanceId: claude.instanceId },
+    input: { instanceId: claude.instanceId, intent: "reauthenticate" },
   });
+});
+
+it("rediscovers an active Claude sign-in when provider configuration opens", async () => {
+  const state = {
+    id: "in-progress",
+    instanceId: claude.instanceId,
+    driver: claude.driver,
+    status: "waiting_for_code",
+    intent: "sign-in",
+    message: null,
+    authUrl: "https://example.com/auth",
+    previousAccountLabel: null,
+    currentAccountLabel: null,
+    startedAt: "2026-12-10T12:00:00.000Z",
+    updatedAt: "2026-12-10T12:00:01.000Z",
+  } satisfies ProviderAccountSwitchState;
+  fixture.get.mockResolvedValue({ _tag: "Success", value: state });
+  await render(vi.fn());
+  expect(document.querySelector("[data-claude-accounts-panel]")).toBeNull();
+  expect(document.body.textContent).toContain("Claude sign-in");
+  expect(fixture.begin).not.toHaveBeenCalled();
+});
+
+it("requires fresh confirmation when retrying an explicit native account replacement", async () => {
+  const codex = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+  };
+  await act(async () =>
+    root.render(
+      <ProviderSettingsSignIn
+        command="codex login"
+        displayName="Codex"
+        driver="codex"
+        instanceId={codex.instanceId}
+        supportsAccountSwitch
+        signedIn
+        provider={codex}
+        onSelectClaudeAccount={vi.fn()}
+      />,
+    ),
+  );
+  await click("Switch account");
+  await click("Sign out and continue");
+  expect(fixture.begin).toHaveBeenCalledTimes(1);
+  await click("Try again");
+  expect(document.body.textContent).toContain("Sign out and switch provider account?");
+  expect(fixture.begin).toHaveBeenCalledTimes(1);
+  await click("Sign out and continue");
+  expect(fixture.begin).toHaveBeenCalledTimes(2);
 });

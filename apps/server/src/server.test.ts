@@ -2839,7 +2839,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const wsUrl = yield* getWsServerUrl("/ws");
       const started = yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) =>
-          client[WS_METHODS.serverStartProviderAccountSwitch]({ instanceId }),
+          client[WS_METHODS.serverStartProviderAccountSwitch]({ instanceId, intent: "sign-in" }),
         ),
       );
       const found = yield* Effect.scoped(
@@ -2848,6 +2848,23 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         ),
       );
       assert.equal(found?.id, started.id);
+      assert.equal(found?.intent, "sign-in");
+      const legacy = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverLegacyStartProviderAccountSwitch]({ instanceId }),
+        ),
+      );
+      assert.equal(legacy.id, started.id);
+      assert.equal(legacy.intent, "sign-in");
+      const incompatibleIntent = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverStartProviderAccountSwitch]({
+            instanceId,
+            intent: "reauthenticate",
+          }).pipe(Effect.flip),
+        ),
+      );
+      assert.include(incompatibleIntent.message, "A different sign-in action is in progress");
 
       yield* Effect.scoped(
         withWsRpcClient(wsUrl, (client) =>

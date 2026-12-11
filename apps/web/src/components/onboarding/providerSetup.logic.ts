@@ -4,7 +4,8 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
   type ServerSettings,
-  type UnifiedSettings,
+  type ProviderInstanceConfig,
+  type ServerSettingsPatch,
 } from "@t3tools/contracts";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 
@@ -147,29 +148,25 @@ export function buildProviderSetupEnablementPatch(input: {
   readonly settings: ProviderSettingsSlice;
   readonly options: ReadonlyArray<ProviderSetupOption>;
   readonly selection: ReadonlySet<ProviderDriverKind>;
-}): Partial<UnifiedSettings> | null {
-  let current: ProviderSettingsSlice = input.settings;
-  let changed = false;
+}): ServerSettingsPatch | null {
+  let providers: ServerSettingsPatch["providers"];
+  const providerInstanceChanges: Record<string, ProviderInstanceConfig> = {};
   for (const option of input.options) {
-    const instance = effectiveInstance(current, option.driver);
+    const instance = effectiveInstance(input.settings, option.driver);
     const enabled = input.selection.has(option.driver);
     if ((instance.enabled ?? true) === enabled) continue;
     const patch = buildProviderInstanceUpdatePatch({
-      settings: current,
       instanceId: option.instanceId,
       instance: { ...instance, enabled },
       driver: option.driver,
       isDefault: true,
     });
-    current = {
-      providers: patch.providers ?? current.providers,
-      providerInstances: patch.providerInstances ?? current.providerInstances,
-    };
-    changed = true;
+    if (patch.providers) providers = Object.assign(providers ?? {}, patch.providers);
+    providerInstanceChanges[option.instanceId] = { ...instance, enabled };
   }
-  return changed
-    ? { providers: current.providers, providerInstances: current.providerInstances }
-    : null;
+  return Object.keys(providerInstanceChanges).length === 0
+    ? null
+    : { ...(providers ? { providers } : {}), providerInstanceChanges };
 }
 
 /** What a selected provider still needs, in the order a person resolves it. */

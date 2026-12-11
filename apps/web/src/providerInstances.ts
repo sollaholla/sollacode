@@ -382,22 +382,3 @@ export function resolveProviderDriverKindForInstanceSelection(
   }
   return undefined;
 }
-
-/**
- * The next free Claude login: an instance whose private config folder holds its
- * own credentials while sharing conversations with the other Claude logins.
- */
-export function nextClaudeAccountInstance(existingInstanceIds: ReadonlyArray<string>) {
-  const taken = new Set(existingInstanceIds);
-  let number = 2;
-  while (taken.has(`claude_account_${number}`)) number += 1;
-  const instanceId = ProviderInstanceId.make(`claude_account_${number}`);
-  return {
-    instanceId,
-    config: {
-      driver: ProviderDriverKind.make("claudeAgent"),
-      displayName: `Claude ${number}`,
-      config: { shadowHomePath: `~/.claude-accounts/${instanceId}` },
-    },
-  };
-}

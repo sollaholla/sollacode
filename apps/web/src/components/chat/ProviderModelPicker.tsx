@@ -1,3 +1,4 @@
+import type { RequestProviderAccountAction } from "./providerAccountActions";
 import {
   type EnvironmentId,
   type ProviderInstanceId,
@@ -61,7 +62,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   environmentId?: EnvironmentId;
   /** Opens the provider's account screen from the picker's empty-pane notice. */
   onManageModelRestrictions?: () => void;
-  onSwitchProviderAccount?: (instanceId: ProviderInstanceId) => void;
+  onSwitchProviderAccount?: RequestProviderAccountAction;
   /**
    * The instance currently selected in the composer. Drives the trigger
    * icon, label and the default-highlighted combobox row.

@@ -930,11 +930,15 @@ export const ProviderAccountSwitchStatus = Schema.Literals([
 ]);
 export type ProviderAccountSwitchStatus = typeof ProviderAccountSwitchStatus.Type;
 
+export const ProviderAccountAuthenticationIntent = Schema.Literals(["sign-in", "reauthenticate"]);
+export type ProviderAccountAuthenticationIntent = typeof ProviderAccountAuthenticationIntent.Type;
+
 export const ProviderAccountSwitchState = Schema.Struct({
   id: TrimmedNonEmptyString,
   instanceId: ProviderInstanceId,
   driver: ProviderDriverKind,
   status: ProviderAccountSwitchStatus,
+  intent: Schema.optionalKey(ProviderAccountAuthenticationIntent),
   startedAt: IsoDateTime,
   updatedAt: IsoDateTime,
   authUrl: Schema.NullOr(Schema.String),

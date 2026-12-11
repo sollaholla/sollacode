@@ -1,3 +1,4 @@
+import type { RequestProviderAccountAction } from "./providerAccountActions";
 import {
   type EnvironmentId,
   type ProviderInstanceId,
@@ -152,7 +153,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
   /** Where the usage readings shown above each account's models were recorded. */
   environmentId?: EnvironmentId;
   /** Opens the provider's account screen. Absent where there is nowhere to send them. */
-  onSwitchProviderAccount?: (instanceId: ProviderInstanceId) => void;
+  onSwitchProviderAccount?: RequestProviderAccountAction;
   /** Opens the thread's model restrictions. Renders the footer link when set. */
   onManageModelRestrictions?: () => void;
 }) {
@@ -799,7 +800,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     className="mt-3 inline-flex items-center font-medium text-primary text-xs hover:underline"
                     onClick={() => {
                       props.onRequestClose?.();
-                      props.onSwitchProviderAccount?.(selectedInstanceId);
+                      props.onSwitchProviderAccount?.(selectedInstanceId, "sign-in");
                     }}
                   >
                     {emptyPaneNotice.action.label}

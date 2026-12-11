@@ -38,6 +38,7 @@ import {
   HostRepairStartResult,
   ProviderAccountSwitchError,
   ProviderAccountSwitchState,
+  ProviderAccountAuthenticationIntent,
   ProviderUsageResetError,
   ProviderUsageResetInput,
   ProviderUsageResetResult,
@@ -129,11 +130,29 @@ export const WsServerConsumeProviderUsageResetRpc = Rpc.make(
 export const WsServerStartProviderAccountSwitchRpc = Rpc.make(
   WS_METHODS.serverStartProviderAccountSwitch,
   {
+    payload: Schema.Struct({
+      instanceId: ProviderInstanceId,
+      intent: ProviderAccountAuthenticationIntent,
+    }),
+    success: ProviderAccountSwitchState,
+    error: Schema.Union([ProviderAccountSwitchError, EnvironmentAuthorizationError]),
+  },
+);
+
+export const WsServerLegacyStartProviderAccountSwitchRpc = Rpc.make(
+  WS_METHODS.serverLegacyStartProviderAccountSwitch,
+  {
     payload: Schema.Struct({ instanceId: ProviderInstanceId }),
     success: ProviderAccountSwitchState,
     error: Schema.Union([ProviderAccountSwitchError, EnvironmentAuthorizationError]),
   },
 );
+
+export const WsServerCreateClaudeAccountRpc = Rpc.make(WS_METHODS.serverCreateClaudeAccount, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({ instanceId: ProviderInstanceId }),
+  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+});
 
 export const WsServerGetProviderAccountSwitchRpc = Rpc.make(
   WS_METHODS.serverGetProviderAccountSwitch,

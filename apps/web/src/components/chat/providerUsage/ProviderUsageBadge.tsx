@@ -9,6 +9,7 @@ import { useLatestRef } from "~/hooks/useLatestRef";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { isProviderUsageRefreshEligible } from "../../settings/providerUsageRefresh";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
+import { providerAccountActionSurface } from "../providerAccountActions";
 import { ProviderInstanceIcon } from "../ProviderInstanceIcon";
 import { ProviderUsageDetails } from "./ProviderUsageDetails";
 import { UsageWindowElapsedOverlay, useMinuteTick } from "./UsageWindowMeters";
@@ -102,7 +103,10 @@ export function ProviderUsageBadgeDetails(props: {
     }
   };
 
-  const renderAccounts = provider.driver === "claudeAgent" ? props.renderAccounts : undefined;
+  const renderAccounts =
+    providerAccountActionSurface(provider, "choose") === "claude"
+      ? props.renderAccounts
+      : undefined;
   if (renderAccounts && accountsOpen) {
     return (
       <div

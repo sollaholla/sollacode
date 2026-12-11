@@ -494,7 +494,6 @@ export function ProviderSettingsPanel() {
   ) => {
     updateSettings(
       buildProviderInstanceUpdatePatch({
-        settings,
         instanceId: row.instanceId,
         instance: next,
         driver: row.driver,
@@ -506,7 +505,7 @@ export function ProviderSettingsPanel() {
 
   const deleteProviderInstance = (id: ProviderInstanceId) => {
     updateSettings({
-      providerInstances: withoutProviderInstanceKey(settings.providerInstances, id),
+      providerInstanceChanges: { [id]: null },
       providerModelPreferences: withoutProviderInstanceKey(settings.providerModelPreferences, id),
       favorites: withoutProviderInstanceFavorites(settings.favorites ?? [], id),
     });
@@ -567,10 +566,9 @@ export function ProviderSettingsPanel() {
     if (defaultLegacyProvider === undefined) return;
     updateSettings({
       providers: {
-        ...settings.providers,
         [driverKind]: defaultLegacyProvider,
       } as typeof settings.providers,
-      providerInstances: withoutProviderInstanceKey(settings.providerInstances, defaultInstanceId),
+      providerInstanceChanges: { [defaultInstanceId]: null },
       providerModelPreferences: withoutProviderInstanceKey(
         settings.providerModelPreferences,
         defaultInstanceId,

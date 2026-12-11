@@ -182,7 +182,6 @@ export function useChatViewProviderAccountActions(
   const { updateEnvironmentSettings, addedClaudeAccountId, addClaudeAccount, removeClaudeAccount } =
     useClaudeAccountManagement({
       environmentId,
-      settings,
       providerStatuses,
       providerAccountSwitch,
       newClaudeAccountLoginRef,
@@ -203,7 +202,7 @@ export function useChatViewProviderAccountActions(
       readonly activeModel: string | null;
       readonly reauthInstanceId?: ProviderInstanceId;
       readonly onUseAccount: (instanceId: ProviderInstanceId, model: string) => void;
-      readonly onSwitchUser: (instanceId: ProviderInstanceId) => void;
+      readonly onSwitchUser: typeof requestProviderAccountSwitch;
       readonly close: () => void;
     }) => (
       <ClaudeAccountsPanel

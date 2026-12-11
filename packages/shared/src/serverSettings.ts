@@ -229,6 +229,16 @@ export function applyServerSettingsPatch(
     ...(automaticGitFetchInterval !== undefined ? { automaticGitFetchInterval } : {}),
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
   };
+  const changedProviderInstances =
+    patch.providerInstanceChanges === undefined
+      ? undefined
+      : new Map(Object.entries(nextWithReplacementsBase.providerInstances));
+  if (changedProviderInstances && patch.providerInstanceChanges) {
+    for (const [instanceId, config] of Object.entries(patch.providerInstanceChanges)) {
+      if (config === null) changedProviderInstances.delete(instanceId);
+      else changedProviderInstances.set(instanceId, config);
+    }
+  }
   const normalizedBackgroundActivity = normalizeBackgroundActivitySettings(
     nextWithReplacementsBase.backgroundActivity,
   );
@@ -237,6 +247,9 @@ export function applyServerSettingsPatch(
   );
   const nextWithReplacements = {
     ...nextWithReplacementsBase,
+    ...(changedProviderInstances === undefined
+      ? {}
+      : { providerInstances: Object.fromEntries(changedProviderInstances) }),
     backgroundActivity: normalizedBackgroundActivity,
     automaticGitFetchInterval: resolvedBackgroundActivity.automaticGitFetchInterval,
     providerHealthRefreshInterval: resolvedBackgroundActivity.providerHealthRefreshInterval,

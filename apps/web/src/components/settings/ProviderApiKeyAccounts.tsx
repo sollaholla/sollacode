@@ -414,6 +414,8 @@ export function ProviderApiKeyAccountsSettings(props: {
 
 export function ProviderApiKeyAccountDialog(props: {
   readonly environmentId: EnvironmentId;
+  readonly environmentLabel: string;
+  readonly displayName: string;
   readonly instanceId: ProviderInstanceId;
   readonly onClose: () => void;
 }) {
@@ -427,7 +429,10 @@ export function ProviderApiKeyAccountDialog(props: {
       <DialogPopup className="max-h-[min(85dvh,48rem)] overflow-y-auto">
         <DialogHeader className="pb-0">
           <DialogTitle>Switch Deep Code account</DialogTitle>
-          <DialogDescription>Choose a saved API key or add an account.</DialogDescription>
+          <DialogDescription>
+            Choose a key for {props.displayName} ({props.instanceId}) on {props.environmentLabel}.
+            New work on this provider instance will use that key.
+          </DialogDescription>
         </DialogHeader>
         {/* The view is unpadded by design - inside the provider card its parent
             already pads it - so the dialog supplies its own gutters. Without
