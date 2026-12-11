@@ -17,13 +17,14 @@ import {
 import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
 import {
   CheckIcon,
+  ChevronUpIcon,
   PencilIcon,
   RotateCcwIcon,
   SlidersHorizontalIcon,
   TagIcon,
   XIcon,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type RefObject } from "react";
 
 import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
@@ -116,6 +117,9 @@ export function VibeTagFilterBar({
   filter,
   onChangeFilter,
   onOpenManageTags,
+  desktopOpen,
+  onDesktopOpenChange,
+  desktopToggleRef,
   mobilePopupOpen,
   onMobilePopupOpenChange,
 }: {
@@ -128,6 +132,9 @@ export function VibeTagFilterBar({
   readonly filter: VibeTagFilterState;
   readonly onChangeFilter: (next: VibeTagFilterState) => void;
   readonly onOpenManageTags?: (() => void) | undefined;
+  readonly desktopOpen?: boolean;
+  readonly onDesktopOpenChange?: (open: boolean) => void;
+  readonly desktopToggleRef?: RefObject<HTMLButtonElement | null>;
   readonly mobilePopupOpen?: boolean;
   readonly onMobilePopupOpenChange?: (open: boolean) => void;
 }) {
@@ -137,6 +144,19 @@ export function VibeTagFilterBar({
   const filterDoneRef = useRef<HTMLButtonElement>(null);
   const editTriggerRef = useRef<HTMLButtonElement>(null);
   const desktopFilterRef = useRef<HTMLDivElement>(null);
+  const standaloneToggleRef = useRef<HTMLButtonElement>(null);
+  const [uncontrolledDesktopOpen, setUncontrolledDesktopOpen] = useState(false);
+  const isDesktopControlled = desktopOpen !== undefined;
+  const isDesktopOpen = isDesktopControlled ? desktopOpen : uncontrolledDesktopOpen;
+  const setDesktopOpen = (next: boolean) => {
+    if (isDesktopControlled) {
+      onDesktopOpenChange?.(next);
+    } else {
+      setUncontrolledDesktopOpen(next);
+    }
+  };
+  const resolveDesktopToggleElement = () =>
+    desktopToggleRef?.current ?? standaloneToggleRef.current;
   const [editing, setEditing] = useState<EditableTagTarget | null>(null);
   const [nameDraft, setNameDraft] = useState("");
   const [colorDraft, setColorDraft] = useState<VibeTagColor | null>(null);
@@ -206,6 +226,67 @@ export function VibeTagFilterBar({
     counts.typeEntries.length > 0 ||
     counts.customEntries.length > 0;
   const activeFilter = hasActiveVibeTagFilter(filter);
+  const customDisplayByLower = useMemo(
+    () => new Map(counts.customEntries.map((entry) => [entry.lower, entry.display])),
+    [counts.customEntries],
+  );
+  const activeFilterChips = useMemo(() => {
+    const chips: Array<{
+      readonly id: string;
+      readonly label: string;
+      readonly badgeClassName: string;
+      readonly isLegacy?: boolean;
+      readonly onRemove: () => void;
+    }> = [];
+
+    for (const priority of VIBE_ITEM_PRIORITIES) {
+      if (!filter.priorities.has(priority)) continue;
+      const presentation = resolvePriorityPresentation(priority, tagStyles);
+      chips.push({
+        id: `priority:${priority}`,
+        label: presentation.label,
+        badgeClassName: presentation.badgeClassName,
+        onRemove: () => {
+          const next = new Set(filter.priorities);
+          next.delete(priority);
+          onChangeFilter({ ...filter, priorities: next });
+        },
+      });
+    }
+
+    for (const itemType of VIBE_ITEM_TYPES) {
+      if (!filter.types.has(itemType)) continue;
+      const presentation = resolveItemTypePresentation(itemType, tagStyles);
+      chips.push({
+        id: `type:${itemType}`,
+        label: presentation.label,
+        badgeClassName: presentation.badgeClassName,
+        onRemove: () => {
+          const next = new Set(filter.types);
+          next.delete(itemType);
+          onChangeFilter({ ...filter, types: next });
+        },
+      });
+    }
+
+    for (const lower of filter.tags) {
+      const display = (customDisplayByLower.get(lower) ?? lower) as VibeTag;
+      const presentation = resolveCustomTagPresentation(display, tagStyles);
+      chips.push({
+        id: `tag:${lower}`,
+        label: display,
+        badgeClassName: presentation.badgeClassName,
+        isLegacy: !allowedTagSet.has(lower),
+        onRemove: () => {
+          const next = new Set(filter.tags);
+          next.delete(lower);
+          onChangeFilter({ ...filter, tags: next });
+        },
+      });
+    }
+
+    return chips;
+  }, [allowedTagSet, customDisplayByLower, filter, onChangeFilter, tagStyles]);
 
   if (!anyTagsPresent && !activeFilter) return null;
 
@@ -337,6 +418,15 @@ export function VibeTagFilterBar({
   );
   const activeCount = activeVibeTagFilterCount(filter);
 
+  const handleClearFilters = (returnFocusToToggle = false) => {
+    onChangeFilter(EMPTY_VIBE_TAG_FILTER);
+    if (returnFocusToToggle) {
+      queueMicrotask(() => {
+        resolveDesktopToggleElement()?.focus();
+      });
+    }
+  };
+
   const renderPriorityPill = (entry: (typeof counts.priorityEntries)[number], inPopup: boolean) => {
     const { key, count, presentation } = entry;
     const selected = filter.priorities.has(key);
@@ -344,7 +434,7 @@ export function VibeTagFilterBar({
       <div
         key={`priority:${key}`}
         className={cn(
-          "inline-flex min-w-0 max-w-full items-center rounded-full border text-[11px] font-medium transition-opacity",
+          "group/pill inline-flex min-w-0 max-w-full items-center rounded-full border text-[11px] font-medium transition-opacity",
           presentation.badgeClassName,
           selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
           activeFilter && !selected && "opacity-55 hover:opacity-95",
@@ -355,7 +445,7 @@ export function VibeTagFilterBar({
           aria-pressed={selected}
           onClick={() => togglePriority(key)}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-l-full pl-2.5 pr-1.5 text-left",
+            "inline-flex min-w-0 items-center gap-1.5 rounded-l-full pl-2.5 pr-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
             inPopup ? "py-1" : "py-0.5",
           )}
         >
@@ -379,11 +469,13 @@ export function VibeTagFilterBar({
             })
           }
           className={cn(
-            "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
-            inPopup ? "py-1" : "py-0.5",
+            "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
+            inPopup
+              ? "py-1 opacity-60 hover:opacity-100"
+              : "py-0.5 opacity-40 group-hover/pill:opacity-95 hover:opacity-100 pointer-coarse:opacity-75",
           )}
         >
-          <PencilIcon className="size-2.5" />
+          <PencilIcon className="size-2.5" aria-hidden="true" />
         </button>
       </div>
     );
@@ -396,7 +488,7 @@ export function VibeTagFilterBar({
       <div
         key={`type:${key}`}
         className={cn(
-          "inline-flex min-w-0 max-w-full items-center rounded-full border text-[11px] font-medium transition-opacity",
+          "group/pill inline-flex min-w-0 max-w-full items-center rounded-full border text-[11px] font-medium transition-opacity",
           presentation.badgeClassName,
           selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
           activeFilter && !selected && "opacity-55 hover:opacity-95",
@@ -407,7 +499,7 @@ export function VibeTagFilterBar({
           aria-pressed={selected}
           onClick={() => toggleType(key)}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-l-full pl-2.5 pr-1.5 text-left",
+            "inline-flex min-w-0 items-center gap-1.5 rounded-l-full pl-2.5 pr-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
             inPopup ? "py-1" : "py-0.5",
           )}
         >
@@ -431,11 +523,13 @@ export function VibeTagFilterBar({
             })
           }
           className={cn(
-            "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
-            inPopup ? "py-1" : "py-0.5",
+            "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
+            inPopup
+              ? "py-1 opacity-60 hover:opacity-100"
+              : "py-0.5 opacity-40 group-hover/pill:opacity-95 hover:opacity-100 pointer-coarse:opacity-75",
           )}
         >
-          <PencilIcon className="size-2.5" />
+          <PencilIcon className="size-2.5" aria-hidden="true" />
         </button>
       </div>
     );
@@ -455,7 +549,7 @@ export function VibeTagFilterBar({
       <div
         key={`tag:${lower}`}
         className={cn(
-          "inline-flex min-w-0 max-w-full items-center rounded-full border text-[11px] font-medium transition-opacity",
+          "group/pill inline-flex min-w-0 max-w-full items-center rounded-full border text-[11px] font-medium transition-opacity",
           presentation.badgeClassName,
           isLegacy && "border-dashed",
           selected && "ring-2 ring-primary/60 ring-offset-1 ring-offset-background",
@@ -468,7 +562,7 @@ export function VibeTagFilterBar({
           aria-pressed={selected}
           onClick={() => toggleCustomTag(lower)}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-l-full pl-2.5 pr-1.5 text-left",
+            "inline-flex min-w-0 items-center gap-1.5 rounded-l-full pl-2.5 pr-1.5 text-left focus-visible:outline-2 focus-visible:outline-ring",
             inPopup ? "py-1" : "py-0.5",
           )}
         >
@@ -497,11 +591,13 @@ export function VibeTagFilterBar({
             })
           }
           className={cn(
-            "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 opacity-55 transition-opacity hover:opacity-100",
-            inPopup ? "py-1" : "py-0.5",
+            "inline-flex shrink-0 items-center justify-center rounded-r-full pr-2 pl-0.5 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring",
+            inPopup
+              ? "py-1 opacity-60 hover:opacity-100"
+              : "py-0.5 opacity-40 group-hover/pill:opacity-95 hover:opacity-100 pointer-coarse:opacity-75",
           )}
         >
-          <PencilIcon className="size-2.5" />
+          <PencilIcon className="size-2.5" aria-hidden="true" />
         </button>
       </div>
     );
@@ -509,69 +605,185 @@ export function VibeTagFilterBar({
 
   return (
     <>
-      {/* Desktop inline tag filter bar (hidden on mobile where tags open in a popup) */}
-      <div
-        role="group"
-        aria-label="Tag filters"
-        ref={desktopFilterRef}
-        tabIndex={-1}
-        className="hidden flex-wrap items-center gap-1.5 border-b border-border/70 bg-card/30 px-5 py-2 md:flex"
-      >
-        <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
-          <TagIcon className="size-3" />
-          <span>Filter</span>
-        </span>
-
-        {counts.priorityEntries.map((entry) => renderPriorityPill(entry, false))}
-        {counts.typeEntries.map((entry) => renderTypePill(entry, false))}
-
-        {counts.customEntries.length > 0 &&
-        (counts.priorityEntries.length > 0 || counts.typeEntries.length > 0) ? (
-          <span className="mx-0.5 h-4 w-px shrink-0 bg-border/70" />
-        ) : null}
-
-        {counts.customEntries.map((entry, index) => renderCustomTagPill(entry, index, false))}
-
-        {hiddenCustomCount > 0 || desktopShowAll ? (
+      {/* Standalone desktop compact trigger when VibeTagFilterBar is not controlled by a parent toolbar */}
+      {!isDesktopControlled && !isDesktopOpen && !activeFilter ? (
+        <div className="hidden items-center justify-between gap-2 border-b border-border/70 bg-card/30 px-5 py-1.5 md:flex">
           <button
+            ref={standaloneToggleRef}
             type="button"
-            onClick={() => setDesktopShowAll((prev) => !prev)}
-            className="inline-flex shrink-0 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            aria-expanded={false}
+            aria-controls="vibe-board-tag-filters"
+            onClick={() => setDesktopOpen(true)}
+            className="inline-flex h-6.5 items-center gap-1.5 rounded-md border border-border/75 bg-background/75 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
-            {desktopShowAll ? "Less" : `+${hiddenCustomCount} more`}
+            <TagIcon className="size-3" aria-hidden="true" />
+            <span>Filter</span>
           </button>
-        ) : null}
+        </div>
+      ) : null}
 
-        {onOpenManageTags ? (
-          <button
-            type="button"
-            aria-label="Manage curated tags"
-            onClick={onOpenManageTags}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          >
-            <SlidersHorizontalIcon className="size-2.5" aria-hidden="true" />
-            <span>Manage</span>
-          </button>
-        ) : null}
+      {/* Compact desktop active-filter summary strip when the full filter drawer is collapsed */}
+      {!isDesktopOpen && activeFilter ? (
+        <div
+          role="group"
+          aria-label="Active tag filters"
+          data-slot="vibe-active-tag-filters"
+          className="hidden flex-wrap items-center gap-1.5 border-b border-primary/25 bg-primary/[0.05] px-5 py-1.5 md:flex"
+        >
+          <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-foreground">
+            <TagIcon className="size-3 text-primary" aria-hidden="true" />
+            <span>Active</span>
+          </span>
 
-        {activeFilter ? (
+          {activeFilterChips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              aria-label={`Remove ${chip.label} filter`}
+              onClick={() => {
+                const clearingLast = activeFilterChips.length === 1;
+                chip.onRemove();
+                if (clearingLast) {
+                  queueMicrotask(() => {
+                    resolveDesktopToggleElement()?.focus();
+                  });
+                }
+              }}
+              className={cn(
+                "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-ring",
+                chip.badgeClassName,
+                chip.isLegacy && "border-dashed",
+              )}
+            >
+              <span className="min-w-0 truncate">{chip.label}</span>
+              <XIcon className="size-2.5 shrink-0 opacity-75" aria-hidden="true" />
+            </button>
+          ))}
+
           <div className="ml-auto flex shrink-0 items-center gap-2 pl-2 text-[11px]">
             <span className="tabular-nums text-muted-foreground">
               Showing {filteredCount} of {items.length}
             </span>
+            {!isDesktopControlled ? (
+              <Button
+                ref={standaloneToggleRef}
+                type="button"
+                size="xs"
+                variant="outline"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => setDesktopOpen(true)}
+              >
+                Edit filters
+              </Button>
+            ) : null}
             <Button
               type="button"
               size="xs"
               variant="ghost"
               className="h-6 px-2 text-[11px]"
-              onClick={() => onChangeFilter(EMPTY_VIBE_TAG_FILTER)}
+              onClick={() => handleClearFilters(true)}
             >
-              <XIcon className="size-3" />
+              <XIcon className="size-3" aria-hidden="true" />
               Clear
             </Button>
           </div>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
+
+      {/* Expandable desktop tag filter drawer (hidden on mobile where tags open in a dialog) */}
+      {isDesktopOpen ? (
+        <div
+          id="vibe-board-tag-filters"
+          role="group"
+          aria-label="Tag filters"
+          data-slot="vibe-tag-filter-drawer"
+          ref={desktopFilterRef}
+          tabIndex={-1}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && editing === null) {
+              event.stopPropagation();
+              setDesktopOpen(false);
+              queueMicrotask(() => {
+                resolveDesktopToggleElement()?.focus();
+              });
+            }
+          }}
+          className="hidden flex-wrap items-center gap-1.5 border-b border-border/70 bg-card/35 px-5 py-2 md:flex"
+        >
+          <span className="mr-0.5 inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-muted-foreground">
+            <TagIcon className="size-3" aria-hidden="true" />
+            <span>Filter</span>
+          </span>
+
+          {counts.priorityEntries.map((entry) => renderPriorityPill(entry, false))}
+          {counts.typeEntries.map((entry) => renderTypePill(entry, false))}
+
+          {counts.customEntries.length > 0 &&
+          (counts.priorityEntries.length > 0 || counts.typeEntries.length > 0) ? (
+            <span className="mx-0.5 h-4 w-px shrink-0 bg-border/70" />
+          ) : null}
+
+          {counts.customEntries.map((entry, index) => renderCustomTagPill(entry, index, false))}
+
+          {hiddenCustomCount > 0 || desktopShowAll ? (
+            <button
+              type="button"
+              onClick={() => setDesktopShowAll((prev) => !prev)}
+              className="inline-flex shrink-0 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              {desktopShowAll ? "Less" : `+${hiddenCustomCount} more`}
+            </button>
+          ) : null}
+
+          {onOpenManageTags ? (
+            <button
+              type="button"
+              aria-label="Manage curated tags"
+              onClick={onOpenManageTags}
+              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            >
+              <SlidersHorizontalIcon className="size-2.5" aria-hidden="true" />
+              <span>Manage</span>
+            </button>
+          ) : null}
+
+          <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-2 text-[11px]">
+            {activeFilter ? (
+              <>
+                <span className="tabular-nums text-muted-foreground">
+                  Showing {filteredCount} of {items.length}
+                </span>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => handleClearFilters(false)}
+                >
+                  <XIcon className="size-3" aria-hidden="true" />
+                  Clear
+                </Button>
+              </>
+            ) : null}
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-label="Collapse tag filters"
+              className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+              onClick={() => {
+                setDesktopOpen(false);
+                queueMicrotask(() => {
+                  resolveDesktopToggleElement()?.focus();
+                });
+              }}
+            >
+              <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+              <span className="sr-only">Hide filters</span>
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {/* Slim mobile active-filter indicator (only shown when at least one tag filter is active) */}
       {activeFilter ? (

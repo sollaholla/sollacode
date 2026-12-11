@@ -19,7 +19,10 @@ import {
   isVibeItemInShippedArchive,
   isVibeMergeBlockedByLocalChanges,
   isVibeReleaseSupersededByDeploy,
+  isVibeReviewAcceptable,
+  isVibeReviewInvalidatedForAccept,
   isVibeTagAllowed,
+  latestAcceptableVibeReview,
   lowestVibeGrade,
   normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
@@ -550,5 +553,93 @@ describe("vibe curated tags", () => {
     expect(isVibeTagAllowed("rendering", ["rendering", "shaders"])).toBe(true);
     expect(vibeItemHasLegacyTags(["ui", "mobile"], null)).toBe(false);
     expect(vibeItemHasLegacyTags(["ui", "collision"], null)).toBe(true);
+  });
+});
+
+describe("Vibe review accept cutoff", () => {
+  const grade = [{ discipline: "Engineering", grade: "B+" as const, findings: "" }];
+  const makeReview = (
+    round: number,
+    overrides: Partial<{
+      readonly status: "running" | "paused" | "passed" | "failed" | "invalid";
+      readonly grades: typeof grade;
+      readonly createdAt: string;
+      readonly completedAt: string | null;
+    }> = {},
+  ) => ({
+    round,
+    status: overrides.status ?? "failed",
+    grades: overrides.grades ?? grade,
+    createdAt: overrides.createdAt ?? `2026-12-10T10:0${round}:00.000Z`,
+    completedAt:
+      overrides.completedAt === undefined
+        ? `2026-12-10T10:0${round}:30.000Z`
+        : overrides.completedAt,
+  });
+
+  it("disallows reviews before or at reviewInvalidatedThroughRound and allows post-cutoff rounds", () => {
+    const item = { reviewInvalidatedThroughRound: 3 };
+    const r1 = makeReview(1, { status: "failed" });
+    const r2 = makeReview(2, { status: "failed" });
+    const r3 = makeReview(3, { status: "passed" });
+    const r4 = makeReview(4, { status: "failed" });
+    const r5 = makeReview(5, { status: "running", grades: [], completedAt: null });
+
+    expect(isVibeReviewInvalidatedForAccept(item, r1)).toBe(true);
+    expect(isVibeReviewInvalidatedForAccept(item, r2)).toBe(true);
+    expect(isVibeReviewInvalidatedForAccept(item, r3)).toBe(true);
+    expect(isVibeReviewInvalidatedForAccept(item, r4)).toBe(false);
+    expect(isVibeReviewInvalidatedForAccept(item, r5)).toBe(false);
+
+    expect(isVibeReviewAcceptable(item, r1)).toBe(false);
+    expect(isVibeReviewAcceptable(item, r2)).toBe(false);
+    expect(isVibeReviewAcceptable(item, r3)).toBe(false);
+    expect(isVibeReviewAcceptable(item, r4)).toBe(true);
+    expect(isVibeReviewAcceptable(item, r5)).toBe(false);
+
+    expect(latestAcceptableVibeReview(item, [r1, r2, r3])).toBeNull();
+    expect(latestAcceptableVibeReview(item, [r1, r2, r3, r4, r5])).toBe(r4);
+  });
+
+  it("falls back to deployRecovery.failedAt for items without a persisted round cutoff", () => {
+    const item = {
+      deployRecovery: {
+        releaseId: "rel-1" as never,
+        targetBranch: "main",
+        deployThreadId: null,
+        failedAt: "2026-12-10T10:03:30.000Z",
+        manual: false,
+      },
+    };
+    const beforeError = makeReview(1, {
+      status: "passed",
+      createdAt: "2026-12-10T10:02:00.000Z",
+    });
+    const afterError = makeReview(2, {
+      status: "failed",
+      createdAt: "2026-12-10T10:04:00.000Z",
+    });
+    const sameMsAsFailure = makeReview(2, {
+      status: "failed",
+      createdAt: "2026-12-10T10:03:30.000Z",
+    });
+
+    expect(isVibeReviewInvalidatedForAccept(item, beforeError)).toBe(true);
+    expect(isVibeReviewAcceptable(item, beforeError)).toBe(false);
+    expect(isVibeReviewAcceptable(item, afterError)).toBe(true);
+    expect(isVibeReviewAcceptable(item, sameMsAsFailure)).toBe(true);
+    expect(latestAcceptableVibeReview(item, [beforeError])).toBeNull();
+    expect(latestAcceptableVibeReview(item, [beforeError, afterError])).toBe(afterError);
+  });
+
+  it("allows all completed graded reviews when no cutoff or deploy failure applies", () => {
+    const item = { reviewInvalidatedThroughRound: null };
+    const r1 = makeReview(1, { status: "failed" });
+    const r2 = makeReview(2, { status: "paused" });
+    const r3 = makeReview(3, { status: "invalid" });
+    expect(isVibeReviewAcceptable(item, r1)).toBe(true);
+    expect(isVibeReviewAcceptable(item, r2)).toBe(false);
+    expect(isVibeReviewAcceptable(item, r3)).toBe(false);
+    expect(latestAcceptableVibeReview(item, [r1, r2, r3])).toBe(r1);
   });
 });

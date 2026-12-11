@@ -1262,6 +1262,7 @@ describe("Vibe repository selection", () => {
           [125, "VibeReleaseApprovalAutoDefault"],
           [126, "VibeReviewerEditDecisions"],
           [127, "VibeAllowedTags"],
+          [128, "VibeReviewAcceptCutoff"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -8068,5 +8069,310 @@ describe("VibeBoards", () => {
         ),
       );
     },
+  );
+});
+
+describe("Vibe review acceptance cutoff across merge conflicts and deploy errors", () => {
+  it.effect(
+    "rejects accepting reviews from before or at a direct merge conflict while allowing post-conflict reviews",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-accept-conflict-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "shared.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "auto",
+          autoReleaseReview: false,
+          reuseChats: false,
+        });
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Item hitting merge conflict");
+        assert.ok(item.worktreePath);
+
+        // Round 1 fails (C).
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "shared.txt"), "round-1\n");
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review1, [
+          { discipline: "Engineering", grade: "C", findings: "Needs work." },
+        ]);
+
+        // Round 2 passes (A), then main diverges with a conflicting edit before landing.
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "shared.txt"), "round-2\n");
+        const review2 = yield* handInAndOpenReview(world, item.itemId);
+        NodeFS.writeFileSync(NodePath.join(repo, "shared.txt"), "main-edit\n");
+        git(repo, "add", "--all");
+        git(repo, "commit", "--message", "conflicting main edit");
+
+        yield* gradeAndSettle(world, review2, [
+          { discipline: "Engineering", grade: "A", findings: "Passed." },
+        ]);
+        // Drain triggers direct merge -> conflict -> routes back to Builder with cutoff = 2.
+        yield* scheduler.drain;
+
+        const afterConflict = yield* getItem(item.itemId);
+        assert.strictEqual(afterConflict.status, "working");
+        assert.strictEqual(afterConflict.reviewInvalidatedThroughRound, 2);
+
+        // Both pre-conflict Round 1 and at-conflict Round 2 are rejected without interrupting the worker.
+        const interruptsBefore = world.commands.filter(
+          (command) => command.type === "thread.turn.interrupt",
+        ).length;
+        for (const stale of [review1, review2]) {
+          const failure = yield* Effect.flip(
+            boards.acceptItem({ itemId: item.itemId, reviewId: stale.reviewId }),
+          );
+          assert.strictEqual(failure._tag, "VibeInvalidRequestError");
+          assert.include(failure.detail, `Review round ${stale.round}`);
+        }
+        const interruptsAfter = world.commands.filter(
+          (command) => command.type === "thread.turn.interrupt",
+        ).length;
+        assert.strictEqual(interruptsAfter, interruptsBefore);
+
+        // Builder merges main, resolves the conflict cleanly, and submits Round 3 (fails C+).
+        const mergeAttempt = runGit(item.worktreePath, ["merge", "main"]);
+        assert.notStrictEqual(mergeAttempt.exitCode, 0);
+        NodeFS.writeFileSync(
+          NodePath.join(item.worktreePath, "shared.txt"),
+          "main-edit + round-3-resolved\n",
+        );
+        git(item.worktreePath, "add", "shared.txt");
+        git(item.worktreePath, "commit", "--no-edit");
+        const review3 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review3, [
+          { discipline: "Engineering", grade: "C+", findings: "Minor polish left." },
+        ]);
+
+        // Round 2 is still rejected even after Round 3 completes.
+        const stillRejected = yield* Effect.flip(
+          boards.acceptItem({ itemId: item.itemId, reviewId: review2.reviewId }),
+        );
+        assert.strictEqual(stillRejected._tag, "VibeInvalidRequestError");
+
+        // Post-conflict Round 3 can be accepted normally and lands the conflict-resolved snapshot.
+        const accepted = yield* boards.acceptItem({
+          itemId: item.itemId,
+          reviewId: review3.reviewId,
+        });
+        assert.strictEqual(accepted.status, "merging");
+
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "shared.txt"), "utf8"),
+          "main-edit + round-3-resolved\n",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "invalidates pre-conflict reviews on Release Agent conflict kickback and never rolls back when reviewId is omitted",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(
+        NodePath.join(NodeOS.tmpdir(), "vibe-accept-release-conflict-"),
+      );
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "shared.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "auto",
+          autoReleaseReview: true,
+          reuseChats: false,
+        });
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Release audit conflict item");
+        assert.ok(item.worktreePath);
+
+        // Round 1 passes, while main advances with a conflict so Release Agent sees conflictFiles.
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "shared.txt"), "item-v1\n");
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        NodeFS.writeFileSync(NodePath.join(repo, "shared.txt"), "main-v2\n");
+        git(repo, "add", "--all");
+        git(repo, "commit", "--message", "main conflict");
+
+        yield* gradeAndSettle(world, review1, [
+          { discipline: "Engineering", grade: "A", findings: "Clean." },
+        ]);
+        yield* scheduler.drain;
+
+        const auditing = yield* getItem(item.itemId);
+        assert.strictEqual(auditing.status, "merging");
+        assert.ok(auditing.releaseThreadId);
+        assert.strictEqual(auditing.reviewInvalidatedThroughRound, 1);
+
+        // Release Agent kicks it back with request_changes.
+        yield* boards.submitReleaseDecision({
+          threadId: auditing.releaseThreadId,
+          verdict: "request_changes",
+          summary: "Merge conflict in shared.txt must be resolved.",
+          issues: "Merge main and keep both changes.",
+          blocker: true,
+        });
+
+        const kickedBack = yield* getItem(item.itemId);
+        assert.strictEqual(kickedBack.status, "working");
+        assert.strictEqual(kickedBack.reviewInvalidatedThroughRound, 1);
+
+        // Explicit accept of Round 1 is rejected.
+        const rejected = yield* Effect.flip(
+          boards.acceptItem({ itemId: item.itemId, reviewId: review1.reviewId }),
+        );
+        assert.strictEqual(rejected._tag, "VibeInvalidRequestError");
+
+        // Builder resolves the conflict in the worktree without running Round 2 yet;
+        // accepting without reviewId commits current worktree instead of rolling back to Round 1.
+        const mergeAttempt = runGit(item.worktreePath, ["merge", "main"]);
+        assert.notStrictEqual(mergeAttempt.exitCode, 0);
+        NodeFS.writeFileSync(
+          NodePath.join(item.worktreePath, "shared.txt"),
+          "main-v2 + manual-fix\n",
+        );
+        git(item.worktreePath, "add", "shared.txt");
+        git(item.worktreePath, "commit", "--no-edit");
+
+        const acceptedCurrent = yield* boards.acceptItem({ itemId: item.itemId });
+        assert.strictEqual(acceptedCurrent.status, "merging");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(item.worktreePath, "shared.txt"), "utf8"),
+          "main-v2 + manual-fix\n",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "rejects accepting reviews from before or at a deploy error when recovery reopens and allows post-error reviews",
+    () =>
+      deployRecoveryFixture((world) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+
+          // Initial deploy failure creates the recovery item.
+          const firstDeploy = yield* launchTestDeploy("v2.0.0");
+          yield* boards.submitDeployResult({
+            threadId: firstDeploy.threadId,
+            status: "failed",
+            summary: "Build broke",
+            error: "Build failed",
+            failureCategory: "build",
+          });
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+
+          const snapshot1 = yield* boards.snapshot(projectId);
+          const recovery = snapshot1.items.find((entry) => entry.deployRecovery !== undefined);
+          assert.ok(recovery);
+          assert.ok(recovery.worktreePath);
+
+          // Recovery pass 1: Round 1 fails (C), Round 2 passes (A) and merges to Done.
+          NodeFS.writeFileSync(NodePath.join(recovery.worktreePath, "fix.txt"), "attempt-1\n");
+          const review1 = yield* handInAndOpenReview(world, recovery.itemId);
+          yield* gradeAndSettle(world, review1, [
+            { discipline: "Engineering", grade: "C", findings: "Incomplete fix." },
+          ]);
+
+          NodeFS.writeFileSync(NodePath.join(recovery.worktreePath, "fix.txt"), "attempt-2\n");
+          const review2 = yield* handInAndOpenReview(world, recovery.itemId);
+          yield* gradeAndSettle(world, review2, [
+            { discipline: "Engineering", grade: "A", findings: "Looks fixed." },
+          ]);
+          yield* scheduler.drain;
+          const finishedPass1 = yield* getItem(recovery.itemId);
+          assert.strictEqual(finishedPass1.status, "done");
+
+          // The recovery release itself fails to deploy -> reopens the recovery item with cutoff = 2.
+          const secondDeploy = yield* launchTestDeploy("v2.0.1", [recovery.itemId]);
+          yield* boards.submitDeployResult({
+            threadId: secondDeploy.threadId,
+            status: "failed",
+            summary: "Deploy failed again",
+            error: "Smoke tests failed",
+            failureCategory: "tests",
+          });
+
+          const reopened = yield* getItem(recovery.itemId);
+          assert.strictEqual(reopened.status, "needs-you");
+          assert.strictEqual(reopened.reviewInvalidatedThroughRound, 2);
+
+          // User retries recovery so it gets a fresh worktree and enters working.
+          yield* boards.retryItem(recovery.itemId, "front");
+          yield* scheduler.drain;
+          yield* scheduler.drain;
+          const activeRecovery = yield* getItem(recovery.itemId);
+          assert.strictEqual(activeRecovery.status, "working");
+          assert.ok(activeRecovery.worktreePath);
+
+          // Both reviews from before/at the deploy error are rejected.
+          for (const stale of [review1, review2]) {
+            const failure = yield* Effect.flip(
+              boards.acceptItem({ itemId: recovery.itemId, reviewId: stale.reviewId }),
+            );
+            assert.strictEqual(failure._tag, "VibeInvalidRequestError");
+            assert.include(failure.detail, `Review round ${stale.round}`);
+          }
+
+          // Once a new review completes after the deploy error fix, it can be accepted normally.
+          NodeFS.writeFileSync(
+            NodePath.join(activeRecovery.worktreePath, "fix.txt"),
+            "attempt-3-verified\n",
+          );
+          const review3 = yield* handInAndOpenReview(world, recovery.itemId);
+          yield* gradeAndSettle(world, review3, [
+            { discipline: "Engineering", grade: "B+", findings: "Solid fix." },
+          ]);
+          const accepted = yield* boards.acceptItem({
+            itemId: recovery.itemId,
+            reviewId: review3.reviewId,
+          });
+          assert.strictEqual(accepted.status, "merging");
+        }),
+      ),
   );
 });

@@ -16,6 +16,7 @@ import {
   type VibeItemId,
   type VibeItemStatus,
   type VibeReleaseHistoryEntry,
+  type VibeReview,
   type VibeTag,
   type VibeWorkspaceKind,
 } from "@t3tools/contracts";
@@ -357,6 +358,73 @@ export function vibeReviewPasses(
   target: VibeGrade,
 ): boolean {
   return grades.length > 0 && grades.every((entry) => vibeGradeMeetsTarget(entry.grade, target));
+}
+
+export type VibeReviewAcceptabilityItem = Pick<
+  VibeItem,
+  "reviewInvalidatedThroughRound" | "deployRecovery"
+>;
+
+export type VibeReviewAcceptabilityReview = Pick<
+  VibeReview,
+  "round" | "status" | "grades" | "createdAt" | "completedAt"
+>;
+
+/**
+ * True when a review round occurred before or at a merge conflict or deployment
+ * error and must not be accepted (rolling back to it would discard the conflict
+ * resolution or deploy fix).
+ */
+export function isVibeReviewInvalidatedForAccept(
+  item: VibeReviewAcceptabilityItem,
+  review: Pick<VibeReview, "round" | "createdAt" | "completedAt">,
+): boolean {
+  const cutoffRound = item.reviewInvalidatedThroughRound ?? null;
+  if (cutoffRound !== null && cutoffRound > 0 && review.round <= cutoffRound) {
+    return true;
+  }
+  const deployFailedAt = item.deployRecovery?.failedAt ?? null;
+  if (deployFailedAt !== null && compareIsoTimestamps(review.createdAt, deployFailedAt) < 0) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * True when a review round is a completed, graded review that can be accepted
+ * as the item's snapshot (not running/paused/invalid, and not invalidated by a
+ * subsequent merge conflict or deployment error).
+ */
+export function isVibeReviewAcceptable(
+  item: VibeReviewAcceptabilityItem,
+  review: VibeReviewAcceptabilityReview,
+): boolean {
+  return (
+    review.grades.length > 0 &&
+    review.status !== "running" &&
+    review.status !== "paused" &&
+    review.status !== "invalid" &&
+    !isVibeReviewInvalidatedForAccept(item, review)
+  );
+}
+
+/**
+ * Returns the highest-round acceptable graded review for an item, or `null` when
+ * none are eligible (for example, when all completed reviews occurred before or at
+ * a merge conflict or deployment error).
+ */
+export function latestAcceptableVibeReview<T extends VibeReviewAcceptabilityReview>(
+  item: VibeReviewAcceptabilityItem,
+  reviews: ReadonlyArray<T>,
+): T | null {
+  let latest: T | null = null;
+  for (const review of reviews) {
+    if (!isVibeReviewAcceptable(item, review)) continue;
+    if (latest === null || review.round > latest.round) {
+      latest = review;
+    }
+  }
+  return latest;
 }
 
 /** Board column an item shows in. Passed/merging items sit in `done`; `needs-you` has its own. */
