@@ -669,7 +669,10 @@ export function validateVibeAgentTags(
     if (!trimmed) continue;
     const key = trimmed.toLowerCase();
     const direct = allowedByLower.get(key);
-    const aliasTarget = direct ? undefined : VIBE_DEFAULT_TAG_ALIASES[key];
+    const aliasTarget =
+      direct === undefined && Object.hasOwn(VIBE_DEFAULT_TAG_ALIASES, key)
+        ? VIBE_DEFAULT_TAG_ALIASES[key]
+        : undefined;
     const resolved = direct ?? (aliasTarget ? allowedByLower.get(aliasTarget) : undefined);
 
     if (resolved) {

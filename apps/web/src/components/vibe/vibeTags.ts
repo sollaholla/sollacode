@@ -180,7 +180,7 @@ const CUSTOM_TAG_DEFAULT_COLORS: ReadonlyArray<VibeTagColor> = [
 
 export function defaultColorForCustomTag(tag: string): VibeTagColor {
   const normalized = tag.trim().toLowerCase();
-  if (normalized in VIBE_DEFAULT_TAG_COLORS) {
+  if (Object.hasOwn(VIBE_DEFAULT_TAG_COLORS, normalized)) {
     return VIBE_DEFAULT_TAG_COLORS[normalized as VibeDefaultTag];
   }
   let hash = 0;
@@ -259,7 +259,8 @@ export function resolveCustomTagPresentation(
   tag: string,
   tagStyles?: VibeTagStylesMap | undefined,
 ): { readonly label: string; readonly color: VibeTagColor; readonly badgeClassName: string } {
-  const custom = tagStyles?.[`tag:${tag.trim().toLowerCase()}`];
+  const styleKey = `tag:${tag.trim().toLowerCase()}`;
+  const custom = tagStyles && Object.hasOwn(tagStyles, styleKey) ? tagStyles[styleKey] : undefined;
   const color = custom?.color ?? defaultColorForCustomTag(tag);
   return {
     label: tag,

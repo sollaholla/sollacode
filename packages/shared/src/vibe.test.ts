@@ -419,10 +419,10 @@ describe("vibe curated tags", () => {
       expect(rejectedRedundant.detail).toContain("ui, ux, mobile");
     }
 
-    const rejectedArbitrary = validateVibeAgentTags(["collision", "hygiene"], null);
+    const rejectedArbitrary = validateVibeAgentTags(["collision", "hygiene", "constructor"], null);
     expect(rejectedArbitrary.ok).toBe(false);
     if (!rejectedArbitrary.ok) {
-      expect(rejectedArbitrary.invalidTags).toEqual(["collision", "hygiene"]);
+      expect(rejectedArbitrary.invalidTags).toEqual(["collision", "hygiene", "constructor"]);
       expect(rejectedArbitrary.redundantTags).toEqual([]);
     }
 

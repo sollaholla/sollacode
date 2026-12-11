@@ -140,6 +140,7 @@ export function VibeTagFilterBar({
   const [editing, setEditing] = useState<EditableTagTarget | null>(null);
   const [nameDraft, setNameDraft] = useState("");
   const [colorDraft, setColorDraft] = useState<VibeTagColor | null>(null);
+  const [preservingTargetColor, setPreservingTargetColor] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [desktopShowAll, setDesktopShowAll] = useState(false);
 
@@ -234,6 +235,7 @@ export function VibeTagFilterBar({
     setEditing(target);
     setNameDraft(target.currentLabel);
     setColorDraft(target.currentColor);
+    setPreservingTargetColor(null);
   };
 
   const handleSaveEdit = async (resetToDefault = false) => {
@@ -244,13 +246,24 @@ export function VibeTagFilterBar({
     try {
       if (editing.kind === "tag") {
         const nextTag = (resetToDefault ? editing.originalTag : trimmedName) as VibeTag;
+        const targetLower = nextTag.trim().toLowerCase();
+        const targetStyleKey = `tag:${targetLower}`;
+        const existingTargetColor =
+          tagStyles && Object.hasOwn(tagStyles, targetStyleKey)
+            ? tagStyles[targetStyleKey]?.color
+            : undefined;
+        const nextColor = resetToDefault
+          ? null
+          : preservingTargetColor === targetLower
+            ? (existingTargetColor ?? null)
+            : colorDraft;
         const result = await renameTag({
           environmentId,
           input: {
             projectId,
             fromTag: editing.originalTag,
             toTag: nextTag,
-            color: resetToDefault ? null : colorDraft,
+            color: nextColor,
           },
         });
         if (result._tag === "Failure") {
@@ -727,7 +740,10 @@ export function VibeTagFilterBar({
                   maxLength={VIBE_TAG_MAX_LENGTH}
                   autoFocus
                   value={nameDraft}
-                  onChange={(event) => setNameDraft(event.target.value)}
+                  onChange={(event) => {
+                    setNameDraft(event.target.value);
+                    setPreservingTargetColor(null);
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
@@ -751,7 +767,11 @@ export function VibeTagFilterBar({
                           <button
                             key={tag}
                             type="button"
-                            onClick={() => setNameDraft(tag)}
+                            onClick={() => {
+                              setNameDraft(tag);
+                              setColorDraft(resolveCustomTagPresentation(tag, tagStyles).color);
+                              setPreservingTargetColor(tag.toLowerCase());
+                            }}
                             className={cn(
                               "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition-opacity",
                               resolveCustomTagPresentation(tag, tagStyles).badgeClassName,
@@ -779,7 +799,10 @@ export function VibeTagFilterBar({
                         type="button"
                         aria-label={VIBE_TAG_COLOR_PALETTE[color].label}
                         aria-pressed={active}
-                        onClick={() => setColorDraft(color)}
+                        onClick={() => {
+                          setColorDraft(color);
+                          setPreservingTargetColor(null);
+                        }}
                         className={cn(
                           "inline-flex size-7 shrink-0 items-center justify-center rounded-full border transition-transform hover:scale-105",
                           VIBE_TAG_COLOR_PALETTE[color].swatchClassName,

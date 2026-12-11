@@ -2383,4 +2383,146 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  it("preserves target curated tag color when merging via chip and preserves unsaved Manage tags drafts across live snapshots", async () => {
+    const legacyItem = {
+      ...makeItem("item-merge", "queued"),
+      title: "Consolidate collision seam",
+      itemType: "bug" as const,
+      priority: "high" as const,
+      tags: ["collision"] as ReadonlyArray<VibeTag>,
+    };
+    const baseSnapshot = makeSnapshot({ items: [legacyItem] });
+    const initialSnapshot: VibeBoardSnapshot = {
+      ...baseSnapshot,
+      board: {
+        ...baseSnapshot.board,
+        allowedTags: ["rendering", "shaders", "testing"] as ReadonlyArray<VibeTag>,
+        tagStyles: {
+          "tag:collision": { color: "teal" },
+          "tag:shaders": { color: "amber" },
+        },
+      },
+    };
+    fixture.boardResult = AsyncResult.success(initialSnapshot);
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+
+    try {
+      await render();
+
+      // 1. Merging legacy "collision" (teal) into default-colored "testing" (violet) syncs swatch and sends color: null.
+      const filterBar = container.querySelector('[role="group"][aria-label="Tag filters"]')!;
+      const editCollisionBtn = filterBar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Edit collision tag"]',
+      )!;
+      await act(async () => {
+        editCollisionBtn.click();
+      });
+      const editDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Merge into curated tag"),
+      )!;
+      const testingChip = Array.from(editDialog.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "testing",
+      )!;
+      await act(async () => {
+        testingChip.click();
+      });
+      expect(
+        editDialog.querySelector('button[aria-label="Violet"]')?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      const saveEditBtn = Array.from(editDialog.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Save",
+      )!;
+      await act(async () => {
+        saveEditBtn.click();
+      });
+      expect(fixture.renameTag).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, fromTag: "collision", toTag: "testing", color: null },
+      });
+
+      // 2. Merging into a custom-colored curated tag ("shaders", amber) preserves its customized amber color.
+      fixture.renameTag.mockClear();
+      await act(async () => {
+        editCollisionBtn.click();
+      });
+      const editDialog2 = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Merge into curated tag"),
+      )!;
+      const shadersChip = Array.from(
+        editDialog2.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "shaders")!;
+      await act(async () => {
+        shadersChip.click();
+      });
+      expect(
+        editDialog2.querySelector('button[aria-label="Amber"]')?.getAttribute("aria-pressed"),
+      ).toBe("true");
+      const saveEditBtn2 = Array.from(
+        editDialog2.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Save")!;
+      await act(async () => {
+        saveEditBtn2.click();
+      });
+      expect(fixture.renameTag).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, fromTag: "collision", toTag: "shaders", color: "amber" },
+      });
+
+      // 3. Open Manage curated tags, edit draft + unsaved input, then push a fresh snapshot with a new allowedTags array ref.
+      const manageBtn = filterBar.querySelector<HTMLButtonElement>(
+        'button[aria-label="Manage curated tags"]',
+      )!;
+      await act(async () => {
+        manageBtn.click();
+      });
+      const manageDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Curated agent tags"),
+      )!;
+      const addInput = manageDialog.querySelector<HTMLInputElement>(
+        'input[aria-label="Add curated tag"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          addInput,
+          "terrain",
+        );
+        addInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => {
+        addInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          addInput,
+          "clouds",
+        );
+        addInput.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(manageDialog.textContent).toContain("terrain");
+      expect(addInput.value).toBe("clouds");
+
+      // Simulate a live WebSocket snapshot with a freshly decoded allowedTags array reference.
+      fixture.boardResult = AsyncResult.success({
+        ...initialSnapshot,
+        items: [{ ...legacyItem, updatedAt: "2026-12-11T12:00:00.000Z" }],
+        board: {
+          ...initialSnapshot.board,
+          allowedTags: ["rendering", "shaders", "testing"] as ReadonlyArray<VibeTag>,
+          updatedAt: "2026-12-11T12:00:00.000Z",
+        },
+      });
+      await render();
+
+      // Unsaved draft tag and in-progress input must survive the live snapshot update.
+      expect(manageDialog.textContent).toContain("terrain");
+      expect(addInput.value).toBe("clouds");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
 });

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { VIBE_DEFAULT_TAGS, type VibeTag } from "@t3tools/contracts";
+import { VIBE_DEFAULT_TAGS, VIBE_TAG_COLORS, type VibeTag } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -8,6 +8,7 @@ import {
   defaultColorForCustomTag,
   extractClipboardImages,
   readImageFilesToUploads,
+  resolveCustomTagPresentation,
   VIBE_DEFAULT_TAG_COLORS,
 } from "./vibeTags";
 
@@ -151,6 +152,16 @@ describe("curated tag helpers", () => {
     for (const tag of VIBE_DEFAULT_TAGS) {
       expect(defaultColorForCustomTag(tag)).toBe(VIBE_DEFAULT_TAG_COLORS[tag]);
       expect(defaultColorForCustomTag(tag.toUpperCase())).toBe(VIBE_DEFAULT_TAG_COLORS[tag]);
+    }
+  });
+
+  it("safely hashes Object.prototype property names like constructor and __proto__ without crashing", () => {
+    for (const protoTag of ["constructor", "__proto__", "toString", "valueOf", "hasOwnProperty"]) {
+      const color = defaultColorForCustomTag(protoTag);
+      expect(VIBE_TAG_COLORS).toContain(color);
+      const presentation = resolveCustomTagPresentation(protoTag);
+      expect(presentation.color).toBe(color);
+      expect(presentation.badgeClassName.length).toBeGreaterThan(0);
     }
   });
 

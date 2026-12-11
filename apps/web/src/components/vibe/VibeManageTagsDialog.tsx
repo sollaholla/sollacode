@@ -16,7 +16,7 @@ import {
   vibeItemHasLegacyTags,
 } from "@t3tools/shared/vibe";
 import { PlusIcon, RotateCcwIcon, SparklesIcon, TagIcon, XIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { vibeEnvironment } from "../../state/vibe";
@@ -67,9 +67,12 @@ export function VibeManageTagsDialog({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [consolidating, setConsolidating] = useState(false);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const opening = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!opening) return;
     setDraftTags(effectiveSaved);
     setNewTagInput("");
     setValidationError(null);
@@ -171,9 +174,10 @@ export function VibeManageTagsDialog({
         });
         return;
       }
+      const taggedCount = result.value?.itemCount ?? legacyItemCount;
       toastManager.add({
         type: "success",
-        title: `Consolidating tags on ${legacyItemCount} ${legacyItemCount === 1 ? "item" : "items"}`,
+        title: `Consolidating tags on ${taggedCount} ${taggedCount === 1 ? "item" : "items"}`,
         description: "AI is re-tagging legacy items using this board's curated tag list.",
       });
       onOpenChange(false);

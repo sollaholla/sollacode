@@ -863,21 +863,23 @@ it.effect(
         tags: ["shaders" as never],
       }).pipe(Effect.provide(layer));
 
-      yield* handleVibeBoard({
+      const renamedRes = yield* handleVibeBoard({
         action: "rename_tag",
         fromTag: "legacy-lighting" as never,
-        toTag: "rendering" as never,
+        toTag: "RENDERING" as never,
       }).pipe(Effect.provide(layer));
+      assert.include(renamedRes.detail, 'Updated tag "legacy-lighting" -> "rendering".');
 
       yield* handleVibeBoard({
         action: "auto_tag",
         retagLegacy: true,
       }).pipe(Effect.provide(layer));
 
-      yield* handleVibeBoard({
+      const updatedBoardRes = yield* handleVibeBoard({
         action: "update_board",
         allowedTags: ["rendering", "shaders", "ui"] as never,
       }).pipe(Effect.provide(layer));
+      assert.include(updatedBoardRes.detail, "allowedTags=[rendering, shaders, ui]");
 
       assert.strictEqual(calls[0]?.op, "create_item");
       assert.strictEqual(calls[0]?.enforceAllowedTags, true);

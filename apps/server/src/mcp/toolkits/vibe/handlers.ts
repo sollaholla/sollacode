@@ -10,7 +10,7 @@ import {
   type VibeItemId,
 } from "@t3tools/contracts";
 import { isOrchestratorThreadId } from "@t3tools/shared/orchestratorIds";
-import { resolveVibeAllowedTags } from "@t3tools/shared/vibe";
+import { resolveVibeAllowedTags, validateVibeAgentTags } from "@t3tools/shared/vibe";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -515,9 +515,10 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           ...(deployModelSelection !== undefined ? { deployModelSelection } : {}),
         })
         .pipe(Effect.mapError(mapErr));
+      const allowedTags = resolveVibeAllowedTags(board.board.allowedTags);
       return {
         action: input.action,
-        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, maxReviewRounds=${board.board.maxReviewRounds}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}).`,
+        detail: `Updated Vibe board (${board.board.status}, ${board.board.maxConcurrentAgents} agents, target ${board.board.targetGrade}, maxReviewRounds=${board.board.maxReviewRounds}, autoDequeue=${board.board.autoDequeue ? "on" : "off"}, reuseChats=${board.board.reuseChats ? "on" : "off"}, releaseApproval=${board.board.releaseApproval}, targetBranch=${board.board.targetBranch ?? board.baseBranch ?? "default"}, autoReleaseReview=${board.board.autoReleaseReview ? "on" : "off"}, deployMode=${board.board.deployMode ?? "manual"}, allowedTags=[${allowedTags.join(", ")}]).`,
         board,
       };
     }
@@ -669,9 +670,13 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
           { enforceAllowedTags: true },
         )
         .pipe(Effect.mapError(mapErr));
+      const canonicalToTag = (() => {
+        const checked = validateVibeAgentTags([toTag], board.board.allowedTags);
+        return checked.ok && checked.tags[0] ? checked.tags[0] : toTag;
+      })();
       return {
         action: input.action,
-        detail: `Updated tag "${fromTag}" -> "${toTag}".`,
+        detail: `Updated tag "${fromTag}" -> "${canonicalToTag}".`,
         board,
       };
     }
