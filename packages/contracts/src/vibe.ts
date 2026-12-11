@@ -336,6 +336,8 @@ export const VibeItem = Schema.Struct({
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   reviewRound: NonNegativeInt,
   reviewRoundLimit: NonNegativeInt,
+  /** Highest review round invalidated by a merge conflict or deploy failure; rounds <= this cannot be accepted. */
+  reviewInvalidatedThroughRound: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
   /** What the worker said it did when it last handed the work in. */
   submittedSummary: Schema.NullOr(Schema.String),
   attention: Schema.NullOr(VibeAttention),

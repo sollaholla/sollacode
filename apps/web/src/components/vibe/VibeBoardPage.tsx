@@ -60,6 +60,7 @@ import { createModelSelection } from "@t3tools/shared/model";
 import {
   hasUnacknowledgedDeployFailure,
   isVibeItemInShippedArchive,
+  latestAcceptableVibeReview,
   lowestVibeGrade,
   resolveVibeAllowedTags,
   sameVibeWorkspacePath,
@@ -4906,16 +4907,15 @@ export function VibeBoardPage({
       >
         <DialogContent className="sm:max-w-md">
           {(() => {
-            const targetItem = pendingDoneDropItem;
+            const targetItem = pendingDoneDropItem
+              ? (snapshot?.items.find((entry) => entry.itemId === pendingDoneDropItem.itemId) ??
+                pendingDoneDropItem)
+              : null;
             if (!targetItem) return null;
-            const graded = (reviewsByItem.get(targetItem.itemId) ?? [])
-              .filter(
-                (entry) =>
-                  entry.grades.length > 0 &&
-                  entry.status !== "invalid" &&
-                  entry.status !== "paused",
-              )
-              .toSorted((left, right) => right.round - left.round)[0];
+            const graded = latestAcceptableVibeReview(
+              targetItem,
+              reviewsByItem.get(targetItem.itemId) ?? [],
+            );
             const lowest = graded ? lowestVibeGrade(graded.grades) : null;
             const hasInProgressWork =
               targetItem.status === "working" || targetItem.status === "reviewing";

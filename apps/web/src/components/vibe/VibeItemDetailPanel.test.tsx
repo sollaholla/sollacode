@@ -34,6 +34,9 @@ const fixture = vi.hoisted(() => ({
   inspectReviewerEdit: vi.fn(),
   retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  acceptItem: vi.fn(
+    async (_args?: unknown) => ({ _tag: "Success", value: { status: "merging" } }) as unknown,
+  ),
   itemImages: [] as ReadonlyArray<VibeItemImage>,
   assetUrls: new Map<string, string>(),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
@@ -120,7 +123,9 @@ vi.mock("../../state/use-atom-command", () => ({
           ? fixture.retryItem
           : command._tag === "requeueItem"
             ? fixture.requeueItem
-            : fixture.noopCommand,
+            : command._tag === "acceptItem"
+              ? fixture.acceptItem
+              : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -2639,6 +2644,202 @@ describe("VibeItemDetailPanel review cards", () => {
       );
     } finally {
       await nonLocalPanel.unmount();
+    }
+  });
+
+  it("hides Accept on reviews before or at a merge conflict and only targets eligible post-conflict reviews", async () => {
+    fixture.acceptItem.mockClear();
+    const round1 = makeReview({
+      reviewId: "review-1" as VibeReviewId,
+      round: 1,
+      status: "failed",
+      grades: [{ discipline: "Engineering", grade: "D", findings: "Early draft." }],
+      reviewedCommit: "1111111111111111111111111111111111111111",
+    });
+    const round2 = makeReview({
+      reviewId: "review-2" as VibeReviewId,
+      round: 2,
+      status: "failed",
+      grades: [{ discipline: "Engineering", grade: "C+", findings: "Needs fixes." }],
+      reviewedCommit: "2222222222222222222222222222222222222222",
+    });
+    const round3 = makeReview({
+      reviewId: "review-3" as VibeReviewId,
+      round: 3,
+      status: "passed",
+      targetGrade: "A-",
+      grades: [{ discipline: "Engineering", grade: "A-", findings: "Passed before conflict." }],
+      reviewedCommit: "3333333333333333333333333333333333333333",
+    });
+    const round4 = makeReview({
+      reviewId: "review-4" as VibeReviewId,
+      round: 4,
+      status: "failed",
+      targetGrade: "A-",
+      grades: [{ discipline: "Engineering", grade: "C+", findings: "Post-conflict round." }],
+      reviewedCommit: "4444444444444444444444444444444444444444",
+    });
+    const round5 = makeReview({
+      reviewId: "review-5" as VibeReviewId,
+      round: 5,
+      status: "running",
+      grades: [],
+      summary: null,
+      completedAt: null,
+    });
+
+    const panel = await renderPanel({
+      item: makeItem({
+        status: "reviewing",
+        reviewRound: 5,
+        reviewInvalidatedThroughRound: 3,
+      }),
+      reviews: [round1, round2, round3, round4, round5],
+    });
+    try {
+      const reviewsSection = findReviewsSection(panel.container);
+      expect(reviewsSection.textContent).toContain(
+        "Reviews from before or at a merge conflict or deploy error cannot be accepted.",
+      );
+      const cards = Array.from(reviewsSection.querySelectorAll<HTMLElement>(":scope > div > div"));
+      expect(cards).toHaveLength(5);
+
+      const hasAcceptButton = (card: HTMLElement) =>
+        Array.from(card.querySelectorAll("button")).some(
+          (btn) => btn.textContent?.trim() === "Accept",
+        );
+
+      // Ordered newest first: Round 5 (running), Round 4 (post-conflict), Round 3 (at conflict), Round 2, Round 1.
+      expect(cards[0]!.textContent).toContain("Round 5 · running");
+      expect(hasAcceptButton(cards[0]!)).toBe(false);
+
+      expect(cards[1]!.textContent).toContain("Round 4 · failed");
+      expect(hasAcceptButton(cards[1]!)).toBe(true);
+
+      expect(cards[2]!.textContent).toContain("Round 3 · passed");
+      expect(hasAcceptButton(cards[2]!)).toBe(false);
+
+      expect(cards[3]!.textContent).toContain("Round 2 · failed");
+      expect(hasAcceptButton(cards[3]!)).toBe(false);
+
+      expect(cards[4]!.textContent).toContain("Round 1 · failed");
+      expect(hasAcceptButton(cards[4]!)).toBe(false);
+
+      // Top-level Accept button targets post-conflict Round 4, not Round 3.
+      const topAccept = Array.from(
+        panel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Accept Round 4"));
+      expect(topAccept).toBeDefined();
+
+      await act(async () => {
+        topAccept!.click();
+      });
+      const confirmButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Reset & Accept"));
+      expect(confirmButton).toBeDefined();
+      await act(async () => {
+        confirmButton!.click();
+      });
+      expect(fixture.acceptItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, reviewId: "review-4" },
+      });
+    } finally {
+      await panel.unmount();
+    }
+  });
+
+  it("does not target pre-conflict or pre-deploy-error reviews from the top-level Accept action when no post-fix review exists", async () => {
+    fixture.acceptItem.mockClear();
+    const preConflictPassed = makeReview({
+      reviewId: "review-3" as VibeReviewId,
+      round: 3,
+      status: "passed",
+      grades: [{ discipline: "Engineering", grade: "A", findings: "Passed before conflict." }],
+      reviewedCommit: "3333333333333333333333333333333333333333",
+      createdAt: "2026-12-10T10:03:00.000Z",
+    });
+
+    const conflictPanel = await renderPanel({
+      item: makeItem({
+        status: "working",
+        reviewRound: 3,
+        reviewInvalidatedThroughRound: 3,
+      }),
+      reviews: [preConflictPassed],
+    });
+    try {
+      const reviewsSection = findReviewsSection(conflictPanel.container);
+      expect(
+        Array.from(reviewsSection.querySelectorAll("button")).some(
+          (btn) => btn.textContent?.trim() === "Accept",
+        ),
+      ).toBe(false);
+
+      const topAccept = Array.from(
+        conflictPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.includes("Accept as Done"));
+      expect(topAccept).toBeDefined();
+      expect(conflictPanel.container.textContent).not.toContain("Accept Round 3");
+
+      await act(async () => {
+        topAccept!.click();
+      });
+      const confirmButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Accept");
+      expect(confirmButton).toBeDefined();
+      await act(async () => {
+        confirmButton!.click();
+      });
+      // Must omit reviewId so the server accepts current work rather than rolling back to Round 3.
+      expect(fixture.acceptItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID },
+      });
+    } finally {
+      await conflictPanel.unmount();
+    }
+
+    // Deploy recovery fallback: reviews created before deployRecovery.failedAt are disallowed while newer ones are allowed.
+    const postDeployReview = makeReview({
+      reviewId: "review-4" as VibeReviewId,
+      round: 4,
+      status: "failed",
+      grades: [{ discipline: "Engineering", grade: "B+", findings: "Post-deploy review." }],
+      createdAt: "2026-12-10T10:15:00.000Z",
+    });
+    const deployPanel = await renderPanel({
+      item: makeItem({
+        status: "working",
+        reviewRound: 4,
+        deployRecovery: {
+          releaseId: "release-v2" as never,
+          targetBranch: "main",
+          deployThreadId: null,
+          failedAt: "2026-12-10T10:10:00.000Z",
+          reason: "Smoke test failed.",
+          manual: false,
+        },
+      }),
+      reviews: [preConflictPassed, postDeployReview],
+    });
+    try {
+      const reviewsSection = findReviewsSection(deployPanel.container);
+      const cards = Array.from(reviewsSection.querySelectorAll<HTMLElement>(":scope > div > div"));
+      expect(cards).toHaveLength(2);
+      const cardHasAccept = (card: HTMLElement) =>
+        Array.from(card.querySelectorAll("button")).some(
+          (btn) => btn.textContent?.trim() === "Accept",
+        );
+      expect(cards[0]!.textContent).toContain("Round 4 · failed");
+      expect(cardHasAccept(cards[0]!)).toBe(true);
+      expect(cards[1]!.textContent).toContain("Round 3 · passed");
+      expect(cardHasAccept(cards[1]!)).toBe(false);
+      expect(deployPanel.container.textContent).toContain("Accept Round 4 (B+)");
+    } finally {
+      await deployPanel.unmount();
     }
   });
 });

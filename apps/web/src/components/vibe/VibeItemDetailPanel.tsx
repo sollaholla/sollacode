@@ -21,6 +21,9 @@ import {
 } from "@t3tools/contracts";
 import {
   isVibeMergeBlockedByLocalChanges,
+  isVibeReviewAcceptable,
+  isVibeReviewInvalidatedForAccept,
+  latestAcceptableVibeReview,
   lowestVibeGrade,
   resolveVibeAllowedTags,
   vibeGradeMeetsTarget,
@@ -751,6 +754,7 @@ export function VibeItemDetailPanel({
     setExpandedDiff(null);
     setDecisionError(null);
     setDecisionStatus("");
+    setPendingAcceptReview(null);
     lightboxRef.current?.close();
   }, [item.itemId]);
 
@@ -957,16 +961,33 @@ export function VibeItemDetailPanel({
       : item.description;
   const canEditAttachments = item.status !== "done";
   const canDelete = !vibeItemHoldsAgentSlot(item.status) && !editPause?.cancelling;
-  const latestGradedReview = useMemo(
-    () =>
-      reviews
-        .filter(
-          (entry) =>
-            entry.grades.length > 0 && entry.status !== "invalid" && entry.status !== "paused",
-        )
-        .toSorted((left, right) => right.round - left.round)[0] ?? null,
-    [reviews],
+  const latestAcceptableReview = useMemo(
+    () => latestAcceptableVibeReview(item, reviews),
+    [item, reviews],
   );
+  const hasInvalidatedGradedReview = useMemo(
+    () =>
+      reviews.some(
+        (entry) =>
+          entry.grades.length > 0 &&
+          entry.status !== "running" &&
+          entry.status !== "paused" &&
+          entry.status !== "invalid" &&
+          isVibeReviewInvalidatedForAccept(item, entry),
+      ),
+    [item, reviews],
+  );
+
+  useEffect(() => {
+    if (pendingAcceptReview === null) return;
+    if (!canAcceptAsIs) {
+      setPendingAcceptReview(null);
+      return;
+    }
+    if (pendingAcceptReview !== "latest" && !isVibeReviewAcceptable(item, pendingAcceptReview)) {
+      setPendingAcceptReview(null);
+    }
+  }, [canAcceptAsIs, item, pendingAcceptReview]);
 
   async function handleStartNow() {
     if (activationHold) return;
@@ -997,7 +1018,14 @@ export function VibeItemDetailPanel({
   }
 
   async function handleConfirmAccept(target: VibeReview | "latest") {
-    const review = target === "latest" ? latestGradedReview : target;
+    const review = target === "latest" ? latestAcceptableReview : target;
+    if (review !== null && !isVibeReviewAcceptable(item, review)) {
+      setPendingAcceptReview(null);
+      setError(
+        `Review round ${review.round} cannot be accepted because it occurred before or at a merge conflict or deployment error.`,
+      );
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -1009,7 +1037,13 @@ export function VibeItemDetailPanel({
         },
       });
       if (result._tag === "Failure") {
-        setError("Could not accept this item.");
+        const failure = squashAtomCommandFailure(result);
+        setPendingAcceptReview(null);
+        setError(
+          failure instanceof Error && failure.message.trim().length > 0
+            ? failure.message
+            : "Could not accept this item.",
+        );
       } else {
         setPendingAcceptReview(null);
         toastManager.add({
@@ -1839,8 +1873,8 @@ export function VibeItemDetailPanel({
                   onClick={() => setPendingAcceptReview("latest")}
                 >
                   <CheckCircle2Icon className="size-3" />
-                  {latestGradedReview
-                    ? `Accept Round ${latestGradedReview.round} (${lowestVibeGrade(latestGradedReview.grades) ?? "graded"})`
+                  {latestAcceptableReview
+                    ? `Accept Round ${latestAcceptableReview.round} (${lowestVibeGrade(latestAcceptableReview.grades) ?? "graded"})`
                     : "Accept as Done"}
                 </Button>
               ) : null}
@@ -2424,6 +2458,11 @@ export function VibeItemDetailPanel({
             <h3 className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
               Reviews ({orderedReviews.length})
             </h3>
+            {canAcceptAsIs && hasInvalidatedGradedReview ? (
+              <p className="text-[11px] text-muted-foreground">
+                Reviews from before or at a merge conflict or deploy error cannot be accepted.
+              </p>
+            ) : null}
             {orderedReviews.length === 0 ? (
               <p className="rounded-xl border border-dashed border-border/70 px-3.5 py-4 text-center text-xs text-muted-foreground">
                 No reviews yet.
@@ -2437,7 +2476,7 @@ export function VibeItemDetailPanel({
                     markdownCwd={markdownCwd}
                     review={review}
                     defaultExpanded={index === 0}
-                    canAccept={canAcceptAsIs && !acceptHeld}
+                    canAccept={canAcceptAsIs && !acceptHeld && isVibeReviewAcceptable(item, review)}
                     onAcceptReview={(selected) => setPendingAcceptReview(selected)}
                   />
                 ))}
@@ -2582,7 +2621,7 @@ export function VibeItemDetailPanel({
         <DialogContent className="sm:max-w-md">
           {(() => {
             const target =
-              pendingAcceptReview === "latest" ? latestGradedReview : pendingAcceptReview;
+              pendingAcceptReview === "latest" ? latestAcceptableReview : pendingAcceptReview;
             const lowest = target ? lowestVibeGrade(target.grades) : null;
             const hasInProgressWork = item.status === "working" || item.status === "reviewing";
             const willResetWorktree =

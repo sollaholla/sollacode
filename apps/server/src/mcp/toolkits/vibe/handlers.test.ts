@@ -5,6 +5,7 @@ import {
   ThreadId,
   VibeInvalidRequestError,
   VibeItemId,
+  VibeReviewId,
   type VibeItem,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
@@ -1018,5 +1019,56 @@ it.effect(
         { op: "cleanupStorage", payload: projectId },
         { op: "itemDetail", payload: itemId },
       ]);
+    }),
+);
+
+it.effect(
+  "vibe_board accept_item forwards reviewId and surfaces validation errors for invalidated reviews",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("item-conflict-1");
+      const staleReviewId = VibeReviewId.make("review-3");
+      const acceptedCalls: Array<unknown> = [];
+
+      const layer = Layer.mergeAll(
+        Layer.succeed(McpInvocationContext.McpInvocationContext, {
+          environmentId: EnvironmentId.make("env-test"),
+          threadId: ThreadId.make("user-thread-accept"),
+          providerSessionId: "session-test",
+          providerInstanceId: ProviderInstanceId.make("mock-provider"),
+          capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+          issuedAt: 1_700_000_000_000,
+        }),
+        Layer.mock(ProjectionSnapshotQuery)({
+          getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+        }),
+        Layer.mock(ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        }),
+        Layer.mock(VibeBoards)({
+          store: {} as VibeBoardsShape["store"],
+          git: {} as VibeBoardsShape["git"],
+          acceptItem: (input) => {
+            acceptedCalls.push(input);
+            return Effect.fail(
+              new VibeInvalidRequestError({
+                detail:
+                  "Review round 3 cannot be accepted because it occurred before or at a merge conflict or deployment error.",
+              }),
+            );
+          },
+        }),
+      );
+
+      const err = yield* handleVibeBoard({
+        action: "accept_item",
+        itemId,
+        reviewId: staleReviewId,
+      }).pipe(Effect.provide(layer), Effect.flip);
+
+      assert.strictEqual(err._tag, "VibeToolError");
+      assert.include(err.message, "Review round 3 cannot be accepted");
+      assert.deepStrictEqual(acceptedCalls, [{ itemId, reviewId: staleReviewId }]);
     }),
 );

@@ -96,6 +96,8 @@ import {
   findSupersedingDeployedReleaseFromMap,
   hasVibeDeployConfig,
   isVibeItemInShippedArchive,
+  isVibeReviewInvalidatedForAccept,
+  latestAcceptableVibeReview,
   lowestVibeGrade,
   normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
@@ -485,6 +487,13 @@ function reviewerEditPause(item: VibeItemRecord) {
   );
 }
 
+export function nextInvalidatedReviewRound(
+  item: Pick<VibeItemRecord, "reviewRound" | "reviewInvalidatedThroughRound">,
+) {
+  const cutoff = Math.max(item.reviewInvalidatedThroughRound ?? 0, item.reviewRound);
+  return cutoff > 0 ? NonNegativeInt.make(cutoff) : null;
+}
+
 /** The client-facing item, without the loop's bookkeeping. */
 export function toVibeItem(record: VibeItemRecord): VibeItem {
   const pause = reviewerEditPause(record);
@@ -504,6 +513,7 @@ export function toVibeItem(record: VibeItemRecord): VibeItem {
     worktreePath: record.worktreePath,
     reviewRound: record.reviewRound,
     reviewRoundLimit: record.reviewRoundLimit,
+    reviewInvalidatedThroughRound: record.reviewInvalidatedThroughRound ?? null,
     submittedSummary: record.submittedSummary,
     attention:
       record.attention && pause
@@ -2266,6 +2276,7 @@ export const make = Effect.gen(function* () {
     baseBranch: null,
     worktreePath: null,
     reviewRound: 0,
+    reviewInvalidatedThroughRound: null,
     submittedSummary: null,
     attention: null,
     mergedCommit: null,
@@ -3751,17 +3762,7 @@ export const make = Effect.gen(function* () {
           });
         }
 
-        // Interrupt any active Builder, Advisor, or Reviewer chats cleanly.
-        if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
-        if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
-        const abandonedReview = yield* abandonActiveReview(item, now).pipe(
-          Effect.mapError(storeFailure("closing the active review")),
-        );
-        if (abandonedReview.reviewerThreadId !== null) {
-          yield* interruptThreadIfRunning(abandonedReview.reviewerThreadId);
-        }
-
-        // Resolve the target graded review (explicit reviewId, or latest graded review).
+        // Resolve and validate the target graded review before interrupting any active work.
         const itemReviews = yield* store
           .listItemReviews(item.itemId)
           .pipe(Effect.mapError(storeFailure("listing reviews")));
@@ -3773,19 +3774,37 @@ export const make = Effect.gen(function* () {
               detail: "That review round no longer exists for this item.",
             });
           }
-          if (targetReview.status === "paused" || targetReview.status === "invalid") {
+          if (
+            targetReview.status === "running" ||
+            targetReview.status === "paused" ||
+            targetReview.status === "invalid"
+          ) {
             return yield* new VibeInvalidRequestError({
-              detail: "Paused or invalid review rounds cannot be accepted directly.",
+              detail: "In-progress, paused, or invalid review rounds cannot be accepted directly.",
+            });
+          }
+          if (targetReview.grades.length === 0) {
+            return yield* new VibeInvalidRequestError({
+              detail: "Ungraded review rounds cannot be accepted directly.",
+            });
+          }
+          if (isVibeReviewInvalidatedForAccept(item, targetReview)) {
+            return yield* new VibeInvalidRequestError({
+              detail: `Review round ${targetReview.round} cannot be accepted because it occurred before or at a merge conflict or deployment error.`,
             });
           }
         } else {
-          const graded = itemReviews
-            .filter(
-              (entry) =>
-                entry.grades.length > 0 && entry.status !== "invalid" && entry.status !== "paused",
-            )
-            .toSorted((left, right) => right.round - left.round);
-          targetReview = graded[0] ?? null;
+          targetReview = latestAcceptableVibeReview(item, itemReviews);
+        }
+
+        // Interrupt any active Builder, Advisor, or Reviewer chats cleanly.
+        if (item.workerThreadId) yield* interruptThreadIfRunning(item.workerThreadId);
+        if (item.advisorThreadId) yield* interruptThreadIfRunning(item.advisorThreadId);
+        const abandonedReview = yield* abandonActiveReview(item, now).pipe(
+          Effect.mapError(storeFailure("closing the active review")),
+        );
+        if (abandonedReview.reviewerThreadId !== null) {
+          yield* interruptThreadIfRunning(abandonedReview.reviewerThreadId);
         }
 
         const lowest = targetReview ? lowestVibeGrade(targetReview.grades) : null;
@@ -5181,6 +5200,7 @@ export const make = Effect.gen(function* () {
           blocker,
         });
 
+        const invalidatedByConflictOrBlocker = item.releaseConflictFiles.length > 0 || blocker;
         const kickedBack: VibeItemRecord = {
           ...item,
           ...CLEARED_REVIEW_FIELDS,
@@ -5189,6 +5209,9 @@ export const make = Effect.gen(function* () {
           priority: blocker ? "blocker" : (item.priority ?? null),
           mergePriority: true,
           reviewRoundLimit: Math.max(item.reviewRoundLimit, item.reviewRound + 2),
+          ...(invalidatedByConflictOrBlocker
+            ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(item) }
+            : {}),
           releaseApprovedAt: null,
           releaseTargetBranch: targetBranch,
           releaseDecision: "changes-requested",
@@ -5563,6 +5586,7 @@ export const make = Effect.gen(function* () {
       priority: blocksBoard ? "blocker" : "high",
       reviewRound: prior?.reviewRound ?? 0,
       reviewRoundLimit: nextReviewRoundLimit,
+      reviewInvalidatedThroughRound: prior ? nextInvalidatedReviewRound(prior) : null,
       ...(retained?.status === "queued" ? { position: item.position } : {}),
       ...(!manual && retained?.status === "needs-you" && prior?.mergePriority === false
         ? {

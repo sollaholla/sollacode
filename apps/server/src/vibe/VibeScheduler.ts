@@ -63,6 +63,7 @@ import type {
 import {
   clearCancelledVibeDeploy,
   makeInitialReleaseRecord,
+  nextInvalidatedReviewRound,
   nowIso,
   storeFailure,
   VibeBoards,
@@ -684,7 +685,12 @@ export const make = Effect.gen(function* () {
   const note = (item: VibeItemRecord, text: string) =>
     boards.addNote({ item, kind: "system", text }).pipe(Effect.ignoreCause({ log: true }));
 
-  const needsYou = (item: VibeItemRecord, kind: VibeAttentionKind, message: string) =>
+  const needsYou = (
+    item: VibeItemRecord,
+    kind: VibeAttentionKind,
+    message: string,
+    options?: { readonly invalidateReviews?: boolean },
+  ) =>
     Effect.gen(function* () {
       yield* patchItem(item, (current, now) =>
         vibeItemHoldsAgentSlot(current.status)
@@ -692,6 +698,9 @@ export const make = Effect.gen(function* () {
               ...current,
               status: "needs-you",
               reviewAcknowledgment: null,
+              ...(options?.invalidateReviews
+                ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(current) }
+                : {}),
               attention: { kind, message, at: now },
               updatedAt: now,
             }
@@ -3280,6 +3289,7 @@ export const make = Effect.gen(function* () {
                   status: "working",
                   activeReviewId: null,
                   reviewRoundLimit: Math.max(latest.reviewRoundLimit, latest.reviewRound + 2),
+                  reviewInvalidatedThroughRound: nextInvalidatedReviewRound(latest),
                   releaseDecision: null,
                   releaseThreadId: null,
                   releasePromptMessageId: null,
@@ -3511,6 +3521,7 @@ export const make = Effect.gen(function* () {
           landed.success.kind === "conflict"
             ? `Conflicts remain in ${landed.success.files.join(", ")}.`
             : landed.success.detail,
+          { invalidateReviews: landed.success.kind === "conflict" },
         );
         return;
       }
@@ -3908,6 +3919,9 @@ export const make = Effect.gen(function* () {
                 },
                 releaseNudgedAt: null,
                 releaseConflictFiles: [...conflictFiles],
+                ...(conflictFiles.length > 0
+                  ? { reviewInvalidatedThroughRound: nextInvalidatedReviewRound(latest) }
+                  : {}),
                 updatedAt: ts,
               }
             : null,
