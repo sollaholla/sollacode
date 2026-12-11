@@ -479,6 +479,7 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
             ? { autoReleaseReview: input.autoReleaseReview }
             : {}),
           ...(input.deployMode != null ? { deployMode: input.deployMode } : {}),
+          ...(input.gitRepoPath !== undefined ? { gitRepoPath: input.gitRepoPath } : {}),
           ...(input.deployWorkflowFiles != null
             ? { deployWorkflowFiles: input.deployWorkflowFiles }
             : {}),
@@ -538,15 +539,11 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
       };
     }
     case "deploy_release": {
-      if (input.releaseId == null) {
-        return yield* new VibeToolError({
-          threadId,
-          detail: "releaseId is required for deploy_release.",
-        });
-      }
-      const release = yield* boards
-        .deployRelease({ releaseId: input.releaseId })
-        .pipe(Effect.mapError(mapErr));
+      const target =
+        input.releaseId != null
+          ? { releaseId: input.releaseId }
+          : { projectId: yield* resolveBoardProjectId(threadId, input.projectId) };
+      const release = yield* boards.deployRelease(target).pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
         detail: `Queued Deploy Agent for release ${release.releaseVersion ?? release.releaseId}.`,

@@ -10,6 +10,7 @@ import type {
   VibeReleaseId,
   VibeReleasePreviewResult,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -129,6 +130,134 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
+  });
+
+  it("links a suggested repo, shows host validation, and clears the override from a folder board", async () => {
+    const nested = "/Users/me/project/app";
+    const external = "/Users/me/sibling";
+    const folderPreview: VibeReleasePreviewResult = {
+      ...makePreview(""),
+      usesWorktrees: false,
+      baseBranch: null,
+      targetBranch: null,
+      availableBranches: [],
+      stagedItems: [],
+      gitRepoPath: null,
+      repositoryRoot: null,
+      workspaceRoot: "/Users/me/project",
+      gitDetectionReason: "That directory is not inside a Git work tree.",
+      repositorySuggestions: [nested],
+      deployPrompt: "Run the workspace smoke check.",
+    };
+    fixture.previewResult = AsyncResult.success(folderPreview);
+    fixture.noopCommand.mockClear();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const render = () =>
+      act(async () =>
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              workspaceRoot="/Users/me/project"
+              releaseApproval="manual"
+            />
+          </TooltipProvider>,
+        ),
+      );
+    const button = (label: string) =>
+      [...document.body.querySelectorAll("button")].find(
+        (entry) => entry.textContent?.trim() === label,
+      );
+    const save = (path: string | null, branch: string | null) => {
+      const update = {
+        ...folderPreview,
+        usesWorktrees: path !== null,
+        gitRepoPath: path,
+        repositoryRoot: path,
+        baseBranch: branch,
+        gitDetectionReason: path ? null : (folderPreview.gitDetectionReason ?? null),
+      };
+      fixture.noopCommand.mockImplementationOnce(async () => ({ _tag: "Success", value: update }));
+    };
+
+    try {
+      await render();
+      const label = [...document.body.querySelectorAll("label")].find(
+        (entry) => entry.textContent?.trim() === "Git repository / path",
+      );
+      const field = label?.control as HTMLInputElement;
+      expect(field).toBeInstanceOf(HTMLInputElement);
+      expect(field.getAttribute("aria-describedby")).toContain("-status");
+      expect(field.closest("[data-slot='input-control']")?.className).toContain("basis-full");
+      expect(document.body.querySelector("[aria-label='Target merge branch']")).toBeNull();
+
+      const deployTab = [
+        ...document.body.querySelectorAll<HTMLButtonElement>('button[role="tab"]'),
+      ].find((entry) => entry.textContent?.startsWith("Deploy"));
+      await act(async () => deployTab?.click());
+      expect(deployTab?.getAttribute("aria-selected")).toBe("true");
+      expect(button("Deploy workspace")?.disabled).toBe(false);
+      await act(async () => button("Deploy workspace")?.click());
+      expect(fixture.noopCommand).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, workspaceRoot: "/Users/me/project" },
+      });
+      await act(async () =>
+        deployTab?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })),
+      );
+
+      save(nested, "main");
+      await act(async () => button(nested)?.click());
+      expect(fixture.noopCommand).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, gitRepoPath: nested },
+      });
+      expect(document.body.textContent).toContain("Linked repository · main");
+
+      const activeLabel = [...document.body.querySelectorAll("label")].find(
+        (entry) => entry.textContent?.trim() === "Git repository / path",
+      );
+      const input = activeLabel?.control as HTMLInputElement;
+      expect(input).toBeInstanceOf(HTMLInputElement);
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      await act(async () => {
+        setValue.call(input, "../sibling");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      fixture.noopCommand.mockImplementationOnce(async () => ({
+        _tag: "Failure",
+        cause: Cause.fail(new Error("The repository is on a detached HEAD.")),
+      }));
+      await act(async () => button("Use repository")?.click());
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("detached HEAD");
+      save(external, "stable");
+      await act(async () => button("Use repository")?.click());
+      expect(fixture.noopCommand).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, gitRepoPath: "../sibling" },
+      });
+      expect(document.body.textContent).toContain("Linked repository · stable");
+      expect(input.hasAttribute("aria-invalid")).toBe(false);
+
+      save(null, null);
+      await act(async () => button("Use project default")?.click());
+      expect(fixture.noopCommand).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, gitRepoPath: null },
+      });
+      expect(document.body.textContent).toContain("not inside a Git work tree");
+      expect(button("Use project default")).toBeUndefined();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 
   it("renders Reviewer verdict as bounded compact Markdown and threads workspaceRoot and environmentId", async () => {

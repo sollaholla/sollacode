@@ -37,6 +37,7 @@ export type VibeAdvisorReason = typeof VibeAdvisorReason.Type;
 
 export const VibeItemRecord = Schema.Struct({
   ...VibeItem.fields,
+  releaseTargetBranch: Schema.optionalKey(Schema.NullOr(Schema.String)),
   activeReviewId: Schema.NullOr(Schema.String),
   promptSeq: NonNegativeInt,
   promptText: Schema.NullOr(Schema.String),
@@ -135,6 +136,9 @@ export interface VibeImageRow {
 }
 
 export interface VibeStoreShape {
+  readonly listRecentProjectRoots: (
+    excludingProjectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<string>, ProjectionRepositoryError>;
   readonly getBoard: (
     projectId: ProjectId,
   ) => Effect.Effect<Option.Option<VibeBoard>, ProjectionRepositoryError>;

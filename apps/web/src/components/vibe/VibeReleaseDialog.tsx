@@ -9,6 +9,7 @@ import {
   type ProviderInstanceId,
   type ServerProvider,
   type ThreadId,
+  type VibeBoardSnapshot,
   type VibeDeployMode,
   type VibeDeployWorkflowFile,
   type VibeItemId,
@@ -23,7 +24,7 @@ import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import { hasVibeDeployConfig, validateVibeDeployWorkflowPath } from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/unstable/reactivity";
+import { AsyncResult, Atom } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
   ArrowDownIcon,
@@ -61,6 +62,8 @@ import type { ProviderInstanceEntry } from "../../providerInstances";
 import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
+import { RedactedInlineText } from "../settings/RedactedSensitiveText";
+import { VibeRepositoryPicker } from "./VibeRepositoryPicker";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
@@ -654,6 +657,11 @@ function ReleaseHistoryRow({
 
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-border/75 bg-card/80 p-3">
+      {entry.workspaceRoot ? (
+        <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          <RedactedInlineText text={entry.workspaceRoot} />
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           {entry.releaseVersion ? (
@@ -675,7 +683,11 @@ function ReleaseHistoryRow({
             ) : (
               <RocketIcon className="size-2.5" aria-hidden="true" />
             )}
-            {entry.status === "shipped" ? "Shipped" : "Shipping…"}
+            {entry.itemIds.length === 0 && entry.workspaceRoot
+              ? "Workspace deploy"
+              : entry.status === "shipped"
+                ? "Shipped"
+                : "Shipping…"}
           </span>
           {deployBadge ? (
             <span
@@ -698,9 +710,11 @@ function ReleaseHistoryRow({
               {deployBadge.label}
             </span>
           ) : null}
-          <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-            {entry.autoApproved ? "Auto-merged" : "Released"}
-          </span>
+          {entry.itemIds.length > 0 ? (
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+              {entry.autoApproved ? "Auto-merged" : "Released"}
+            </span>
+          ) : null}
           {entry.baseBranch ? (
             <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
               <GitBranchIcon className="size-3 shrink-0" aria-hidden="true" />
@@ -812,6 +826,8 @@ function ReleaseHistoryRow({
 
 const CUSTOM_BRANCH_VALUE = "__custom_branch__";
 
+const closedPreviewAtom = Atom.make(AsyncResult.initial<never, never>());
+
 export function VibeReleaseDialog({
   open,
   initialTab,
@@ -820,6 +836,7 @@ export function VibeReleaseDialog({
   projectId,
   projectTitle,
   workspaceRoot,
+  repositorySnapshot,
   releaseApproval,
   releaseModelSelection,
   fallbackReleaseSelection,
@@ -842,6 +859,7 @@ export function VibeReleaseDialog({
   readonly projectId: ProjectId;
   readonly projectTitle: string;
   readonly workspaceRoot?: string | undefined;
+  readonly repositorySnapshot?: VibeBoardSnapshot;
   readonly releaseApproval: VibeReleaseApprovalMode;
   readonly releaseModelSelection?: ModelSelection | null | undefined;
   readonly fallbackReleaseSelection?: ModelSelection | undefined;
@@ -868,8 +886,11 @@ export function VibeReleaseDialog({
   const versionInputId = `${idPrefix}-release-version`;
 
   const previewAtom = useMemo(
-    () => vibeEnvironment.releasePreview({ environmentId, input: { projectId } }),
-    [environmentId, projectId],
+    () =>
+      open
+        ? vibeEnvironment.releasePreview({ environmentId, input: { projectId } })
+        : closedPreviewAtom,
+    [environmentId, open, projectId],
   );
   const previewResult = useAtomValue(previewAtom);
   const refreshPreview = useAtomRefresh(previewAtom);
@@ -886,6 +907,8 @@ export function VibeReleaseDialog({
   const [tab, setTab] = useState<"current" | "deploy" | "history">(initialTab ?? "current");
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<VibeItemId>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [checkingRepository, setCheckingRepository] = useState(false);
+  const [updatedRepository, setUpdatedRepository] = useState<VibeBoardSnapshot | null>(null);
   const [customBranchMode, setCustomBranchMode] = useState(false);
   const [customBranchInput, setCustomBranchInput] = useState("");
   const [versionInput, setVersionInput] = useState("");
@@ -910,6 +933,7 @@ export function VibeReleaseDialog({
     if (justOpened) {
       refreshPreview();
       setCustomBranchMode(false);
+      setUpdatedRepository(null);
       setConfirmClearDeploy(false);
       if (initialTab) {
         setTab(initialTab);
@@ -924,11 +948,52 @@ export function VibeReleaseDialog({
     setSelectedIds(new Set(preview.stagedItems.map((item) => item.itemId)));
   }, [preview, stagedIdsKey]);
 
+  const previewMatchesUpdate =
+    !updatedRepository ||
+    (preview?.gitRepoPath === updatedRepository.gitRepoPath &&
+      preview?.repositoryRoot === updatedRepository.repositoryRoot);
+  useEffect(() => {
+    if (updatedRepository && previewMatchesUpdate) setUpdatedRepository(null);
+  }, [previewMatchesUpdate, updatedRepository]);
+
+  const streamedRepoPath = repositorySnapshot?.gitRepoPath;
+  const streamedRepoRoot = repositorySnapshot?.repositoryRoot;
+  const lastStreamedRepository = useRef({ path: streamedRepoPath, root: streamedRepoRoot });
+  useEffect(() => {
+    const previous = lastStreamedRepository.current;
+    lastStreamedRepository.current = { path: streamedRepoPath, root: streamedRepoRoot };
+    if (open && (previous.path !== streamedRepoPath || previous.root !== streamedRepoRoot)) {
+      refreshPreview();
+    }
+  }, [open, refreshPreview, streamedRepoPath, streamedRepoRoot]);
+
+  const repository = !previewMatchesUpdate ? updatedRepository : (preview ?? repositorySnapshot);
+  const canRelease = preview?.usesWorktrees === true && previewMatchesUpdate;
+  const deployRoot = repository?.workspaceRoot ?? workspaceRoot;
+
+  const selectRepository = async (gitRepoPath: string | null): Promise<string | null> => {
+    setCheckingRepository(true);
+    try {
+      const result = await updateBoard({ environmentId, input: { projectId, gitRepoPath } });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        return failure instanceof Error ? failure.message : String(failure);
+      }
+      setUpdatedRepository(result.value);
+      setCustomBranchMode(false);
+      setVersionInput("");
+      refreshPreview();
+      return null;
+    } finally {
+      setCheckingRepository(false);
+    }
+  };
+
   const effectiveApproval: VibeReleaseApprovalMode = preview?.releaseApproval ?? releaseApproval;
   const effectiveAutoReleaseReview = preview?.autoReleaseReview ?? true;
   const effectiveTargetBranch = preview?.targetBranch ?? preview?.baseBranch ?? null;
   const availableBranches = preview?.availableBranches ?? [];
-  const stagedItems = preview?.stagedItems ?? [];
+  const stagedItems = canRelease ? (preview?.stagedItems ?? []) : [];
   const shippingItems = preview?.shippingItems ?? [];
   const recentReleases =
     liveRecentReleases && liveRecentReleases.length > 0
@@ -1127,7 +1192,7 @@ export function VibeReleaseDialog({
 
   const handleShip = async (itemIds?: ReadonlyArray<VibeItemId>) => {
     const targets = itemIds ?? [...selectedIds];
-    if (targets.length === 0 || busy) return;
+    if (targets.length === 0 || busy || checkingRepository || !canRelease) return;
     setBusy(true);
     try {
       const trimmedVersion = versionInput.trim();
@@ -1136,6 +1201,7 @@ export function VibeReleaseDialog({
         input: {
           projectId,
           itemIds: [...targets],
+          ...(preview?.repositoryRoot ? { repositoryRoot: preview.repositoryRoot } : {}),
           ...(effectiveTargetBranch ? { targetBranch: effectiveTargetBranch } : {}),
           ...(trimmedVersion.length > 0 ? { releaseVersion: trimmedVersion } : {}),
         },
@@ -1392,13 +1458,18 @@ export function VibeReleaseDialog({
     }
   };
 
-  const handleDeployRelease = async (releaseId: VibeReleaseId) => {
+  const handleDeployRelease = async (releaseId?: VibeReleaseId) => {
     if (busy) return;
     setBusy(true);
     try {
       const result = await deployRelease({
         environmentId,
-        input: { releaseId },
+        input: releaseId
+          ? { releaseId }
+          : {
+              projectId,
+              ...(deployRoot ? { workspaceRoot: deployRoot } : {}),
+            },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
@@ -1439,9 +1510,17 @@ export function VibeReleaseDialog({
                   Release · {projectTitle}
                 </DialogTitle>
                 <DialogDescription className="text-xs leading-snug">
-                  Merge Done worktree items into{" "}
-                  <code className="font-mono">{effectiveTargetBranch ?? "base branch"}</code> with
-                  Release Agent audit, conflict checks, and archived version history.
+                  {repository?.usesWorktrees ? (
+                    <>
+                      Merge reviewed worktree items into{" "}
+                      <code className="font-mono">
+                        {effectiveTargetBranch ?? repository.baseBranch}
+                      </code>{" "}
+                      and manage deployments.
+                    </>
+                  ) : (
+                    "Select a Git repository for worktree releases or configure a workspace deployment."
+                  )}
                 </DialogDescription>
               </div>
             </div>
@@ -1555,7 +1634,7 @@ export function VibeReleaseDialog({
               </button>
             </div>
 
-            {tab !== "deploy" ? (
+            {tab === "current" && canRelease ? (
               <>
                 <div
                   role="group"
@@ -1617,12 +1696,76 @@ export function VibeReleaseDialog({
           }
           className="flex flex-col gap-3 max-sm:px-4 max-sm:pb-3"
         >
-          {loading && !preview ? (
+          {tab === "current" && open ? (
+            <VibeRepositoryPicker
+              environmentId={environmentId}
+              projectRoot={workspaceRoot}
+              projectTitle={projectTitle}
+              gitRepoPath={repository?.gitRepoPath ?? null}
+              repositoryRoot={repository?.repositoryRoot ?? null}
+              baseBranch={repository?.baseBranch ?? null}
+              reason={repository?.gitDetectionReason ?? null}
+              suggestions={
+                preview?.repositorySuggestions?.filter(
+                  (path) => path !== repository?.repositoryRoot,
+                ) ?? []
+              }
+              stagedElsewhere={previewMatchesUpdate ? (preview?.stagedInOtherRepositories ?? 0) : 0}
+              busy={checkingRepository || busy}
+              onSelect={selectRepository}
+            />
+          ) : null}
+          {tab === "current" && AsyncResult.isFailure(previewResult) ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 text-xs text-destructive"
+            >
+              Could not load the repository preview.
+              <Button type="button" size="sm" variant="outline" onClick={() => refreshPreview()}>
+                Retry preview
+              </Button>
+            </div>
+          ) : null}
+          {tab === "current" && ((loading && !preview) || !previewMatchesUpdate) ? (
             <div className="py-10 text-center text-xs text-muted-foreground">
-              Inspecting staged worktree branches…
+              Checking repository and staged changes…
             </div>
           ) : tab === "deploy" ? (
             <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/75 bg-muted/25 p-3">
+                <div className="min-w-0 space-y-1">
+                  <h3 className="text-sm font-semibold">Working directory</h3>
+                  {deployRoot ? (
+                    <p className="font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                      <RedactedInlineText text={deployRoot} />
+                    </p>
+                  ) : null}
+                  {repository && !repository.usesWorktrees ? (
+                    <p className="text-xs text-muted-foreground">
+                      Select a Git repository to enable branch merging and automatic deployment
+                      after a release.
+                    </p>
+                  ) : null}
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="max-sm:min-h-11 pointer-coarse:min-h-11"
+                  disabled={
+                    busy ||
+                    checkingRepository ||
+                    !deployConfigured ||
+                    deployInstructionsDirty ||
+                    activeDeployCount > 0 ||
+                    Boolean(repository?.gitRepoPath && !repository.usesWorktrees)
+                  }
+                  onClick={() => void handleDeployRelease()}
+                >
+                  <CloudUploadIcon aria-hidden="true" className="size-4" />
+                  Deploy workspace
+                </Button>
+              </div>
               {/* Trigger mode + Deploy Agent model */}
               <div className="grid grid-cols-1 gap-3 rounded-2xl border border-border/75 bg-muted/25 p-3 sm:grid-cols-2">
                 <fieldset className="flex flex-col gap-1.5 border-0 p-0">
@@ -1747,7 +1890,7 @@ export function VibeReleaseDialog({
                       Workflow file(s)
                     </label>
                     <span className="text-[10px] text-muted-foreground">
-                      Repo-relative paths executed in order
+                      Workspace-relative paths executed in order
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -1926,7 +2069,7 @@ export function VibeReleaseDialog({
               <div className="flex flex-col gap-2">
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                   <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    Recent shipped releases
+                    Recent deployments and releases
                   </span>
                   {!deployConfigured ? (
                     <span className="text-[11px] text-muted-foreground">
@@ -1936,11 +2079,7 @@ export function VibeReleaseDialog({
                 </div>
                 {shippedReleases.length === 0 ? (
                   <div className="rounded-xl border border-dashed border-border/70 px-4 py-6 text-center text-xs text-muted-foreground">
-                    No shipped releases yet. Once a release finishes merging, you can deploy it here
-                    {effectiveDeployMode === "auto"
-                      ? " (or let Auto-deploy run it automatically)"
-                      : ""}
-                    .
+                    Deployments and shipped releases appear here.
                   </div>
                 ) : (
                   <>
@@ -1987,7 +2126,7 @@ export function VibeReleaseDialog({
           ) : tab === "history" ? (
             recentReleases.length === 0 ? (
               <div className="rounded-2xl border border-dashed border-border/70 px-6 py-10 text-center text-xs text-muted-foreground">
-                No releases shipped yet. Passed worktree items appear here once approved and merged.
+                No releases or workspace deployments yet.
               </div>
             ) : (
               <div className="flex flex-col gap-2.5">
@@ -2021,7 +2160,7 @@ export function VibeReleaseDialog({
           ) : (
             <>
               {/* Release configuration bar: Target branch, Release Agent model, Version & Audit toggle */}
-              {preview ? (
+              {preview && canRelease ? (
                 <div className="grid grid-cols-1 gap-2.5 rounded-2xl border border-border/75 bg-muted/25 p-3 sm:grid-cols-2">
                   {/* Target merge branch selector */}
                   <div className="flex flex-col gap-1">
@@ -2267,7 +2406,9 @@ export function VibeReleaseDialog({
                       key={item.itemId}
                       environmentId={environmentId}
                       item={item}
-                      workspaceRoot={workspaceRoot}
+                      workspaceRoot={
+                        item.repositoryRoot ?? preview?.repositoryRoot ?? workspaceRoot
+                      }
                       tagStyles={tagStyles}
                       selectable={false}
                       selected={false}
@@ -2304,7 +2445,9 @@ export function VibeReleaseDialog({
                       key={item.itemId}
                       environmentId={environmentId}
                       item={item}
-                      workspaceRoot={workspaceRoot}
+                      workspaceRoot={
+                        item.repositoryRoot ?? preview?.repositoryRoot ?? workspaceRoot
+                      }
                       tagStyles={tagStyles}
                       selectable
                       selected={selectedIds.has(item.itemId)}
@@ -2322,7 +2465,7 @@ export function VibeReleaseDialog({
                     />
                   ))}
                 </div>
-              ) : shippingItems.length === 0 ? (
+              ) : shippingItems.length === 0 && canRelease ? (
                 <div className="rounded-2xl border border-dashed border-border/70 px-6 py-10 text-center">
                   <div className="mx-auto mb-2 flex size-9 items-center justify-center rounded-full bg-muted/70 text-muted-foreground">
                     <RocketIcon className="size-4" />
@@ -2353,11 +2496,13 @@ export function VibeReleaseDialog({
                   : "Manual deploy trigger"
               : tab === "history"
                 ? `${recentReleases.length} ${recentReleases.length === 1 ? "release" : "releases"} in history`
-                : stagedItems.length > 0
-                  ? `${selectedIds.size} of ${stagedItems.length} staged ${stagedItems.length === 1 ? "item" : "items"} selected`
-                  : effectiveApproval === "auto"
-                    ? "Auto-approve enabled"
-                    : "Manual release approval"}
+                : !canRelease
+                  ? null
+                  : stagedItems.length > 0
+                    ? `${selectedIds.size} of ${stagedItems.length} staged ${stagedItems.length === 1 ? "item" : "items"} selected`
+                    : effectiveApproval === "auto"
+                      ? "Auto-approve enabled"
+                      : "Manual release approval"}
           </span>
           <div className="ml-auto flex shrink-0 items-center gap-2">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
@@ -2366,7 +2511,7 @@ export function VibeReleaseDialog({
             {tab === "current" && stagedItems.length > 0 ? (
               <Button
                 type="button"
-                disabled={busy || selectedIds.size === 0}
+                disabled={busy || checkingRepository || selectedIds.size === 0}
                 onClick={() => void handleShip()}
               >
                 <RocketIcon className="size-3.5" />

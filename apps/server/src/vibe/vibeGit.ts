@@ -60,7 +60,7 @@ export type VibeWorkspaceDetection =
       /** Top of the repository; the project folder may sit below it. */
       readonly repositoryRoot: string;
     }
-  | { readonly kind: "folder"; readonly reason: string };
+  | { readonly kind: "folder"; readonly reason: string; readonly repositoryRoot?: string };
 
 export type VibeLandResult =
   | { readonly kind: "landed"; readonly commit: string; readonly note: string | null }
@@ -183,13 +183,22 @@ export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
     if (inside.exitCode !== 0 || firstLine(inside.stdout) !== "true") {
       return {
         kind: "folder",
-        reason: "The project folder is not a git repository.",
+        reason: "That directory is not inside a Git work tree.",
+      } satisfies VibeWorkspaceDetection;
+    }
+    const top = yield* git.run(root, ["rev-parse", "--show-toplevel"]);
+    const repositoryRoot = top.stdout.replace(/\r?\n$/u, "");
+    if (top.exitCode !== 0 || repositoryRoot.length === 0) {
+      return {
+        kind: "folder",
+        reason: "Could not find the top of the git repository.",
       } satisfies VibeWorkspaceDetection;
     }
     const head = yield* git.run(root, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     if (head.exitCode !== 0) {
       return {
         kind: "folder",
+        repositoryRoot,
         reason: "The repository has no commits yet, so there is nothing to branch from.",
       } satisfies VibeWorkspaceDetection;
     }
@@ -198,19 +207,28 @@ export const detectVibeWorkspace = (git: VibeGitRunner, root: string) =>
     if (branch.exitCode !== 0 || baseBranch.length === 0) {
       return {
         kind: "folder",
-        reason: "The project folder is on a detached HEAD, so there is no branch to merge back to.",
-      } satisfies VibeWorkspaceDetection;
-    }
-    const top = yield* git.run(root, ["rev-parse", "--show-toplevel"]);
-    const repositoryRoot = firstLine(top.stdout);
-    if (top.exitCode !== 0 || repositoryRoot.length === 0) {
-      return {
-        kind: "folder",
-        reason: "Could not find the top of the git repository.",
+        repositoryRoot,
+        reason: "The repository is on a detached HEAD. Check out a local branch and try again.",
       } satisfies VibeWorkspaceDetection;
     }
     return { kind: "worktree", baseBranch, repositoryRoot } satisfies VibeWorkspaceDetection;
   });
+
+/** Verify the stored checkout and repository still share the same Git metadata. */
+export const isVibeWorktreeOfRepository = Effect.fn("isVibeWorktreeOfRepository")(function* (
+  git: VibeGitRunner,
+  root: string,
+  worktree: string,
+) {
+  const args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+  const [repo, checkout] = yield* Effect.all([git.run(root, args), git.run(worktree, args)]);
+  return (
+    repo.exitCode === 0 &&
+    checkout.exitCode === 0 &&
+    repo.stdout.length > 0 &&
+    repo.stdout === checkout.stdout
+  );
+});
 
 /**
  * The checkout's state: its commit plus a hash of every uncommitted change.
@@ -685,6 +703,11 @@ export function itemWorkingDirectory(input: {
   readonly worktree: string;
 }): string {
   const relative = NodePath.relative(input.repositoryRoot, input.projectRoot);
-  if (relative.startsWith("..") || NodePath.isAbsolute(relative)) return input.worktree;
+  if (
+    relative === ".." ||
+    relative.startsWith(`..${NodePath.sep}`) ||
+    NodePath.isAbsolute(relative)
+  )
+    return input.worktree;
   return relative.length === 0 ? input.worktree : NodePath.join(input.worktree, relative);
 }

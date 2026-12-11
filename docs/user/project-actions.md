@@ -39,3 +39,23 @@ action takes it from the action that held it.
 ## Agent chats
 
 Agents share one project, so an action an agent saves belongs to that agent's chat alone.
+
+## Choose a Vibe release repository
+
+Open the project’s Vibe board and select **Release**. Under **Git repository / path**,
+choose a suggested repository, browse directories on the project’s environment, or
+enter a path. Relative paths start at the project folder. A path beginning with
+`~/` starts at the environment user’s home directory. You can select a directory
+inside a repository. Vibe shows the repository root and checked-out branch after
+validating the path.
+
+Select **Use project default** to restore detection from the project folder.
+Existing worktrees stay with their original repository. If staged items belong
+to a different repository, select that repository again to review and ship them.
+Approved releases and queued deployments keep their original working directory.
+
+On the **Deploy** tab, save workflow files, instructions, or both, then select
+**Deploy workspace** to run a deployment directly from the active working
+directory. Workflow paths are relative to that directory. On a folder board the
+working directory is the project folder. Linking a repository also enables
+branch releases and the option to deploy automatically after a release ships.

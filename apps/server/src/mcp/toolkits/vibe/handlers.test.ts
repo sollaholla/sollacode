@@ -422,6 +422,7 @@ it.effect(
                   releaseModelSelection: input.releaseModelSelection ?? null,
                   releaseApproval: input.releaseApproval ?? "manual",
                   targetBranch: input.targetBranch ?? null,
+                  gitRepoPath: input.gitRepoPath ?? null,
                   autoReleaseReview: input.autoReleaseReview ?? true,
                   deployMode: input.deployMode ?? "manual",
                   deployWorkflowFiles: input.deployWorkflowFiles ?? [],
@@ -452,7 +453,7 @@ it.effect(
             }),
           deployRelease: (input) =>
             Effect.succeed({
-              releaseId: input.releaseId,
+              releaseId: "releaseId" in input ? input.releaseId : ("workspace-deploy" as never),
               projectId,
               baseBranch: "main",
               releaseVersion: "v1.0.0" as never,
@@ -482,6 +483,7 @@ it.effect(
       const updated = yield* handleVibeBoard({
         action: "update_board",
         releaseApproval: "manual",
+        gitRepoPath: "./app",
         deployMode: "auto",
         deployWorkflowFiles: [".github/workflows/deploy.yml" as never],
         deployPrompt: "Verify health check.",
@@ -491,6 +493,13 @@ it.effect(
         deployModel: { instanceId: "antigravity", model: "gemini-4-neon", effort: "high" },
       }).pipe(Effect.provide(layer));
       assert.strictEqual(updated.action, "update_board");
+      assert.strictEqual(updated.board?.board.gitRepoPath, "./app");
+      assert.include(updates[0] as object, { gitRepoPath: "./app" });
+      const cleared = yield* handleVibeBoard({ action: "update_board", gitRepoPath: null }).pipe(
+        Effect.provide(layer),
+      );
+      assert.strictEqual(cleared.board?.board.gitRepoPath, null);
+      assert.include(updates[1] as object, { gitRepoPath: null });
       assert.deepStrictEqual((updates[0] as { modelSelection?: unknown }).modelSelection, {
         instanceId: "antigravity",
         model: "gemini-4-neon",
@@ -518,5 +527,9 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.strictEqual(deployed.action, "deploy_release");
       assert.strictEqual(deployed.release?.deployStatus, "queued");
+      const standalone = yield* handleVibeBoard({ action: "deploy_release" }).pipe(
+        Effect.provide(layer),
+      );
+      assert.strictEqual(standalone.release?.releaseId, "workspace-deploy");
     }),
 );

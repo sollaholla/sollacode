@@ -113,7 +113,8 @@ vi.mock("./VibeItemDetailPanel", () => ({
 }));
 
 vi.mock("./VibeReleaseDialog", () => ({
-  VibeReleaseDialog: () => null,
+  VibeReleaseDialog: ({ open }: { readonly open: boolean }) =>
+    open ? <div role="dialog" aria-label="Release & Deploy" /> : null,
 }));
 
 import { SidebarProvider } from "../ui/sidebar";
@@ -271,6 +272,30 @@ describe("VibeBoardPage", () => {
     }
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("opens Release from desktop and mobile controls on a folder board and exposes the Deploy model", async () => {
+    fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const buttons = [...container.querySelectorAll("button")].filter(
+        (button) => button.textContent?.trim() === "Release",
+      );
+      expect(buttons).toHaveLength(2);
+      expect(buttons[0]?.closest(".md\\:hidden")).toBeTruthy();
+      expect(buttons[1]?.className).toContain("max-md:hidden");
+      await act(async () => buttons[0]?.click());
+      expect(
+        container.querySelector('[role="dialog"][aria-label="Release & Deploy"]'),
+      ).toBeTruthy();
+      expect(container.textContent).toContain("Runs release deploy workflows & verification");
+    } finally {
+      await unmount();
+      container.remove();
+    }
   });
 
   it("renders Idle badge (always visible, accessible, no native title) and enabled empty-state copy on an empty enabled board, and toggles Pause -> Resume", async () => {

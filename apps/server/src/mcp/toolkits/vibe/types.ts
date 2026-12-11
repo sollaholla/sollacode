@@ -14,6 +14,7 @@ import {
   VIBE_NOTE_MAX_LENGTH,
   VIBE_REVIEW_SUMMARY_MAX_LENGTH,
   VibeBoardSnapshot,
+  VibeGitRepoPath,
   VibeBoardStatus,
   VibeDeployMode,
   VibeDeployWorkflowFile,
@@ -271,6 +272,10 @@ export const VibeBoardToolInput = Schema.Struct({
   releaseApproval: Schema.optional(Schema.NullOr(VibeReleaseApprovalMode)).annotate({
     description:
       "For update_board: 'manual' (default; passed worktree items stay in Done on their worktree until Release ships them) or 'auto' (auto-approve and run Release immediately).",
+  }),
+  gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)).annotate({
+    description:
+      "For update_board: select an absolute, project-relative, or ~/ Git directory. Pass null to restore project detection.",
   }),
   targetBranch: Schema.optional(Schema.NullOr(NonBlank(120))).annotate({
     description:

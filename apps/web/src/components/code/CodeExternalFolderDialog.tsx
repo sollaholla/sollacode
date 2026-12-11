@@ -34,6 +34,7 @@ import { useLatestRef } from "~/hooks/useLatestRef";
 
 export interface CodeExternalFolderDialogProps {
   readonly open: boolean;
+  readonly purpose?: "git-repository";
   readonly environmentId: EnvironmentId;
   readonly projectCwd: string;
   readonly projectName: string;
@@ -55,6 +56,7 @@ function needsHostResolution(candidate: string): boolean {
 
 export function CodeExternalFolderDialog({
   open,
+  purpose,
   environmentId,
   projectCwd,
   projectName,
@@ -286,11 +288,14 @@ export function CodeExternalFolderDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <FolderOpen className="size-4 text-gold-600 dark:text-gold-400" />
-            Code Folder for This Thread
+            {purpose === "git-repository"
+              ? "Browse for a Git repository"
+              : "Code Folder for This Thread"}
           </DialogTitle>
           <DialogDescription>
-            Browse or enter any folder on this environment. Saved independently for this chat thread
-            without changing the project workspace.
+            {purpose === "git-repository"
+              ? "Choose a folder on this environment. Vibe checks Git and resolves the repository root."
+              : "Browse or enter any folder on this environment. Saved independently for this chat thread without changing the project workspace."}
           </DialogDescription>
         </DialogHeader>
 
