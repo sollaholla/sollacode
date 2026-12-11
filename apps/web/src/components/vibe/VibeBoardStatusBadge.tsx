@@ -15,6 +15,8 @@ interface VibeBoardStatusBadgeProps {
    * Pass `false` when rendering inside an interactive container such as a card `<button>`.
    */
   readonly interactiveTooltip?: boolean;
+  /** Optional click handler that turns the badge into a button (for example, opening the Deploy tab while deploying). */
+  readonly onClick?: (() => void) | undefined;
   readonly className?: string;
 }
 
@@ -39,6 +41,7 @@ function StatusIcon({ kind }: { readonly kind: VibeBoardDisplayStatus["kind"] })
 export function VibeBoardStatusBadge({
   status,
   interactiveTooltip = true,
+  onClick,
   className,
 }: VibeBoardStatusBadgeProps) {
   if (status === null) {
@@ -62,12 +65,22 @@ export function VibeBoardStatusBadge({
   const badgeClassName = cn(
     "inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium",
     {
-      deploying: "bg-sky-500/12 text-sky-700 dark:text-sky-300",
-      running: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
-      paused: "bg-amber-500/12 text-amber-700 dark:text-amber-300",
-      idle: "bg-muted text-muted-foreground",
+      deploying: onClick
+        ? "bg-sky-500/12 text-sky-700 transition-colors hover:bg-sky-500/20 dark:text-sky-300"
+        : "bg-sky-500/12 text-sky-700 dark:text-sky-300",
+      running: onClick
+        ? "bg-emerald-500/12 text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
+        : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300",
+      paused: onClick
+        ? "bg-amber-500/12 text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+        : "bg-amber-500/12 text-amber-700 dark:text-amber-300",
+      idle: onClick
+        ? "bg-muted text-muted-foreground transition-colors hover:bg-muted/80"
+        : "bg-muted text-muted-foreground",
     }[status.kind],
-    interactiveTooltip && "cursor-default focus-visible:outline-2 focus-visible:outline-ring",
+    onClick
+      ? "relative cursor-pointer focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9"
+      : interactiveTooltip && "cursor-default focus-visible:outline-2 focus-visible:outline-ring",
     className,
   );
 
@@ -90,15 +103,27 @@ export function VibeBoardStatusBadge({
     <Tooltip>
       <TooltipTrigger
         render={
-          <span
-            tabIndex={0}
-            role="status"
-            data-testid="vibe-board-status-badge"
-            data-status-kind={status.kind}
-            data-draining={status.isDraining ? "true" : undefined}
-            aria-label={description}
-            className={badgeClassName}
-          />
+          onClick ? (
+            <button
+              type="button"
+              data-testid="vibe-board-status-badge"
+              data-status-kind={status.kind}
+              data-draining={status.isDraining ? "true" : undefined}
+              aria-label={description}
+              onClick={onClick}
+              className={badgeClassName}
+            />
+          ) : (
+            <span
+              tabIndex={0}
+              role="status"
+              data-testid="vibe-board-status-badge"
+              data-status-kind={status.kind}
+              data-draining={status.isDraining ? "true" : undefined}
+              aria-label={description}
+              className={badgeClassName}
+            />
+          )
         }
       >
         <StatusIcon kind={status.kind} />

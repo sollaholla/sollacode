@@ -3925,9 +3925,14 @@ export function VibeBoardPage({
                 data-slot="vibe-board-toolbar-row"
                 className="flex min-w-0 flex-wrap items-center gap-1 sm:gap-1.5 md:contents"
               >
-                <div className="flex shrink-0 items-center md:mr-auto">
+                <div className="mr-auto flex shrink-0 items-center">
                   <VibeBoardStatusBadge
                     status={displayStatus}
+                    onClick={
+                      displayStatus.kind === "deploying"
+                        ? () => openReleaseDialog("deploy")
+                        : undefined
+                    }
                     className="max-md:h-6.5 max-md:px-1.5 max-md:py-0"
                   />
                 </div>
@@ -3937,39 +3942,32 @@ export function VibeBoardPage({
                     type="button"
                     size="xs"
                     variant={
-                      readyToReleaseItems.length > 0 || failedDeployCount > 0
+                      readyToReleaseItems.length > 0 ||
+                      failedDeployCount > 0 ||
+                      activeDeployCount > 0
                         ? "secondary"
                         : "outline"
                     }
                     className={cn(
                       "h-6.5 shrink-0 gap-1 px-1.5 text-[11px] sm:h-6.5 sm:px-2",
-                      (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:gap-1.5",
-                      (failedDeployCount > 0 ||
-                        activeDeployCount > 0 ||
-                        readyToReleaseItems.length > 0) &&
-                        "pr-1 sm:pr-1.5",
+                      failedDeployCount > 0 && "max-[420px]:gap-1.5",
+                      (failedDeployCount > 0 || readyToReleaseItems.length > 0) && "pr-1 sm:pr-1.5",
                       failedDeployCount > 0
                         ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
-                        : readyToReleaseItems.length > 0 &&
-                            "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200",
+                        : readyToReleaseItems.length > 0
+                          ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200"
+                          : activeDeployCount > 0 &&
+                            "border-sky-500/40 bg-sky-500/12 text-sky-800 dark:text-sky-200",
                     )}
                     onClick={() => openReleaseDialog()}
                   >
                     <RocketIcon className="size-3" aria-hidden="true" />
-                    <span
-                      className={cn(
-                        (failedDeployCount > 0 || activeDeployCount > 0) && "max-[420px]:sr-only",
-                      )}
-                    >
+                    <span className={cn(failedDeployCount > 0 && "max-[420px]:sr-only")}>
                       Release
                     </span>
                     {failedDeployCount > 0 ? (
                       <span className="inline-flex h-4 items-center rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
                         Deploy failed
-                      </span>
-                    ) : activeDeployCount > 0 ? (
-                      <span className="inline-flex h-4 items-center rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-sky-700 dark:text-sky-300">
-                        Deploying
                       </span>
                     ) : readyToReleaseItems.length > 0 ? (
                       <span className="inline-flex h-4 items-center rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold leading-none tabular-nums text-white">
@@ -4186,7 +4184,9 @@ export function VibeBoardPage({
                     type="button"
                     size="sm"
                     variant={
-                      readyToReleaseItems.length > 0 || failedDeployCount > 0
+                      readyToReleaseItems.length > 0 ||
+                      failedDeployCount > 0 ||
+                      activeDeployCount > 0
                         ? "secondary"
                         : "outline"
                     }
@@ -4194,8 +4194,10 @@ export function VibeBoardPage({
                       "max-md:hidden",
                       failedDeployCount > 0
                         ? "border-rose-500/40 bg-rose-500/12 text-rose-800 hover:bg-rose-500/20 dark:text-rose-200"
-                        : readyToReleaseItems.length > 0 &&
-                            "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200",
+                        : readyToReleaseItems.length > 0
+                          ? "border-emerald-500/40 bg-emerald-500/12 text-emerald-800 hover:bg-emerald-500/20 dark:text-emerald-200"
+                          : activeDeployCount > 0 &&
+                            "border-sky-500/40 bg-sky-500/12 text-sky-800 hover:bg-sky-500/20 dark:text-sky-200",
                     )}
                     onClick={() => openReleaseDialog()}
                   >
@@ -4204,10 +4206,6 @@ export function VibeBoardPage({
                     {failedDeployCount > 0 ? (
                       <span className="rounded-full bg-rose-600 px-1.5 text-[10px] font-semibold text-white">
                         Deploy failed
-                      </span>
-                    ) : activeDeployCount > 0 ? (
-                      <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold text-sky-700 dark:text-sky-300">
-                        Deploying
                       </span>
                     ) : readyToReleaseItems.length > 0 ? (
                       <span className="rounded-full bg-emerald-600 px-1.5 text-[10px] font-semibold tabular-nums text-white">
