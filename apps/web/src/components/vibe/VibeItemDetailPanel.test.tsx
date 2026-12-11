@@ -12,6 +12,8 @@ import type {
   VibeNoteId,
   VibeReview,
   VibeReviewId,
+  VibeTag,
+  VibeTagStylesMap,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
@@ -172,11 +174,13 @@ async function renderPanel({
   notes = [],
   reviews = [],
   onClose = () => {},
+  tagStyles,
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly onClose?: () => void;
+  readonly tagStyles?: VibeTagStylesMap;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -196,6 +200,7 @@ async function renderPanel({
             notes={next.notes ?? notes}
             reviews={next.reviews ?? reviews}
             onClose={onClose}
+            tagStyles={tagStyles}
           />
         </TooltipProvider>,
       );
@@ -233,6 +238,63 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
+  });
+
+  it("bounds long worktree and customized metadata labels while keeping the tag field editable", async () => {
+    const branch = `vibe/${"responsive-worktree".repeat(12)}`;
+    const baseBranch = `release/${"integration-branch".repeat(12)}`;
+    const typeLabel = "CustomizedTypeWithALongLabel" as VibeTag;
+    const priorityLabel = "CustomizedHighPriorityLabel" as VibeTag;
+    const item = makeItem({
+      status: "ready-to-release",
+      branch,
+      baseBranch,
+      itemType: "bug",
+      priority: "high",
+    });
+    const { container, unmount } = await renderPanel({
+      item,
+      tagStyles: { "type:bug": { label: typeLabel }, "priority:high": { label: priorityLabel } },
+    });
+    try {
+      expect(container.querySelector(`[title="${branch}"]`)?.classList.contains("truncate")).toBe(
+        true,
+      );
+      const branchReferences = Array.from(container.querySelectorAll("code")).filter(
+        (code) => code.textContent === branch || code.textContent === baseBranch,
+      );
+      expect(branchReferences.map((code) => code.textContent)).toEqual([branch, baseBranch]);
+      expect(branchReferences.every((code) => code.classList.contains("wrap-anywhere"))).toBe(true);
+      for (const [name, label] of [
+        ["Item type", typeLabel],
+        ["Item priority", priorityLabel],
+      ]) {
+        const trigger = container.querySelector(`[aria-label="${name}"]`);
+        expect(trigger?.classList.contains("min-h-11")).toBe(true);
+        expect(trigger?.querySelector(".truncate")?.textContent).toBe(label);
+      }
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Add custom tag"]',
+      )!;
+      expect(input.classList.contains("text-base")).toBe(true);
+      expect(input.classList.contains("h-11")).toBe(true);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          "phone",
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () =>
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+      );
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, tags: ["phone"] },
+      });
+    } finally {
+      await unmount();
+    }
   });
 
   it("renders headings (at h4+ under h3 sections), emphasis, nested lists, inline code, code blocks, links, file:// links, tables, hr, and details", async () => {

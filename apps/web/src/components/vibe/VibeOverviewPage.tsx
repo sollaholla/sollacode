@@ -160,10 +160,10 @@ function VibeProjectCard({
           params: { environmentId, projectId: project.id } as never,
         });
       }}
-      className="group flex flex-col gap-3.5 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
+      className="group flex min-w-0 flex-col gap-3.5 rounded-2xl border border-border/80 bg-card p-4 text-left shadow-2xs transition-[border-color,box-shadow,background-color] hover:border-primary/45 hover:bg-card/90 hover:shadow-sm focus-visible:outline-2 focus-visible:outline-ring"
     >
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex w-full flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-2.5">
           <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-background/80">
             <ProjectFavicon
               environmentId={environmentId}
@@ -174,15 +174,17 @@ function VibeProjectCard({
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-1 text-sm font-semibold text-foreground transition-colors group-hover:text-primary">
-              <span data-testid="vibe-overview-project-title" className="truncate">
+              <span data-testid="vibe-overview-project-title" className="min-w-0 wrap-anywhere">
                 {project.name}
               </span>
               <ArrowUpRightIcon className="size-3.5 shrink-0 opacity-0 transition-opacity group-hover:opacity-75" />
             </div>
             {showEnvironmentLabel ? (
-              <div className="truncate text-[11px] text-muted-foreground">{environmentLabel}</div>
+              <div className="wrap-anywhere text-[11px] text-muted-foreground">
+                {environmentLabel}
+              </div>
             ) : (
-              <div className="truncate text-[11px] text-muted-foreground">
+              <div className="wrap-anywhere text-[11px] text-muted-foreground">
                 Target {board?.targetGrade ?? "A"}
               </div>
             )}
@@ -191,7 +193,7 @@ function VibeProjectCard({
         <VibeBoardStatusBadge status={displayStatus} interactiveTooltip={false} />
       </div>
 
-      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <BotIcon className="size-3.5" />
           <span className="tabular-nums font-semibold text-foreground">{activeAgents}</span>
@@ -211,7 +213,7 @@ function VibeProjectCard({
         </div>
       )}
 
-      <div className="grid grid-cols-4 gap-1.5 text-center text-[11px]">
+      <div className="grid grid-cols-4 gap-1.5 wrap-anywhere text-center text-[11px]">
         <div className="rounded-lg bg-muted/45 px-1.5 py-1.5">
           <div className="tabular-nums font-semibold text-foreground">
             {board?.counts.queued ?? 0}
@@ -292,7 +294,7 @@ function VibeProjectCard({
         </div>
       ) : board && board.counts.done > 0 ? (
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <CheckCircle2Icon className="size-3.5 text-emerald-500" />
+          <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" />
           <span>
             {board.reviewsPassed} passed
             {board.reviewsFailed > 0 ? ` · ${board.reviewsFailed} revised` : ""}
@@ -443,7 +445,7 @@ export function VibeOverviewPage() {
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
           <div className="flex min-w-0 items-center gap-3">
-            <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
+            <SidebarTrigger className="size-11 shrink-0 md:hidden" aria-label="Toggle sidebar" />
             <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
               <KanbanSquareIcon className="size-4.5" />
             </div>
@@ -476,7 +478,7 @@ export function VibeOverviewPage() {
               type="button"
               variant="outline"
               size="sm"
-              className="max-md:min-h-9"
+              className="max-md:min-h-11 pointer-coarse:min-h-11"
               onClick={() => projectOverviews.refresh()}
             >
               <RefreshCwIcon className="size-3.5" />
