@@ -25,6 +25,7 @@ import {
   CloudUploadIcon,
   ExternalLinkIcon,
   GitBranchIcon,
+  HistoryIcon,
   RocketIcon,
   TagIcon,
 } from "lucide-react";
@@ -109,7 +110,7 @@ function deployStatusBadge(
     case undefined:
       if (entry.pendingAutoDeploy) {
         return {
-          label: "Auto deploy pending",
+          label: "Auto-deploy pending",
           className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
           icon: "clock",
         };
@@ -237,7 +238,8 @@ export function ReleaseHistoryRow({
   return (
     <div
       ref={rowRef}
-      className="flex flex-col gap-2 rounded-xl border border-border/75 bg-card/80 p-3"
+      data-slot="release-history-row"
+      className="flex flex-col gap-2 rounded-2xl border border-border/80 bg-card/90 p-3.5 shadow-2xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -324,7 +326,7 @@ export function ReleaseHistoryRow({
               ? "Workspace deploy"
               : entry.autoApproved
                 ? "Auto-merged"
-                : "Released"}
+                : "Manual release"}
           </span>
           {entry.baseBranch ? (
             <span className="inline-flex max-w-full items-center gap-1 font-mono text-[11px] text-muted-foreground">
@@ -401,7 +403,7 @@ export function ReleaseHistoryRow({
             disabled={busy}
             onClick={() => onCancelAutoDeploy(entry.releaseId)}
           >
-            Cancel auto deploy
+            Cancel auto-deploy
           </Button>
         </div>
       ) : null}
@@ -673,13 +675,27 @@ export function VibeReleaseHistoryPages({
           Reload {failuresOnly ? "deploy failures" : "release history"}
         </Button>
       ) : releases.length === 0 ? (
-        <p role="status" className="py-3 text-center text-xs text-muted-foreground">
-          {!page
-            ? "Loading releases…"
-            : failuresOnly
-              ? "No deploy failures on this page."
-              : "No releases shipped yet."}
-        </p>
+        <div
+          role="status"
+          className="rounded-2xl border border-dashed border-border/70 px-6 py-8 text-center"
+        >
+          <div className="mx-auto mb-2 flex size-9 items-center justify-center rounded-full bg-muted/70 text-muted-foreground">
+            <HistoryIcon className="size-4" aria-hidden="true" />
+          </div>
+          <div className="text-xs font-semibold text-foreground">
+            {!page
+              ? "Loading releases…"
+              : failuresOnly
+                ? "No deploy failures on this page."
+                : "No releases shipped yet."}
+          </div>
+          {page && !failuresOnly ? (
+            <p className="mx-auto mt-1 max-w-md text-[11px] leading-relaxed text-muted-foreground">
+              Shipped releases and workspace deployments appear here with their deploy status and
+              logs.
+            </p>
+          ) : null}
+        </div>
       ) : null}
       <PageNavigation
         noun="releases"

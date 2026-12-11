@@ -128,7 +128,7 @@ export const VibeGitInfoChip = memo(function VibeGitInfoChip({
             data-slot="vibe-git-info-chip"
             aria-label={`Git branch ${redactedBranchLabel}, ${workingTreeSummary}, ${syncSummary}`}
             className={cn(
-              "inline-flex h-7 min-w-0 max-w-44 shrink-0 cursor-default items-center gap-1 rounded-[10px] border border-border/75 bg-background/70 px-2 text-xs text-foreground transition-colors hover:border-border focus-visible:outline-2 focus-visible:outline-ring",
+              "inline-flex h-7 min-w-0 max-w-40 shrink-0 cursor-default items-center gap-1 rounded-[10px] border border-border/75 bg-background/70 px-1.5 text-xs text-foreground transition-colors hover:border-border focus-visible:outline-2 focus-visible:outline-ring",
               className,
             )}
           />
@@ -241,7 +241,7 @@ export const VibeBoardProjectControls = memo(function VibeBoardProjectControls({
   return (
     <div
       data-slot="vibe-board-project-controls"
-      className={cn("flex shrink-0 items-center gap-1 md:gap-1.5", className)}
+      className={cn("flex shrink-0 items-center gap-1", className)}
     >
       <ProjectScriptsControlForProject
         environmentId={environmentId}

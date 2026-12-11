@@ -3239,10 +3239,10 @@ export function VibeBoardPage({
           <header
             ref={boardHeaderRef}
             tabIndex={-1}
-            className="@container/header-actions flex flex-col gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-3 md:flex-row md:flex-wrap md:items-center md:gap-x-2.5 md:gap-y-2 md:px-5 md:py-3"
+            className="@container/header-actions flex flex-col gap-1.5 border-b border-border/80 bg-card/40 px-2.5 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] sm:px-3 md:flex-row md:flex-wrap md:items-center md:gap-x-2 md:gap-y-2 md:px-4 md:py-3 2xl:px-5"
           >
-            <div className="flex min-w-0 items-center justify-between gap-1.5 md:justify-start md:gap-2">
-              <div className="flex min-w-0 items-center gap-1 sm:gap-1.5 md:gap-2">
+            <div className="flex min-w-0 items-center justify-between gap-1.5 md:justify-start md:gap-1.5">
+              <div className="flex min-w-0 items-center gap-1 sm:gap-1.5">
                 <SidebarTrigger
                   className="size-7 shrink-0 sm:size-7 md:hidden [&_svg]:size-4!"
                   aria-label="Toggle sidebar"
@@ -3271,7 +3271,12 @@ export function VibeBoardPage({
                   {project?.title ?? "Vibe board"}
                 </h1>
                 {snapshot ? (
-                  <span className="hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground lg:inline-flex">
+                  <span
+                    className={cn(
+                      "hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground",
+                      snapshot.usesWorktrees ? "2xl:inline-flex" : "lg:inline-flex",
+                    )}
+                  >
                     {snapshot.usesWorktrees ? (
                       <>
                         <GitBranchIcon className="size-3" />
@@ -3443,7 +3448,7 @@ export function VibeBoardPage({
 
                 <div className="contents md:flex md:min-w-0 md:flex-wrap md:items-center md:gap-1.5">
                   {/* Desktop inline concurrency & target grade selectors */}
-                  <div className="hidden items-center gap-1.5 md:flex">
+                  <div className="hidden items-center gap-1 md:flex">
                     <Select
                       value={String(board.maxConcurrentAgents)}
                       onValueChange={(value) => {
@@ -3469,7 +3474,7 @@ export function VibeBoardPage({
                       <SelectTrigger
                         size="sm"
                         aria-label="Concurrent agents"
-                        className="h-8 w-auto min-w-0 shrink-0 text-xs"
+                        className="h-8 w-auto min-w-0 shrink-0 px-2 text-xs"
                       >
                         {board.maxConcurrentAgents}{" "}
                         {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
@@ -3503,7 +3508,7 @@ export function VibeBoardPage({
                       <SelectTrigger
                         size="sm"
                         aria-label="Target grade"
-                        className="h-8 w-auto min-w-0 shrink-0 text-xs"
+                        className="h-8 w-auto min-w-0 shrink-0 px-2 text-xs"
                       >
                         Target {board.targetGrade}
                       </SelectTrigger>
@@ -3535,7 +3540,7 @@ export function VibeBoardPage({
                       <SelectTrigger
                         size="sm"
                         aria-label="Max review rounds"
-                        className="h-8 w-auto min-w-0 shrink-0 text-xs"
+                        className="h-8 w-auto min-w-0 shrink-0 px-2 text-xs"
                       >
                         Max {board.maxReviewRounds}{" "}
                         {board.maxReviewRounds === 1 ? "round" : "rounds"}
@@ -3632,8 +3637,9 @@ export function VibeBoardPage({
                         {shippingItemsCount}
                       </span>
                     ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
-                      <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
-                        Auto
+                      <span className="inline-flex h-4 items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 text-[10px] font-semibold leading-none text-emerald-700 dark:text-emerald-300">
+                        <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                        Auto-merge
                       </span>
                     ) : null}
                   </Button>
@@ -5199,7 +5205,7 @@ export function VibeBoardPage({
                                       })
                                     }
                                     className={cn(
-                                      "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                                      "inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[10px] font-medium transition-colors",
                                       releaseApproval === "auto"
                                         ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
                                         : "border-border/80 bg-background/70 text-muted-foreground hover:text-foreground",
@@ -5207,7 +5213,12 @@ export function VibeBoardPage({
                                   />
                                 }
                               >
-                                {releaseApproval === "auto" ? "Auto-merge" : "Manual"}
+                                {releaseApproval === "auto" ? (
+                                  <SparklesIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <PlayIcon className="size-2.5 shrink-0" aria-hidden="true" />
+                                )}
+                                {releaseApproval === "auto" ? "Auto-merge" : "Manual release"}
                               </TooltipTrigger>
                               <TooltipPopup>
                                 {releaseApproval === "auto"
