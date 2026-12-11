@@ -22,6 +22,7 @@ const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
   boardAtom: { _tag: "board" },
   boardResult: null as unknown,
+  refreshBoard: vi.fn(),
   configs: new Map<
     string,
     { readonly providers: ReadonlyArray<never>; readonly environment: { readonly label: string } }
@@ -52,7 +53,7 @@ vi.mock("@effect/atom-react", async (importOriginal) => ({
     if (atom === fixture.configsAtom) return fixture.configs;
     return fixture.boardResult;
   },
-  useAtomRefresh: () => vi.fn(),
+  useAtomRefresh: () => fixture.refreshBoard,
 }));
 
 vi.mock("@tanstack/react-router", () => ({
@@ -246,6 +247,7 @@ describe("VibeBoardPage", () => {
     }
     vi.spyOn(Date, "now").mockImplementation(() => fixture.nowMs);
     fixture.updateBoard.mockClear();
+    fixture.refreshBoard.mockClear();
     fixture.autoTag.mockClear();
     fixture.renameTag.mockReset();
     fixture.renameTag.mockResolvedValue({ _tag: "Success" });
@@ -280,6 +282,24 @@ describe("VibeBoardPage", () => {
     }
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("refreshes the board subscription after a failed load", async () => {
+    fixture.boardResult = AsyncResult.fail(new Error("Connection lost"));
+    const container = document.createElement("div");
+    const board = renderBoard(container);
+    try {
+      await board.render();
+      expect(container.textContent).toContain("Could not load Vibe board");
+      const retry = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Retry",
+      );
+      expect(retry).toBeDefined();
+      await act(async () => retry?.click());
+      expect(fixture.refreshBoard).toHaveBeenCalledOnce();
+    } finally {
+      await board.unmount();
+    }
   });
 
   it("keeps the board identity separate from a populated mobile action strip", async () => {

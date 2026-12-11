@@ -4,10 +4,13 @@ import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import {
+  attentionReason,
+  blockerTitle,
   customTag,
   fixtureBaseDir,
   longTitle,
   longVersion,
+  pauseReason,
   projectTitle,
   seedFixture,
 } from "./vibe-responsive-fixture.mjs";
@@ -72,9 +75,78 @@ async function waitForFocus(element) {
   await element.and(element.page().locator(":focus")).waitFor();
 }
 
-async function openBoard(context) {
+async function checkNoticeReason(page, reason) {
+  const message = page.getByText(reason, { exact: true }).and(page.locator(":visible"));
+  await checkBounds(message);
+  NodeAssert.ok(
+    await message.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return (
+        range.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1 &&
+        el.scrollHeight <= el.clientHeight + 1
+      );
+    }),
+    reason + " should be fully visible beside the action",
+  );
+}
+
+async function openBoard(context, { failFirstBoardLoad = false } = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
+  // Keep the in-flight blocker in the rendered snapshot only. Seeding a live
+  // merging item would let the scheduler dispatch work or advance its status.
+  await page.routeWebSocket(/\/ws(?:\?|$)/, (socket) => {
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      const request = JSON.parse(message);
+      if (failFirstBoardLoad && request.tag === "vibe.board.subscribe") {
+        failFirstBoardLoad = false;
+        socket.send(
+          JSON.stringify({
+            _tag: "Exit",
+            requestId: request.id,
+            exit: {
+              _tag: "Failure",
+              cause: [
+                {
+                  _tag: "Fail",
+                  error: {
+                    _tag: "VibeOperationError",
+                    operation: "Load board",
+                    detail: "Test connection lost",
+                  },
+                },
+              ],
+            },
+          }),
+        );
+      } else {
+        server.send(message);
+      }
+    });
+    server.onMessage((message) => {
+      const response = JSON.parse(message);
+      if (response._tag !== "Chunk") {
+        socket.send(message);
+        return;
+      }
+      for (const value of response.values) {
+        const ready = value.snapshot?.items?.find(
+          (item) => item.itemId === "vibe-responsive-ready",
+        );
+        if (!ready) continue;
+        value.snapshot.items.push({
+          ...ready,
+          itemId: "vibe-responsive-blocker",
+          title: blockerTitle,
+          status: "merging",
+          mergePriority: true,
+        });
+      }
+      socket.send(JSON.stringify(response));
+    });
+  });
   const output = NodeChildProcess.execFileSync(
     process.execPath,
     [
@@ -112,17 +184,23 @@ async function checkPhone(width, height) {
     viewport: { width, height },
     hasTouch: true,
     isMobile: true,
-    reducedMotion: "reduce",
+    reducedMotion: width === 390 ? "no-preference" : "reduce",
   });
   let page;
   try {
-    page = await openBoard(context);
+    page = await openBoard(context, { failFirstBoardLoad: width === 390 });
     NodeAssert.deepEqual(
       await page.evaluate(() => [innerWidth, matchMedia("(pointer: coarse)").matches]),
       [width, true],
     );
     await checkBounds(page.getByRole("button", { name: new RegExp("^" + longTitle) }));
     await page.getByRole("button", { name: new RegExp("^" + projectTitle) }).tap();
+    if (width === 390) {
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await checkBounds(retry, { touch: true });
+      await page.screenshot({ path: NodePath.join(evidence, "board-retry-390.png") });
+      await retry.tap();
+    }
     const header = page
       .locator("header")
       .filter({ has: page.getByRole("heading", { name: projectTitle, exact: true }) });
@@ -143,6 +221,14 @@ async function checkPhone(width, height) {
     }
 
     const inspect = page.getByRole("button", { name: "Inspect item", exact: true });
+    await checkNoticeReason(page, attentionReason);
+    await checkNoticeReason(page, pauseReason);
+    await checkBounds(inspect, { touch: true });
+    await checkBounds(page.getByRole("button", { name: "Inspect blocker", exact: true }), {
+      touch: true,
+    });
+    if (width === 390)
+      await page.screenshot({ path: NodePath.join(evidence, "notice-reasons-390.png") });
     const inspectElement = await inspect.elementHandle();
     await inspect.press("Enter");
     const detail = page.getByRole("dialog", { name: "Item details", exact: true });
@@ -203,6 +289,22 @@ async function checkPhone(width, height) {
     });
     await page.keyboard.press("Escape");
     await detail.waitFor();
+    const inspectDiff = detail.getByRole("button", { name: "Inspect diff in Release" });
+    const releaseDialog = page.getByRole("dialog", { name: "Release · " + projectTitle });
+    await inspectDiff.press("Enter");
+    await releaseDialog.waitFor();
+    await page.keyboard.press("Escape");
+    await releaseDialog.waitFor({ state: "hidden" });
+    await waitForFocus(inspectDiff);
+    if (width === 390)
+      await page.screenshot({ path: NodePath.join(evidence, "release-focus-restored-390.png") });
+    await page.keyboard.press("Tab");
+    await waitForFocus(detail.getByRole("button", { name: "Approve & Ship", exact: true }));
+    await inspectDiff.tap();
+    await releaseDialog.waitFor();
+    await releaseDialog.getByText("Close", { exact: true }).tap();
+    await releaseDialog.waitFor({ state: "hidden" });
+    await waitForFocus(inspectDiff);
     await close.tap();
 
     const models = header.getByRole("button", { name: "Models and board settings" });

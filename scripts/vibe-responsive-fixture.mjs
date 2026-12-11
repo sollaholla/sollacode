@@ -6,6 +6,10 @@ export const projectTitle = "Acme Studio";
 export const longTitle = "UnbrokenWorkspaceIdentifierForResponsiveTesting".repeat(3);
 export const customTag = "LongCustomTagForPhoneViewports";
 export const longVersion = "v1.4.2-" + "ReleaseVersionIdentifier".repeat(12);
+export const attentionReason = "The worker lost its connection. Reconnect before retrying.";
+export const pauseReason = "Other board work is paused until the blocker is resolved.";
+const maxLengthTitle = (prefix) => prefix.padEnd(200, longTitle);
+export const blockerTitle = maxLengthTitle("Priority blocker ");
 
 export function fixtureBaseDir(path) {
   const root = NodeFS.realpathSync(".t3");
@@ -95,7 +99,7 @@ export function seedFixture(baseDir) {
       ["queue", "Queue item for narrow screens", "queued"],
       ["untagged", "Untagged queue item", "queued"],
       ["ready", "Ready to release " + longTitle, "ready-to-release"],
-      ["needs", "Needs attention " + longTitle, "needs-you"],
+      ["needs", maxLengthTitle("Needs attention "), "needs-you"],
       ["done", "Shipped item with a long version", "done"],
     ].map(([key, title, status], index) => {
       const queued = status === "queued";
@@ -113,7 +117,7 @@ export function seedFixture(baseDir) {
         queued ? null : branch,
         queued ? null : baseBranch,
         needsAttention ? "turn-failed" : null,
-        needsAttention ? longTitle : null,
+        needsAttention ? attentionReason : null,
         needsAttention ? now : null,
         key === "untagged" ? null : "bug",
         key === "untagged" ? null : "high",

@@ -143,6 +143,11 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import {
+  focusElementIfAvailable,
+  restoreFocusWhenBackgroundInteractive,
+  syncAriaHiddenInert,
+} from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
@@ -1079,12 +1084,27 @@ export function VibeBoardPage({
   const columnId = useId();
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
   const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const releaseDetailTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const releaseFocusCleanupRef = useRef<(() => void) | null>(null);
   const boardHeaderRef = useRef<HTMLElement>(null);
   const openItem = (itemId: VibeItemId, trigger?: HTMLButtonElement) => {
     detailTriggerRef.current = trigger ?? null;
+    releaseDetailTriggerRef.current = null;
     setSelectedItemId(itemId);
   };
   const [releaseOpen, setReleaseOpen] = useState(false);
+  useEffect(() => () => releaseFocusCleanupRef.current?.(), []);
+  const handleReleaseCloseComplete = () => {
+    const trigger = releaseDetailTriggerRef.current;
+    releaseDetailTriggerRef.current = null;
+    if (!trigger?.isConnected) return;
+
+    // The detail sheet lives in a separate portal and stays inert during Release's exit.
+    releaseFocusCleanupRef.current = restoreFocusWhenBackgroundInteractive(() => {
+      syncAriaHiddenInert();
+      return focusElementIfAvailable(trigger);
+    });
+  };
   const [releaseInitialTab, setReleaseInitialTab] = useState<"current" | "deploy" | "history">(
     "current",
   );
@@ -1761,7 +1781,10 @@ export function VibeBoardPage({
     () => recentReleases.filter((entry) => entry.deployStatus === "failed").length,
     [recentReleases],
   );
-  const openReleaseDialog = (preferredTab?: "current" | "deploy" | "history") => {
+  const openReleaseDialog = (
+    preferredTab?: "current" | "deploy" | "history",
+    detailTrigger?: HTMLButtonElement,
+  ) => {
     const resolvedTab =
       preferredTab ??
       (readyToReleaseItems.length === 0 &&
@@ -1769,6 +1792,9 @@ export function VibeBoardPage({
       (failedDeployCount > 0 || activeDeployCount > 0)
         ? "deploy"
         : "current");
+    releaseFocusCleanupRef.current?.();
+    releaseFocusCleanupRef.current = null;
+    releaseDetailTriggerRef.current = detailTrigger ?? null;
     setReleaseInitialTab(resolvedTab);
     setReleaseOpen(true);
   };
@@ -2754,12 +2780,16 @@ export function VibeBoardPage({
           if (!priorityBlocker) return null;
           return (
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-950 dark:text-rose-100 md:px-5">
-              <div className="flex min-w-0 items-center gap-2">
-                <AlertTriangleIcon className="size-4 shrink-0 text-rose-600 dark:text-rose-400" />
-                <span className="min-w-0 wrap-anywhere font-medium max-md:line-clamp-2 md:truncate">
-                  Priority merge blocker on &ldquo;{priorityBlocker.title}&rdquo; — other board work
-                  is paused until resolved.
-                </span>
+              <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-2">
+                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <span className="font-medium">
+                    Other board work is paused until the blocker is resolved.
+                  </span>
+                  <span className="truncate" title={priorityBlocker.title}>
+                    Priority merge blocker · {priorityBlocker.title}
+                  </span>
+                </div>
               </div>
               <Button
                 type="button"
@@ -2798,7 +2828,7 @@ export function VibeBoardPage({
                 size="xs"
                 variant="outline"
                 className="border-emerald-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
-                onClick={() => setReleaseOpen(true)}
+                onClick={() => openReleaseDialog("current")}
               >
                 Review changes
               </Button>
@@ -2819,13 +2849,21 @@ export function VibeBoardPage({
         {/* Actionable board alert banner when items are paused on usage limits or errors */}
         {leadAttention?.attention ? (
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 md:px-5">
-            <div className="flex min-w-0 items-center gap-2">
-              <AlertTriangleIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span className="min-w-0 wrap-anywhere font-medium max-md:line-clamp-2 md:truncate">
-                {columns.needsYou.length === 1
-                  ? `${leadAttention.title}: ${leadAttention.attention.message}`
-                  : `${columns.needsYou.length} items need attention — ${leadAttention.title}: ${leadAttention.attention.message}`}
-              </span>
+            <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-2">
+              <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="line-clamp-2 wrap-anywhere font-medium">
+                  {leadAttention.attention.message}
+                </span>
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  {columns.needsYou.length > 1 ? (
+                    <span className="shrink-0">{columns.needsYou.length} items need attention</span>
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate" title={leadAttention.title}>
+                    {leadAttention.title}
+                  </span>
+                </div>
+              </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <Button
@@ -2945,7 +2983,13 @@ export function VibeBoardPage({
                       Solla Code on that machine is updated and connected.
                     </p>
                   </div>
-                  <Button type="button" size="sm" variant="outline" onClick={() => refreshBoard()}>
+                  <Button
+                    touchTarget
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => refreshBoard()}
+                  >
                     <RotateCcwIcon className="size-3.5" />
                     Retry
                   </Button>
@@ -3378,7 +3422,7 @@ export function VibeBoardPage({
                           </Tooltip>
                           <button
                             type="button"
-                            onClick={() => setReleaseOpen(true)}
+                            onClick={() => openReleaseDialog("current")}
                             title="Configure target merge branch and ship Release"
                             className="inline-flex h-5 max-w-[7rem] items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
                           >
@@ -3465,7 +3509,7 @@ export function VibeBoardPage({
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
           tagStyles={board?.tagStyles}
           autoTagRunning={autoTagRunning}
-          onOpenRelease={() => setReleaseOpen(true)}
+          onOpenRelease={(trigger) => openReleaseDialog("current", trigger)}
           returnFocus={() =>
             detailTriggerRef.current?.isConnected
               ? detailTriggerRef.current
@@ -3480,6 +3524,7 @@ export function VibeBoardPage({
           open={releaseOpen}
           initialTab={releaseInitialTab}
           onOpenChange={setReleaseOpen}
+          onCloseComplete={handleReleaseCloseComplete}
           environmentId={environmentId}
           projectId={projectId}
           projectTitle={project?.title ?? "Vibe board"}

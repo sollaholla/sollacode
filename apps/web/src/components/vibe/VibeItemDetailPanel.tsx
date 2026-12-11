@@ -488,7 +488,7 @@ export function VibeItemDetailPanel({
   readonly reviews: ReadonlyArray<VibeReview>;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly autoTagRunning?: boolean | undefined;
-  readonly onOpenRelease?: (() => void) | undefined;
+  readonly onOpenRelease?: ((trigger: HTMLButtonElement) => void) | undefined;
   readonly returnFocus?: () => HTMLElement | null;
   readonly onClose: () => void;
 }) {
@@ -958,7 +958,7 @@ export function VibeItemDetailPanel({
                     size="xs"
                     variant="outline"
                     className="border-emerald-500/40 bg-background/80"
-                    onClick={onOpenRelease}
+                    onClick={(event) => onOpenRelease(event.currentTarget)}
                   >
                     Inspect diff in Release
                   </Button>
