@@ -22,6 +22,7 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { deriveProviderUsageSummaries, ProviderUsageAccountMeters } from "./ProviderUsageBar";
 import {
   providerAccountActionSurface,
+  providerNeedsAccountRepair,
   type RequestProviderAccountAction,
 } from "./providerAccountActions";
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
@@ -42,8 +43,10 @@ export interface ProviderAccountSwitcherProps {
   /** Starts login directly: an account with no login has nothing to sign out of. */
   readonly onSignInAccount?: (instanceId: ProviderInstanceId) => void;
   readonly onAddAccount?: () => Promise<boolean>;
+  /** Whether a new Claude account is currently being created or loaded on the host. */
+  readonly addingAccount?: boolean;
   /** Removes a secondary Claude login from the environment. */
-  readonly onRemoveAccount?: (instanceId: ProviderInstanceId) => void;
+  readonly onRemoveAccount?: (instanceId: ProviderInstanceId) => void | Promise<unknown>;
   readonly onManageAccounts?: (() => void) | undefined;
   /** Brings back the sign-in panel of a login still signing in. */
   readonly onShowAccountSwitch?: () => void;
@@ -111,11 +114,23 @@ function ClaudeAccountRow(props: {
   readonly onShowSignIn: (() => void) | undefined;
   readonly onSignIn: (() => void) | undefined;
   readonly onRemove: (() => void) | undefined;
+  readonly removing: boolean;
   readonly confirmingRemoval: boolean;
   readonly onConfirmRemove: (() => void) | undefined;
   readonly onCancelRemove: (() => void) | undefined;
 }) {
   const { provider } = props;
+  const removeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelRemoveButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasConfirmingRef = useRef(false);
+  useEffect(() => {
+    if (props.confirmingRemoval) {
+      cancelRemoveButtonRef.current?.focus();
+    } else if (wasConfirmingRef.current) {
+      removeButtonRef.current?.focus();
+    }
+    wasConfirmingRef.current = props.confirmingRemoval;
+  }, [props.confirmingRemoval]);
   const name = accountName(provider);
   const signedIn = provider.auth.status === "authenticated";
   const signedOut = provider.auth.status === "unauthenticated";
@@ -181,8 +196,10 @@ function ClaudeAccountRow(props: {
         </div>
         {!props.selected && !props.signingIn && props.onRemove ? (
           <button
+            ref={removeButtonRef}
             type="button"
-            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:size-9"
+            disabled={props.removing}
+            className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:size-9"
             aria-label={`Remove ${name}`}
             title="Remove"
             onClick={props.onRemove}
@@ -232,6 +249,7 @@ function ClaudeAccountRow(props: {
       {props.confirmingRemoval ? (
         <div
           role="region"
+          aria-live="polite"
           aria-label={`Confirm removing ${name}`}
           className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-2 text-xs"
         >
@@ -240,11 +258,22 @@ function ClaudeAccountRow(props: {
             will need another account.
           </p>
           <div className="flex items-center justify-end gap-1.5">
-            <Button size="xs" variant="outline" onClick={props.onCancelRemove}>
+            <Button
+              ref={cancelRemoveButtonRef}
+              size="xs"
+              variant="outline"
+              disabled={props.removing}
+              onClick={props.onCancelRemove}
+            >
               Cancel
             </Button>
-            <Button size="xs" variant="destructive" onClick={props.onConfirmRemove}>
-              Remove account
+            <Button
+              size="xs"
+              variant="destructive"
+              disabled={props.removing}
+              onClick={props.onConfirmRemove}
+            >
+              {props.removing ? "Removing…" : "Remove account"}
             </Button>
           </div>
         </div>
@@ -331,6 +360,23 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
       ? "Open account settings to view or edit a saved login on this host."
       : undefined);
   const [removalId, setRemovalId] = useState<ProviderInstanceId | null>(null);
+  const [removingId, setRemovingId] = useState<ProviderInstanceId | null>(null);
+  const removeInFlight = useRef(false);
+  const runRemoveAccount = async (instanceId: ProviderInstanceId) => {
+    if (!props.onRemoveAccount || removeInFlight.current) return;
+    removeInFlight.current = true;
+    setRemovingId(instanceId);
+    try {
+      await props.onRemoveAccount(instanceId);
+    } finally {
+      removeInFlight.current = false;
+      if (mounted.current) {
+        setRemovingId(null);
+        setRemovalId((current) => (current === instanceId ? null : current));
+      }
+    }
+  };
+  const isAdding = adding || props.addingAccount === true;
   return (
     <div className="flex flex-col gap-3" data-claude-accounts-panel>
       <div className="flex items-center justify-between gap-2 px-0.5">
@@ -401,20 +447,18 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
                 provider.instanceId !== "claudeAgent" && props.onRemoveAccount
                   ? () => {
                       if (provider.auth.status === "unauthenticated") {
-                        props.onRemoveAccount?.(provider.instanceId);
+                        void runRemoveAccount(provider.instanceId);
                       } else {
                         setRemovalId(provider.instanceId);
                       }
                     }
                   : undefined
               }
+              removing={removingId === provider.instanceId}
               confirmingRemoval={
                 removalId === provider.instanceId && provider.instanceId !== props.activeInstanceId
               }
-              onConfirmRemove={() => {
-                props.onRemoveAccount?.(provider.instanceId);
-                setRemovalId(null);
-              }}
+              onConfirmRemove={() => void runRemoveAccount(provider.instanceId)}
               onCancelRemove={() => setRemovalId(null)}
             />
           );
@@ -427,14 +471,14 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
             size="sm"
             variant="outline"
             className="w-full justify-center"
-            disabled={adding || signingInId !== null}
+            disabled={isAdding || signingInId !== null}
             onClick={() => void addAccount()}
           >
             <PlusIcon className="size-4" aria-hidden="true" />
-            {adding ? "Adding account…" : "Add account"}
+            {isAdding ? "Adding account…" : "Add account"}
           </Button>
         ) : null}
-        {adding ? (
+        {isAdding ? (
           <span role="status" className="text-center text-xs text-muted-foreground">
             Creating a login on this host…
           </span>
@@ -547,29 +591,53 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
               </div>
             </div>
 
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              className="w-full justify-start"
-              disabled={isSwitching}
-              onClick={() => {
-                props.onSwitchUser(activeProvider.instanceId);
-                setOpen(false);
-              }}
-            >
-              <LogInIcon className="size-4" aria-hidden="true" />
-              {isSwitching
-                ? "Switching user…"
-                : activeProvider.driver === "deepcode"
+            {(() => {
+              const needsRepair = providerNeedsAccountRepair(activeProvider);
+              const signedOut = activeProvider.auth.status === "unauthenticated";
+              const isDeepCode = activeProvider.driver === "deepcode";
+              const actionIntent = needsRepair
+                ? "reauthenticate"
+                : signedOut
+                  ? "sign-in"
+                  : "choose";
+              const actionLabel = isSwitching
+                ? signedOut
+                  ? "Signing in…"
+                  : "Switching user…"
+                : isDeepCode
                   ? "Switch account"
-                  : "Switch user"}
-            </Button>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              {activeProvider.driver === "deepcode"
+                  : needsRepair
+                    ? "Repair sign-in"
+                    : signedOut
+                      ? "Sign in"
+                      : "Switch user";
+              const helperCopy = isDeepCode
                 ? "Choose a saved API key for new work. Running work keeps its current account."
-                : "Review the provider instance and host before replacing this login."}
-            </p>
+                : needsRepair
+                  ? "Confirm replacing the saved credential before signing in again."
+                  : signedOut
+                    ? "Start sign-in for this provider on the current host."
+                    : "Review the provider instance and host before replacing this login.";
+              return (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="w-full justify-start"
+                    disabled={isSwitching}
+                    onClick={() => {
+                      props.onSwitchUser(activeProvider.instanceId, actionIntent);
+                      setOpen(false);
+                    }}
+                  >
+                    <LogInIcon className="size-4" aria-hidden="true" />
+                    {actionLabel}
+                  </Button>
+                  <p className="text-xs leading-relaxed text-muted-foreground">{helperCopy}</p>
+                </>
+              );
+            })()}
           </div>
         )}
       </PopoverPopup>

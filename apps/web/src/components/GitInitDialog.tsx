@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { ProviderInstanceId } from "@t3tools/contracts";
+import type { EnvironmentId, ProviderInstanceId } from "@t3tools/contracts";
 import { useEffect, useState } from "react";
 
 import {
@@ -15,6 +15,7 @@ import {
   sortProviderInstanceEntries,
 } from "../providerInstances";
 import { usePrimarySettings } from "../hooks/useSettings";
+import { usePrimaryEnvironmentId } from "../state/environments";
 import { primaryServerProvidersAtom } from "../state/server";
 import { ProviderModelPicker } from "./chat/ProviderModelPicker";
 import { Button } from "~/components/ui/button";
@@ -45,6 +46,7 @@ export interface GitInitDialogAssistedInput {
 export function GitInitDialog(props: {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
+  readonly environmentId?: EnvironmentId | null;
   readonly cwd: string | null;
   readonly busy: boolean;
   readonly canUseProvider: boolean;
@@ -52,6 +54,8 @@ export function GitInitDialog(props: {
   readonly onAssistedInit: (input: GitInitDialogAssistedInput) => void;
 }) {
   const settings = usePrimarySettings();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const effectiveEnvironmentId = props.environmentId ?? primaryEnvironmentId ?? undefined;
   const serverProviders = useAtomValue(primaryServerProvidersAtom);
   const [instructions, setInstructions] = useState(DEFAULT_GIT_INIT_INSTRUCTIONS);
 
@@ -120,6 +124,7 @@ export function GitInitDialog(props: {
           <div className="flex items-center justify-between gap-3">
             <span className="text-xs font-medium text-muted-foreground">Provider</span>
             <ProviderModelPicker
+              environmentId={effectiveEnvironmentId}
               activeInstanceId={selection.instanceId}
               model={selection.model}
               lockedProvider={null}

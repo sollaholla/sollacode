@@ -430,8 +430,8 @@ export function ProviderApiKeyAccountDialog(props: {
         <DialogHeader className="pb-0">
           <DialogTitle>Switch Deep Code account</DialogTitle>
           <DialogDescription>
-            Choose a key for {props.displayName} ({props.instanceId}) on {props.environmentLabel}.
-            New work on this provider instance will use that key.
+            Choose a key for {props.displayName} on {props.environmentLabel}. New work on this
+            provider instance will use that key.
           </DialogDescription>
         </DialogHeader>
         {/* The view is unpadded by design - inside the provider card its parent

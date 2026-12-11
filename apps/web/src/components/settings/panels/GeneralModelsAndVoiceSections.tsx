@@ -4,6 +4,7 @@ import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as Equal from "effect/Equal";
 
+import { usePrimaryEnvironmentId } from "../../../state/environments";
 import { usePrimarySettings, useUpdatePrimarySettings } from "../../../hooks/useSettings";
 import {
   getCustomModelOptionsByInstance,
@@ -48,7 +49,9 @@ function useTextGenerationModelContext() {
     ),
   );
 
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
   return {
+    primaryEnvironmentId,
     settings,
     updateSettings,
     serverProviders,
@@ -60,6 +63,7 @@ function useTextGenerationModelContext() {
 
 export function GeneralModelsSection() {
   const {
+    primaryEnvironmentId,
     settings,
     updateSettings,
     serverProviders,
@@ -108,6 +112,7 @@ export function GeneralModelsSection() {
         control={
           <div className="flex flex-wrap items-center justify-end gap-1.5">
             <ProviderModelPicker
+              environmentId={primaryEnvironmentId ?? undefined}
               activeInstanceId={textGenInstanceId}
               model={textGenModel}
               lockedProvider={null}
@@ -230,6 +235,7 @@ export function GeneralModelsSection() {
 
 export function GeneralVoiceSection() {
   const {
+    primaryEnvironmentId,
     settings,
     updateSettings,
     textGenerationCapableProviders,
@@ -297,6 +303,7 @@ export function GeneralVoiceSection() {
           <div className="flex flex-wrap items-center justify-end gap-2">
             {usesDedicatedVoiceCorrectionModel ? (
               <ProviderModelPicker
+                environmentId={primaryEnvironmentId ?? undefined}
                 activeInstanceId={voiceCorrectionModelSelection.instanceId}
                 model={voiceCorrectionModelSelection.model}
                 lockedProvider={null}

@@ -28,5 +28,6 @@ export function providerAccountActionSurface(
   if (providerNeedsAccountRepair(provider)) return "confirmation";
   if (intent === "sign-in") return "sign-in";
   if (intent === "choose" && provider?.driver === "claudeAgent") return "claude";
+  if (intent === "choose" && provider?.auth.status === "unauthenticated") return "sign-in";
   return "confirmation";
 }

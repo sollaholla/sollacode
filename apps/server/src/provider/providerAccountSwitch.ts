@@ -409,10 +409,16 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
     readonly intent: ProviderAccountAuthenticationIntent;
   }) {
     if ("switchAccount" in input.capability) {
-      if (!authPty)
+      const requiresPty = input.capability.requiresPty !== false;
+      if (requiresPty && !authPty)
         return yield* new ProviderAccountSwitchFlowError({
           message: "Interactive provider sign-in is unavailable in this environment.",
         });
+      const resolvedPty =
+        authPty ??
+        ({
+          spawn: () => Effect.die("Pipe-only interactive provider auth does not use a PTY."),
+        } as unknown as NonNullable<typeof authPty>);
       const status = yield* input.capability
         .switchAccount({
           allowLogout: input.intent === "reauthenticate",
@@ -450,7 +456,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         .pipe(
           Effect.provideService(FileSystem.FileSystem, authFs),
           Effect.provideService(Path.Path, authPath),
-          Effect.provideService(PtyAdapter, authPty),
+          Effect.provideService(PtyAdapter, resolvedPty),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.scoped,
           Effect.ensuring(

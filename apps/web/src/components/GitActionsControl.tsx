@@ -714,6 +714,7 @@ export default function GitActionsControl({
           <GitInitDialog
             open={gitInitDialogOpen}
             onOpenChange={setGitInitDialogOpen}
+            environmentId={activeEnvironmentId}
             cwd={gitCwd}
             busy={initAction.isPending}
             canUseProvider={activeThreadRef !== null}

@@ -217,6 +217,7 @@ export function useChatViewProviderAccountActions(
         onSwitchUser={renderOptions.onSwitchUser}
         onSignInAccount={(instanceId) => void beginProviderAccountSwitch(instanceId)}
         onAddAccount={addClaudeAccount}
+        addingAccount={addedClaudeAccountId !== null}
         onRemoveAccount={removeClaudeAccount}
         onManageAccounts={
           primaryEnvironment?.environmentId === environmentId ? manageProviderAccounts : undefined
@@ -227,6 +228,7 @@ export function useChatViewProviderAccountActions(
     ),
     [
       addClaudeAccount,
+      addedClaudeAccountId,
       beginProviderAccountSwitch,
       environmentId,
       manageProviderAccounts,

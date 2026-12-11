@@ -9,7 +9,10 @@ import { useLatestRef } from "~/hooks/useLatestRef";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { isProviderUsageRefreshEligible } from "../../settings/providerUsageRefresh";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
-import { providerAccountActionSurface } from "../providerAccountActions";
+import {
+  providerAccountActionSurface,
+  providerNeedsAccountRepair,
+} from "../providerAccountActions";
 import { ProviderInstanceIcon } from "../ProviderInstanceIcon";
 import { ProviderUsageDetails } from "./ProviderUsageDetails";
 import { UsageWindowElapsedOverlay, useMinuteTick } from "./UsageWindowMeters";
@@ -159,7 +162,13 @@ export function ProviderUsageBadgeDetails(props: {
           account={providerUsageAccount(provider)}
           switchAccountButtonRef={usageActionRef}
           switchAccountLabel={
-            provider.driver === "deepcode" || renderAccounts ? "Switch account" : "Switch user"
+            provider.driver === "deepcode" || renderAccounts
+              ? "Switch account"
+              : providerNeedsAccountRepair(provider)
+                ? "Repair sign-in"
+                : provider.auth.status === "unauthenticated"
+                  ? "Sign in"
+                  : "Switch user"
           }
           externalUsageLink={providerUsageExternalLink(provider.driver)}
           isRefreshing={isRefreshing}
@@ -253,7 +262,7 @@ export function ProviderUsageBadge({
   return (
     <Popover open={open} onOpenChange={setPopupOpen}>
       <PopoverTrigger
-        openOnHover={triggerOpen.openOnHover}
+        openOnHover={triggerOpen.openOnHover && !accountsOpen}
         delay={150}
         closeDelay={150}
         aria-label={`Show ${usageDetailsLabel}; ${compactUsageLabel}: ${compactStatusWithPace}`}

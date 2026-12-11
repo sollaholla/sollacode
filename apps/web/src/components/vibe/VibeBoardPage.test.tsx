@@ -120,6 +120,15 @@ vi.mock("../../state/entities", () => ({
   useThreadShellsForProjectRefs: () => fixture.projectThreads,
 }));
 
+vi.mock("../../state/environments", () => ({
+  useEnvironment: (id: EnvironmentId | null) => {
+    if (!id) return null;
+    const label = fixture.configs.get(id)?.environment.label;
+    return label ? { environmentId: id, label } : null;
+  },
+  usePrimaryEnvironmentId: () => null,
+}));
+
 vi.mock("../../state/session", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../state/session")>()),
   usePreparedConnection: () => Option.none(),
@@ -1300,9 +1309,7 @@ describe("VibeBoardPage", () => {
       )!;
       await act(async () => remoteKeyTrigger.click());
       await clickByText("Switch account");
-      expect(document.body.textContent).toContain(
-        "Deep Code Work (deepcode) on Remote Workstation",
-      );
+      expect(document.body.textContent).toContain("Deep Code Work on Remote Workstation");
       expect(document.body.textContent).toContain("Remote key");
       expect(document.body.textContent).not.toContain("Local key");
       await clickByText("Use this key");

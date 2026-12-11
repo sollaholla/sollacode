@@ -1,12 +1,9 @@
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { isOrchestratorProjectId } from "@t3tools/shared/orchestratorIds";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   PROVIDER_DISPLAY_NAMES,
   type EnvironmentId,
-  type ProviderAccountAuthenticationIntent,
-  type ProviderAccountSwitchState,
   type ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProvider,
@@ -16,7 +13,6 @@ import { useNavigate } from "@tanstack/react-router";
 import { LogInIcon } from "lucide-react";
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -25,7 +21,6 @@ import {
   type ReactNode,
 } from "react";
 
-import { isLoopbackHostname } from "~/environments/primary/target";
 import {
   providerAccountActionSurface,
   providerNeedsAccountRepair,
@@ -36,8 +31,6 @@ import { useProviderSignInRequestStore } from "../../providerSignInRequestStore"
 import { useListedProjects } from "../../state/entities";
 import { usePrimaryEnvironment } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
-import { usePreparedConnection } from "../../state/session";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { ClaudeAccountsPanel } from "../chat/ProviderAccountSwitcher";
 import {
   useChatProviderAccountSwitch,
@@ -46,10 +39,7 @@ import {
 import { useClaudeAccountManagement } from "../chat/useClaudeAccountManagement";
 import { ProviderAccountSwitchConfirmation } from "../chat/ProviderAccountSwitchConfirmation";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
-import {
-  isProviderAccountSwitchActive,
-  reconcileProviderAccountSwitch,
-} from "../chat/providerAccountSwitchState";
+import { isProviderAccountSwitchActive } from "../chat/providerAccountSwitchState";
 import { Button } from "../ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 
@@ -137,14 +127,15 @@ export function SettingsClaudeAccountsProvider(props: {
     consumeSignInRequests: false,
     newClaudeAccountLoginRef,
   });
-  const { addClaudeAccount, removeClaudeAccount } = useClaudeAccountManagement({
-    environmentId,
-    providerStatuses: providers,
-    newClaudeAccountLoginRef,
-    providerAccountSwitch: accountSwitch.providerAccountSwitch,
-    beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
-    onAccountAddedAndSignedIn: (instanceId) => onSelectAccount(activeCardInstanceId, instanceId),
-  });
+  const { addedClaudeAccountId, addClaudeAccount, removeClaudeAccount } =
+    useClaudeAccountManagement({
+      environmentId,
+      providerStatuses: providers,
+      newClaudeAccountLoginRef,
+      providerAccountSwitch: accountSwitch.providerAccountSwitch,
+      beginProviderAccountSwitch: accountSwitch.beginProviderAccountSwitch,
+      onAccountAddedAndSignedIn: (instanceId) => onSelectAccount(activeCardInstanceId, instanceId),
+    });
   const flow = accountSwitch.providerAccountSwitch;
   const showFlow = flow !== null && !accountSwitch.providerAccountSwitchHidden;
 
@@ -184,6 +175,7 @@ export function SettingsClaudeAccountsProvider(props: {
               onSelectAccount(activeCardInstanceId ?? target.instanceId, instanceId)
             }
             onAddAccount={addClaudeAccount}
+            addingAccount={addedClaudeAccountId !== null}
             onRemoveAccount={removeClaudeAccount}
             onSignInAccount={accountSwitch.beginProviderAccountSwitch}
             onSwitchUser={accountSwitch.requestProviderAccountSwitch}
@@ -311,10 +303,23 @@ function ProviderSettingsNativeSignIn(
   const openThread = useNewThreadHandler();
   const navigate = useNavigate();
   const requestSignIn = useProviderSignInRequestStore((state) => state.request);
-  const [confirmationOpen, setConfirmationOpen] = useState(false);
-  const [flowOpen, setFlowOpen] = useState<ProviderAccountAuthenticationIntent | null>(null);
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
+  const envProviders = useMemo(
+    () => (props.provider ? [props.provider] : EMPTY_PROVIDERS),
+    [props.provider],
+  );
+  const accountSwitch = useChatProviderAccountSwitch({
+    environmentId: (environment?.environmentId ?? "") as EnvironmentId,
+    providerStatuses: envProviders,
+    activeProviderStatus: environment && props.supportsAccountSwitch ? props.provider : null,
+    discoverOtherClaudeAccounts: false,
+    discoverHostSwitches: Boolean(environment && props.supportsAccountSwitch),
+    consumeSignInRequests: false,
+    newClaudeAccountLoginRef,
+  });
+
   const matchingProject = projects.find(
     (project) =>
       project.environmentId === environment?.environmentId &&
@@ -326,11 +331,21 @@ function ProviderSettingsNativeSignIn(
   const replacesLogin =
     props.signedIn ||
     providerAccountActionSurface(props.provider ?? undefined, "sign-in") === "confirmation";
-  const label = needsCredentialRepair
-    ? "Repair sign-in"
-    : replacesLogin
-      ? "Switch account"
-      : `Sign in to ${props.displayName}`;
+  const flow = accountSwitch.providerAccountSwitch;
+  const hasHiddenActiveFlow =
+    flow !== null &&
+    accountSwitch.providerAccountSwitchHidden &&
+    isProviderAccountSwitchActive(flow);
+  const showFlow = flow !== null && !accountSwitch.providerAccountSwitchHidden;
+  const label = hasHiddenActiveFlow
+    ? "Finish signing in"
+    : needsCredentialRepair
+      ? "Repair sign-in"
+      : replacesLogin
+        ? "Switch account"
+        : `Sign in to ${props.displayName}`;
+  const driverKey = (props.provider?.driver ?? props.driver) as ProviderDriverKind;
+  const providerDisplayName = PROVIDER_DISPLAY_NAMES[driverKey] ?? props.driver;
 
   const launchTerminalSignIn = async () => {
     if (!environment || launching) return;
@@ -374,10 +389,12 @@ function ProviderSettingsNativeSignIn(
           onClick={() => {
             if (!props.supportsAccountSwitch) {
               void launchTerminalSignIn();
+            } else if (hasHiddenActiveFlow) {
+              accountSwitch.showProviderAccountSwitch();
             } else if (replacesLogin) {
-              setConfirmationOpen(true);
+              accountSwitch.requestProviderAccountSwitch(props.instanceId, "reauthenticate");
             } else {
-              setFlowOpen("sign-in");
+              void accountSwitch.beginProviderAccountSwitch(props.instanceId);
             }
           }}
         >
@@ -400,42 +417,46 @@ function ProviderSettingsNativeSignIn(
         </p>
       ) : null}
       <ProviderAccountSwitchConfirmation
-        open={confirmationOpen}
+        open={accountSwitch.pendingProviderAccountAction?.surface === "confirmation"}
         mode={needsCredentialRepair ? "repair" : "switch"}
         environmentLabel={environment?.label ?? null}
         authenticationPaused={false}
         displayName={props.displayName}
-        providerName={
-          props.provider
-            ? (PROVIDER_DISPLAY_NAMES[props.provider.driver] ?? props.provider.driver)
-            : props.driver
-        }
-        instanceId={props.instanceId}
-        onClose={() => setConfirmationOpen(false)}
-        onConfirm={() => {
-          setConfirmationOpen(false);
-          setFlowOpen("reauthenticate");
-        }}
+        providerName={providerDisplayName}
+        onClose={accountSwitch.clearPendingProviderAccountSwitch}
+        onConfirm={accountSwitch.confirmProviderAccountSwitch}
       />
-      {flowOpen && environment ? (
-        <ProviderSettingsAuthDialog
-          key={`${environment.environmentId}:${props.instanceId}`}
-          environmentId={environment.environmentId}
-          environmentLabel={environment.label}
-          instanceId={props.instanceId}
-          displayName={props.displayName}
-          provider={props.provider}
-          {...(flowOpen === "reauthenticate"
-            ? {
-                intent: "reauthenticate" as const,
-                onRetryReauthentication: () => {
-                  setFlowOpen(null);
-                  setConfirmationOpen(true);
-                },
-              }
-            : { intent: "sign-in" as const })}
-          onClose={() => setFlowOpen(null)}
-        />
+      {showFlow && environment ? (
+        <Dialog open onOpenChange={(open) => !open && accountSwitch.dismissProviderAccountSwitch()}>
+          <DialogPopup className="max-h-[90dvh] max-w-xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Sign in to {props.displayName}</DialogTitle>
+              <DialogDescription>
+                Authentication runs on {environment.label}. Complete the provider’s login there.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="px-5 pb-5">
+              <ProviderAccountSwitchOverlay
+                embedded
+                environmentLabel={environment.label}
+                state={flow}
+                provider={props.provider}
+                cancelling={accountSwitch.providerAccountSwitchCancelling}
+                submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
+                onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
+                onDismiss={accountSwitch.dismissProviderAccountSwitch}
+                onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
+                onOpenAuthLinkHere={
+                  accountSwitch.providerAuthOpensHere
+                    ? accountSwitch.openProviderAuthenticationLinkHere
+                    : undefined
+                }
+                onRetry={accountSwitch.retryProviderAccountSwitch}
+                onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
+              />
+            </div>
+          </DialogPopup>
+        </Dialog>
       ) : null}
     </div>
   );
@@ -454,155 +475,45 @@ export function ProviderSettingsAuthDialog(
     | { readonly intent: "reauthenticate"; readonly onRetryReauthentication: () => void }
   ),
 ) {
-  const start = useAtomCommand(serverEnvironment.startProviderAccountSwitch, {
-    reportFailure: false,
+  const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
+  const providers = useMemo(
+    () => (props.provider ? [props.provider] : EMPTY_PROVIDERS),
+    [props.provider],
+  );
+  const accountSwitch = useChatProviderAccountSwitch({
+    environmentId: props.environmentId,
+    providerStatuses: providers,
+    activeProviderStatus: props.provider,
+    discoverOtherClaudeAccounts: false,
+    consumeSignInRequests: false,
+    newClaudeAccountLoginRef,
   });
-  const get = useAtomCommand(serverEnvironment.getProviderAccountSwitch, { reportFailure: false });
-  const cancel = useAtomCommand(serverEnvironment.cancelProviderAccountSwitch, {
-    reportFailure: false,
-  });
-  const submitCode = useAtomCommand(serverEnvironment.submitProviderAccountSwitchCode, {
-    reportFailure: false,
-  });
-  const openLink = useAtomCommand(serverEnvironment.openProviderAccountSwitchAuthLink, {
-    reportFailure: false,
-  });
-  const [flow, setFlow] = useState<ProviderAccountSwitchState | null>(null);
-  const [starting, setStarting] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
-  const [submittingCode, setSubmittingCode] = useState(false);
-  const [openingLink, setOpeningLink] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const preparedConnection = usePreparedConnection(props.environmentId);
-  const authOpensHere = useMemo(() => {
-    if (preparedConnection._tag === "None") return false;
-    const { target, httpBaseUrl } = preparedConnection.value;
-    if (target._tag === "SshConnectionTarget" || target._tag === "RelayConnectionTarget") {
-      return true;
-    }
-    try {
-      return !isLoopbackHostname(new URL(httpBaseUrl).hostname);
-    } catch {
-      return false;
-    }
-  }, [preparedConnection]);
-  const openAuthLinkHere = useCallback(() => {
-    const authUrl = flow?.authUrl;
-    if (!authUrl?.startsWith("https://")) return;
-    window.open(authUrl, "_blank", "noopener,noreferrer");
-  }, [flow?.authUrl]);
+  const [starting, setStarting] = useState(true);
   const startedRef = useRef(false);
-  const generationRef = useRef(0);
-  const mountedRef = useRef(false);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const begin = useCallback(async () => {
-    const generation = ++generationRef.current;
-    setError(null);
-    setFlow(null);
-    setStarting(true);
-    const result = await start({
-      environmentId: props.environmentId,
-      input: { instanceId: props.instanceId, intent: props.intent ?? "sign-in" },
-    });
-    if (!mountedRef.current || generation !== generationRef.current) return;
-    setStarting(false);
-    if (result._tag === "Failure") {
-      setError(failureMessage(result));
-    } else {
-      setFlow(result.value);
-    }
-  }, [props.environmentId, props.instanceId, props.intent, start]);
 
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
-    void begin();
-  }, [begin]);
+    void (async () => {
+      if (props.intent === "reauthenticate") {
+        accountSwitch.requestProviderAccountSwitch(props.instanceId, "reauthenticate");
+      } else {
+        await accountSwitch.beginProviderAccountSwitch(props.instanceId);
+      }
+      setStarting(false);
+    })();
+  }, [accountSwitch, props.instanceId, props.intent]);
 
+  const flow = accountSwitch.providerAccountSwitch;
   const retry = () => {
     if (props.intent === "reauthenticate") {
       props.onRetryReauthentication();
     } else {
-      void begin();
-    }
-  };
-
-  const activeId = flow && isProviderAccountSwitchActive(flow) ? flow.id : null;
-  useEffect(() => {
-    if (!activeId) return;
-    let disposed = false;
-    let polling = false;
-    let timer: number | undefined;
-    const poll = async () => {
-      if (disposed || polling || document.visibilityState === "hidden") return;
-      polling = true;
-      const result = await get({
-        environmentId: props.environmentId,
-        input: { instanceId: props.instanceId, switchId: activeId },
+      setStarting(true);
+      void accountSwitch.beginProviderAccountSwitch(props.instanceId).finally(() => {
+        setStarting(false);
       });
-      polling = false;
-      if (disposed) return;
-      if (result._tag !== "Failure")
-        setFlow((current) => reconcileProviderAccountSwitch(current, activeId, result.value));
-      timer = window.setTimeout(() => void poll(), 750);
-    };
-    const onVisibility = () => {
-      window.clearTimeout(timer);
-      void poll();
-    };
-    void poll();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      disposed = true;
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [activeId, get, props.environmentId, props.instanceId]);
-
-  const actOnFlow = async (action: "cancel" | "open" | "code", code?: string) => {
-    if (!flow) return false;
-    const switchId = flow.id;
-    const input = { instanceId: props.instanceId, switchId };
-    if (action === "open") {
-      if (openingLink) return false;
-      setOpeningLink(true);
-      setError(null);
-      const result = await openLink({ environmentId: props.environmentId, input });
-      if (!mountedRef.current) return false;
-      setOpeningLink(false);
-      if (result._tag === "Failure") setError(failureMessage(result));
-      return result._tag !== "Failure";
     }
-    if (action === "cancel") {
-      if (cancelling) return false;
-      setCancelling(true);
-    } else {
-      if (submittingCode) return false;
-      setSubmittingCode(true);
-    }
-    setError(null);
-    const result =
-      action === "cancel"
-        ? await cancel({ environmentId: props.environmentId, input })
-        : await submitCode({
-            environmentId: props.environmentId,
-            input: { ...input, code: code ?? "" },
-          });
-    if (!mountedRef.current) return false;
-    if (action === "cancel") setCancelling(false);
-    else setSubmittingCode(false);
-    if (result._tag === "Failure") {
-      setError(failureMessage(result));
-      return false;
-    }
-    setFlow((current) => reconcileProviderAccountSwitch(current, switchId, result.value));
-    return true;
   };
 
   return (
@@ -615,28 +526,24 @@ export function ProviderSettingsAuthDialog(
           </DialogDescription>
         </DialogHeader>
         <div className="px-5 pb-5">
-          {error ? (
-            <p
-              role="alert"
-              className="mb-3 rounded-lg bg-destructive/5 p-3 text-sm text-destructive"
-            >
-              {error}
-            </p>
-          ) : null}
           {flow ? (
             <ProviderAccountSwitchOverlay
               embedded
               environmentLabel={props.environmentLabel}
               state={flow}
               provider={props.provider}
-              cancelling={cancelling}
-              submittingCode={submittingCode}
-              onCancel={() => void actOnFlow("cancel")}
+              cancelling={accountSwitch.providerAccountSwitchCancelling}
+              submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
+              onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
               onDismiss={props.onClose}
-              onOpenAuthLink={() => void actOnFlow("open")}
-              onOpenAuthLinkHere={authOpensHere ? openAuthLinkHere : undefined}
+              onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
+              onOpenAuthLinkHere={
+                accountSwitch.providerAuthOpensHere
+                  ? accountSwitch.openProviderAuthenticationLinkHere
+                  : undefined
+              }
               onRetry={retry}
-              onSubmitAuthCode={(code) => actOnFlow("code", code)}
+              onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
             />
           ) : (
             <div className="space-y-4 py-4">
@@ -655,9 +562,4 @@ export function ProviderSettingsAuthDialog(
       </DialogPopup>
     </Dialog>
   );
-}
-
-function failureMessage(result: Parameters<typeof squashAtomCommandFailure>[0]): string {
-  const error = squashAtomCommandFailure(result);
-  return error instanceof Error ? error.message : "Something went wrong. Try again.";
 }

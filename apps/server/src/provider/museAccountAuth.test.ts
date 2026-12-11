@@ -315,8 +315,9 @@ printf '%s\n' '${authUrl}'
       expect(yield* fs.readFileString(hostCredential)).toBe(newCredential);
       const credStat = yield* fs.stat(hostCredential);
       expect(credStat.mode & 0o777).toBe(0o600);
+      // Pre-existing configDir permissions are not blindly overwritten.
       const dirStat = yield* fs.stat(museConfigDir(hostEnvironment));
-      expect(dirStat.mode & 0o777).toBe(0o700);
+      expect(dirStat.mode & 0o777).toBe(0o755);
     }).pipe(
       Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),
       Effect.provide(NodeServices.layer),
@@ -334,6 +335,47 @@ it.effect(
       const hostEnvironment = { XDG_CONFIG_HOME: configDir };
       const hostCredential = museAuthFilePath(hostEnvironment);
       yield* fs.makeDirectory(hostCredential, { recursive: true });
+      yield* fs.writeFileString(command, `#!/bin/sh\nprintf started > "$MUSE_TEST_MARKER"\n`);
+      yield* fs.chmod(command, 0o700);
+
+      const result = yield* makeMuseAccountAuth({
+        binaryPath: command,
+        environment: { ...hostEnvironment, MUSE_TEST_MARKER: marker },
+      })
+        .switchAccount({
+          wasAuthenticated: false,
+          allowLogout: true,
+          onProgress: vi.fn(),
+          onSubmitCode: () => {},
+        })
+        .pipe(Effect.result);
+      expect(result).toMatchObject({
+        _tag: "Failure",
+        failure: { message: expect.stringContaining("not a regular file") },
+      });
+      expect(yield* fs.exists(marker)).toBe(false);
+    }).pipe(
+      Effect.provideService(PtyAdapter, { spawn: () => Effect.die("Muse does not need a PTY") }),
+      Effect.provide(NodeServices.layer),
+    ),
+);
+
+it.effect.each(["live symlink", "dangling symlink"] as const)(
+  "refuses symlinked Muse credential paths before spawning login (%s)",
+  (kind) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const configDir = yield* fs.makeTempDirectoryScoped({ prefix: "solla-muse-symlink-" });
+      const command = configDir + "/fixture-muse";
+      const marker = configDir + "/login-started";
+      const hostEnvironment = { XDG_CONFIG_HOME: configDir };
+      const hostCredential = museAuthFilePath(hostEnvironment);
+      const targetPath = configDir + "/target-auth.json";
+      yield* fs.makeDirectory(museConfigDir(hostEnvironment), { recursive: true });
+      if (kind === "live symlink") {
+        yield* fs.writeFileString(targetPath, oldCredential);
+      }
+      yield* fs.symlink(targetPath, hostCredential);
       yield* fs.writeFileString(command, `#!/bin/sh\nprintf started > "$MUSE_TEST_MARKER"\n`);
       yield* fs.chmod(command, 0o700);
 

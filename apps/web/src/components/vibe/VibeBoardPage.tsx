@@ -116,7 +116,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { useVibeNavigationStore } from "../../vibeStore";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { ProjectFavicon } from "../ProjectFavicon";
-import { usePrimaryEnvironmentId } from "../../state/environments";
+import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
 import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
 import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
@@ -1316,6 +1316,8 @@ export function VibeBoardPage({
     [accountSwitch],
   );
 
+  const boardEnvironmentLabel =
+    useEnvironment(environmentId)?.label ?? config?.environment.label ?? null;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const openProviderSettings = useCallback(() => {
     void navigate({ to: "/settings/providers" });
@@ -1451,7 +1453,12 @@ export function VibeBoardPage({
             void accountSwitch.beginProviderAccountSwitch(instanceId)
           }
           onAddAccount={() => triggerAddClaudeAccount(target, selection.model)}
-          selectionContext={roleAccountSelectionContext(roleLabel, config?.environment.label)}
+          addingAccount={claudeAccounts.addedClaudeAccountId !== null}
+          selectionContext={
+            target === "autoIntake"
+              ? `Choose an account for Auto-route on ${boardEnvironmentLabel ?? "this environment"}. Your selection is saved for this project.`
+              : roleAccountSelectionContext(roleLabel, boardEnvironmentLabel ?? undefined)
+          }
           onRemoveAccount={claudeAccounts.removeClaudeAccount}
           onManageAccounts={manageProviderAccounts}
           onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}
@@ -1466,8 +1473,9 @@ export function VibeBoardPage({
       board?.advisorModelSelection,
       board?.deployModelSelection,
       board?.releaseModelSelection,
+      claudeAccounts.addedClaudeAccountId,
       claudeAccounts.removeClaudeAccount,
-      config?.environment.label,
+      boardEnvironmentLabel,
       draftAdvisor,
       draftDeploy,
       draftRelease,
@@ -2546,7 +2554,7 @@ export function VibeBoardPage({
                       selectedModelSelection={effectiveBuilderSelection}
                       detailsSide="bottom"
                       onRefreshProvider={handleRefreshProvider}
-                      onSwitchUser={accountSwitch.requestProviderAccountSwitch}
+                      onSwitchUser={requestRoleProviderAccountSwitch("builder")}
                       onUseReset={handleUseProviderReset}
                       renderAccounts={renderUsageClaudeAccounts}
                     />
@@ -2605,7 +2613,7 @@ export function VibeBoardPage({
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 md:gap-3 xl:grid-cols-4">
               <RoleModelCard
                 environmentId={environmentId}
-                environmentLabel={config?.environment.label}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Builder"
                 subtitle="Writes code and implements each item"
                 icon={<HammerIcon className="size-3.5" />}
@@ -2641,7 +2649,7 @@ export function VibeBoardPage({
 
               <RoleModelCard
                 environmentId={environmentId}
-                environmentLabel={config?.environment.label}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Advisor"
                 subtitle="Guides Builder on start & when grades stall"
                 icon={<CompassIcon className="size-3.5" />}
@@ -2680,7 +2688,7 @@ export function VibeBoardPage({
 
               <RoleModelCard
                 environmentId={environmentId}
-                environmentLabel={config?.environment.label}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Reviewer"
                 subtitle="Independently grades every submitted round"
                 icon={<ShieldCheckIcon className="size-3.5" />}
@@ -2718,7 +2726,7 @@ export function VibeBoardPage({
 
               <RoleModelCard
                 environmentId={environmentId}
-                environmentLabel={config?.environment.label}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Release"
                 subtitle="Audits final merges, conflicts & version tags"
                 icon={<RocketIcon className="size-3.5" />}
@@ -2758,7 +2766,7 @@ export function VibeBoardPage({
             {snapshot?.usesWorktrees ? (
               <RoleModelCard
                 environmentId={environmentId}
-                environmentLabel={config?.environment.label}
+                environmentLabel={boardEnvironmentLabel ?? undefined}
                 role="Deploy"
                 subtitle="Runs release deploy workflows & verification"
                 icon={<CloudUploadIcon className="size-3.5" />}
@@ -3603,6 +3611,7 @@ export function VibeBoardPage({
           deployWorkflowFiles={board?.deployWorkflowFiles ?? []}
           deployPrompt={board?.deployPrompt ?? null}
           deployModelSelection={board?.deployModelSelection ?? null}
+          onSwitchProviderAccount={requestRoleProviderAccountSwitch("release")}
           recentReleases={snapshot.recentReleases ?? []}
           instanceEntries={instanceEntries}
           envProviders={envProviders}
@@ -3795,7 +3804,7 @@ export function VibeBoardPage({
 
       <ProviderAccountActionDialog
         environmentId={environmentId}
-        environmentLabel={config?.environment.label ?? null}
+        environmentLabel={boardEnvironmentLabel}
         providers={envProviders}
         pending={accountSwitch.pendingProviderAccountAction}
         onClose={accountSwitch.clearPendingProviderAccountSwitch}
@@ -3804,7 +3813,7 @@ export function VibeBoardPage({
       />
       {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
         <ProviderAccountSwitchOverlay
-          environmentLabel={config?.environment.label}
+          environmentLabel={boardEnvironmentLabel ?? undefined}
           state={accountSwitch.providerAccountSwitch}
           provider={
             envProviders.find(
@@ -4008,7 +4017,7 @@ export function VibeBoardPage({
                         onAddAccount={() =>
                           triggerAddClaudeAccount("autoIntake", effectiveAutoIntakeSelection.model)
                         }
-                        selectionContext={`Choose an account for Auto-route on ${config?.environment.label ?? "this environment"}. Your selection is saved for this project.`}
+                        selectionContext={`Choose an account for Auto-route on ${boardEnvironmentLabel ?? "this environment"}. Your selection is saved for this project.`}
                         onRemoveAccount={claudeAccounts.removeClaudeAccount}
                         onManageAccounts={manageProviderAccounts}
                         onShowAccountSwitch={accountSwitch.showProviderAccountSwitch}

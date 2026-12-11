@@ -100,6 +100,8 @@ export interface ProviderAccountAuthStatus {
 }
 
 export interface ProviderInteractiveAccountAuthCapability {
+  /** Whether interactive auth requires a PTY (defaults to true). */
+  readonly requiresPty?: boolean | undefined;
   readonly switchAccount: (input: {
     readonly wasAuthenticated: boolean;
     readonly allowLogout: boolean;

@@ -30,9 +30,10 @@ Remote control opens above the login panel, so you can complete browser sign-in 
 your phone when remote control is available and authorized. Closing remote control returns you to
 the login panel.
 
-A sign-in keeps running on the host when you reload or reconnect. In Settings, reopen the
-configuration card for the specific Claude login to see its active sign-in. If you hid the
-panel, open the account chooser and select **Finish signing in** on that login’s row.
+A sign-in keeps running on the host when you reload or reconnect. Opening **Settings → Providers**
+automatically rediscovers active Claude sign-ins on the primary host; for other providers, reopen
+that provider's configuration card. If you hid the panel, open the account chooser and select
+**Finish signing in** on that login’s row.
 
 An active turn is not interrupted. After the provider confirms the new login, Solla Code refreshes
 the account status and quota information automatically. The current conversation remains selected,

@@ -144,6 +144,7 @@ export function applyServerSettingsPatch(
     backgroundActivity,
     orchestrator,
     providerApiKeyAccountAction: _writeOnlyProviderApiKeyAction,
+    providerInstanceChanges,
     ...patchForMerge
   } = patch;
   // Orchestrator API keys are write-only: they are carried by the patch so the
@@ -230,11 +231,11 @@ export function applyServerSettingsPatch(
     ...(providerHealthRefreshInterval !== undefined ? { providerHealthRefreshInterval } : {}),
   };
   const changedProviderInstances =
-    patch.providerInstanceChanges === undefined
+    providerInstanceChanges === undefined
       ? undefined
       : new Map(Object.entries(nextWithReplacementsBase.providerInstances));
-  if (changedProviderInstances && patch.providerInstanceChanges) {
-    for (const [instanceId, config] of Object.entries(patch.providerInstanceChanges)) {
+  if (changedProviderInstances && providerInstanceChanges) {
+    for (const [instanceId, config] of Object.entries(providerInstanceChanges)) {
       if (config === null) changedProviderInstances.delete(instanceId);
       else changedProviderInstances.set(instanceId, config);
     }

@@ -62,7 +62,6 @@ export function ProviderAccountActionDialog(props: {
           mode={providerNeedsAccountRepair(provider) ? "repair" : "switch"}
           environmentLabel={props.environmentLabel}
           displayName={provider.displayName ?? providerName}
-          instanceId={provider.instanceId}
           providerName={providerName}
           authenticationPaused={props.authenticationPaused === true}
           onClose={onClose}

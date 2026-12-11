@@ -16,7 +16,7 @@ import { ProviderSettingsSignIn } from "./ProviderSettingsSignIn";
 const fixture = vi.hoisted(() => ({
   environment: { environmentId: "studio", label: "Studio Mac" },
   providers: [] as ServerProvider[],
-  begin: vi.fn(async (_args: unknown) => ({ _tag: "Success", value: null })),
+  begin: vi.fn(async (_args: unknown) => ({ _tag: "Success", value: null as unknown })),
   get: vi.fn(
     async (
       _args: unknown,
@@ -183,6 +183,22 @@ it("requires fresh confirmation when retrying an explicit native account replace
     driver: ProviderDriverKind.make("codex"),
     displayName: "Codex",
   };
+  fixture.begin.mockResolvedValue({
+    _tag: "Success",
+    value: {
+      id: "codex-reauth-1",
+      instanceId: codex.instanceId,
+      driver: codex.driver,
+      intent: "reauthenticate",
+      status: "failed",
+      message: "Sign-in did not complete.",
+      authUrl: null,
+      previousAccountLabel: null,
+      currentAccountLabel: null,
+      startedAt: "2026-11-11T15:00:00.000Z",
+      updatedAt: "2026-11-11T15:00:01.000Z",
+    },
+  });
   await act(async () =>
     root.render(
       <ProviderSettingsSignIn
@@ -205,6 +221,52 @@ it("requires fresh confirmation when retrying an explicit native account replace
   expect(fixture.begin).toHaveBeenCalledTimes(1);
   await click("Sign out and continue");
   expect(fixture.begin).toHaveBeenCalledTimes(2);
+});
+
+it("keeps an active native sign-in reachable as Finish signing in after closing the dialog", async () => {
+  const codex = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("codex"),
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+  };
+  const activeFlow = {
+    id: "codex-active-1",
+    instanceId: codex.instanceId,
+    driver: codex.driver,
+    intent: "reauthenticate" as const,
+    status: "waiting_for_authentication" as const,
+    message: "Complete sign-in in the browser.",
+    authUrl: "https://example.com/login",
+    previousAccountLabel: null,
+    currentAccountLabel: null,
+    startedAt: "2026-11-11T15:00:00.000Z",
+    updatedAt: "2026-11-11T15:00:01.000Z",
+  };
+  fixture.begin.mockResolvedValue({ _tag: "Success", value: activeFlow });
+  fixture.get.mockResolvedValue({ _tag: "Success", value: activeFlow });
+  await act(async () =>
+    root.render(
+      <ProviderSettingsSignIn
+        command="codex login"
+        displayName="Codex"
+        driver="codex"
+        instanceId={codex.instanceId}
+        supportsAccountSwitch
+        signedIn
+        provider={codex}
+        onSelectClaudeAccount={vi.fn()}
+      />,
+    ),
+  );
+  await click("Switch account");
+  await click("Sign out and continue");
+  expect(document.body.textContent).toContain("Sign in to Codex");
+  await click("Close");
+  expect(document.body.textContent).toContain("Finish signing in");
+  await click("Finish signing in");
+  expect(document.body.textContent).toContain("Sign in to Codex");
+  expect(fixture.begin).toHaveBeenCalledTimes(1);
 });
 
 it("offers confirmed repair when the Muse credential needs attention", async () => {

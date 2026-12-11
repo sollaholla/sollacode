@@ -176,10 +176,15 @@ it("confirms removal of a signed-in secondary Claude account", async () => {
   const remove = document.querySelector<HTMLButtonElement>('button[aria-label="Remove Claude 2"]');
   expect(remove).not.toBeNull();
   await act(async () => remove!.click());
-  expect(document.body.textContent).toContain("Remove Claude 2?");
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(document.body.textContent).toContain(
+    "Remove Claude 2 from this environment’s provider list?",
+  );
+  expect(document.activeElement?.textContent).toBe("Cancel");
   expect(onRemoveAccount).not.toHaveBeenCalled();
   await click("Cancel");
   expect(onRemoveAccount).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(remove);
   await act(async () => remove!.click());
   await click("Remove account");
   expect(onRemoveAccount).toHaveBeenCalledExactlyOnceWith(claude.instanceId);

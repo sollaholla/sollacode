@@ -62,6 +62,7 @@ import { vibeEnvironment } from "../../state/vibe";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { Button } from "../ui/button";
 import {
@@ -834,6 +835,7 @@ export function VibeReleaseDialog({
   tagStyles,
   onInspectItem,
   onOpenThread,
+  onSwitchProviderAccount,
 }: {
   readonly open: boolean;
   readonly initialTab?: "current" | "deploy" | "history" | undefined;
@@ -856,6 +858,7 @@ export function VibeReleaseDialog({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
+  readonly onSwitchProviderAccount?: RequestProviderAccountAction | undefined;
 }) {
   const idPrefix = useId();
   const currentTabId = `${idPrefix}-tab-current`;
@@ -1696,6 +1699,7 @@ export function VibeReleaseDialog({
                         triggerVariant="outline"
                         triggerClassName="h-11 min-w-0 flex-1 max-w-none bg-background/80 text-sm sm:h-8 sm:text-xs pointer-coarse:h-11"
                         triggerAriaLabel="Deploy Agent model"
+                        onSwitchProviderAccount={onSwitchProviderAccount}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
                           const nextSelection = selectAppModelWithHighEffort(
                             effectiveDeploySelection,
@@ -2157,6 +2161,7 @@ export function VibeReleaseDialog({
                           triggerVariant="outline"
                           triggerClassName="h-11 min-w-0 flex-1 max-w-none bg-background/80 text-sm sm:h-8 sm:text-xs pointer-coarse:h-11"
                           triggerAriaLabel="Release Agent model"
+                          onSwitchProviderAccount={onSwitchProviderAccount}
                           onInstanceModelChange={(
                             instanceId: ProviderInstanceId,
                             model: string,

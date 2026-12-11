@@ -14,7 +14,6 @@ export function ProviderAccountSwitchConfirmation(props: {
   readonly environmentLabel: string | null;
   readonly displayName: string;
   readonly providerName?: string;
-  readonly instanceId: string;
   readonly authenticationPaused: boolean;
   readonly mode?: "switch" | "repair";
   readonly onClose: () => void;

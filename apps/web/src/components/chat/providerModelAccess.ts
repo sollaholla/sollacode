@@ -71,7 +71,7 @@ export function describeProviderModelAccess(
       title: "Sign-in needs repair",
       detail: options.canSwitchAccount
         ? `Replace the saved credential to repair ${provider.displayName} sign-in on ${host}.`
-        : `${provider.displayName} sign-in on ${host} needs repair. Open Settings → Providers or a chat on ${host} to repair it.`,
+        : `${provider.displayName} sign-in on ${host} needs repair. Open a chat or Vibe board on ${host} to repair it.`,
       action: options.canSwitchAccount
         ? { kind: "switch-account", label: "Repair sign-in", intent: "reauthenticate" }
         : null,

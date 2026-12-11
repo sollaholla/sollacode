@@ -29,7 +29,6 @@ it.each(["Primary host", "Remote Windows", null])(
           open
           displayName="Work"
           providerName="Claude"
-          instanceId="claude_work"
           environmentLabel={environmentLabel}
           authenticationPaused={false}
           onConfirm={confirm}
@@ -64,7 +63,6 @@ it("uses repair-specific copy when mode is repair", async () => {
         mode="repair"
         displayName="Muse Code"
         providerName="Muse Code"
-        instanceId="muse"
         environmentLabel="Studio Mac"
         authenticationPaused={false}
         onConfirm={confirm}

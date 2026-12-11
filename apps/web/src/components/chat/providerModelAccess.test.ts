@@ -108,7 +108,8 @@ describe("describeProviderModelAccess", () => {
       );
       expect(readOnlyNotice?.action).toBeNull();
       expect(readOnlyNotice?.detail).toContain("Workshop PC");
-      expect(readOnlyNotice?.detail).toContain("Settings");
+      expect(readOnlyNotice?.detail).not.toContain("Settings");
+      expect(readOnlyNotice?.detail).toContain("chat or Vibe board");
     },
   );
 
