@@ -273,6 +273,50 @@ describe("VibeBoardPage", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reserves mobile bottom safe-area clearance inside each column's scroll area", async () => {
+    const items = [
+      makeItem("queued", "queued"),
+      makeItem("needs-you", "needs-you"),
+      makeItem("working", "working"),
+      makeItem("reviewing", "reviewing"),
+      makeItem("shipped", "done"),
+    ];
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items }),
+      usesWorktrees: true,
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const buttons = Array.from(container.querySelectorAll("button"));
+      const columnContent = [
+        "Item queued",
+        "Item needs-you",
+        "Item working",
+        "Item reviewing",
+        "Shipped archive (1)",
+      ];
+      const scrollAreas = columnContent.map((label) => {
+        const scrollArea = buttons
+          .find((button) => button.textContent?.startsWith(label))
+          ?.closest(".overflow-y-auto");
+        expect(
+          scrollArea?.classList.contains("max-md:pb-[calc(0.625rem+env(safe-area-inset-bottom))]"),
+          label,
+        ).toBe(true);
+        expect(scrollArea?.classList.contains("md:p-3")).toBe(true);
+        return scrollArea;
+      });
+      expect(new Set(scrollAreas).size).toBe(columnContent.length);
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
   it("renders Idle badge (always visible, accessible, no native title) and enabled empty-state copy on an empty enabled board, and toggles Pause -> Resume", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ status: "running", items: [] }));
     const container = document.createElement("div");
@@ -877,7 +921,7 @@ describe("VibeBoardPage", () => {
     }
   });
 
-  it("does not auto-focus text inputs on New Vibe request dialog open or tab switches and sizes textareas for multi-line placeholders", async () => {
+  it("opens the safe-area-aware New Vibe dialog without focusing text inputs and sizes textareas for multi-line placeholders", async () => {
     fixture.boardResult = AsyncResult.success(makeSnapshot({ items: [] }));
 
     const container = document.createElement("div");
@@ -896,7 +940,7 @@ describe("VibeBoardPage", () => {
 
       const dialogPopup = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]');
       const autoTextarea = document.querySelector<HTMLTextAreaElement>("#vibe-auto-prompt");
-      expect(dialogPopup).not.toBeNull();
+      expect(dialogPopup?.classList.contains("max-sm:pb-safe")).toBe(true);
       expect(autoTextarea).not.toBeNull();
 
       // Wait for Base UI's rAF-scheduled initialFocus and assert focus lands directly on dialogPopup.

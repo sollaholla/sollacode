@@ -440,7 +440,7 @@ export function VibeOverviewPage() {
           onBoardsChange={handleEnvBoardsChange}
         />
       ))}
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] sm:gap-6 sm:px-6 sm:py-6">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-4 max-md:pt-[max(env(safe-area-inset-top),1rem)] max-sm:pb-[calc(1rem+env(safe-area-inset-bottom))] sm:gap-6 sm:px-6 sm:py-6 sm:max-md:pb-[calc(1.5rem+env(safe-area-inset-bottom))]">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 pb-4">
           <div className="flex min-w-0 items-center gap-3">
             <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />

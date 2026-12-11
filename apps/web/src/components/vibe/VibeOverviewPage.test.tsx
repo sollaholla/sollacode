@@ -114,6 +114,32 @@ describe("VibeOverviewPage", () => {
     vi.unstubAllGlobals();
   });
 
+  it("adds the mobile bottom safe area to the overview content spacing", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      const content = container.querySelector("h1")?.closest(".max-w-6xl");
+      expect(
+        content?.classList.contains("max-sm:pb-[calc(1rem+env(safe-area-inset-bottom))]"),
+      ).toBe(true);
+      expect(
+        content?.classList.contains("sm:max-md:pb-[calc(1.5rem+env(safe-area-inset-bottom))]"),
+      ).toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it("renders a loading state instead of Idle before the environment overview hydrates", async () => {
     fixture.projects = [
       {
