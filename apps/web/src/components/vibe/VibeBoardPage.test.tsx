@@ -1795,15 +1795,31 @@ describe("VibeBoardPage", () => {
       await render();
       const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
       expect(holdBanner).not.toBeNull();
+      expect(holdBanner?.children).toHaveLength(2);
       expect(holdBanner?.className).toContain("border-amber-500/35");
       expect(holdBanner?.className).not.toContain("border-rose-500/35");
       const holdRegion = container.querySelector('[role="status"][aria-label="Queue hold"]');
       expect(holdRegion).not.toBeNull();
       expect(holdRegion?.querySelector("a")).toBeNull();
-      const chatLink = holdBanner?.querySelector("a");
-      expect(chatLink?.textContent).toContain("Paused feature (Builder)");
+      const chatGroup = holdBanner?.querySelector('[role="group"][aria-label="Interrupted chats"]');
+      expect(chatGroup).not.toBeNull();
+      expect(chatGroup?.parentElement).toBe(holdRegion?.parentElement);
+      const chatLink = chatGroup?.querySelector("a");
+      expect(chatLink?.querySelector(".truncate")?.textContent).toBe("Paused feature");
+      expect(chatLink?.textContent).toContain("(Builder)");
+      expect(chatLink?.className).toContain("min-w-0");
+      expect(chatLink?.className).toContain("max-w-full");
+      expect(chatLink?.className).toContain("rounded-full");
+      expect(chatLink?.className).not.toContain("bg-background/80");
       expect(chatLink?.className).toContain("focus-visible:ring-2");
-      expect(chatLink?.className).toContain("focus-visible:ring-ring");
+      expect(chatLink?.className).toContain("focus-visible:ring-offset-1");
+      expect(chatLink?.className).toContain("pointer-coarse:after:min-h-9");
+
+      const actions = holdBanner?.querySelector('[data-testid="vibe-queue-hold-actions"]');
+      expect(actions).not.toBeNull();
+      expect(actions?.className).toContain("min-w-0");
+      expect(actions?.className).toContain("max-w-full");
+      expect(actions?.className).not.toContain("shrink-0");
 
       const releaseButton = Array.from(
         container.querySelectorAll<HTMLButtonElement>("button"),
@@ -1909,6 +1925,7 @@ describe("VibeBoardPage", () => {
       await render();
 
       const holdBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(holdBanner?.children).toHaveLength(2);
       expect(holdBanner?.className).toContain("border-rose-500/35");
       expect(holdBanner?.className).not.toContain("border-amber-500/35");
 
@@ -1916,10 +1933,24 @@ describe("VibeBoardPage", () => {
       expect(holdRegions).toHaveLength(1);
       expect(holdRegions[0]?.textContent).toContain("Priority merge blocker · Resolve merge hold");
       expect(holdRegions[0]?.querySelector("a")).toBeNull();
-      const chatLink = holdBanner?.querySelector("a");
-      expect(chatLink?.textContent).toContain("Interrupted task (Builder)");
+      const chatGroup = holdBanner?.querySelector('[role="group"][aria-label="Interrupted chats"]');
+      expect(chatGroup).not.toBeNull();
+      expect(chatGroup?.parentElement).toBe(holdRegions[0]?.parentElement);
+      const chatLink = chatGroup?.querySelector("a");
+      expect(chatLink?.querySelector(".truncate")?.textContent).toBe("Interrupted task");
+      expect(chatLink?.textContent).toContain("(Builder)");
+      expect(chatLink?.className).toContain("min-w-0");
+      expect(chatLink?.className).toContain("max-w-full");
+      expect(chatLink?.className).toContain("bg-rose-500/10");
+      expect(chatLink?.className).not.toContain("bg-background/80");
       expect(chatLink?.className).toContain("focus-visible:ring-2");
-      expect(chatLink?.className).toContain("focus-visible:ring-ring");
+      expect(chatLink?.className).toContain("focus-visible:ring-offset-1");
+
+      const actions = holdBanner?.querySelector('[data-testid="vibe-queue-hold-actions"]');
+      expect(actions).not.toBeNull();
+      expect(actions?.className).toContain("min-w-0");
+      expect(actions?.className).toContain("max-w-full");
+      expect(actions?.className).not.toContain("shrink-0");
 
       expect(
         Array.from(container.querySelectorAll("button")).filter(
@@ -1943,6 +1974,10 @@ describe("VibeBoardPage", () => {
       await render();
 
       const interruptOnlyBanner = container.querySelector('[data-testid="vibe-queue-hold-banner"]');
+      expect(interruptOnlyBanner?.children).toHaveLength(1);
+      expect(
+        interruptOnlyBanner?.querySelector('[data-testid="vibe-queue-hold-actions"]'),
+      ).toBeNull();
       expect(interruptOnlyBanner?.className).toContain("border-amber-500/35");
       expect(interruptOnlyBanner?.className).toContain("bg-amber-500/10");
       expect(interruptOnlyBanner?.className).not.toContain("border-rose-500/35");

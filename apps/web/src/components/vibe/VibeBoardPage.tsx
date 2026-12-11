@@ -76,6 +76,7 @@ import {
   CheckIcon,
   CloudUploadIcon,
   CompassIcon,
+  ExternalLinkIcon,
   FolderIcon,
   GitBranchIcon,
   GripVerticalIcon,
@@ -1946,18 +1947,17 @@ export function VibeBoardPage({
     const reviews = snapshot?.reviews ?? [];
     return threadIds.map((threadId) => {
       const workerItem = items.find((item) => item.workerThreadId === threadId);
-      if (workerItem) return { threadId, label: `${workerItem.title} (Builder)` };
+      if (workerItem) return { threadId, title: workerItem.title, roleSuffix: "(Builder)" };
       const advisorItem = items.find((item) => item.advisorThreadId === threadId);
-      if (advisorItem) return { threadId, label: `${advisorItem.title} (Advisor)` };
+      if (advisorItem) return { threadId, title: advisorItem.title, roleSuffix: "(Advisor)" };
       const review = reviews.find((entry) => entry.reviewerThreadId === threadId);
       if (review) {
         const reviewItem = items.find((item) => item.itemId === review.itemId);
-        return {
-          threadId,
-          label: reviewItem ? `${reviewItem.title} (Reviewer)` : "Reviewer chat",
-        };
+        return reviewItem
+          ? { threadId, title: reviewItem.title, roleSuffix: "(Reviewer)" }
+          : { threadId, title: "Reviewer chat", roleSuffix: null };
       }
-      return { threadId, label: `Chat ${threadId.slice(0, 12)}` };
+      return { threadId, title: `Chat ${threadId.slice(0, 12)}`, roleSuffix: null };
     });
   }, [snapshot?.items, snapshot?.reviews, snapshot?.unconfirmedInterruptThreadIds]);
   const handleClearInterruptHold = async () => {
@@ -2556,58 +2556,80 @@ export function VibeBoardPage({
                 : "border-amber-500/35 bg-amber-500/10 text-amber-950 dark:text-amber-100",
             )}
           >
-            <div
-              role="status"
-              aria-label="Queue hold"
-              className="flex min-w-0 flex-[1_1_12rem] items-start gap-2"
-            >
-              <AlertTriangleIcon
-                aria-hidden="true"
-                className={cn(
-                  "mt-0.5 size-4 shrink-0",
-                  isPriorityMergeBlocker
-                    ? "text-rose-600 dark:text-rose-400"
-                    : "text-amber-600 dark:text-amber-400",
-                )}
-              />
-              <div className="min-w-0 space-y-0.5">
-                <div className="line-clamp-2 font-semibold wrap-anywhere">
-                  {blocker
-                    ? isPriorityMergeBlocker
-                      ? `Priority merge blocker · ${blocker.title}`
-                      : `Queue held for ${blocker.title}`
-                    : "Queue held while chats stop"}
-                </div>
-                <div
+            <div className="flex min-w-0 max-w-full flex-[1_1_12rem] flex-col gap-1.5">
+              <div role="status" aria-label="Queue hold" className="flex min-w-0 items-start gap-2">
+                <AlertTriangleIcon
+                  aria-hidden="true"
                   className={cn(
+                    "mt-0.5 size-4 shrink-0",
                     isPriorityMergeBlocker
-                      ? "text-rose-900/80 dark:text-rose-200/85"
-                      : "text-amber-900/80 dark:text-amber-200/85",
+                      ? "text-rose-600 dark:text-rose-400"
+                      : "text-amber-600 dark:text-amber-400",
                   )}
-                >
-                  {queueHoldMessage}
-                </div>
-              </div>
-            </div>
-            {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
-              <div className="flex w-full flex-wrap items-center gap-1.5">
-                {unconfirmedInterruptThreads.map(({ threadId, label }) => (
-                  <Link
-                    key={threadId}
-                    to="/$environmentId/$threadId"
-                    params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
+                />
+                <div className="min-w-0 space-y-0.5">
+                  <div className="line-clamp-2 font-semibold wrap-anywhere">
+                    {blocker
+                      ? isPriorityMergeBlocker
+                        ? `Priority merge blocker · ${blocker.title}`
+                        : `Queue held for ${blocker.title}`
+                      : "Queue held while chats stop"}
+                  </div>
+                  <div
                     className={cn(
-                      "inline-flex items-center gap-1 rounded-md border bg-background/80 px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
+                      isPriorityMergeBlocker
+                        ? "text-rose-900/80 dark:text-rose-200/85"
+                        : "text-amber-900/80 dark:text-amber-200/85",
                     )}
                   >
-                    {label}
-                  </Link>
-                ))}
+                    {queueHoldMessage}
+                  </div>
+                </div>
               </div>
-            ) : null}
+              {interruptStopUnconfirmed && unconfirmedInterruptThreads.length > 0 ? (
+                <div
+                  role="group"
+                  aria-label="Interrupted chats"
+                  className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 md:pl-6"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "shrink-0 text-[11px] font-medium",
+                      isPriorityMergeBlocker
+                        ? "text-rose-900/75 dark:text-rose-200/80"
+                        : "text-amber-900/75 dark:text-amber-200/80",
+                    )}
+                  >
+                    Interrupted chats:
+                  </span>
+                  {unconfirmedInterruptThreads.map(({ threadId, title, roleSuffix }) => (
+                    <Link
+                      key={threadId}
+                      to="/$environmentId/$threadId"
+                      params={buildThreadRouteParams(scopeThreadRef(environmentId, threadId))}
+                      className={cn(
+                        "relative inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:size-full pointer-coarse:after:min-h-9 pointer-coarse:after:min-w-9",
+                        isPriorityMergeBlocker
+                          ? "border-rose-500/35 bg-rose-500/10 text-rose-950 hover:bg-rose-500/20 dark:border-rose-400/35 dark:bg-rose-400/15 dark:text-rose-100 dark:hover:bg-rose-400/25"
+                          : "border-amber-500/35 bg-amber-500/10 text-amber-950 hover:bg-amber-500/20 dark:border-amber-400/35 dark:bg-amber-400/15 dark:text-amber-100 dark:hover:bg-amber-400/25",
+                      )}
+                    >
+                      <span className="min-w-0 truncate">{title}</span>
+                      {roleSuffix ? (
+                        <span className="shrink-0 opacity-80">{roleSuffix}</span>
+                      ) : null}
+                      <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+                    </Link>
+                  ))}
+                </div>
+              ) : null}
+            </div>
             {interruptStopUnconfirmed || blocker ? (
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <div
+                data-testid="vibe-queue-hold-actions"
+                className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5"
+              >
                 {interruptStopUnconfirmed ? (
                   <Button
                     type="button"
@@ -2615,7 +2637,7 @@ export function VibeBoardPage({
                     variant="outline"
                     disabled={clearingInterruptHold}
                     className={cn(
-                      "shrink-0 bg-background/80 text-xs",
+                      "bg-background/80 text-xs",
                       isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
                     )}
                     onClick={() => void handleClearInterruptHold()}
@@ -2629,7 +2651,7 @@ export function VibeBoardPage({
                     size="xs"
                     variant="outline"
                     className={cn(
-                      "shrink-0 bg-background/80 text-xs",
+                      "bg-background/80 text-xs",
                       isPriorityMergeBlocker ? "border-rose-500/40" : "border-amber-500/40",
                     )}
                     onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
