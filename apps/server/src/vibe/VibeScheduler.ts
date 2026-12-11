@@ -29,6 +29,7 @@ import { buildSettingsUpdatePrompt } from "@t3tools/shared/settingsPrompt";
 import { isPausedFailedSession, isUsageLockedError } from "@t3tools/shared/threadPause";
 import {
   lowestVibeGrade,
+  sameVibeWorkspacePath,
   vibeItemHasBlockedCheckoutCommit,
   vibeGradeRank,
   vibeItemAwaitsReviewerEditDecision,
@@ -1066,7 +1067,7 @@ export const make = Effect.gen(function* () {
             }
             if (
               (current.repositoryRoot !== null &&
-                current.repositoryRoot !== context.workspaceRoot) ||
+                !sameVibeWorkspacePath(current.repositoryRoot, context.workspaceRoot)) ||
               (current.repositoryRoot === null && context.gitRepoPath !== null)
             ) {
               yield* needsYou(
@@ -2348,7 +2349,9 @@ export const make = Effect.gen(function* () {
           item.releaseTargetBranch ??
           vibeItemTargetBranch(
             item,
-            repositoryRoot === context.workspaceRoot ? board.targetBranch : null,
+            sameVibeWorkspacePath(repositoryRoot, context.workspaceRoot)
+              ? board.targetBranch
+              : null,
           );
 
         const saved = yield* finalizePassedReview((latest, now) => ({
@@ -3031,17 +3034,13 @@ export const make = Effect.gen(function* () {
         return;
       }
       const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
+      const sameRepo = sameVibeWorkspacePath(repositoryRoot, context.workspaceRoot);
       const targetBranch =
         item.releaseTargetBranch ??
-        vibeItemTargetBranch(
-          item,
-          repositoryRoot === context.workspaceRoot ? board.targetBranch : null,
-        ) ??
-        (context.detection.kind === "worktree" && repositoryRoot === context.workspaceRoot
-          ? context.detection.baseBranch
-          : null);
+        vibeItemTargetBranch(item, sameRepo ? board.targetBranch : null) ??
+        (context.detection.kind === "worktree" && sameRepo ? context.detection.baseBranch : null);
       const fallbackBaseBranch =
-        context.detection.kind === "worktree" && repositoryRoot === context.workspaceRoot
+        context.detection.kind === "worktree" && sameRepo
           ? context.detection.baseBranch
           : item.baseBranch;
 
@@ -3453,7 +3452,7 @@ export const make = Effect.gen(function* () {
             : yield* boards.projectContext(item.projectId, { gitRepoPath: null });
         if (
           board.reuseChats !== false &&
-          Option.getOrUndefined(original)?.workspaceRoot === repositoryRoot
+          sameVibeWorkspacePath(Option.getOrUndefined(original)?.workspaceRoot, repositoryRoot)
         ) {
           const canonicalReleaseId = ThreadId.make(
             `${VIBE_RELEASE_THREAD_ID_PREFIX}${item.projectId}`,

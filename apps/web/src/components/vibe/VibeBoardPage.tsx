@@ -62,6 +62,7 @@ import {
   isVibeItemInShippedArchive,
   lowestVibeGrade,
   resolveVibeAllowedTags,
+  sameVibeWorkspacePath,
   vibeActivationBlocker,
   vibeCanActivate,
   vibeColumnForStatus,
@@ -1535,7 +1536,9 @@ export function VibeBoardPage({
     selection: ModelSelection | null;
   }>();
   const deployModelRoot = snapshot?.deployWorkspaceRoot ?? snapshot?.workspaceRoot;
-  const draftDeploy = deployDraft?.root === deployModelRoot ? deployDraft?.selection : undefined;
+  const draftDeploy = sameVibeWorkspacePath(deployDraft?.root, deployModelRoot)
+    ? deployDraft?.selection
+    : undefined;
   const setDraftDeploy = useCallback(
     (selection: ModelSelection | null | undefined) => {
       if (selection === undefined) setDeployDraft(undefined);
@@ -1826,7 +1829,8 @@ export function VibeBoardPage({
       const deployRoot = options?.notifyRole ? deployModelRoot : deployDraft?.root;
       if (
         (applyingModelsCountRef.current > 0 && !options?.notifyRole) ||
-        ("deployModelSelection" in patch && (!deployRoot || deployRoot !== deployModelRoot))
+        ("deployModelSelection" in patch &&
+          (!deployRoot || !sameVibeWorkspacePath(deployRoot, deployModelRoot)))
       ) {
         return;
       }
@@ -1859,7 +1863,9 @@ export function VibeBoardPage({
           if ("releaseModelSelection" in patch) setDraftRelease(undefined);
           if ("deployModelSelection" in patch) {
             if (options?.notifyRole) {
-              setDeployDraft((current) => (current?.root === deployRoot ? undefined : current));
+              setDeployDraft((current) =>
+                sameVibeWorkspacePath(current?.root, deployRoot) ? undefined : current,
+              );
             } else {
               setDeployDraft((current) => (current === deployDraft ? undefined : current));
             }
@@ -2635,7 +2641,7 @@ export function VibeBoardPage({
       (snapshot?.items ?? []).filter(
         (item) =>
           item.status === "ready-to-release" &&
-          Boolean(snapshot?.repositoryRoot && item.repositoryRoot === snapshot.repositoryRoot),
+          sameVibeWorkspacePath(item.repositoryRoot, snapshot?.repositoryRoot),
       ),
     [snapshot?.items, snapshot?.repositoryRoot],
   );

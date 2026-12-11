@@ -20,6 +20,7 @@ import {
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import {
+  isVibeMergeBlockedByLocalChanges,
   lowestVibeGrade,
   resolveVibeAllowedTags,
   vibeGradeMeetsTarget,
@@ -35,6 +36,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
+  ArchiveIcon,
   ArrowLeftToLineIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
@@ -1258,10 +1260,16 @@ export function VibeItemDetailPanel({
     }
   }
 
-  async function handleRetry() {
+  async function handleRetry(options?: { readonly stashTargetChanges?: boolean }) {
     setSaving(true);
     setError(null);
-    const result = await retryItem({ environmentId, input: { itemId: item.itemId } });
+    const result = await retryItem({
+      environmentId,
+      input: {
+        itemId: item.itemId,
+        ...(options?.stashTargetChanges ? { stashTargetChanges: true } : {}),
+      },
+    });
     setSaving(false);
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
@@ -1715,17 +1723,29 @@ export function VibeItemDetailPanel({
                         ? "Retry recovery"
                         : "Retry now"}
                   </Button>
-                  {item.attention.kind !== "merge-blocked" ? (
+                  {item.attention.kind === "merge-blocked" &&
+                  isVibeMergeBlockedByLocalChanges(item.attention.message) ? (
                     <Button
                       type="button"
                       size="xs"
                       variant="outline"
-                      disabled={saving}
-                      onClick={() => void handleRequeue()}
+                      disabled={saving || Boolean(activationHold)}
+                      title="Safely runs git stash push --include-untracked on the target checkout (restorable with git stash pop) and retries the merge."
+                      onClick={() => void handleRetry({ stashTargetChanges: true })}
                     >
-                      Move to end of queue
+                      <ArchiveIcon className="size-3" />
+                      Stash local changes &amp; retry
                     </Button>
                   ) : null}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={saving}
+                    onClick={() => void handleRequeue()}
+                  >
+                    Move to end of queue
+                  </Button>
                 </div>
               ) : null}
             </div>

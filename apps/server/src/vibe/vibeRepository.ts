@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
+import { sameVibeWorkspacePath } from "@t3tools/shared/vibe";
 
 import { detectVibeWorkspace, type VibeGitRunner, type VibeWorkspaceDetection } from "./vibeGit.ts";
 
@@ -39,7 +40,16 @@ export const checkVibeRepository = Effect.fn("checkVibeRepository")(function* (
       }),
     ),
   );
-  return detection.repositoryRoot && isForbidden(detection.repositoryRoot) ? forbidden : detection;
+  if (!detection.repositoryRoot) {
+    return detection;
+  }
+  const canonicalRepoRoot = yield* Effect.tryPromise(() =>
+    NodeFSP.realpath(detection.repositoryRoot!),
+  ).pipe(Effect.orElseSucceed(() => NodePath.resolve(detection.repositoryRoot!)));
+  if (isForbidden(detection.repositoryRoot) || isForbidden(canonicalRepoRoot)) {
+    return forbidden;
+  }
+  return { ...detection, repositoryRoot: canonicalRepoRoot };
 });
 
 const skippedDirectories = new Set([
@@ -141,11 +151,12 @@ export const vibeDirectoryIdentity = Effect.fn("vibeDirectoryIdentity")(function
   path: string,
   isForbidden: (path: string) => boolean,
 ) {
-  if ((yield* resolveVibeDirectory(path, isForbidden)) !== path) return null;
+  const canonical = yield* resolveVibeDirectory(path, isForbidden);
+  if (!canonical || !sameVibeWorkspacePath(canonical, path)) return null;
   return yield* Effect.tryPromise(async () => {
-    const root = await NodeFSP.lstat(path, { bigint: true });
+    const root = await NodeFSP.lstat(canonical, { bigint: true });
     if (!root.isDirectory()) return null;
-    const dotGit = NodePath.join(path, ".git");
+    const dotGit = NodePath.join(canonical, ".git");
     const metadata = await NodeFSP.lstat(dotGit, { bigint: true }).catch(
       (error: NodeJS.ErrnoException) => {
         if (error.code !== "ENOENT") throw error;
@@ -167,7 +178,7 @@ export const vibeDirectoryIdentity = Effect.fn("vibeDirectoryIdentity")(function
           buffer.subarray(0, bytesRead).toString("utf8"),
         )?.[1];
         if (!gitdir) return null;
-        const target = await NodeFSP.realpath(NodePath.resolve(path, gitdir));
+        const target = await NodeFSP.realpath(NodePath.resolve(canonical, gitdir));
         const stat = await NodeFSP.stat(target, { bigint: true });
         if (!stat.isDirectory()) return null;
         return `${root.dev}:${root.ino}:${metadata.dev}:${metadata.ino}:${stat.dev}:${stat.ino}`;

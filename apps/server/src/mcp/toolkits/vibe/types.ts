@@ -222,6 +222,10 @@ export const VibeBoardToolInput = Schema.Struct({
     description:
       "For accept_item: pass true to merge immediately even when releaseApproval is 'manual'.",
   }),
+  stashTargetChanges: Schema.optional(Schema.NullOr(Schema.Boolean)).annotate({
+    description:
+      "For retry_item on a merge-blocked item: pass true to safely stash overlapping uncommitted local changes in the target checkout (via git stash push --include-untracked) before retrying the merge.",
+  }),
   feedback: Schema.optional(
     Schema.NullOr(Schema.String.check(Schema.isMaxLength(VIBE_NOTE_MAX_LENGTH))),
   ).annotate({

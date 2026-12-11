@@ -7261,4 +7261,102 @@ describe("VibeBoards", () => {
       );
     },
   );
+
+  it.effect(
+    "stashes overlapping target local changes on retryItem({ stashTargetChanges: true }) and allows moving a merge-blocked item to the end of the queue",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-merge-stash-retry-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: false,
+        });
+        const scheduler = yield* VibeScheduler;
+
+        const first = yield* startItem(world, "Overlap merge stash item");
+        NodeFS.writeFileSync(NodePath.join(first.worktreePath!, "app.txt"), "from-first\n");
+        const firstReview = yield* handInAndOpenReview(world, first.itemId);
+        yield* gradeAndSettle(world, firstReview, passingGrades);
+
+        // Leave overlapping uncommitted edits + an untracked file in checked-out main.
+        NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "uncommitted local edit\n");
+        NodeFS.writeFileSync(NodePath.join(repo, "local-notes.txt"), "keep me\n");
+
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const blocked = yield* getItem(first.itemId);
+        assert.strictEqual(blocked.status, "needs-you");
+        assert.strictEqual(blocked.attention?.kind, "merge-blocked");
+        assert.include(blocked.attention?.message ?? "", "uncommitted local changes");
+
+        // Rejects stashTargetChanges when moving to end of queue.
+        const rejectedEndStash = yield* boards
+          .retryItem(first.itemId, "end", { stashTargetChanges: true })
+          .pipe(Effect.flip);
+        assert.strictEqual(rejectedEndStash._tag, "VibeInvalidRequestError");
+
+        // Stashing and retrying saves local edits to git stash, logs recovery note, and lands cleanly.
+        const retried = yield* boards.retryItem(first.itemId, "front", {
+          stashTargetChanges: true,
+        });
+        assert.strictEqual(retried.status, "merging");
+        yield* scheduler.drain;
+
+        const landed = yield* getItem(first.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.strictEqual(landed.attention, null);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"),
+          "from-first\n",
+        );
+        const stashList = runGit(repo, ["stash", "list"]).stdout;
+        assert.include(stashList, "Overlap merge stash item");
+
+        const snap = yield* boards.snapshot(projectId);
+        const stashNote = snap.notes.find(
+          (note) => note.itemId === first.itemId && note.text.includes("git stash pop"),
+        );
+        assert.ok(stashNote);
+
+        // Second item also hits merge-blocked, and Move to end of queue cleanly requeues it and settles its release.
+        const second = yield* startItem(world, "Overlap merge requeue item");
+        NodeFS.writeFileSync(NodePath.join(second.worktreePath!, "app.txt"), "from-second\n");
+        const secondReview = yield* handInAndOpenReview(world, second.itemId);
+        yield* gradeAndSettle(world, secondReview, passingGrades);
+        NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "dirty again\n");
+
+        const release = yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const blockedSecond = yield* getItem(second.itemId);
+        assert.strictEqual(blockedSecond.status, "needs-you");
+        assert.strictEqual(blockedSecond.attention?.kind, "merge-blocked");
+
+        const requeued = yield* boards.retryItem(second.itemId, "end");
+        assert.strictEqual(requeued.status, "queued");
+        assert.strictEqual(requeued.attention, null);
+        assert.strictEqual(requeued.releaseDecision, null);
+
+        const store = yield* VibeStore;
+        const storedRequeued = Option.getOrUndefined(yield* store.getItem(second.itemId));
+        assert.strictEqual(storedRequeued?.releaseApprovedAt, null);
+        assert.strictEqual(storedRequeued?.releaseThreadId, null);
+        const settledRelease = Option.getOrUndefined(yield* store.getRelease(release.releaseId));
+        assert.strictEqual(settledRelease?.status, "cancelled");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
 });

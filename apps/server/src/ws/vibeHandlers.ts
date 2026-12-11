@@ -64,7 +64,13 @@ export const makeVibeRpcHandlers = (ctx: WsRpcSessionContext) =>
       [WS_METHODS.vibeItemRetry]: (input) =>
         observeRpcEffect(
           WS_METHODS.vibeItemRetry,
-          thenWake(boards.retryItem(input.itemId, "front")),
+          thenWake(
+            boards.retryItem(
+              input.itemId,
+              "front",
+              input.stashTargetChanges ? { stashTargetChanges: true } : undefined,
+            ),
+          ),
           { "rpc.aggregate": "vibe-item" },
         ),
       [WS_METHODS.vibeItemRequeue]: (input) =>

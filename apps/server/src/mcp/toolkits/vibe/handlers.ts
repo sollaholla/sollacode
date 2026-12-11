@@ -367,10 +367,19 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
     }
     case "retry_item": {
       const itemId = yield* requireItemId(threadId, input.itemId, input.action);
-      const item = yield* boards.retryItem(itemId, "front").pipe(Effect.mapError(mapErr));
+      const item = yield* boards
+        .retryItem(
+          itemId,
+          "front",
+          input.stashTargetChanges === true ? { stashTargetChanges: true } : undefined,
+        )
+        .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Scheduled "${item.title}" to retry.`,
+        detail:
+          input.stashTargetChanges === true
+            ? `Stashed target local changes and scheduled "${item.title}" to retry merging.`
+            : `Scheduled "${item.title}" to retry.`,
         item,
       };
     }

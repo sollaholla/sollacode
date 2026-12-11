@@ -1540,8 +1540,16 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.mapError(mapStoreError("VibeStore.invalidateDeployExecution")),
       ),
     saveWorkspaceSettings,
-    saveScopedBoard: (board, settings, disarmDeployRoot) =>
-      sql
+    saveScopedBoard: (board, settings, disarmDeployRoot) => {
+      const disarmRoots =
+        disarmDeployRoot === undefined
+          ? []
+          : /^[a-zA-Z]:\\/u.test(disarmDeployRoot)
+            ? [disarmDeployRoot, disarmDeployRoot.replace(/\\/gu, "/")]
+            : /^[a-zA-Z]:\//u.test(disarmDeployRoot)
+              ? [disarmDeployRoot, disarmDeployRoot.replace(/\//gu, "\\")]
+              : [disarmDeployRoot];
+      return sql
         .withTransaction(
           Effect.forEach(
             settings,
@@ -1550,16 +1558,17 @@ const makeVibeStore = Effect.gen(function* () {
           ).pipe(
             Effect.andThen(saveBoard(board)),
             Effect.andThen(
-              disarmDeployRoot === undefined
+              disarmRoots.length === 0
                 ? Effect.void
                 : sql`UPDATE vibe_releases SET deploy_execution_json = NULL
-                      WHERE project_id = ${board.projectId} AND workspace_root = ${disarmDeployRoot}
+                      WHERE project_id = ${board.projectId} AND workspace_root IN ${sql.in(disarmRoots)}
                       AND status = 'shipping' AND deploy_status IS NULL`,
             ),
             Effect.asVoid,
           ),
         )
-        .pipe(Effect.mapError(mapStoreError("VibeStore.saveScopedBoard"))),
+        .pipe(Effect.mapError(mapStoreError("VibeStore.saveScopedBoard")));
+    },
     getItem: (itemId) =>
       getItemRow({ itemId }).pipe(
         Effect.map(Option.map(toItemRecord)),

@@ -24,6 +24,7 @@ import {
   VibeItemImagesResult,
   VibeItemMoveInput,
   VibeItemRef,
+  VibeItemRetryInput,
   VibeItemUpdateInput,
   VibeOverviewStreamItem,
   VibeReleaseAcknowledgeDeployFailureInput,
@@ -105,7 +106,7 @@ export const WsVibeReviewerEditDecisionRpc = Rpc.make(WS_METHODS.vibeReviewerEdi
  * the merge instead.
  */
 export const WsVibeItemRetryRpc = Rpc.make(WS_METHODS.vibeItemRetry, {
-  payload: VibeItemRef,
+  payload: VibeItemRetryInput,
   success: VibeItem,
   error: VibeRpcError,
 });

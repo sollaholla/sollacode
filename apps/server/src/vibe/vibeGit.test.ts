@@ -23,6 +23,7 @@ import {
   itemWorkingDirectory,
   landVibeItem,
   parseWorktreeList,
+  stashCheckedOutTargetChanges,
   vibeBranchName,
   workspaceFingerprint,
   type VibeGitRunner,
@@ -1085,6 +1086,70 @@ describe("inspectVibeItemChanges", () => {
       expect(inspected.diffTruncated).toBe(true);
       expect(inspected.files).toHaveLength(1);
     }),
+  );
+
+  it.effect(
+    "stashCheckedOutTargetChanges stashes tracked and untracked edits so a blocked fast-forward can land and be restored",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const worktree = makeItemWorktree();
+        write(worktree, "app.txt", "line one\nfrom item\n");
+        write(worktree, "new-file.txt", "from item untracked collision\n");
+        git(worktree, "add", "--all");
+        git(worktree, "commit", "--message", "item work");
+        const head = git(worktree, "rev-parse", "HEAD");
+
+        // Clean target checkout -> nothing-to-stash
+        const cleanStash = yield* stashCheckedOutTargetChanges(runner, {
+          root: repo,
+          targetBranch: "main",
+          title: "Ice layer",
+        });
+        expect(cleanStash).toEqual({ kind: "nothing-to-stash" });
+
+        // Dirty checked-out main with overlapping tracked + untracked edits blocks fast-forward.
+        write(repo, "app.txt", "line one\nlocal dirty edit\n");
+        write(repo, "new-file.txt", "local untracked draft\n");
+        const blocked = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree,
+          targetBranch: "main",
+          expectedHead: head,
+        });
+        expect(blocked.kind).toBe("blocked");
+
+        // Stashing saves both tracked + untracked files and unblocks fast-forward.
+        const stashed = yield* stashCheckedOutTargetChanges(runner, {
+          root: repo,
+          targetBranch: "main",
+          title: "Ice layer",
+        });
+        expect(stashed.kind).toBe("stashed");
+        if (stashed.kind === "stashed") {
+          expect(stashed.stashRef.length).toBeGreaterThan(0);
+          expect(stashed.message).toContain("Ice layer");
+        }
+        expect(git(repo, "status", "--porcelain")).toBe("");
+
+        const landed = yield* fastForwardTargetToWorktree(runner, {
+          root: repo,
+          worktree,
+          targetBranch: "main",
+          expectedHead: head,
+        });
+        expect(landed.kind).toBe("landed");
+        expect(NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8")).toBe(
+          "line one\nfrom item\n",
+        );
+
+        // Stash remains in git stash list for recovery.
+        const stashList = git(repo, "stash", "list");
+        expect(stashList).toContain("vibe: saved local changes before merging Ice layer");
+        expect(git(repo, "stash", "show", "--include-untracked", "--name-only")).toContain(
+          "new-file.txt",
+        );
+      }),
   );
 });
 

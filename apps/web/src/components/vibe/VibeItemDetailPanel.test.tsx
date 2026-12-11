@@ -27,6 +27,7 @@ const fixture = vi.hoisted(() => ({
   narrow: false,
   inspectReviewerEdit: vi.fn(),
   retryItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
+  requeueItem: vi.fn(async (_args?: unknown) => ({ _tag: "Success" }) as unknown),
   itemImages: [] as ReadonlyArray<VibeItemImage>,
   assetUrls: new Map<string, string>(),
   noopCommand: vi.fn(async (_args?: unknown) => ({ _tag: "Success" })),
@@ -107,7 +108,9 @@ vi.mock("../../state/use-atom-command", () => ({
         ? fixture.inspectReviewerEdit
         : command._tag === "retryItem"
           ? fixture.retryItem
-          : fixture.noopCommand,
+          : command._tag === "requeueItem"
+            ? fixture.requeueItem
+            : fixture.noopCommand,
 }));
 
 vi.mock("../../hooks/useMediaQuery", async (importOriginal) => {
@@ -2502,6 +2505,81 @@ describe("VibeItemDetailPanel review cards", () => {
       expect(summaryOnlyCard.querySelectorAll(".chat-markdown")).toHaveLength(1);
     } finally {
       await unmount();
+    }
+  });
+
+  it("offers Stash local changes & retry and Move to end of queue for local-change merge-blocked items", async () => {
+    fixture.retryItem.mockClear();
+    fixture.requeueItem.mockClear();
+
+    const localChangePanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "merge-blocked",
+          message:
+            "Cannot merge into main: the checked-out workspace has uncommitted local changes in src/shader.cginc. Commit, stash, or discard them in the target checkout, then retry.",
+          at: "2026-12-11T10:00:00.000Z",
+        },
+      }),
+    });
+    try {
+      const buttons = Array.from(
+        localChangePanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      );
+      const retryButton = buttons.find((btn) => btn.textContent?.includes("Retry merge"));
+      const stashRetryButton = buttons.find((btn) =>
+        btn.textContent?.includes("Stash local changes & retry"),
+      );
+      const requeueButton = buttons.find((btn) =>
+        btn.textContent?.includes("Move to end of queue"),
+      );
+      expect(retryButton).toBeDefined();
+      expect(stashRetryButton).toBeDefined();
+      expect(requeueButton).toBeDefined();
+      expect(stashRetryButton?.getAttribute("title")).toContain("git stash pop");
+
+      await act(async () => {
+        stashRetryButton!.click();
+      });
+      expect(fixture.retryItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: "item-1", stashTargetChanges: true },
+      });
+
+      await act(async () => {
+        requeueButton!.click();
+      });
+      expect(fixture.requeueItem).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: "item-1" },
+      });
+    } finally {
+      await localChangePanel.unmount();
+    }
+
+    // Non-local-change merge-blocked items still offer Retry merge + Move to end of queue, without the stash action.
+    const nonLocalPanel = await renderPanel({
+      item: makeItem({
+        status: "needs-you",
+        attention: {
+          kind: "merge-blocked",
+          message: "The Release Agent chat was archived repeatedly.",
+          at: "2026-12-11T10:00:00.000Z",
+        },
+      }),
+    });
+    try {
+      const buttons = Array.from(
+        nonLocalPanel.container.querySelectorAll<HTMLButtonElement>("button"),
+      );
+      expect(buttons.some((btn) => btn.textContent?.includes("Retry merge"))).toBe(true);
+      expect(buttons.some((btn) => btn.textContent?.includes("Move to end of queue"))).toBe(true);
+      expect(buttons.some((btn) => btn.textContent?.includes("Stash local changes & retry"))).toBe(
+        false,
+      );
+    } finally {
+      await nonLocalPanel.unmount();
     }
   });
 });
