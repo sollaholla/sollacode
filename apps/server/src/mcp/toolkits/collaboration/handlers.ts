@@ -20,6 +20,15 @@ import {
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../../../provider/Services/ProviderRegistry.ts";
+import {
+  availableAlternativeProviders,
+  detectThreadUsageLimit,
+  findProviderUsageLimit,
+  formatMessageUsageLimitRefusal,
+  formatStartUsageLimitRefusal,
+  readProviderSnapshots,
+  usageLimitErrorCode,
+} from "../../../provider/usageLimitStatus.ts";
 import { VmAgentCollaborationStore } from "../../../persistence/Services/VmAgentCollaborations.ts";
 import { VmAgentStore } from "../../../persistence/Services/VmAgents.ts";
 import { resolveOwningVmAgent } from "../../../vm/owningAgent.ts";
@@ -250,6 +259,25 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
         defaultChildInteractionMode(source.interactionMode, yield* startedChatInteractionMode);
       const title = input.title ?? "Side task";
       yield* validateModel(modelSelection, input.modelSelection !== undefined);
+      const providers = yield* readProviderSnapshots();
+      const usageLimit = findProviderUsageLimit(modelSelection, providers, nowMs);
+      if (usageLimit !== null) {
+        const alternatives = availableAlternativeProviders(
+          providers,
+          usageLimit.providerInstanceId,
+          nowMs,
+        );
+        return yield* new ThreadCollaborationRefusedError({
+          reason: formatStartUsageLimitRefusal({
+            actionLabel: "create a side chat",
+            usageLimit,
+            alternatives,
+            canChooseModel: true,
+          }),
+          code: usageLimitErrorCode(usageLimit),
+          usageLimit,
+        });
+      }
       const sideChatThreadId = ThreadId.make(yield* randomId);
 
       yield* dispatch(
@@ -332,11 +360,17 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
 
     case "list_related_chats": {
       const family = yield* readFamily();
+      const providers = yield* readProviderSnapshots();
       return {
         action: "list_related_chats" as const,
         callerThreadId: invocation.threadId,
         relatedChats: family.related.map((thread) =>
-          relatedChatSummary(family.caller, thread, nowMs),
+          relatedChatSummary(
+            family.caller,
+            thread,
+            nowMs,
+            detectThreadUsageLimit(thread, providers, nowMs),
+          ),
         ),
       };
     }
@@ -350,6 +384,7 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
           authorizedThreadId: invocation.threadId,
         });
       }
+      const providers = yield* readProviderSnapshots();
       const queryResult = yield* history
         .query({
           ...input.history,
@@ -360,7 +395,12 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
       return {
         action: "query_related_chat" as const,
         callerThreadId: invocation.threadId,
-        target: relatedChatSummary(family.caller, target, nowMs),
+        target: relatedChatSummary(
+          family.caller,
+          target,
+          nowMs,
+          detectThreadUsageLimit(target, providers, nowMs),
+        ),
         history: queryResult,
       };
     }
@@ -391,6 +431,24 @@ export const handleThreadCollaboration = Effect.fn("ThreadCollaboration.handle")
       ) {
         return yield* new ThreadCollaborationRefusedError({
           reason: `${targetAgent.value.name} is stopped, so it cannot be messaged. The person can start it again from its chat.`,
+        });
+      }
+      const providers = yield* readProviderSnapshots();
+      const usageLimit = detectThreadUsageLimit(target, providers, nowMs);
+      if (usageLimit !== null) {
+        const alternatives = availableAlternativeProviders(
+          providers,
+          usageLimit.providerInstanceId,
+          nowMs,
+        );
+        return yield* new ThreadCollaborationRefusedError({
+          reason: formatMessageUsageLimitRefusal({
+            targetLabel: `"${target.title}"`,
+            usageLimit,
+            alternatives,
+          }),
+          code: usageLimitErrorCode(usageLimit),
+          usageLimit,
         });
       }
       const recent = (relatedMessageLog.get(invocation.threadId) ?? []).filter(

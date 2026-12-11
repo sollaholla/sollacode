@@ -78,7 +78,7 @@ const CLAUDE_ACCOUNT_WINDOW_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /** Claude bills past the plan limit when extra usage is on and not capped. */
-function claudeExtraUsageEnabled(raw: unknown): boolean {
+export function claudeExtraUsageEnabled(raw: unknown): boolean {
   const extra = asRecord(asRecord(asRecord(raw)?.rate_limits)?.extra_usage);
   return (
     extra?.is_enabled === true &&
@@ -88,7 +88,7 @@ function claudeExtraUsageEnabled(raw: unknown): boolean {
 }
 
 /** A window that is spent and has not reset yet. */
-function isWindowExhausted(window: ProviderUsageWindow, nowMs: number): boolean {
+export function isWindowExhausted(window: ProviderUsageWindow, nowMs: number): boolean {
   if (window.usedPercent === null || window.usedPercent < 100) return false;
   return window.resetAt === null || window.resetAt > nowMs;
 }
@@ -97,7 +97,10 @@ function isWindowExhausted(window: ProviderUsageWindow, nowMs: number): boolean 
  * Money the account can keep running on after its plan quota is spent: Codex
  * credits, Grok prepaid credit or pay-as-you-go headroom, Kimi extra usage.
  */
-function hasFallbackBalance(windows: ReadonlyArray<ProviderUsageWindow>, nowMs: number): boolean {
+export function hasFallbackBalance(
+  windows: ReadonlyArray<ProviderUsageWindow>,
+  nowMs: number,
+): boolean {
   return windows.some((window) => {
     if (window.key === "on-demand") return !isWindowExhausted(window, nowMs);
     if (window.key !== "credits" && window.key !== "extra-usage") return false;

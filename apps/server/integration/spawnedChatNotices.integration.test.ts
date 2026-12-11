@@ -34,6 +34,7 @@ import * as Stream from "effect/Stream";
 
 import { OrchestrationEngineService } from "../src/orchestration/Services/OrchestrationEngine.ts";
 import { VmAgentStore } from "../src/persistence/Services/VmAgents.ts";
+import { ProviderRegistry } from "../src/provider/Services/ProviderRegistry.ts";
 import * as SpawnedChatNotices from "../src/spawnedChats/SpawnedChatNotices.ts";
 import { processSpawnedChats, recordSpawnedChat } from "../src/spawnedChats/SpawnedChatWatches.ts";
 import {
@@ -129,7 +130,10 @@ const seed = (harness: OrchestrationIntegrationHarness) =>
         yield* Layer.build(SpawnedChatNotices.makeLayer({ settleMillis: 150 }));
       }).pipe(
         Effect.provide(
-          Layer.mock(VmAgentStore)({ getByThreadId: () => Effect.succeed(Option.none()) }),
+          Layer.mergeAll(
+            Layer.mock(VmAgentStore)({ getByThreadId: () => Effect.succeed(Option.none()) }),
+            Layer.mock(ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+          ),
         ),
       ),
     );

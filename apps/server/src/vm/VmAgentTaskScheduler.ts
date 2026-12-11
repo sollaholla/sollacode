@@ -15,6 +15,7 @@ import {
   VmAgentTaskRunId,
 } from "@t3tools/contracts";
 import { stripAgentStopToken } from "@t3tools/shared/agentMode";
+import { classifyThreadPause, isUsageLockedError } from "@t3tools/shared/threadPause";
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -296,13 +297,40 @@ export const make = Effect.gen(function* () {
       ? stripAgentStopToken(observation.assistantText).slice(0, 4_000)
       : "";
     const summary = rawSummary.length > 0 ? rawSummary : null;
+    let usageLimitFailureDetail: string | null = null;
+    if (status === "failed") {
+      const runThreadId =
+        Option.isSome(delegation) && delegation.value.workerThreadId !== null
+          ? delegation.value.workerThreadId
+          : (Option.getOrNull(
+              yield* agents
+                .getById(observation.run.vmAgentId)
+                .pipe(Effect.catchCause(() => Effect.succeed(Option.none()))),
+            )?.threadId ?? null);
+      if (runThreadId !== null) {
+        const runThread = yield* projections
+          .getThreadShellById(runThreadId)
+          .pipe(Effect.catchCause(() => Effect.succeed(Option.none())));
+        if (Option.isSome(runThread) && isUsageLockedError(runThread.value.session?.lastError)) {
+          const lastError = runThread.value.session!.lastError!.trim();
+          const reason =
+            classifyThreadPause(lastError) === "out-of-credits"
+              ? "its provider/account is out of credits"
+              : "a provider usage limit";
+          const providerId =
+            runThread.value.session?.providerInstanceId ??
+            runThread.value.modelSelection.instanceId;
+          usageLimitFailureDetail = `Paused on ${reason} (${providerId}): ${lastError}. Do not keep retrying this agent or provider while it is out of usage; use an available alternative provider/model or report the usage limit to the user.`;
+        }
+      }
+    }
     const failureDetail =
       status === "completed"
         ? null
-        : `The agent turn ended as ${projectionState}.${summary ? ` ${summary}` : ""}`.slice(
-            0,
-            4_000,
-          );
+        : (
+            usageLimitFailureDetail ??
+            `The agent turn ended as ${projectionState}.${summary ? ` ${summary}` : ""}`
+          ).slice(0, 4_000);
     // Persist any manual-task notification before terminalizing the run, so
     // recovery can retry it if the process exits between the two writes.
     const task = yield* getTask(observation.run);

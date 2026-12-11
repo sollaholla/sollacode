@@ -16,6 +16,7 @@ export * from "./vm.ts";
 export * from "./vibe.ts";
 export * from "./provider.ts";
 export * from "./providerInstance.ts";
+export * from "./usageLimit.ts";
 export * from "./providerRuntime.ts";
 export * from "./model.ts";
 export * from "./keybindings.ts";

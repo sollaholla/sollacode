@@ -1,4 +1,4 @@
-import type { OrchestrationThreadShell, ThreadId } from "@t3tools/contracts";
+import type { OrchestrationThreadShell, ThreadId, UsageLimitPauseInfo } from "@t3tools/contracts";
 import { threadRenameIdentityFields } from "@t3tools/shared/threadTitleAliases";
 import { isThreadWorking } from "@t3tools/shared/threadWorking";
 
@@ -25,6 +25,7 @@ export const relatedChatSummary = (
   target: OrchestrationThreadShell,
   /** Background tasks that stopped reporting go stale against this clock. */
   nowMs: number,
+  usageLimit?: UsageLimitPauseInfo | null,
 ): RelatedChatSummary => ({
   threadId: target.id,
   title: target.title,
@@ -41,6 +42,8 @@ export const relatedChatSummary = (
   // The sidebar's Working rule, so a sibling running background tasks or a
   // scheduled continuation does not read as idle.
   isWorking: isThreadWorking(target, nowMs),
+  ...(usageLimit?.source === "session-paused" ? { pausedOnUsageLimit: true } : {}),
+  ...(usageLimit ? { usageLimit } : {}),
   updatedAt: target.updatedAt,
 });
 

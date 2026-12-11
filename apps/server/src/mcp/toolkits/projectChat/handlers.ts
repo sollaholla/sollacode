@@ -17,6 +17,14 @@ import * as Option from "effect/Option";
 import { OrchestrationEngineService } from "../../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import {
+  availableAlternativeProviders,
+  detectThreadUsageLimit,
+  findProviderUsageLimit,
+  formatStartUsageLimitRefusal,
+  readProviderSnapshots,
+  usageLimitErrorCode,
+} from "../../../provider/usageLimitStatus.ts";
+import {
   processSpawnedChats,
   recordSpawnedChat,
   type SpawnedChatIndex,
@@ -72,7 +80,14 @@ const describeStatus = (status: SpawnedChatStatus): { state: string; detail?: st
     case "blocked":
       return {
         state: "blocked",
-        detail: status.reason === "failed" ? "its turn failed" : "its first turn never started",
+        detail:
+          status.reason === "usage-limit"
+            ? "paused on a usage limit"
+            : status.reason === "out-of-credits"
+              ? "paused because its provider/account is out of credits"
+              : status.reason === "failed"
+                ? "its turn failed"
+                : "its first turn never started",
       };
     case "ended":
       return {
@@ -105,9 +120,11 @@ export const handleProjectChat = Effect.fn("ProjectChat.handle")(function* (
   const nowMs = yield* Clock.currentTimeMillis;
 
   if (input.action === "list") {
+    const providers = yield* readProviderSnapshots();
     const threadsById = new Map<string, OrchestrationThreadShell>(
       shell.threads.map((thread) => [thread.id, thread]),
     );
+    let pausedOnUsageLimitCount = 0;
     const chats = [...(index.bySpawner.get(callerThreadId) ?? [])].flatMap((childThreadId) => {
       const thread = threadsById.get(childThreadId);
       const watch = index.byChild.get(childThreadId);
@@ -118,11 +135,16 @@ export const handleProjectChat = Effect.fn("ProjectChat.handle")(function* (
         schedulerSettled: true,
         replyStreaming: false,
       });
+      const usageLimit = detectThreadUsageLimit(thread, providers, nowMs);
+      const pausedOnUsageLimit = usageLimit?.source === "session-paused";
+      if (pausedOnUsageLimit) pausedOnUsageLimitCount += 1;
       return [
         {
           threadId: thread.id,
           title: thread.title,
           ...describeStatus(status),
+          ...(pausedOnUsageLimit ? { pausedOnUsageLimit: true } : {}),
+          ...(usageLimit ? { usageLimit } : {}),
           mode: thread.interactionMode,
           startedAt: watch.createdAt,
         },
@@ -133,7 +155,11 @@ export const handleProjectChat = Effect.fn("ProjectChat.handle")(function* (
       status:
         chats.length === 0
           ? "This chat has not started any chats that are still open."
-          : `${chats.length} chat(s) started by this chat. You are sent a message when one finishes, waits or is blocked, so there is no need to poll.`,
+          : `${chats.length} chat(s) started by this chat${
+              pausedOnUsageLimitCount > 0
+                ? ` (${pausedOnUsageLimitCount} paused on a usage limit — do not keep retrying them on the same out-of-usage provider)`
+                : ""
+            }. You are sent a message when one finishes, waits or is blocked, so there is no need to poll.`,
       chats,
     };
   }
@@ -204,6 +230,24 @@ export const handleProjectChat = Effect.fn("ProjectChat.handle")(function* (
   }
   // The project's own default, else the model the person chose for this chat.
   const modelSelection = project.defaultModelSelection ?? caller.modelSelection;
+  const providers = yield* readProviderSnapshots();
+  const usageLimit = findProviderUsageLimit(modelSelection, providers, nowMs);
+  if (usageLimit !== null) {
+    const alternatives = availableAlternativeProviders(
+      providers,
+      usageLimit.providerInstanceId,
+      nowMs,
+    );
+    return yield* new ProjectChatRefusedError({
+      reason: formatStartUsageLimitRefusal({
+        actionLabel: `start a new chat in "${project.title}"`,
+        usageLimit,
+        alternatives,
+      }),
+      code: usageLimitErrorCode(usageLimit),
+      usageLimit,
+    });
+  }
 
   const randomId = crypto.randomUUIDv4.pipe(
     Effect.mapError(() => failed("generating identifiers")(new Error("id generation failed"))),
