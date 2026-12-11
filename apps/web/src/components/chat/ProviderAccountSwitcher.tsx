@@ -27,7 +27,7 @@ import {
   providerNeedsAccountRepair,
   type RequestProviderAccountAction,
 } from "./providerAccountActions";
-import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import { RedactedInlineText, RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 
 export interface ProviderAccountSwitcherProps {
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -185,7 +185,7 @@ function ClaudeAccountRow(props: {
             <span className="max-w-full truncate text-sm font-medium">{name}</span>
             {plan ? (
               <span className="rounded-full border border-border/70 px-1.5 text-[10px]">
-                {plan}
+                <RedactedInlineText text={plan} />
               </span>
             ) : null}
           </div>

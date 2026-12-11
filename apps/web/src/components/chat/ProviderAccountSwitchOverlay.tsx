@@ -24,7 +24,7 @@ export function providerAccountSwitchOpensHere(
   state: ProviderAccountSwitchState | null | undefined,
   canOpenHere: boolean,
 ): boolean {
-  if (!canOpenHere || !state || state.authUrl === null) return false;
+  if (!canOpenHere || !state || !state.authUrl?.startsWith("https://")) return false;
   return (
     state.status === "waiting_for_code" ||
     (state.driver === "muse" && state.status === "waiting_for_authentication")
@@ -153,7 +153,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             {props.environmentLabel ? ` · ${notificationDisplayText(props.environmentLabel)}` : ""}
           </p>
           <div role="status" aria-live="polite">
-            {active ? (
+            {props.state.status !== "failed" ? (
               <>
                 <p className="text-sm font-semibold">{statusTitle(props.state)}</p>
                 <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
@@ -163,7 +163,7 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
             ) : null}
           </div>
           <div role="alert" aria-live="assertive">
-            {!active ? (
+            {props.state.status === "failed" ? (
               <>
                 <p className="text-sm font-semibold">{statusTitle(props.state)}</p>
                 <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
@@ -313,11 +313,17 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
       }}
     >
       <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
-        <DialogHeader className="sr-only">
-          <DialogTitle>{providerName} sign-in</DialogTitle>
-          <DialogDescription>Sign in to {providerName}.</DialogDescription>
+        <DialogHeader>
+          <DialogTitle>Sign in to {providerName}</DialogTitle>
+          <DialogDescription>
+            {providerAccountSwitchDialogSubtitle({
+              environmentLabel: props.environmentLabel,
+              state: props.state,
+              canOpenHere: props.onOpenAuthLinkHere !== undefined,
+            })}
+          </DialogDescription>
         </DialogHeader>
-        <div className="p-5">{body}</div>
+        <div className="px-5 pb-5">{body}</div>
       </DialogPopup>
     </Dialog>
   );

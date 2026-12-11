@@ -728,9 +728,21 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
       }
     }
     const resumeCursor = input.resumeCursor ?? existing?.session.resumeCursor;
-    // Keep dormant entries intact until respawn succeeds so transient failures
-    // never lose the thread's resumeCursor.
-    if (existing?.kind === "live") yield* stopSession(input.threadId);
+    // Transition live entries to dormant before respawning (and keep dormant
+    // entries intact) so transient respawn failures never lose resumeCursor.
+    if (existing?.kind === "live") {
+      const latestSessions = yield* existing.adapter
+        .closeForRecycle()
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProviderSession>));
+      const latestSession =
+        latestSessions.find((session) => session.threadId === input.threadId) ?? existing.session;
+      hosts.set(input.threadId, {
+        kind: "dormant",
+        session: latestSession,
+        startInput: existing.startInput,
+      });
+      yield* Scope.close(existing.scope, Exit.void).pipe(Effect.ignore);
+    }
     const hostScope = yield* Scope.make();
     const host = yield* makeMuseHostAdapter({
       ...config,

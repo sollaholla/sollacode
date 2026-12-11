@@ -1,4 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off
 import * as NodeCrypto from "node:crypto";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
 
 import {
   ProviderAccountSwitchError,
@@ -58,6 +61,20 @@ interface AccountSwitchFlow {
   submitAuthCode: ((code: string) => Effect.Effect<void, ProviderAccountSwitchFlowError>) | null;
 }
 
+function normalizeCredentialDir(raw: string | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  const home = NodeOS.homedir();
+  const expanded =
+    trimmed === "~"
+      ? home
+      : trimmed.startsWith("~/") || trimmed.startsWith("~\\")
+        ? NodePath.join(home, trimmed.slice(2))
+        : trimmed;
+  const resolved = NodePath.resolve(expanded);
+  return NodePath.sep === "\\" ? resolved.toLowerCase() : resolved;
+}
+
 function credentialScopeKey(instance: {
   readonly instanceId: ProviderInstanceId;
   readonly driverKind: ProviderDriverKind;
@@ -67,13 +84,18 @@ function credentialScopeKey(instance: {
     instance.accountAuth && "environment" in instance.accountAuth
       ? instance.accountAuth.environment
       : undefined;
+  const home = NodeOS.homedir();
   if (instance.driverKind === ProviderDriverKind.make("claudeAgent")) {
-    const configDir = env?.CLAUDE_CONFIG_DIR?.trim();
-    return configDir ? `claudeAgent:${configDir}` : `instance:${instance.instanceId}`;
+    const configDir = normalizeCredentialDir(env?.CLAUDE_CONFIG_DIR);
+    const defaultDir = normalizeCredentialDir(NodePath.join(home, ".claude"));
+    return configDir && configDir !== defaultDir
+      ? `claudeAgent:${configDir}`
+      : "shared:claudeAgent";
   }
   if (instance.driverKind === ProviderDriverKind.make("codex")) {
-    const codexHome = env?.CODEX_HOME?.trim();
-    return codexHome ? `codex:${codexHome}` : "shared:codex";
+    const codexHome = normalizeCredentialDir(env?.CODEX_HOME);
+    const defaultDir = normalizeCredentialDir(NodePath.join(home, ".codex"));
+    return codexHome && codexHome !== defaultDir ? `codex:${codexHome}` : "shared:codex";
   }
   return `shared:${instance.driverKind}`;
 }
@@ -414,7 +436,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
       const switchedInstance = instanceRegistry
         ? yield* instanceRegistry.getInstance(instanceId)
         : undefined;
-      if (switchedInstance?.adapter.recycleWarmSessions) {
+      if (switchedInstance?.adapter?.recycleWarmSessions) {
         yield* switchedInstance.adapter.recycleWarmSessions().pipe(Effect.ignore);
       }
       const providers = yield* providerRegistry.refreshInstance(instanceId);
@@ -432,7 +454,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           ) {
             continue;
           }
-          if (sibling.adapter.recycleWarmSessions) {
+          if (sibling.adapter?.recycleWarmSessions) {
             yield* sibling.adapter.recycleWarmSessions().pipe(Effect.ignore);
           }
           yield* providerRegistry.refreshInstance(sibling.instanceId).pipe(Effect.ignore);
@@ -690,7 +712,10 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           if (Cause.hasInterruptsOnly(cause)) {
             return Effect.void;
           }
-          return providerRegistry.refreshInstance(instanceId).pipe(
+          const isCurrent = () => flows.get(instanceId)?.state.id === switchId;
+          return Effect.suspend(() =>
+            isCurrent() ? syncAfterAccountSwitch(instanceId) : Effect.void,
+          ).pipe(
             Effect.ignore,
             Effect.andThen(
               updateState(instanceId, switchId, {
@@ -793,10 +818,28 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         updatedAt,
         message: "Account switching was cancelled.",
       };
+      const cancelledLockKey = flow.lockKey;
       if (flow.interrupt) yield* flow.interrupt;
       // Refresh in the background so cancelling after a logout clears stale
-      // authenticated snapshots without blocking the cancel response.
-      yield* syncAfterAccountSwitch(input.instanceId).pipe(Effect.ignore, Effect.forkDetach);
+      // authenticated snapshots without blocking the cancel response, skipping
+      // if a newer switch has already started for this instance or scope.
+      const hasNewerSwitchForScope = () => {
+        const current = flows.get(input.instanceId);
+        if (current && current.state.id !== input.switchId) return true;
+        for (const [, other] of flows) {
+          if (
+            other.lockKey === cancelledLockKey &&
+            other.state.id !== input.switchId &&
+            activeStatuses.has(other.state.status)
+          ) {
+            return true;
+          }
+        }
+        return false;
+      };
+      yield* Effect.suspend(() =>
+        hasNewerSwitchForScope() ? Effect.void : syncAfterAccountSwitch(input.instanceId),
+      ).pipe(Effect.ignore, Effect.forkDetach);
       return flow.state;
     },
   );

@@ -205,46 +205,23 @@ export function SettingsClaudeAccountsProvider(props: {
         )}
       />
       {showFlow ? (
-        <Dialog open onOpenChange={(next) => !next && accountSwitch.dismissProviderAccountSwitch()}>
-          <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>
-                Sign in to{" "}
-                {providers.find((account) => account.instanceId === flow.instanceId)?.displayName ??
-                  "Claude"}
-              </DialogTitle>
-              <DialogDescription>
-                {providerAccountSwitchDialogSubtitle({
-                  environmentLabel,
-                  state: flow,
-                  canOpenHere: accountSwitch.providerAuthOpensHere,
-                })}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="px-5 pb-5">
-              <ProviderAccountSwitchOverlay
-                embedded
-                environmentLabel={environmentLabel}
-                state={flow}
-                provider={
-                  providers.find((account) => account.instanceId === flow.instanceId) ?? null
-                }
-                cancelling={accountSwitch.providerAccountSwitchCancelling}
-                submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
-                onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
-                onDismiss={accountSwitch.dismissProviderAccountSwitch}
-                onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
-                onOpenAuthLinkHere={
-                  accountSwitch.providerAuthOpensHere
-                    ? accountSwitch.openProviderAuthenticationLinkHere
-                    : undefined
-                }
-                onRetry={accountSwitch.retryProviderAccountSwitch}
-                onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
-              />
-            </div>
-          </DialogPopup>
-        </Dialog>
+        <ProviderAccountSwitchOverlay
+          environmentLabel={environmentLabel}
+          state={flow}
+          provider={providers.find((account) => account.instanceId === flow.instanceId) ?? null}
+          cancelling={accountSwitch.providerAccountSwitchCancelling}
+          submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
+          onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
+          onDismiss={accountSwitch.dismissProviderAccountSwitch}
+          onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
+          onOpenAuthLinkHere={
+            accountSwitch.providerAuthOpensHere
+              ? accountSwitch.openProviderAuthenticationLinkHere
+              : undefined
+          }
+          onRetry={accountSwitch.retryProviderAccountSwitch}
+          onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
+        />
       ) : null}
     </SettingsClaudeAccountsContext.Provider>
   );
@@ -535,40 +512,23 @@ function ProviderSettingsNativeSignInConnected(
         onConfirm={accountSwitch.confirmProviderAccountSwitch}
       />
       {showFlow ? (
-        <Dialog open onOpenChange={(open) => !open && accountSwitch.dismissProviderAccountSwitch()}>
-          <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Sign in to {props.displayName}</DialogTitle>
-              <DialogDescription>
-                {providerAccountSwitchDialogSubtitle({
-                  environmentLabel: environment.label,
-                  state: flow,
-                  canOpenHere: accountSwitch.providerAuthOpensHere,
-                })}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="px-5 pb-5">
-              <ProviderAccountSwitchOverlay
-                embedded
-                environmentLabel={environment.label}
-                state={flow}
-                provider={props.provider}
-                cancelling={accountSwitch.providerAccountSwitchCancelling}
-                submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
-                onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
-                onDismiss={accountSwitch.dismissProviderAccountSwitch}
-                onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
-                onOpenAuthLinkHere={
-                  accountSwitch.providerAuthOpensHere
-                    ? accountSwitch.openProviderAuthenticationLinkHere
-                    : undefined
-                }
-                onRetry={accountSwitch.retryProviderAccountSwitch}
-                onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
-              />
-            </div>
-          </DialogPopup>
-        </Dialog>
+        <ProviderAccountSwitchOverlay
+          environmentLabel={environment.label}
+          state={flow}
+          provider={props.provider}
+          cancelling={accountSwitch.providerAccountSwitchCancelling}
+          submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
+          onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
+          onDismiss={accountSwitch.dismissProviderAccountSwitch}
+          onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
+          onOpenAuthLinkHere={
+            accountSwitch.providerAuthOpensHere
+              ? accountSwitch.openProviderAuthenticationLinkHere
+              : undefined
+          }
+          onRetry={accountSwitch.retryProviderAccountSwitch}
+          onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
+        />
       ) : null}
     </div>
   );
@@ -662,7 +622,9 @@ export function ProviderSettingsAuthDialog(props: {
         }}
         onConfirm={() => {
           setStarting(true);
-          void accountSwitch.confirmProviderAccountSwitch().finally(() => setStarting(false));
+          void accountSwitch.confirmProviderAccountSwitch().finally(() => {
+            if (mountedRef.current) setStarting(false);
+          });
         }}
       />
     );
@@ -678,7 +640,7 @@ export function ProviderSettingsAuthDialog(props: {
     }
     setStarting(true);
     void accountSwitch.beginProviderAccountSwitch(props.instanceId).finally(() => {
-      setStarting(false);
+      if (mountedRef.current) setStarting(false);
     });
   };
 

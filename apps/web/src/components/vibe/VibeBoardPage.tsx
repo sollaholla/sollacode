@@ -120,10 +120,7 @@ import { ProjectFavicon } from "../ProjectFavicon";
 import { useEnvironment, usePrimaryEnvironmentId } from "../../state/environments";
 import { ProviderAccountActionDialog } from "../chat/ProviderAccountActionDialog";
 import type { RequestProviderAccountAction } from "../chat/providerAccountActions";
-import {
-  ProviderAccountSwitchOverlay,
-  providerAccountSwitchDialogSubtitle,
-} from "../chat/ProviderAccountSwitchOverlay";
+import { ProviderAccountSwitchOverlay } from "../chat/ProviderAccountSwitchOverlay";
 import { ClaudeAccountsPanel, ProviderAccountSwitcher } from "../chat/ProviderAccountSwitcher";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { PROVIDER_ICON_BY_PROVIDER } from "../chat/providerIconUtils";
@@ -3989,45 +3986,27 @@ export function VibeBoardPage({
         renderClaudeAccounts={renderDialogClaudeAccounts}
       />
       {accountSwitch.providerAccountSwitch && !accountSwitch.providerAccountSwitchHidden ? (
-        <Dialog open onOpenChange={(next) => !next && accountSwitch.dismissProviderAccountSwitch()}>
-          <DialogContent showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
-            <DialogHeader>
-              <DialogTitle>Provider sign-in</DialogTitle>
-              <DialogDescription>
-                {providerAccountSwitchDialogSubtitle({
-                  environmentLabel: boardEnvironmentLabel,
-                  state: accountSwitch.providerAccountSwitch,
-                  canOpenHere: accountSwitch.providerAuthOpensHere,
-                })}
-              </DialogDescription>
-            </DialogHeader>
-            <div className="px-5 pb-5">
-              <ProviderAccountSwitchOverlay
-                embedded
-                environmentLabel={boardEnvironmentLabel ?? undefined}
-                state={accountSwitch.providerAccountSwitch}
-                provider={
-                  envProviders.find(
-                    (provider) =>
-                      provider.instanceId === accountSwitch.providerAccountSwitch?.instanceId,
-                  ) ?? null
-                }
-                cancelling={accountSwitch.providerAccountSwitchCancelling}
-                submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
-                onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
-                onDismiss={accountSwitch.dismissProviderAccountSwitch}
-                onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
-                onOpenAuthLinkHere={
-                  accountSwitch.providerAuthOpensHere
-                    ? accountSwitch.openProviderAuthenticationLinkHere
-                    : undefined
-                }
-                onRetry={accountSwitch.retryProviderAccountSwitch}
-                onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
-              />
-            </div>
-          </DialogContent>
-        </Dialog>
+        <ProviderAccountSwitchOverlay
+          environmentLabel={boardEnvironmentLabel ?? undefined}
+          state={accountSwitch.providerAccountSwitch}
+          provider={
+            envProviders.find(
+              (provider) => provider.instanceId === accountSwitch.providerAccountSwitch?.instanceId,
+            ) ?? null
+          }
+          cancelling={accountSwitch.providerAccountSwitchCancelling}
+          submittingCode={accountSwitch.providerAccountSwitchSubmittingCode}
+          onCancel={() => void accountSwitch.cancelActiveProviderAccountSwitch()}
+          onDismiss={accountSwitch.dismissProviderAccountSwitch}
+          onOpenAuthLink={accountSwitch.openProviderAuthenticationLink}
+          onOpenAuthLinkHere={
+            accountSwitch.providerAuthOpensHere
+              ? accountSwitch.openProviderAuthenticationLinkHere
+              : undefined
+          }
+          onRetry={accountSwitch.retryProviderAccountSwitch}
+          onSubmitAuthCode={accountSwitch.submitActiveProviderAuthenticationCode}
+        />
       ) : null}
 
       {/* New Vibe item dialog with Auto triage + Manual tabs, tags, and media paste */}

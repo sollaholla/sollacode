@@ -41,10 +41,11 @@ An active turn is not interrupted. After the provider confirms the new login, So
 the account status and quota information automatically. The current conversation remains selected,
 and subsequent provider work uses the newly authenticated account.
 
-Solla Code does not store provider passwords. Claude keeps a separate credential directory for
-each login, Codex isolates logins when `CODEX_HOME` is configured per instance (otherwise sharing
-the default host login), and single-login providers such as Antigravity and Muse share one
-host-level credential store across instances on that machine.
+Solla Code does not store provider passwords. Claude keeps a separate credential directory when
+created with **Add account** or configured with a custom account folder (`CLAUDE_CONFIG_DIR`)
+(otherwise sharing the default host login), Codex isolates logins when `CODEX_HOME` is configured
+per instance (otherwise sharing the default host login), and single-login providers such as
+Antigravity and Muse share one host-level credential store across instances on that machine.
 
 When a provider reaches its usage or credit limit, an amber pause icon marks the affected
 thread and the agent whose chat is paused. Open the chat to see the reset time when the
