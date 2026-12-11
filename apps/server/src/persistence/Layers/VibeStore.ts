@@ -48,8 +48,10 @@ import { toPersistenceDecodeError, toPersistenceSqlError } from "../Errors.ts";
 import {
   VibeAdvisorReason,
   VibeStore,
+  type VibeActiveDeploySummary,
   type VibeImageRow,
   type VibeItemRecord,
+  type VibeLatestDeployedRelease,
   type VibePendingInterrupt,
   type VibeReleaseRecord,
   type VibeReviewRecord,
@@ -658,40 +660,106 @@ const makeVibeStore = Effect.gen(function* () {
     `,
   });
 
+  const LatestDeployedRow = Schema.Struct({
+    releaseId: VibeReleaseId,
+    baseBranch: Schema.NullOr(Schema.String),
+    releaseVersion: Schema.NullOr(Schema.String),
+    createdAt: IsoDateTime,
+    shippedAt: Schema.NullOr(IsoDateTime),
+    deployStatus: Schema.NullOr(VibeReleaseDeployStatus),
+  });
+
+  const ActiveDeploySummaryRow = Schema.Struct({
+    releaseId: VibeReleaseId,
+    baseBranch: Schema.NullOr(Schema.String),
+    releaseVersion: Schema.NullOr(Schema.String),
+    status: VibeReleaseStatus,
+    createdAt: IsoDateTime,
+    shippedAt: Schema.NullOr(IsoDateTime),
+    deployStatus: Schema.Literals(["queued", "running"]),
+  });
+
   const listLatestDeployedReleaseRows = SqlSchema.findAll({
     Request: ProjectId,
-    Result: ReleaseDbRow,
+    Result: LatestDeployedRow,
     execute: (projectId) => sql`
-      WITH ever_deployed_ids AS (
-        SELECT release_id, base_branch, created_at, shipped_at
+      WITH ever_deployed AS (
+        SELECT
+          release_id,
+          base_branch,
+          release_version,
+          created_at,
+          shipped_at,
+          deploy_status
         FROM vibe_releases
         WHERE project_id = ${projectId}
           AND status = 'shipped'
           AND deploy_status = 'succeeded'
         UNION
-        SELECT r.release_id, r.base_branch, r.created_at, r.shipped_at
-        FROM vibe_releases AS r
-        INNER JOIN vibe_deploy_attempts AS a
-          ON a.release_id = r.release_id AND a.deploy_status = 'succeeded'
-        WHERE r.project_id = ${projectId}
+        SELECT
+          r.release_id,
+          r.base_branch,
+          r.release_version,
+          r.created_at,
+          r.shipped_at,
+          r.deploy_status
+        FROM (
+          SELECT DISTINCT release_id FROM vibe_deploy_attempts
+          WHERE deploy_status = 'succeeded'
+        ) AS a
+        CROSS JOIN vibe_releases AS r
+        WHERE r.release_id = a.release_id
+          AND r.project_id = ${projectId}
           AND r.status = 'shipped'
       ),
       ranked AS (
         SELECT
           release_id,
+          base_branch,
+          release_version,
+          created_at,
+          shipped_at,
+          deploy_status,
           ROW_NUMBER() OVER (
             PARTITION BY NULLIF(TRIM(COALESCE(base_branch, '')), '')
             ORDER BY
               julianday(COALESCE(shipped_at, created_at)) DESC,
-              COALESCE(shipped_at, created_at) DESC,
+              CASE WHEN julianday(COALESCE(shipped_at, created_at)) IS NULL
+                THEN COALESCE(shipped_at, created_at)
+              END DESC,
               julianday(created_at) DESC,
-              created_at DESC,
+              CASE WHEN julianday(created_at) IS NULL THEN created_at END DESC,
               release_id DESC
           ) AS branch_rank
-        FROM ever_deployed_ids
+        FROM ever_deployed
       )
-      SELECT ${sql.literal(RELEASE_COLUMNS)} FROM vibe_releases
-      WHERE release_id IN (SELECT release_id FROM ranked WHERE branch_rank = 1)
+      SELECT
+        release_id AS "releaseId",
+        base_branch AS "baseBranch",
+        release_version AS "releaseVersion",
+        created_at AS "createdAt",
+        shipped_at AS "shippedAt",
+        deploy_status AS "deployStatus"
+      FROM ranked
+      WHERE branch_rank = 1
+    `,
+  });
+
+  const listProjectActiveDeployRows = SqlSchema.findAll({
+    Request: ProjectId,
+    Result: ActiveDeploySummaryRow,
+    execute: (projectId) => sql`
+      SELECT
+        release_id AS "releaseId",
+        base_branch AS "baseBranch",
+        release_version AS "releaseVersion",
+        status,
+        created_at AS "createdAt",
+        shipped_at AS "shippedAt",
+        deploy_status AS "deployStatus"
+      FROM vibe_releases
+      WHERE project_id = ${projectId}
+        AND deploy_status IN ('queued', 'running')
     `,
   });
 
@@ -1674,8 +1742,38 @@ const makeVibeStore = Effect.gen(function* () {
       ),
     listLatestDeployedReleases: (projectId) =>
       listLatestDeployedReleaseRows(projectId).pipe(
-        Effect.map((rows) => rows.map(toReleaseRecord)),
+        Effect.map((rows) =>
+          rows.map(
+            (row): VibeLatestDeployedRelease => ({
+              releaseId: row.releaseId,
+              baseBranch: nonEmptyOrNull(row.baseBranch),
+              releaseVersion: nonEmptyOrNull(row.releaseVersion),
+              status: "shipped",
+              createdAt: row.createdAt,
+              shippedAt: row.shippedAt,
+              deployStatus: row.deployStatus,
+              hasSucceededDeploy: true,
+            }),
+          ),
+        ),
         Effect.mapError(mapStoreError("VibeStore.listLatestDeployedReleases")),
+      ),
+    listProjectActiveDeploys: (projectId) =>
+      listProjectActiveDeployRows(projectId).pipe(
+        Effect.map((rows) =>
+          rows.map(
+            (row): VibeActiveDeploySummary => ({
+              releaseId: row.releaseId,
+              baseBranch: nonEmptyOrNull(row.baseBranch),
+              releaseVersion: nonEmptyOrNull(row.releaseVersion),
+              status: row.status,
+              createdAt: row.createdAt,
+              shippedAt: row.shippedAt,
+              deployStatus: row.deployStatus,
+            }),
+          ),
+        ),
+        Effect.mapError(mapStoreError("VibeStore.listProjectActiveDeploys")),
       ),
     listActiveDeploys: () =>
       listActiveDeployRows(undefined).pipe(

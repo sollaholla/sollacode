@@ -3520,8 +3520,19 @@ describe("VibeBoards", () => {
         yield* store.insertRelease(older);
         yield* store.insertRelease(newer);
 
-        // Queue newer first -> queueing older while newer is queued/running is rejected.
+        // Queue newer first -> queueing older while newer is queued/running is rejected, and snapshot marks older as blockedByNewerDeploy.
         yield* boards.deployRelease({ releaseId: newer.releaseId });
+        const snapWhileNewerQueued = yield* boards.snapshot(projectId);
+        assert.strictEqual(
+          snapWhileNewerQueued.recentReleases.find((r) => r.releaseId === older.releaseId)
+            ?.blockedByNewerDeploy,
+          true,
+        );
+        assert.strictEqual(
+          snapWhileNewerQueued.recentReleases.find((r) => r.releaseId === newer.releaseId)
+            ?.blockedByNewerDeploy,
+          false,
+        );
         const activeBlock = yield* Effect.flip(
           boards.deployRelease({ releaseId: older.releaseId }),
         );
@@ -3543,6 +3554,57 @@ describe("VibeBoards", () => {
         const olderAfter = Option.getOrUndefined(yield* store.getRelease(older.releaseId));
         assert.strictEqual(olderAfter?.deployStatus, null);
         assert.strictEqual(olderAfter?.deployThreadId, null);
+
+        // Crash-recovered superseded row (deployStatus === "running" && deployThreadId === null) is also cleared rather than stuck forever.
+        yield* store.saveRelease({
+          ...older,
+          deployStatus: "running",
+          deployThreadId: null,
+        });
+        yield* scheduler.drain;
+        const olderAfterCrashRecovery = Option.getOrUndefined(
+          yield* store.getRelease(older.releaseId),
+        );
+        assert.strictEqual(olderAfterCrashRecovery?.deployStatus, null);
+        assert.strictEqual(olderAfterCrashRecovery?.deployThreadId, null);
+
+        // Equal-instant ISO format tie-breaking in SQLite matches JS compareVibeReleaseOrder (Z vs .000Z falls through to release_id DESC).
+        yield* store.insertRelease({
+          ...makeInitialReleaseRecord({
+            releaseId: VibeReleaseId.make("rel-tie-a"),
+            projectId,
+            baseBranch: "tie-branch",
+            releaseVersion: "v1.0.0-a" as never,
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [],
+            itemTitles: ["Tie A"],
+            landedCommits: [],
+            createdAt: "2026-12-10T15:00:00Z",
+            shippedAt: "2026-12-10T15:00:00Z",
+          }),
+          deployStatus: "succeeded",
+        });
+        yield* store.insertRelease({
+          ...makeInitialReleaseRecord({
+            releaseId: VibeReleaseId.make("rel-tie-b"),
+            projectId,
+            baseBranch: "tie-branch",
+            releaseVersion: "v1.0.0-b" as never,
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [],
+            itemTitles: ["Tie B"],
+            landedCommits: [],
+            createdAt: "2026-12-10T15:00:00.000Z",
+            shippedAt: "2026-12-10T15:00:00.000Z",
+          }),
+          deployStatus: "succeeded",
+        });
+        const latestDeployed = yield* store.listLatestDeployedReleases(projectId);
+        const tieWinner = latestDeployed.find((r) => r.baseBranch === "tie-branch");
+        assert.strictEqual(tieWinner?.releaseId, VibeReleaseId.make("rel-tie-b"));
+
         const snap = yield* boards.snapshot(projectId);
         assert.strictEqual(snap.failedDeployCount, 0);
         assert.strictEqual(snap.deployHolds?.length ?? 0, 0);

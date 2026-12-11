@@ -403,6 +403,8 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   ),
   /** True when a strictly newer release on the same branch has already deployed successfully. */
   supersededByDeploy: Schema.optionalKey(Schema.Boolean),
+  /** True when a strictly newer release on the same branch is currently queued or running a deploy. */
+  blockedByNewerDeploy: Schema.optionalKey(Schema.Boolean),
 });
 export type VibeReleaseHistoryEntry = typeof VibeReleaseHistoryEntry.Type;
 

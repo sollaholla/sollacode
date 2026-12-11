@@ -23,6 +23,7 @@ import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import {
   buildLatestDeployedByBranch,
+  findNewerActiveDeploy,
   findSupersedingDeployedReleaseFromMap,
   hasUnacknowledgedDeployFailure,
   hasVibeDeployConfig,
@@ -1246,22 +1247,44 @@ export function VibeReleaseDialog({
     }
   };
 
-  const fallbackLatestDeployedByBranch = useMemo(
-    () => buildLatestDeployedByBranch(recentReleases, effectiveTargetBranch),
-    [recentReleases, effectiveTargetBranch],
-  );
+  const legacyFallbackBranch =
+    effectiveTargetBranch ?? recentReleases.find((entry) => entry.baseBranch)?.baseBranch ?? null;
+
+  const fallbackLatestDeployedByBranch = useMemo(() => {
+    if (!recentReleases.some((entry) => entry.supersededByDeploy === undefined)) {
+      return undefined;
+    }
+    return buildLatestDeployedByBranch(recentReleases, legacyFallbackBranch);
+  }, [recentReleases, legacyFallbackBranch]);
+
+  const fallbackActiveDeploys = useMemo(() => {
+    if (!recentReleases.some((entry) => entry.blockedByNewerDeploy === undefined)) {
+      return undefined;
+    }
+    return recentReleases.filter(
+      (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
+    );
+  }, [recentReleases]);
 
   const renderRelease = (
     entry: VibeReleaseHistoryEntry,
-    pageLatestDeployedByBranch?: ReadonlyMap<string | null, VibeReleaseHistoryEntry>,
+    pageFallback?: {
+      readonly latestDeployedByBranch?: ReadonlyMap<string | null, VibeReleaseHistoryEntry>;
+      readonly activeDeploys?: ReadonlyArray<VibeReleaseHistoryEntry>;
+    },
   ) => {
+    const latestMap = pageFallback?.latestDeployedByBranch ?? fallbackLatestDeployedByBranch;
     const supersededByDeploy =
       entry.supersededByDeploy ??
-      findSupersedingDeployedReleaseFromMap(
-        entry,
-        pageLatestDeployedByBranch ?? fallbackLatestDeployedByBranch,
-        effectiveTargetBranch,
-      ) !== null;
+      (latestMap
+        ? findSupersedingDeployedReleaseFromMap(entry, latestMap, legacyFallbackBranch) !== null
+        : false);
+    const activeDeploys = pageFallback?.activeDeploys ?? fallbackActiveDeploys;
+    const blockedByNewerDeploy =
+      entry.blockedByNewerDeploy ??
+      (activeDeploys && activeDeploys.length > 0
+        ? findNewerActiveDeploy(entry, activeDeploys, legacyFallbackBranch) !== null
+        : false);
     const isStrippedSummary =
       entry.itemIds.length === 0 &&
       entry.itemTitles.length === 0 &&
@@ -1275,6 +1298,7 @@ export function VibeReleaseDialog({
         environmentId={environmentId}
         deployConfigured={deployConfigured}
         supersededByDeploy={supersededByDeploy}
+        blockedByNewerDeploy={blockedByNewerDeploy}
         busy={busy}
         afterRemovalFocus={() => tabButtonRefs.current[tab]}
         onViewDetails={
@@ -1539,7 +1563,8 @@ export function VibeReleaseDialog({
                         environmentId={environmentId}
                         projectId={projectId}
                         failuresOnly
-                        fallbackBranch={effectiveTargetBranch}
+                        fallbackBranch={legacyFallbackBranch}
+                        fallbackReleases={recentReleases}
                         initialReleases={recentFailures}
                         renderRelease={renderRelease}
                       />
@@ -1909,7 +1934,8 @@ export function VibeReleaseDialog({
                 key="history"
                 environmentId={environmentId}
                 projectId={projectId}
-                fallbackBranch={effectiveTargetBranch}
+                fallbackBranch={legacyFallbackBranch}
+                fallbackReleases={recentReleases}
                 initialReleases={recentReleases}
                 renderRelease={renderRelease}
               />

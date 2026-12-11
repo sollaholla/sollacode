@@ -5,7 +5,7 @@ export default Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
     CREATE INDEX IF NOT EXISTS idx_vibe_releases_project_deployed
-    ON vibe_releases (project_id, base_branch, created_at DESC, release_id DESC)
+    ON vibe_releases (project_id, base_branch, shipped_at, created_at, release_id, release_version)
     WHERE status = 'shipped' AND deploy_status = 'succeeded'
   `;
   yield* sql`

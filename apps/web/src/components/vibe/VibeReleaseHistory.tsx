@@ -109,6 +109,7 @@ export function ReleaseHistoryRow({
   environmentId,
   deployConfigured,
   supersededByDeploy = false,
+  blockedByNewerDeploy = false,
   afterRemovalFocus,
   busy,
   onInspectItem,
@@ -122,6 +123,7 @@ export function ReleaseHistoryRow({
   readonly afterRemovalFocus?: (() => HTMLElement | null) | undefined;
   readonly deployConfigured: boolean;
   readonly supersededByDeploy?: boolean | undefined;
+  readonly blockedByNewerDeploy?: boolean | undefined;
   readonly busy: boolean;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
   readonly onAcknowledgeDeployFailure?:
@@ -179,6 +181,7 @@ export function ReleaseHistoryRow({
     entry.status === "shipped" &&
     deployConfigured &&
     !supersededByDeploy &&
+    !blockedByNewerDeploy &&
     entry.deployStatus !== "queued" &&
     entry.deployStatus !== "running" &&
     onDeployRelease !== undefined;
@@ -454,6 +457,7 @@ export function VibeReleaseHistoryPages({
   projectId,
   failuresOnly,
   fallbackBranch,
+  fallbackReleases,
   initialReleases,
   renderRelease,
 }: {
@@ -461,10 +465,14 @@ export function VibeReleaseHistoryPages({
   readonly projectId: ProjectId;
   readonly failuresOnly?: boolean;
   readonly fallbackBranch?: string | null | undefined;
+  readonly fallbackReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly initialReleases: ReadonlyArray<VibeReleaseHistoryEntry>;
   readonly renderRelease: (
     entry: VibeReleaseHistoryEntry,
-    pageLatestDeployedByBranch?: ReadonlyMap<string | null, VibeReleaseHistoryEntry>,
+    pageFallback?: {
+      readonly latestDeployedByBranch?: ReadonlyMap<string | null, VibeReleaseHistoryEntry>;
+      readonly activeDeploys?: ReadonlyArray<VibeReleaseHistoryEntry>;
+    },
   ) => ReactNode;
 }) {
   const [cursors, setCursors] = useState<ReadonlyArray<VibeReleaseHistoryCursor>>([]);
@@ -486,17 +494,28 @@ export function VibeReleaseHistoryPages({
   const page = Option.getOrNull(AsyncResult.value(result));
   const releases = page?.releases ?? (before ? [] : initialReleases);
   const next = page?.next;
-  const pageLatestDeployedByBranch = useMemo(() => {
-    const needsFallback = releases.some((entry) => entry.supersededByDeploy === undefined);
-    if (!needsFallback) return undefined;
-    return buildLatestDeployedByBranch(
-      releases === initialReleases ? releases : [...initialReleases, ...releases],
-      fallbackBranch,
-    );
-  }, [fallbackBranch, initialReleases, releases]);
+  const pageFallback = useMemo(() => {
+    const needsSuperseded = releases.some((entry) => entry.supersededByDeploy === undefined);
+    const needsActive = releases.some((entry) => entry.blockedByNewerDeploy === undefined);
+    if (!needsSuperseded && !needsActive) return undefined;
+    const base = fallbackReleases ?? initialReleases;
+    const combined = releases === base ? releases : [...base, ...releases];
+    const latestMap = needsSuperseded
+      ? buildLatestDeployedByBranch(combined, fallbackBranch)
+      : undefined;
+    const active = needsActive
+      ? combined.filter(
+          (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
+        )
+      : undefined;
+    return {
+      ...(latestMap && latestMap.size > 0 ? { latestDeployedByBranch: latestMap } : {}),
+      ...(active && active.length > 0 ? { activeDeploys: active } : {}),
+    };
+  }, [fallbackBranch, fallbackReleases, initialReleases, releases]);
   return (
     <div className="flex flex-col gap-2.5">
-      {releases.map((entry) => renderRelease(entry, pageLatestDeployedByBranch))}
+      {releases.map((entry) => renderRelease(entry, pageFallback))}
       {AsyncResult.isFailure(result) ? (
         <Button size="xs" variant="outline" onClick={() => refresh()}>
           Reload {failuresOnly ? "deploy failures" : "release history"}

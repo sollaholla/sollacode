@@ -152,6 +152,27 @@ export interface VibePendingInterrupt {
   readonly failed?: boolean;
 }
 
+export interface VibeLatestDeployedRelease {
+  readonly releaseId: VibeReleaseId;
+  readonly baseBranch: string | null;
+  readonly releaseVersion: string | null;
+  readonly status: "shipped";
+  readonly createdAt: string;
+  readonly shippedAt: string | null;
+  readonly deployStatus: VibeReleaseHistoryEntry["deployStatus"];
+  readonly hasSucceededDeploy: true;
+}
+
+export interface VibeActiveDeploySummary {
+  readonly releaseId: VibeReleaseId;
+  readonly baseBranch: string | null;
+  readonly releaseVersion: string | null;
+  readonly status: VibeReleaseHistoryEntry["status"];
+  readonly createdAt: string;
+  readonly shippedAt: string | null;
+  readonly deployStatus: "queued" | "running";
+}
+
 export interface VibeStoreShape {
   readonly withTransaction: <A>(
     effect: Effect.Effect<A, ProjectionRepositoryError>,
@@ -377,7 +398,11 @@ export interface VibeStoreShape {
    */
   readonly listLatestDeployedReleases: (
     projectId: ProjectId,
-  ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  ) => Effect.Effect<ReadonlyArray<VibeLatestDeployedRelease>, ProjectionRepositoryError>;
+  /** Releases for one project whose deploy is currently queued or running (narrow projection). */
+  readonly listProjectActiveDeploys: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeActiveDeploySummary>, ProjectionRepositoryError>;
   /** Releases whose deploy is currently queued or running, oldest first. */
   readonly listActiveDeploys: () => Effect.Effect<
     ReadonlyArray<VibeReleaseRecord>,

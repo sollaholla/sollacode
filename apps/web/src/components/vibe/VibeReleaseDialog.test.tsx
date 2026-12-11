@@ -251,7 +251,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
                 {
                   ...entry,
                   releaseId: "rel-running" as VibeReleaseId,
-                  releaseVersion: "v2.1.0",
+                  releaseVersion: "v1.9.0",
+                  createdAt: "2026-12-10T09:00:00.000Z",
+                  shippedAt: "2026-12-10T09:05:00.000Z",
                   deployStatus: "running",
                   deploySummary: null,
                   deployError: null,
@@ -1407,6 +1409,89 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           (button) => button.textContent?.trim() ?? "",
         ),
       ).not.toContain("Retry Deploy");
+
+      // 3. blockedByNewerDeploy hides Deploy button when a newer release is queued/running (no guaranteed error toast).
+      const blockedOlder: VibeReleaseHistoryEntry = {
+        ...page2SupersededAwaiting,
+        releaseId: "rel-blocked-older" as VibeReleaseId,
+        releaseVersion: "v1.9.0",
+        supersededByDeploy: false,
+        blockedByNewerDeploy: true,
+      };
+      // 4. Legacy-server fallback on Deploy tab failuresOnly (no supersededByDeploy field) still uses recentReleases and hides Retry Deploy.
+      const legacySucceeded: VibeReleaseHistoryEntry = {
+        ...FAILED_RELEASE,
+        releaseId: "rel-legacy-succeeded" as VibeReleaseId,
+        releaseVersion: "v4.0.0",
+        createdAt: "2026-12-10T18:00:00.000Z",
+        shippedAt: "2026-12-10T18:05:00.000Z",
+        deployStatus: "succeeded",
+        deployThreadId: null,
+        deploySummary: "Deployed.",
+        deployError: null,
+      };
+      const legacyOlderFailed: VibeReleaseHistoryEntry = {
+        ...FAILED_RELEASE,
+        releaseId: "rel-legacy-older-failed" as VibeReleaseId,
+        releaseVersion: "v3.9.0",
+        createdAt: "2026-12-10T17:00:00.000Z",
+        shippedAt: "2026-12-10T17:05:00.000Z",
+        deployStatus: "failed",
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: "Old legacy failure",
+      };
+      await act(async () => {
+        registry.set(
+          failuresAtom,
+          AsyncResult.success({
+            releases: [legacyOlderFailed],
+            next: null,
+          }),
+        );
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <TooltipProvider>
+              <VibeReleaseDialog
+                open
+                initialTab="deploy"
+                deployMode="manual"
+                deployPrompt="Run deploy verification."
+                failedDeployTotal={1}
+                recentReleases={[legacySucceeded, legacyOlderFailed, blockedOlder]}
+                onOpenChange={() => {}}
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectTitle="Acme Demo"
+                workspaceRoot="/Users/me/acme"
+                releaseApproval="manual"
+              />
+            </TooltipProvider>
+          </RegistryContext.Provider>,
+        );
+      });
+
+      const legacyFailuresSection = document.body.querySelector<HTMLElement>(
+        "section[aria-label='Deploy failures']",
+      );
+      expect(legacyFailuresSection).not.toBeNull();
+      expect(legacyFailuresSection!.textContent).toContain("v3.9.0");
+      expect(
+        Array.from(legacyFailuresSection!.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        ),
+      ).not.toContain("Retry Deploy");
+
+      const deployPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']")!;
+      const blockedRow = Array.from(
+        deployPanel.querySelectorAll<HTMLElement>("div.rounded-xl.border"),
+      ).find((row) => row.textContent?.includes("v1.9.0"));
+      expect(blockedRow).toBeDefined();
+      expect(
+        Array.from(blockedRow!.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        ),
+      ).not.toContain("Deploy");
     } finally {
       await act(async () => {
         root.unmount();
