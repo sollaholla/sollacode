@@ -3829,6 +3829,163 @@ describe("VibeBoardPage", () => {
     }
   });
 
+  it("keeps the Done cleanup dialog stable across live board snapshot updates, supports discarding orphaned worktrees and tailored unmerged-commit copy, and hides 0-item cleanup footer on deploy-held-only folder boards", async () => {
+    fixture.clearDone.mockClear();
+    fixture.cleanupStorage.mockClear();
+    fixture.cleanupStorage.mockImplementation(async (args?: unknown) => {
+      const input = (
+        args as {
+          readonly input?: { readonly dryRun?: boolean; readonly forceRemovePaths?: string[] };
+        }
+      )?.input;
+      if (input?.forceRemovePaths && input.forceRemovePaths.length > 0) {
+        return {
+          _tag: "Success" as const,
+          value: {
+            removedWorktrees: input.forceRemovePaths.length,
+            removedBranches: input.forceRemovePaths.length,
+            keptWorktrees: 0,
+            cleanRemovableCount: 0,
+            notes: [],
+            keptDetails: [],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          removedWorktrees: 0,
+          removedBranches: 0,
+          keptWorktrees: 1,
+          cleanRemovableCount: 0,
+          notes: [],
+          keptDetails: [
+            {
+              itemId: null,
+              title: null,
+              worktreePath: "/Users/me/worktrees/acme/vibe-orphan-unmerged",
+              branch: "vibe/orphan-unmerged",
+              mergedCommit: null,
+              reason: "unmerged-commits",
+              detail: "Branch has commits not yet merged into main.",
+              removableCleanly: false,
+            },
+          ],
+        },
+      };
+    });
+
+    const workingItem = makeItem("item-live-1", "working");
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items: [workingItem] }),
+      usesWorktrees: true,
+      keptWorktreeCount: 1,
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const cleanupBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Clean up",
+      );
+      expect(cleanupBtn).toBeDefined();
+      await act(async () => {
+        cleanupBtn!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledTimes(1);
+
+      const dialog = Array.from(document.querySelectorAll('[role="dialog"]')).find((el) =>
+        el.textContent?.includes("Done cleanup & archive"),
+      );
+      expect(dialog).toBeDefined();
+      expect(dialog!.textContent).toContain("Orphaned");
+      expect(dialog!.textContent).toContain("Unmerged commits");
+
+      const discardBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Discard worktree",
+      );
+      expect(discardBtn).toBeDefined();
+      await act(async () => {
+        discardBtn!.click();
+      });
+      expect(dialog!.textContent).toContain(
+        "Discard this worktree and its unmerged commits? Those unmerged commits will be lost.",
+      );
+      expect(dialog!.textContent).not.toContain("Discard uncommitted files");
+
+      // Simulate live WebSocket board updates arriving while the inline confirmation is open.
+      for (let tick = 1; tick <= 3; tick += 1) {
+        fixture.boardResult = AsyncResult.success({
+          ...makeSnapshot({
+            items: [{ ...workingItem, updatedAt: `2026-12-10T12:0${tick}:00.000Z` }],
+          }),
+          usesWorktrees: true,
+          keptWorktreeCount: 1,
+        });
+        await render();
+      }
+
+      // Live updates must NOT re-trigger dryRun inspection or unmount the open confirmation prompt.
+      expect(fixture.cleanupStorage).toHaveBeenCalledTimes(1);
+      const confirmDiscardBtn = Array.from(
+        dialog!.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((btn) => btn.textContent?.trim() === "Confirm discard");
+      expect(confirmDiscardBtn).toBeDefined();
+      await act(async () => {
+        confirmDiscardBtn!.click();
+      });
+      expect(fixture.cleanupStorage).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          forceRemovePaths: ["/Users/me/worktrees/acme/vibe-orphan-unmerged"],
+        },
+      });
+
+      const closeBtn = Array.from(dialog!.querySelectorAll<HTMLButtonElement>("button")).find(
+        (btn) => btn.textContent?.trim() === "Close",
+      );
+      await act(async () => {
+        closeBtn!.click();
+      });
+
+      // Folder-mode board with only a deploy-held Done item (0 clearable, 0 kept worktrees) hides the "0 finished items" / Clean up footer.
+      const heldFolderDone: VibeItem = {
+        ...makeItem("item-folder-held", "done"),
+        workspaceKind: "folder",
+        mergedCommit: null,
+      };
+      fixture.boardResult = AsyncResult.success({
+        ...makeSnapshot({ items: [heldFolderDone] }),
+        usesWorktrees: false,
+        keptWorktreeCount: 0,
+        deployHolds: [
+          {
+            releaseId: "release-folder-hold" as VibeReleaseHistoryEntry["releaseId"],
+            itemId: heldFolderDone.itemId,
+          },
+        ],
+      });
+      await render();
+      expect(container.textContent).not.toContain("0 finished items");
+      expect(
+        Array.from(container.querySelectorAll<HTMLButtonElement>("button")).some(
+          (btn) => btn.textContent?.trim() === "Clean up",
+        ),
+      ).toBe(false);
+    } finally {
+      fixture.cleanupStorage.mockReset();
+      fixture.cleanupStorage.mockImplementation(async () => ({
+        _tag: "Success" as const,
+        value: { removedWorktrees: 1, removedBranches: 1, keptWorktrees: 0, notes: [] },
+      }));
+      await unmount();
+      container.remove();
+    }
+  });
+
   defineTest.runIf(inBrowser)(
     "renders unified Done cleanup dialog and pipeline-safe Accept dialog cleanly across mobile (375px), desktop (1280px), and light/dark themes without overflow or 44px button bloat",
     async () => {

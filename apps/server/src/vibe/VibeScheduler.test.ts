@@ -8508,4 +8508,197 @@ describe("Vibe review acceptance cutoff across merge conflicts and deploy errors
       );
     },
   );
+
+  it.effect(
+    "cleanupStorage honors deploy holds and unmerged-commit guards identically in dryRun and auto-clean, and keeps orphaned dirty worktrees visible and discardable after clearDone",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-cleanup-parity-"));
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      NodeFS.mkdirSync(worktreesDir, { recursive: true });
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "base.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const store = yield* VibeStore;
+        const bucketDir = NodePath.join(worktreesDir, NodePath.basename(repo));
+        NodeFS.mkdirSync(bucketDir, { recursive: true });
+
+        // 1. Deploy-held Done item with a clean worktree must be excluded from dryRun, snapshot count, auto-clean, and forceRemove.
+        const heldItem = yield* boards.createItem({
+          projectId,
+          title: "Deploy-held done item",
+          description: "Held for failed deploy.",
+        });
+        const heldWt = NodePath.join(bucketDir, "vibe-held-clean");
+        git(repo, "worktree", "add", "-b", "vibe/held-clean", heldWt, "main");
+        const heldStored = Option.getOrThrow(yield* store.getItem(heldItem.itemId));
+        yield* store.saveItem({
+          ...heldStored,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/held-clean",
+          baseBranch: "main",
+          worktreePath: heldWt,
+          mergedCommit: git(repo, "rev-parse", "main"),
+          completedAt: "2026-12-10T11:00:00.000Z",
+        });
+        const holdReleaseId = VibeReleaseId.make("release-hold-cleanup-test");
+        yield* store.insertRelease(
+          makeInitialReleaseRecord({
+            releaseId: holdReleaseId,
+            projectId,
+            baseBranch: "main",
+            workspaceRoot: repo,
+            releaseVersion: "v1.0.0",
+            status: "shipped",
+            autoApproved: true,
+            itemIds: [heldItem.itemId],
+            itemTitles: [heldItem.title],
+            landedCommits: [git(repo, "rev-parse", "main")],
+            createdAt: "2026-12-10T11:00:00.000Z",
+            shippedAt: "2026-12-10T11:00:00.000Z",
+          }),
+        );
+        yield* store.saveDeployHold(holdReleaseId, heldItem.itemId);
+
+        // 2. Clean Done item with mergedCommit === null and an unmerged commit must NOT be removed by auto-clean.
+        const unmergedItem = yield* boards.createItem({
+          projectId,
+          title: "Done with unmerged branch",
+          description: "Unmerged local commit.",
+        });
+        const unmergedWt = NodePath.join(bucketDir, "vibe-unmerged-done");
+        git(repo, "worktree", "add", "-b", "vibe/unmerged-done", unmergedWt, "main");
+        NodeFS.writeFileSync(NodePath.join(unmergedWt, "unmerged.txt"), "ahead\n");
+        git(unmergedWt, "add", "--all");
+        git(unmergedWt, "commit", "--message", "unmerged commit");
+        const unmergedStored = Option.getOrThrow(yield* store.getItem(unmergedItem.itemId));
+        yield* store.saveItem({
+          ...unmergedStored,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/unmerged-done",
+          baseBranch: "main",
+          worktreePath: unmergedWt,
+          mergedCommit: null,
+          completedAt: "2026-12-10T11:02:00.000Z",
+        });
+
+        const dry1 = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(dry1.cleanRemovableCount, 0);
+        assert.strictEqual(dry1.keptWorktrees, 1);
+        assert.deepStrictEqual(
+          dry1.keptDetails?.map((d) => ({ itemId: d.itemId, reason: d.reason })),
+          [{ itemId: unmergedItem.itemId, reason: "unmerged-commits" }],
+        );
+
+        const auto1 = yield* boards.cleanupStorage({ projectId });
+        assert.strictEqual(auto1.removedWorktrees, 0);
+        assert.strictEqual(auto1.keptWorktrees, 1);
+        assert.isTrue(NodeFS.existsSync(heldWt));
+        assert.isTrue(NodeFS.existsSync(unmergedWt));
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getItem(unmergedItem.itemId)).worktreePath,
+          unmergedWt,
+        );
+
+        // Even explicit forceRemoveItemIds must skip deploy-held items.
+        const forceHeld = yield* boards.cleanupStorage({
+          projectId,
+          forceRemoveItemIds: [heldItem.itemId],
+        });
+        assert.strictEqual(forceHeld.removedWorktrees, 0);
+        assert.isTrue(NodeFS.existsSync(heldWt));
+
+        // 3. Clearing a Done item with a dirty worktree leaves it as a visible, inspectable, discardable orphan.
+        const dirtyItem = yield* boards.createItem({
+          projectId,
+          title: "Cleared dirty done item",
+          description: "Leaves dirty artifact.",
+        });
+        const dirtyWt = NodePath.join(bucketDir, "vibe-cleared-dirty");
+        git(repo, "worktree", "add", "-b", "vibe/cleared-dirty", dirtyWt, "main");
+        NodeFS.writeFileSync(NodePath.join(dirtyWt, "leftover.log"), "build output\n");
+        const dirtyStored = Option.getOrThrow(yield* store.getItem(dirtyItem.itemId));
+        yield* store.saveItem({
+          ...dirtyStored,
+          status: "done",
+          workspaceKind: "worktree",
+          repositoryRoot: repo,
+          branch: "vibe/cleared-dirty",
+          baseBranch: "main",
+          worktreePath: dirtyWt,
+          mergedCommit: git(repo, "rev-parse", "main"),
+          completedAt: "2026-12-10T11:03:00.000Z",
+        });
+
+        // Remove unmerged item first so we isolate the cleared dirty orphan clearly.
+        yield* boards.cleanupStorage({ projectId, forceRemoveItemIds: [unmergedItem.itemId] });
+        yield* boards.deleteItem(unmergedItem.itemId);
+
+        const cleared = yield* boards.clearDone({ projectId });
+        assert.strictEqual(cleared.deletedCount, 1);
+        assert.isTrue(NodeFS.existsSync(dirtyWt));
+
+        // Snapshot still surfaces the orphaned dirty worktree in keptWorktreeCount (excluding the deploy-held item).
+        const snapAfterClear = yield* boards.snapshot(projectId);
+        assert.strictEqual(snapAfterClear.keptWorktreeCount, 1);
+
+        // dryRun detects the orphaned dirty worktree on disk with its dirtyFiles.
+        const dryOrphan = yield* boards.cleanupStorage({ projectId, dryRun: true });
+        assert.strictEqual(dryOrphan.cleanRemovableCount, 0);
+        assert.strictEqual(dryOrphan.keptWorktrees, 1);
+        assert.lengthOf(dryOrphan.keptDetails ?? [], 1);
+        assert.strictEqual(dryOrphan.keptDetails?.[0]?.itemId, null);
+        assert.strictEqual(dryOrphan.keptDetails?.[0]?.worktreePath, dirtyWt);
+        assert.strictEqual(dryOrphan.keptDetails?.[0]?.reason, "uncommitted-changes");
+        assert.include(dryOrphan.keptDetails?.[0]?.dirtyFiles ?? [], "leftover.log");
+
+        // User explicitly discards the orphaned worktree via forceRemovePaths (deploy-held path is still rejected).
+        const discardedOrphan = yield* boards.cleanupStorage({
+          projectId,
+          forceRemovePaths: [dirtyWt, heldWt],
+        });
+        assert.strictEqual(discardedOrphan.removedWorktrees, 1);
+        assert.strictEqual(discardedOrphan.keptWorktrees, 0);
+        assert.isFalse(NodeFS.existsSync(dirtyWt));
+        assert.isTrue(NodeFS.existsSync(heldWt));
+        assert.strictEqual((yield* boards.snapshot(projectId)).keptWorktreeCount, 0);
+      }).pipe(
+        Effect.provide(
+          makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(testServerConfig)),
+        ),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
 });

@@ -778,7 +778,9 @@ const makeVibeStore = Effect.gen(function* () {
     Result: ItemDbRow,
     execute: () => sql`
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
-      WHERE status = 'done' AND worktree_path IS NOT NULL
+      WHERE status = 'done'
+        AND worktree_path IS NOT NULL
+        AND item_id NOT IN (SELECT item_id FROM vibe_deploy_holds)
       ORDER BY completed_at ASC, updated_at ASC
     `,
   });
@@ -788,7 +790,10 @@ const makeVibeStore = Effect.gen(function* () {
     Result: ItemDbRow,
     execute: (projectId) => sql`
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
-      WHERE project_id = ${projectId} AND status = 'done' AND worktree_path IS NOT NULL
+      WHERE project_id = ${projectId}
+        AND status = 'done'
+        AND worktree_path IS NOT NULL
+        AND item_id NOT IN (SELECT item_id FROM vibe_deploy_holds)
       ORDER BY completed_at ASC, updated_at ASC
     `,
   });
@@ -2066,7 +2071,10 @@ const makeVibeStore = Effect.gen(function* () {
     countDoneItemsWithWorktrees: (projectId) =>
       sql<{ readonly count: number }>`
         SELECT COUNT(*) AS count FROM vibe_items
-        WHERE project_id = ${projectId} AND status = 'done' AND worktree_path IS NOT NULL
+        WHERE project_id = ${projectId}
+          AND status = 'done'
+          AND worktree_path IS NOT NULL
+          AND item_id NOT IN (SELECT item_id FROM vibe_deploy_holds)
       `.pipe(
         Effect.map((rows) => NonNegativeInt.make(Number(rows[0]?.count ?? 0))),
         Effect.mapError(mapStoreError("VibeStore.countDoneItemsWithWorktrees")),
@@ -2075,7 +2083,8 @@ const makeVibeStore = Effect.gen(function* () {
       sql<{ readonly worktreePath: string }>`
         SELECT worktree_path AS "worktreePath"
         FROM vibe_items
-        WHERE status != 'done' AND worktree_path IS NOT NULL
+        WHERE (status != 'done' OR item_id IN (SELECT item_id FROM vibe_deploy_holds))
+          AND worktree_path IS NOT NULL
       `.pipe(
         Effect.map((rows) => new Set(rows.map((row) => row.worktreePath))),
         Effect.mapError(mapStoreError("VibeStore.listAllActiveWorktreePaths")),

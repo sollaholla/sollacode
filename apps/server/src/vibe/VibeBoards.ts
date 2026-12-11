@@ -160,7 +160,9 @@ import {
   cleanUpVibeItemDetailed,
   commitVibeWorktreeLeftovers,
   checkoutFingerprint,
+  countOrphanedVibeWorktreeDirs,
   forceRemoveVibeWorktreeDetailed,
+  inspectOrphanedVibeWorktrees,
   inspectVibeItemChanges,
   inspectVibeWorktreeCleanupStatus,
   inspectReviewerEdit,
@@ -1498,9 +1500,27 @@ export const make = Effect.gen(function* () {
       const doneItemIds = new Set(
         items.filter((entry) => entry.status === "done").map((entry) => entry.itemId),
       );
-      const keptWorktreeCount = NonNegativeInt.make(
-        items.filter((entry) => entry.status === "done" && entry.worktreePath !== null).length,
-      );
+      const trackedKeptDoneCount = yield* store
+        .countDoneItemsWithWorktrees(projectId)
+        .pipe(Effect.orElseSucceed(() => NonNegativeInt.make(0)));
+      const orphanedWorktreeCount =
+        usesWorktrees && Option.isSome(context) && Option.isSome(serverConfig)
+          ? yield* Effect.gen(function* () {
+              const allActivePaths = yield* store
+                .listAllActiveWorktreePaths()
+                .pipe(Effect.orElseSucceed(() => new Set<string>()));
+              const trackedPaths = new Set<string>(allActivePaths);
+              for (const entry of items) {
+                if (entry.worktreePath !== null) trackedPaths.add(entry.worktreePath);
+              }
+              return yield* countOrphanedVibeWorktreeDirs({
+                root: context.value.workspaceRoot,
+                worktreesDir: serverConfig.value.worktreesDir,
+                trackedWorktreePaths: trackedPaths,
+              });
+            }).pipe(Effect.orElseSucceed(() => 0))
+          : 0;
+      const keptWorktreeCount = NonNegativeInt.make(trackedKeptDoneCount + orphanedWorktreeCount);
       return {
         board,
         ...(Option.isSome(context) ? repositoryFields(context.value) : {}),
@@ -3885,7 +3905,7 @@ export const make = Effect.gen(function* () {
         const destinationNote = !isWorktree
           ? " Marked Done."
           : shouldMergeNow
-            ? ` Merging into ${item.baseBranch ?? "base branch"}.`
+            ? ` Merging into ${releaseTargetBranch ?? item.baseBranch ?? "base branch"}.`
             : " Staged in Release for approval.";
         yield* addNote({
           item: next,
@@ -3999,6 +4019,9 @@ export const make = Effect.gen(function* () {
       const { projectId } = normalized;
       const dryRun = normalized.dryRun === true;
       const forceRemoveIds = new Set(normalized.forceRemoveItemIds ?? []);
+      const forceRemovePaths = new Set(
+        (normalized.forceRemovePaths ?? []).map((entry) => NodePath.resolve(entry)),
+      );
 
       const storedBoard = yield* ensureBoard(projectId);
       const contextOpt = yield* projectContext(projectId, {
@@ -4015,97 +4038,125 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.orElseSucceed((): ReadonlyArray<{ readonly itemId: VibeItemId }> => [])),
       ]);
       const deployHoldItemIds = new Set(deployHolds.map((hold) => hold.itemId));
-      const normalizedActivePaths = new Set<string>();
-      for (const activePath of activePaths) {
-        normalizedActivePaths.add(NodePath.resolve(activePath));
-        const real = yield* Effect.tryPromise(() => NodeFSP.realpath(activePath)).pipe(
+      const protectedRawPaths = new Set<string>(activePaths);
+      for (const item of doneWithWorktrees) {
+        if (deployHoldItemIds.has(item.itemId) && item.worktreePath !== null) {
+          protectedRawPaths.add(item.worktreePath);
+        }
+      }
+      const normalizedProtectedPaths = new Set<string>();
+      for (const protectedPath of protectedRawPaths) {
+        normalizedProtectedPaths.add(NodePath.resolve(protectedPath));
+        const real = yield* Effect.tryPromise(() => NodeFSP.realpath(protectedPath)).pipe(
           Effect.orElseSucceed(() => null),
         );
-        if (real !== null) normalizedActivePaths.add(real);
+        if (real !== null) normalizedProtectedPaths.add(real);
       }
       const isProtectedWorktreePath = (targetPath: string) =>
         Effect.gen(function* () {
           const resolved = NodePath.resolve(targetPath);
-          if (normalizedActivePaths.has(resolved)) return true;
+          if (normalizedProtectedPaths.has(resolved)) return true;
           const real = yield* Effect.tryPromise(() => NodeFSP.realpath(targetPath)).pipe(
             Effect.orElseSucceed(() => null),
           );
-          return real !== null && normalizedActivePaths.has(real);
+          return real !== null && normalizedProtectedPaths.has(real);
         });
 
-      const inspectDoneItems = (items: ReadonlyArray<VibeItemRecord>) =>
+      const inspectSingleDoneItem = (item: VibeItemRecord) =>
         Effect.gen(function* () {
-          const details: Array<VibeKeptWorktreeDetail> = [];
-          for (const item of items) {
-            if (item.worktreePath === null) continue;
-            if (yield* isProtectedWorktreePath(item.worktreePath)) continue;
-            const repoRoot =
-              item.repositoryRoot ??
-              (Option.isSome(contextOpt)
-                ? yield* itemRepositoryRoot(item, contextOpt.value)
-                : null);
-            if (repoRoot === null) {
-              details.push({
-                itemId: item.itemId,
-                title: item.title,
-                worktreePath: item.worktreePath,
-                branch: item.branch,
-                mergedCommit: item.mergedCommit,
-                reason: "remove-failed",
-                detail: "Repository root could not be resolved for this worktree.",
-                removableCleanly: false,
-              });
-              continue;
-            }
-            const inspection = yield* inspectVibeWorktreeCleanupStatus(git, {
-              root: repoRoot,
-              worktree: item.worktreePath,
-              baseBranch: item.baseBranch ?? storedBoard.targetBranch,
-              requireMergedAncestor: item.mergedCommit === null,
-            }).pipe(
-              Effect.orElseSucceed(() => ({
-                removableCleanly: false,
-                reason: "remove-failed" as const,
-                detail: "Could not inspect Git worktree status.",
-                dirtyFiles: [] as ReadonlyArray<string>,
-              })),
-            );
-            details.push({
+          if (item.worktreePath === null) return null;
+          if (deployHoldItemIds.has(item.itemId)) return null;
+          if (yield* isProtectedWorktreePath(item.worktreePath)) return null;
+          const repoRoot =
+            item.repositoryRoot ??
+            (Option.isSome(contextOpt) ? yield* itemRepositoryRoot(item, contextOpt.value) : null);
+          if (repoRoot === null) {
+            return {
               itemId: item.itemId,
               title: item.title,
               worktreePath: item.worktreePath,
               branch: item.branch,
               mergedCommit: item.mergedCommit,
-              reason: inspection.reason,
-              detail: inspection.detail,
-              removableCleanly: inspection.removableCleanly,
-              ...(inspection.dirtyFiles.length > 0
-                ? { dirtyFiles: [...inspection.dirtyFiles] }
-                : {}),
-            });
+              reason: "remove-failed" as const,
+              detail: "Repository root could not be resolved for this worktree.",
+              removableCleanly: false,
+            } satisfies VibeKeptWorktreeDetail;
           }
-          return details;
+          const inspection = yield* inspectVibeWorktreeCleanupStatus(git, {
+            root: repoRoot,
+            worktree: item.worktreePath,
+            baseBranch: item.baseBranch ?? storedBoard.targetBranch,
+            requireMergedAncestor: item.mergedCommit === null,
+          }).pipe(
+            Effect.orElseSucceed(() => ({
+              removableCleanly: false,
+              reason: "remove-failed" as const,
+              detail: "Could not inspect Git worktree status.",
+              dirtyFiles: [] as ReadonlyArray<string>,
+            })),
+          );
+          return {
+            itemId: item.itemId,
+            title: item.title,
+            worktreePath: item.worktreePath,
+            branch: item.branch,
+            mergedCommit: item.mergedCommit,
+            reason: inspection.reason,
+            detail: inspection.detail,
+            removableCleanly: inspection.removableCleanly,
+            ...(inspection.dirtyFiles.length > 0 ? { dirtyFiles: [...inspection.dirtyFiles] } : {}),
+          } satisfies VibeKeptWorktreeDetail;
+        });
+
+      const inspectAllKeptWorktrees = (items: ReadonlyArray<VibeItemRecord>) =>
+        Effect.gen(function* () {
+          const details: Array<VibeKeptWorktreeDetail> = [];
+          for (const item of items) {
+            const detail = yield* inspectSingleDoneItem(item);
+            if (detail !== null) details.push(detail);
+          }
+          if (
+            Option.isSome(contextOpt) &&
+            contextOpt.value.detection.kind === "worktree" &&
+            Option.isSome(serverConfig)
+          ) {
+            const trackedPaths = new Set<string>(protectedRawPaths);
+            for (const item of items) {
+              if (item.worktreePath !== null) trackedPaths.add(item.worktreePath);
+            }
+            const orphanDetails = yield* inspectOrphanedVibeWorktrees(git, {
+              root: contextOpt.value.workspaceRoot,
+              worktreesDir: serverConfig.value.worktreesDir,
+              baseBranch: storedBoard.targetBranch ?? contextOpt.value.detection.baseBranch,
+              trackedWorktreePaths: trackedPaths,
+            }).pipe(Effect.orElseSucceed((): ReadonlyArray<VibeKeptWorktreeDetail> => []));
+            details.push(...orphanDetails);
+          }
+          const cleanRemovableCount = details.filter((entry) => entry.removableCleanly).length;
+          return {
+            keptDetails: details,
+            cleanRemovableCount: NonNegativeInt.make(cleanRemovableCount),
+            keptWorktrees: NonNegativeInt.make(details.length - cleanRemovableCount),
+          };
         });
 
       if (dryRun) {
-        const keptDetails = yield* inspectDoneItems(doneWithWorktrees);
-        const cleanRemovableCount = keptDetails.filter((entry) => entry.removableCleanly).length;
+        const inspected = yield* inspectAllKeptWorktrees(doneWithWorktrees);
         return {
           removedWorktrees: NonNegativeInt.make(0),
           removedBranches: NonNegativeInt.make(0),
-          keptWorktrees: NonNegativeInt.make(keptDetails.length - cleanRemovableCount),
-          cleanRemovableCount: NonNegativeInt.make(cleanRemovableCount),
+          keptWorktrees: inspected.keptWorktrees,
+          cleanRemovableCount: inspected.cleanRemovableCount,
           notes: [],
-          keptDetails,
+          keptDetails: inspected.keptDetails,
         };
       }
 
       let removedWorktrees = 0;
       let removedBranches = 0;
-      let keptWorktrees = 0;
       const notes: Array<string> = [];
 
-      if (forceRemoveIds.size > 0) {
+      if (forceRemoveIds.size > 0 || forceRemovePaths.size > 0) {
         const worktreesDir = Option.getOrUndefined(serverConfig)?.worktreesDir ?? null;
         for (const item of doneWithWorktrees) {
           if (!forceRemoveIds.has(item.itemId) || item.worktreePath === null) continue;
@@ -4163,26 +4214,79 @@ export const make = Effect.gen(function* () {
           notes.push(...result.notes);
         }
 
+        if (
+          forceRemovePaths.size > 0 &&
+          Option.isSome(contextOpt) &&
+          contextOpt.value.detection.kind === "worktree" &&
+          worktreesDir !== null
+        ) {
+          const repoRoot = contextOpt.value.workspaceRoot;
+          const bucketDir = NodePath.resolve(worktreesDir, NodePath.basename(repoRoot));
+          for (const candidatePath of forceRemovePaths) {
+            if (yield* isProtectedWorktreePath(candidatePath)) {
+              notes.push(`Kept worktree at ${candidatePath}: worktree is in active use or held.`);
+              continue;
+            }
+            const relToBucket = NodePath.relative(bucketDir, candidatePath);
+            if (
+              relToBucket.length === 0 ||
+              relToBucket.startsWith("..") ||
+              NodePath.isAbsolute(relToBucket) ||
+              relToBucket.includes(NodePath.sep) ||
+              !NodePath.basename(candidatePath).startsWith("vibe-")
+            ) {
+              notes.push(
+                `Refused to discard ${candidatePath}: path is outside this repository's managed Vibe worktrees directory.`,
+              );
+              continue;
+            }
+            const result = yield* forceRemoveVibeWorktreeDetailed(git, {
+              root: repoRoot,
+              worktree: candidatePath,
+              branch: null,
+              worktreesDir,
+            }).pipe(
+              Effect.orElseSucceed(() => ({
+                worktreeRemoved: false,
+                branchDeleted: false,
+                notes: [`Could not discard orphaned worktree at ${candidatePath}.`],
+              })),
+            );
+            if (result.worktreeRemoved) {
+              removedWorktrees += 1;
+              if (result.branchDeleted) removedBranches += 1;
+            }
+            notes.push(...result.notes);
+          }
+        }
+
         if (removedWorktrees > 0 || removedBranches > 0) {
           yield* changed(projectId);
         }
         const remainingDone = yield* store
           .listDoneItemsWithWorktrees(projectId)
           .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeItemRecord> => []));
-        const keptDetails = yield* inspectDoneItems(remainingDone);
-        const cleanRemovableCount = keptDetails.filter((entry) => entry.removableCleanly).length;
+        const inspected = yield* inspectAllKeptWorktrees(remainingDone);
         return {
           removedWorktrees: NonNegativeInt.make(removedWorktrees),
           removedBranches: NonNegativeInt.make(removedBranches),
-          keptWorktrees: NonNegativeInt.make(keptDetails.length - cleanRemovableCount),
-          cleanRemovableCount: NonNegativeInt.make(cleanRemovableCount),
+          keptWorktrees: inspected.keptWorktrees,
+          cleanRemovableCount: inspected.cleanRemovableCount,
           notes,
-          keptDetails,
+          keptDetails: inspected.keptDetails,
         };
       }
 
+      let keptWorktrees = 0;
       for (const item of doneWithWorktrees) {
-        if (item.worktreePath !== null && (yield* isProtectedWorktreePath(item.worktreePath))) {
+        if (item.worktreePath === null) continue;
+        if (deployHoldItemIds.has(item.itemId)) continue;
+        if (yield* isProtectedWorktreePath(item.worktreePath)) continue;
+        const preCheck = yield* inspectSingleDoneItem(item);
+        if (preCheck === null) continue;
+        if (!preCheck.removableCleanly) {
+          keptWorktrees += 1;
+          notes.push(`Kept worktree for "${item.title}": ${preCheck.detail}`);
           continue;
         }
         const result = yield* cleanUpItemWorktreeBestEffort(item, { clearItemRecord: true });
@@ -4204,8 +4308,8 @@ export const make = Effect.gen(function* () {
         contextOpt.value.detection.kind === "worktree" &&
         Option.isSome(serverConfig)
       ) {
-        // Also avoid treating still-kept done item worktrees as double-counted orphans.
-        const protectedPaths = new Set<string>(activePaths);
+        // Also avoid treating still-kept done item worktrees (including deploy-held ones) as orphans.
+        const protectedPaths = new Set<string>(protectedRawPaths);
         for (const item of remainingDone) {
           if (item.worktreePath !== null) protectedPaths.add(item.worktreePath);
         }
@@ -4236,15 +4340,14 @@ export const make = Effect.gen(function* () {
       if (removedWorktrees > 0 || removedBranches > 0) {
         yield* changed(projectId);
       }
-      const keptDetails = yield* inspectDoneItems(remainingDone);
-      const cleanRemovableCount = keptDetails.filter((entry) => entry.removableCleanly).length;
+      const inspected = yield* inspectAllKeptWorktrees(remainingDone);
       return {
         removedWorktrees: NonNegativeInt.make(removedWorktrees),
         removedBranches: NonNegativeInt.make(removedBranches),
-        keptWorktrees: NonNegativeInt.make(keptWorktrees),
-        cleanRemovableCount: NonNegativeInt.make(cleanRemovableCount),
+        keptWorktrees: NonNegativeInt.make(Math.max(keptWorktrees, inspected.keptWorktrees)),
+        cleanRemovableCount: inspected.cleanRemovableCount,
         notes,
-        keptDetails,
+        keptDetails: inspected.keptDetails,
       };
     });
 

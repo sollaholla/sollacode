@@ -505,7 +505,19 @@ function VibeReviewCard({
         <div className="flex shrink-0 items-center gap-2">
           {acceptEligible ? (
             <Tooltip>
-              <TooltipTrigger render={<span className="inline-flex" />}>
+              <TooltipTrigger
+                render={
+                  <span
+                    className="inline-flex rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+                    tabIndex={acceptDisabledReason ? 0 : undefined}
+                    aria-label={
+                      acceptDisabledReason
+                        ? `Accept Round ${review.round} unavailable: ${acceptDisabledReason}`
+                        : undefined
+                    }
+                  />
+                }
+              >
                 <Button
                   type="button"
                   size="xs"
@@ -1923,7 +1935,19 @@ export function VibeItemDetailPanel({
                       ) : null}
                       {canAcceptAsIs ? (
                         <Tooltip>
-                          <TooltipTrigger render={<span className="inline-flex" />}>
+                          <TooltipTrigger
+                            render={
+                              <span
+                                className="inline-flex rounded-md focus-visible:outline-2 focus-visible:outline-ring"
+                                tabIndex={acceptHeld ? 0 : undefined}
+                                aria-label={
+                                  acceptHeld && activationHold
+                                    ? `Accept unavailable: ${activationHold}`
+                                    : undefined
+                                }
+                              />
+                            }
+                          >
                             <Button
                               type="button"
                               size="xs"
@@ -2574,6 +2598,11 @@ export function VibeItemDetailPanel({
             {canAcceptAsIs && hasInvalidatedGradedReview ? (
               <p className="text-[11px] text-muted-foreground">
                 Reviews from before or at a merge conflict or deploy error cannot be accepted.
+              </p>
+            ) : null}
+            {canAcceptAsIs && acceptHeld && activationHold && latestAcceptableReview !== null ? (
+              <p className="text-[11px] text-muted-foreground">
+                Accepting a review round is paused while the board hold is active: {activationHold}
               </p>
             ) : null}
             {orderedReviews.length === 0 ? (

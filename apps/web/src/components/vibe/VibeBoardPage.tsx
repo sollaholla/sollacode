@@ -1571,11 +1571,12 @@ export function VibeBoardPage({
     readonly keptDetails: ReadonlyArray<VibeKeptWorktreeDetail>;
   } | null>(null);
   const [storageInspectionError, setStorageInspectionError] = useState<string | null>(null);
-  const [confirmDiscardWorktree, setConfirmDiscardWorktree] = useState<
-    VibeItemId | "all-shipped" | null
-  >(null);
+  const [confirmDiscardWorktree, setConfirmDiscardWorktree] = useState<string | null>(null);
   const [discardingWorktree, setDiscardingWorktree] = useState(false);
   const storageInspectSeqRef = useRef(0);
+  const snapshotItemsRef = useRef<ReadonlyArray<VibeItem>>([]);
+  const keptWorktreeCountRef = useRef(0);
+  const usesWorktreesRef = useRef(false);
   const moveItem = useAtomCommand(vibeEnvironment.moveItem, { reportFailure: false });
   const refreshServerProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -1760,11 +1761,14 @@ export function VibeBoardPage({
     [deployHoldItemIds, snapshot?.items],
   );
   const keptWorktreeCount = snapshot?.keptWorktreeCount ?? 0;
-  const hasCleanupActions = clearableDoneCount > 0 || keptWorktreeCount > 0 || heldDoneCount > 0;
+  const hasCleanupActions = clearableDoneCount > 0 || keptWorktreeCount > 0;
+  snapshotItemsRef.current = snapshot?.items ?? [];
+  keptWorktreeCountRef.current = keptWorktreeCount;
+  usesWorktreesRef.current = snapshot?.usesWorktrees === true;
 
   const buildFallbackKeptDetails = useCallback(
     (keptCount: number): ReadonlyArray<VibeKeptWorktreeDetail> => {
-      const doneWithPaths = (snapshot?.items ?? []).filter(
+      const doneWithPaths = snapshotItemsRef.current.filter(
         (item) => item.status === "done" && item.worktreePath !== null,
       );
       if (doneWithPaths.length > 0) {
@@ -1784,7 +1788,7 @@ export function VibeBoardPage({
       }
       return [];
     },
-    [snapshot?.items],
+    [],
   );
 
   const inspectStorage = useCallback(async () => {
@@ -1826,9 +1830,10 @@ export function VibeBoardPage({
       storageInspectSeqRef.current += 1;
       setConfirmDiscardWorktree(null);
       setStorageInspectionError(null);
+      setStorageInspection(null);
       return;
     }
-    if (keptWorktreeCount > 0 || snapshot?.usesWorktrees) {
+    if (keptWorktreeCountRef.current > 0 || usesWorktreesRef.current) {
       void inspectStorage();
     } else {
       setStorageInspection({
@@ -1837,7 +1842,7 @@ export function VibeBoardPage({
         keptDetails: [],
       });
     }
-  }, [cleanupDialogOpen, inspectStorage, keptWorktreeCount, snapshot?.usesWorktrees]);
+  }, [cleanupDialogOpen, inspectStorage]);
 
   async function handleClearDone() {
     if (clearingDone || clearableDoneCount === 0) return;
@@ -1870,7 +1875,9 @@ export function VibeBoardPage({
             ? `${heldDoneCount} deploy-held ${heldDoneCount === 1 ? "item was" : "items were"} kept.`
             : undefined,
       });
-      if (keptWorktreeCount === 0) {
+      const hasWorktreesToRecheck =
+        keptWorktreeCountRef.current > 0 || (storageInspection?.keptDetails.length ?? 0) > 0;
+      if (!hasWorktreesToRecheck) {
         setCleanupDialogOpen(false);
       } else {
         void inspectStorage();
@@ -1926,13 +1933,22 @@ export function VibeBoardPage({
     }
   }
 
-  async function handleDiscardKeptWorktrees(itemIds: ReadonlyArray<VibeItemId>) {
-    if (discardingWorktree || itemIds.length === 0) return;
+  async function handleDiscardKeptWorktrees(target: {
+    readonly itemIds?: ReadonlyArray<VibeItemId>;
+    readonly paths?: ReadonlyArray<string>;
+  }) {
+    const itemIds = target.itemIds ?? [];
+    const paths = target.paths ?? [];
+    if (discardingWorktree || (itemIds.length === 0 && paths.length === 0)) return;
     setDiscardingWorktree(true);
     try {
       const result = await cleanupStorage({
         environmentId,
-        input: { projectId, forceRemoveItemIds: [...itemIds] },
+        input: {
+          projectId,
+          ...(itemIds.length > 0 ? { forceRemoveItemIds: [...itemIds] } : {}),
+          ...(paths.length > 0 ? { forceRemovePaths: [...paths] } : {}),
+        },
       });
       if (result._tag === "Failure") {
         toastManager.add({
@@ -5657,6 +5673,7 @@ export function VibeBoardPage({
         <DialogContent className="sm:max-w-lg">
           {(() => {
             const inspectedDetails = storageInspection?.keptDetails ?? [];
+            const isInitialInspecting = inspectingStorage && storageInspection === null;
             const cleanRemovableCount = storageInspection?.cleanRemovableCount ?? 0;
             const dirtyKeptDetails = inspectedDetails.filter((entry) => !entry.removableCleanly);
             const shippedDirtyItemIds = dirtyKeptDetails
@@ -5667,6 +5684,22 @@ export function VibeBoardPage({
                   !deployHoldItemIds.has(entry.itemId),
               )
               .map((entry) => entry.itemId);
+            const orphanedDirtyPaths = dirtyKeptDetails
+              .filter((entry) => entry.itemId === null)
+              .map((entry) => entry.worktreePath);
+            const discardPromptText = (entry: VibeKeptWorktreeDetail) => {
+              if (entry.reason === "unmerged-commits") {
+                return "Discard this worktree and its unmerged commits? Those unmerged commits will be lost.";
+              }
+              if (entry.reason === "unregistered") {
+                return "Remove this unregistered worktree directory from disk? Any local files inside it will be lost.";
+              }
+              return `Discard uncommitted files in this worktree? ${
+                entry.mergedCommit
+                  ? "Merged commits stay in Git."
+                  : "Unmerged changes will be lost."
+              }`;
+            };
             const protectedSignals = [
               shippingItemsCount > 0
                 ? `${shippingItemsCount} active ${shippingItemsCount === 1 ? "merge" : "merges"}`
@@ -5738,7 +5771,7 @@ export function VibeBoardPage({
                             Worktree storage
                           </h3>
                           <p className="text-[11px] text-muted-foreground">
-                            {inspectingStorage
+                            {isInitialInspecting
                               ? "Checking kept worktrees on disk…"
                               : storageInspectionError
                                 ? storageInspectionError
@@ -5761,7 +5794,7 @@ export function VibeBoardPage({
                           >
                             Retry check
                           </Button>
-                        ) : !inspectingStorage && cleanRemovableCount > 0 ? (
+                        ) : !isInitialInspecting && cleanRemovableCount > 0 ? (
                           <Button
                             type="button"
                             size="xs"
@@ -5776,19 +5809,19 @@ export function VibeBoardPage({
                         ) : null}
                       </div>
 
-                      {!inspectingStorage && dirtyKeptDetails.length > 0 ? (
+                      {!isInitialInspecting && dirtyKeptDetails.length > 0 ? (
                         <div className="flex flex-col gap-2">
                           <div className="flex max-h-56 flex-col gap-2 overflow-y-auto pr-0.5">
                             {dirtyKeptDetails.map((entry) => {
                               const entryItemId = entry.itemId;
+                              const entryKey = entryItemId ?? entry.worktreePath;
                               const isDeployHeld =
                                 entryItemId !== null && deployHoldItemIds.has(entryItemId);
-                              const canDiscard = entryItemId !== null && !isDeployHeld;
-                              const confirmingThis =
-                                entryItemId !== null && confirmDiscardWorktree === entryItemId;
+                              const canDiscard = !isDeployHeld;
+                              const confirmingThis = confirmDiscardWorktree === entryKey;
                               return (
                                 <div
-                                  key={entry.itemId ?? entry.worktreePath}
+                                  key={entryKey}
                                   className="flex flex-col gap-1.5 rounded-lg border border-amber-500/30 bg-background/80 p-2.5 text-xs"
                                 >
                                   <div className="flex flex-wrap items-center justify-between gap-1.5">
@@ -5801,6 +5834,10 @@ export function VibeBoardPage({
                                       {entry.mergedCommit ? (
                                         <span className="rounded-full bg-emerald-500/12 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
                                           Shipped
+                                        </span>
+                                      ) : entryItemId === null ? (
+                                        <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                          Orphaned
                                         </span>
                                       ) : null}
                                       <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-200">
@@ -5836,10 +5873,7 @@ export function VibeBoardPage({
                                   {confirmingThis ? (
                                     <div className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/[0.06] px-2 py-1.5 text-[11px]">
                                       <span className="min-w-0 text-destructive">
-                                        Discard uncommitted files in this worktree?{" "}
-                                        {entry.mergedCommit
-                                          ? "Merged commits stay in Git."
-                                          : "Unmerged changes will be lost."}
+                                        {discardPromptText(entry)}
                                       </span>
                                       <div className="flex shrink-0 items-center gap-1.5">
                                         <Button
@@ -5857,7 +5891,11 @@ export function VibeBoardPage({
                                           variant="destructive"
                                           disabled={discardingWorktree}
                                           onClick={() =>
-                                            void handleDiscardKeptWorktrees([entryItemId])
+                                            void handleDiscardKeptWorktrees(
+                                              entryItemId !== null
+                                                ? { itemIds: [entryItemId] }
+                                                : { paths: [entry.worktreePath] },
+                                            )
                                           }
                                         >
                                           {discardingWorktree ? "Discarding…" : "Confirm discard"}
@@ -5899,7 +5937,7 @@ export function VibeBoardPage({
                                           variant="ghost"
                                           className="h-6 px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
                                           disabled={discardingWorktree}
-                                          onClick={() => setConfirmDiscardWorktree(entryItemId)}
+                                          onClick={() => setConfirmDiscardWorktree(entryKey)}
                                         >
                                           Discard worktree
                                         </Button>
@@ -5939,7 +5977,9 @@ export function VibeBoardPage({
                                     variant="destructive"
                                     disabled={discardingWorktree}
                                     onClick={() =>
-                                      void handleDiscardKeptWorktrees(shippedDirtyItemIds)
+                                      void handleDiscardKeptWorktrees({
+                                        itemIds: shippedDirtyItemIds,
+                                      })
                                     }
                                   >
                                     {discardingWorktree
@@ -5959,6 +5999,57 @@ export function VibeBoardPage({
                                   onClick={() => setConfirmDiscardWorktree("all-shipped")}
                                 >
                                   Discard all {shippedDirtyItemIds.length} shipped worktrees…
+                                </Button>
+                              </div>
+                            )
+                          ) : null}
+
+                          {orphanedDirtyPaths.length > 1 ? (
+                            confirmDiscardWorktree === "all-orphaned" ? (
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-2.5 py-2 text-[11px]">
+                                <span className="min-w-0 text-destructive">
+                                  Discard all {orphanedDirtyPaths.length} orphaned worktrees on
+                                  disk? Any uncommitted or unmerged changes inside them will be
+                                  lost.
+                                </span>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={discardingWorktree}
+                                    onClick={() => setConfirmDiscardWorktree(null)}
+                                  >
+                                    Cancel
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="destructive"
+                                    disabled={discardingWorktree}
+                                    onClick={() =>
+                                      void handleDiscardKeptWorktrees({
+                                        paths: orphanedDirtyPaths,
+                                      })
+                                    }
+                                  >
+                                    {discardingWorktree
+                                      ? "Discarding…"
+                                      : `Discard ${orphanedDirtyPaths.length} orphaned`}
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="flex justify-end">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  className="h-6 border-destructive/35 px-2 text-[11px] text-destructive hover:bg-destructive/10"
+                                  disabled={discardingWorktree}
+                                  onClick={() => setConfirmDiscardWorktree("all-orphaned")}
+                                >
+                                  Discard all {orphanedDirtyPaths.length} orphaned worktrees…
                                 </Button>
                               </div>
                             )

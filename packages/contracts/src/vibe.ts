@@ -896,6 +896,12 @@ export const VibeCleanupStorageInput = Schema.Struct({
    * deploy-held items are never eligible.
    */
   forceRemoveItemIds: Schema.optionalKey(Schema.Array(VibeItemId)),
+  /**
+   * Explicit orphaned Vibe worktree paths (under the repository's managed worktrees
+   * directory) that the user has confirmed discarding. Active and deploy-held
+   * worktrees are never eligible.
+   */
+  forceRemovePaths: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type VibeCleanupStorageInput = typeof VibeCleanupStorageInput.Type;
 
