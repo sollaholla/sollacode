@@ -120,6 +120,45 @@ describe("VibeOverviewPage", () => {
     vi.unstubAllGlobals();
   });
 
+  it("bounds long project and environment labels and opens the same scoped board", async () => {
+    const environmentId = "env-1" as EnvironmentId;
+    const projectId = "proj-long-name" as ProjectId;
+    const title = "LongProjectIdentifier".repeat(8);
+    const environmentLabel = "LongEnvironmentIdentifier".repeat(6);
+    fixture.configs = new Map([
+      [environmentId, { vibeBoards: true, environment: { label: environmentLabel } }],
+      ["env-2", { vibeBoards: true, environment: { label: "Second studio" } }],
+    ]);
+    fixture.projects = [{ environmentId, id: projectId, title, workspaceRoot: "/Users/me/acme" }];
+    fixture.overviewResult = AsyncResult.success({ boards: [makeBoardSummary(projectId)] });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+      const titleElement = container.querySelector('[data-testid="vibe-overview-project-title"]')!;
+      expect(titleElement.textContent).toBe(title);
+      expect(titleElement.classList.contains("wrap-anywhere")).toBe(true);
+      const card = titleElement.closest("button")!;
+      expect(card.textContent).toContain(environmentLabel);
+      expect(card.querySelector("button, [tabindex]")).toBeNull();
+      await act(async () => card.click());
+      expect(fixture.navigate).toHaveBeenCalledWith({
+        to: "/vibe/$environmentId/$projectId",
+        params: { environmentId, projectId },
+      });
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   it("reserves the mobile bottom safe area outside the overview scrollport", async () => {
     const container = document.createElement("div");
     document.body.append(container);

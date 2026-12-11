@@ -5,10 +5,13 @@ import {
   VIBE_TAG_THREAD_ID_PREFIX,
   type EnvironmentId,
   type ProjectId,
+  type ProviderInstanceId,
   type ThreadId,
   type VibeBoardSnapshot,
   type VibeItem,
   type VibeItemId,
+  type VibeReleaseHistoryEntry,
+  type VibeTag,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/unstable/reactivity";
 import { act, type ReactNode } from "react";
@@ -25,6 +28,7 @@ const fixture = vi.hoisted(() => ({
   configsAtom: { _tag: "configs" },
   boardAtom: { _tag: "board" },
   boardResult: null as unknown,
+  refreshBoard: vi.fn(),
   configs: new Map<
     string,
     { readonly providers: ReadonlyArray<never>; readonly environment: { readonly label: string } }
@@ -39,6 +43,7 @@ const fixture = vi.hoisted(() => ({
   projectThreads: [] as Array<Record<string, unknown>>,
   updateBoard:
     vi.fn<() => Promise<{ _tag: "Success"; value: VibeBoardSnapshot } | { _tag: "Failure" }>>(),
+  renameTag: vi.fn(async () => ({ _tag: "Success" })),
   autoTag: vi.fn(async () => ({ _tag: "Success" })),
   autoIntake: vi.fn(async (_args?: unknown) => ({
     _tag: "Success" as const,
@@ -55,7 +60,7 @@ vi.mock("@effect/atom-react", async (importOriginal) => ({
     if (atom === fixture.configsAtom) return fixture.configs;
     return fixture.boardResult;
   },
-  useAtomRefresh: () => vi.fn(),
+  useAtomRefresh: () => fixture.refreshBoard,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -97,6 +102,7 @@ vi.mock("../../state/vibe", () => ({
     updateBoard: { _tag: "updateBoard" },
     createItem: { _tag: "createItem" },
     autoIntake: { _tag: "autoIntake" },
+    renameTag: { _tag: "renameTag" },
     autoTag: { _tag: "autoTag" },
     shipRelease: { _tag: "shipRelease" },
     acceptItem: { _tag: "acceptItem" },
@@ -108,6 +114,7 @@ vi.mock("../../state/vibe", () => ({
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: (cmd: { readonly _tag?: string }) => {
     if (cmd?._tag === "updateBoard") return fixture.updateBoard;
+    if (cmd?._tag === "renameTag") return fixture.renameTag;
     if (cmd?._tag === "autoTag") return fixture.autoTag;
     if (cmd?._tag === "autoIntake") return fixture.autoIntake;
     if (cmd?._tag === "createItem") return fixture.createItem;
@@ -124,7 +131,8 @@ vi.mock("./VibeItemDetailPanel", () => ({
 }));
 
 vi.mock("./VibeReleaseDialog", () => ({
-  VibeReleaseDialog: () => null,
+  VibeReleaseDialog: ({ open, initialTab }: { open: boolean; initialTab: string }) =>
+    open ? <div data-testid="release-tab">{initialTab}</div> : null,
 }));
 
 import { SidebarProvider } from "../ui/sidebar";
@@ -133,6 +141,7 @@ import { VibeBoardPage } from "./VibeBoardPage";
 
 const ENV_ID = "env-1" as EnvironmentId;
 const PROJECT_ID = "proj-1" as ProjectId;
+const boardScrollportSelector = '[data-slot="vibe-board-scrollport"]';
 
 function makeItem(id: string, status: VibeItem["status"]): VibeItem {
   return {
@@ -257,7 +266,10 @@ describe("VibeBoardPage", () => {
       _tag: "Success",
       value: makeSnapshot({}),
     }));
+    fixture.refreshBoard.mockClear();
     fixture.autoTag.mockClear();
+    fixture.renameTag.mockReset();
+    fixture.renameTag.mockResolvedValue({ _tag: "Success" });
     fixture.autoIntake.mockReset();
     fixture.autoIntake.mockImplementation(async () => ({
       _tag: "Success" as const,
@@ -291,7 +303,243 @@ describe("VibeBoardPage", () => {
     vi.unstubAllGlobals();
   });
 
-  it("reserves mobile bottom safe-area clearance outside all five column scroll areas", async () => {
+  it("refreshes the board subscription after a failed load", async () => {
+    fixture.boardResult = AsyncResult.fail(new Error("Connection lost"));
+    const container = document.createElement("div");
+    const board = renderBoard(container);
+    try {
+      await board.render();
+      expect(container.textContent).toContain("Could not load Vibe board");
+      const retry = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Retry",
+      );
+      expect(retry).toBeDefined();
+      await act(async () => retry?.click());
+      expect(fixture.refreshBoard).toHaveBeenCalledOnce();
+    } finally {
+      await board.unmount();
+    }
+  });
+
+  it("keeps the board identity separate from a populated mobile action strip", async () => {
+    const snapshot = makeSnapshot({
+      items: [
+        { ...makeItem("tagged", "needs-you"), tags: ["responsive" as VibeTag] },
+        makeItem("untagged", "queued"),
+      ],
+    });
+    fixture.boardResult = AsyncResult.success({
+      ...snapshot,
+      usesWorktrees: true,
+      board: {
+        ...snapshot.board,
+        modelSelection: { instanceId: "codex" as ProviderInstanceId, model: "fixture-model" },
+      },
+      recentReleases: [
+        {
+          releaseId: "release-1" as VibeReleaseHistoryEntry["releaseId"],
+          projectId: PROJECT_ID,
+          releaseVersion: "v1.0.0",
+          baseBranch: "main",
+          status: "shipped",
+          autoApproved: false,
+          itemIds: [],
+          itemTitles: [],
+          landedCommits: [],
+          createdAt: snapshot.board.createdAt,
+          shippedAt: snapshot.board.updatedAt,
+          deployStatus: "failed",
+          deployThreadId: null,
+          deploySummary: null,
+          deployError: "Fixture deploy failed",
+          deployStartedAt: null,
+          deployCompletedAt: null,
+        } satisfies VibeReleaseHistoryEntry,
+      ],
+    } satisfies VibeBoardSnapshot);
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const header = container.querySelector("header")!;
+      const heading = header.querySelector("h1")!;
+      const status = header.querySelector('[data-testid="vibe-board-status-badge"]')!;
+      expect(heading.textContent).toBe("Acme App");
+      expect(heading.parentElement?.contains(status)).toBe(false);
+      expect(header.querySelectorAll("h1")).toHaveLength(1);
+      expect(header.querySelectorAll('[data-testid="vibe-board-status-badge"]')).toHaveLength(1);
+
+      const findButton = (label: string) =>
+        Array.from(header.querySelectorAll("button")).find(
+          (button) => button.textContent?.trim() === label,
+        )!;
+      const models = header.querySelector<HTMLButtonElement>(
+        '[aria-label="Models and board settings"]',
+      )!;
+      expect(models.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => findButton("Filter").click());
+      const sheet = document.querySelector('[data-slot="dialog-popup"]')!;
+      const tag = Array.from(sheet.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === "responsive1",
+      )!;
+      await act(async () => tag.click());
+      expect(tag.getAttribute("aria-pressed")).toBe("true");
+      await act(async () =>
+        Array.from(sheet.querySelectorAll("button"))
+          .find((button) => button.textContent?.trim() === "Done")!
+          .click(),
+      );
+
+      await act(async () => models.click());
+      expect(models.getAttribute("aria-expanded")).toBe("true");
+      const reset = container.querySelector<HTMLButtonElement>(
+        '[aria-label="Reset Builder to project default model"]',
+      )!;
+      await act(async () => reset.click());
+      expect(models.textContent).toMatch(/2× · A\s*1/);
+      expect(findButton("Filter1")).toBeDefined();
+      expect(
+        header.querySelector('button[aria-label="Auto-apply tags to untagged items"]'),
+      ).not.toBeNull();
+      const columns = container.querySelector('[aria-label="Board columns"]')!;
+      expect(columns.textContent).toContain("Needs you");
+      expect(columns.classList.contains("flex-wrap")).toBe(true);
+
+      await act(async () => findButton("ReleaseDeploy failed").click());
+      expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("moves focus and selection between linked mobile column panels", async () => {
+    const matchMedia = window.matchMedia.bind(window);
+    vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+      query === "(max-width: 767px)"
+        ? {
+            ...matchMedia(query),
+            matches: true,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          }
+        : matchMedia(query),
+    );
+    fixture.boardResult = AsyncResult.success(
+      makeSnapshot({ items: [makeItem("attention", "needs-you")] }),
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+      const tabs = [
+        ...container.querySelectorAll<HTMLButtonElement>(
+          '[aria-label="Board columns"] [role="tab"]',
+        ),
+      ];
+      const queue = tabs[0]!;
+      const needsYou = tabs[1]!;
+      expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([queue]);
+      queue.focus();
+      await act(async () =>
+        queue.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })),
+      );
+      expect(document.activeElement).toBe(needsYou);
+      expect(tabs.filter((tab) => tab.tabIndex === 0)).toEqual([needsYou]);
+      expect(needsYou.getAttribute("aria-selected")).toBe("true");
+      const panel = document.getElementById(needsYou.getAttribute("aria-controls")!)!;
+      expect(panel.getAttribute("role")).toBe("tabpanel");
+      expect(panel.getAttribute("aria-labelledby")).toBe(needsYou.id);
+      await act(async () =>
+        needsYou.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })),
+      );
+      expect(document.activeElement).toBe(tabs.at(-1));
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("returns focus to the filter sheet and keeps a renamed custom tag selected", async () => {
+    const tag = "LongCustomTagForNarrowViewports" as VibeTag;
+    const renamed = "Client layouts" as VibeTag;
+    const item = makeItem("tagged", "queued");
+    const initial = makeSnapshot({ items: [{ ...item, tags: [tag] }] });
+    const snapshot: VibeBoardSnapshot = {
+      ...initial,
+      board: { ...initial.board, tagStyles: { [`tag:${tag.toLowerCase()}`]: { color: "sky" } } },
+    };
+    fixture.boardResult = AsyncResult.success(snapshot);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    const buttonWithText = (root: ParentNode, text: string) =>
+      Array.from(root.querySelectorAll("button")).find(
+        (button) => button.textContent?.trim() === text,
+      )!;
+
+    try {
+      await render();
+      await act(async () => buttonWithText(container, "Filter").click());
+      const sheet = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
+      const toggle = buttonWithText(sheet, `${tag}1`);
+      const pencil = sheet.querySelector<HTMLButtonElement>(`[aria-label="Edit ${tag} tag"]`)!;
+      await act(async () => toggle.click());
+      await act(async () => {
+        pencil.focus();
+        pencil.click();
+      });
+      const editor = () =>
+        Array.from(document.querySelectorAll('[data-slot="dialog-popup"]')).find((dialog) =>
+          dialog.querySelector("#vibe-edit-tag-name"),
+        )!;
+      await act(async () => buttonWithText(editor(), "Cancel").click());
+      expect(document.activeElement).toBe(pencil);
+      expect(toggle.getAttribute("aria-pressed")).toBe("true");
+
+      await act(async () => pencil.click());
+      const input = editor().querySelector<HTMLInputElement>("#vibe-edit-tag-name")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          renamed,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      let completeRename!: () => void;
+      fixture.renameTag.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            completeRename = () => resolve({ _tag: "Success" });
+          }),
+      );
+      await act(async () => buttonWithText(editor(), "Save").click());
+      expect(fixture.renameTag).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, fromTag: tag, toTag: renamed, color: "sky" },
+      });
+
+      fixture.boardResult = AsyncResult.success({
+        ...snapshot,
+        items: [{ ...item, tags: [renamed] }],
+      });
+      await render();
+      expect(pencil.isConnected).toBe(false);
+      const replacement = sheet.querySelector(`[aria-label="Edit ${renamed} tag"]`);
+      expect(replacement).not.toBeNull();
+      await act(async () => completeRename());
+      expect(document.activeElement).toBe(buttonWithText(sheet, "Done"));
+      expect(buttonWithText(sheet, `${renamed}1`).getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("reserves the bottom safe area outside the scrollport shared by all five mobile columns", async () => {
     const items = [
       makeItem("queued", "queued"),
       makeItem("needs-you", "needs-you"),
@@ -317,16 +565,14 @@ describe("VibeBoardPage", () => {
         "Item reviewing",
         "Shipped archive (1)",
       ];
-      const scrollAreas = columnContent.map((label) => {
-        const scrollArea = buttons
-          .find((button) => button.textContent?.startsWith(label))
-          ?.closest(".overflow-y-auto");
-        expect(scrollArea?.parentElement?.closest('[class~="max-md:pb-safe"]'), label).toBeTruthy();
-        expect(scrollArea?.classList.contains("max-md:py-2.5")).toBe(true);
-        expect(scrollArea?.classList.contains("md:p-3")).toBe(true);
-        return scrollArea;
-      });
-      expect(new Set(scrollAreas).size).toBe(columnContent.length);
+      const scrollport = container.querySelector(boardScrollportSelector);
+      expect(scrollport).not.toBeNull();
+      expect(scrollport?.parentElement?.classList.contains("max-md:pb-safe")).toBe(true);
+      for (const label of columnContent) {
+        const button = buttons.find((button) => button.textContent?.startsWith(label));
+        expect(button?.closest(".overflow-y-auto"), label).toBe(scrollport);
+        expect(button?.closest('[class~="md:overflow-y-auto"]'), label).toBeTruthy();
+      }
     } finally {
       await unmount();
       container.remove();
@@ -369,8 +615,13 @@ describe("VibeBoardPage", () => {
           const target = Array.from(container.querySelectorAll("button")).find((button) =>
             button.textContent.startsWith(`Item ${status}-15`),
           );
-          const scrollport = target?.closest<HTMLElement>(".overflow-y-auto");
+          const scrollport = target?.closest<HTMLElement>(boardScrollportSelector);
           if (!target || !scrollport) throw new Error(`Missing ${label} scroll fixture`);
+          const panel = document.getElementById(tab.getAttribute("aria-controls") ?? "");
+          expect(panel?.contains(target)).toBe(true);
+          expect(target.closest(".overflow-y-auto")).toBe(scrollport);
+          expect(getComputedStyle(scrollport).overflowY).toBe("auto");
+          expect(getComputedStyle(scrollport.parentElement!).overflowY).toBe("hidden");
           expectSafeScrollport(scrollport, target);
         }
       } finally {
@@ -400,9 +651,10 @@ describe("VibeBoardPage", () => {
         await act(async () => page.getByRole("tab", { name: /^Done/ }).click());
         const view = page.getByRole("button", { name: /^Shipped archive \(1\) View$/ });
         const archive = view.element();
-        const scrollport = archive.closest(".overflow-y-auto");
+        const scrollport = archive.closest<HTMLElement>(boardScrollportSelector);
         if (!scrollport) throw new Error("Missing Done scrollport");
         const edge = innerHeight - phoneInset;
+        expect(scrollport.scrollTop).toBe(0);
         expect(scrollport.scrollHeight).toBe(scrollport.clientHeight);
         expect(scrollport.getBoundingClientRect().bottom).toBeCloseTo(edge, 0);
         expect(archive.getBoundingClientRect().bottom).toBeCloseTo(edge - 10, 0);
@@ -625,13 +877,20 @@ describe("VibeBoardPage", () => {
     const { render, unmount } = renderBoard(container);
     try {
       await render();
-      await act(async () => page.getByRole("button", { name: "2× · A" }).click());
+      await act(async () =>
+        page.getByRole("button", { name: "Models and board settings" }).click(),
+      );
       const group = page.getByRole("radiogroup", { name: "Ticket chat reuse mode" });
       const reuse = group.getByRole("radio", { name: "Reuse chats" });
       const fresh = group.getByRole("radio", { name: "Fresh per round" });
       const help = page.getByRole("paragraph").filter({ hasText: freshChatTradeoff });
       const tooltip = page.getByRole("tooltip", { name: freshChatTradeoff });
       await expect.element(help).toBeVisible();
+      for (const radio of [reuse, fresh]) {
+        const { height, width } = radio.element().getBoundingClientRect();
+        expect(height).toBeGreaterThanOrEqual(44);
+        expect(width).toBeGreaterThanOrEqual(44);
+      }
       await expect.element(fresh).toHaveAccessibleDescription(freshChatTradeoff);
       group.element().scrollIntoView({ block: "center" });
       await act(async () => reuse.element().focus());
@@ -1270,6 +1529,9 @@ describe("VibeBoardPage", () => {
         document.querySelector('[role="tabpanel"]#vibe-create-tabpanel-manual'),
       ).not.toBeNull();
       expect(titleInput?.hasAttribute("autofocus")).toBe(false);
+      const tagInput = document.querySelector<HTMLInputElement>('input[aria-label="Add tag"]');
+      expect(tagInput?.classList.contains("text-base")).toBe(true);
+      expect(tagInput?.classList.contains("h-11")).toBe(true);
 
       // Manual description textarea also preserves responsive min-height, fine-pointer resize, and scrollable expansion.
       expect(descriptionTextarea?.className).toContain("min-w-0");

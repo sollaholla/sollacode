@@ -12,9 +12,11 @@ import type {
   VibeNoteId,
   VibeReview,
   VibeReviewId,
+  VibeTag,
+  VibeTagStylesMap,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/unstable/reactivity";
-import { act, type ReactNode } from "react";
+import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -172,11 +174,15 @@ async function renderPanel({
   notes = [],
   reviews = [],
   onClose = () => {},
+  onOpenRelease,
+  tagStyles,
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly onClose?: () => void;
+  readonly onOpenRelease?: ComponentProps<typeof VibeItemDetailPanel>["onOpenRelease"];
+  readonly tagStyles?: VibeTagStylesMap;
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -196,6 +202,8 @@ async function renderPanel({
             notes={next.notes ?? notes}
             reviews={next.reviews ?? reviews}
             onClose={onClose}
+            onOpenRelease={onOpenRelease}
+            tagStyles={tagStyles}
           />
         </TooltipProvider>,
       );
@@ -233,6 +241,86 @@ describe("VibeItemDetailPanel Activity Markdown rendering", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
+  });
+
+  it("resolves the detail close button when the Release action disappears", async () => {
+    const onOpenRelease = vi.fn<(resolveTarget: () => HTMLButtonElement | null) => void>();
+    const { container, rerender, unmount } = await renderPanel({
+      item: makeItem({ status: "ready-to-release" }),
+      onOpenRelease,
+    });
+    try {
+      const inspect = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Inspect diff in Release",
+      );
+      expect(inspect).toBeDefined();
+      await act(async () => inspect?.click());
+      const resolveTarget = onOpenRelease.mock.calls[0]?.[0];
+      expect(resolveTarget?.()).toBe(inspect);
+
+      await rerender({ item: makeItem({ status: "done" }) });
+      expect(inspect?.isConnected).toBe(false);
+      expect(resolveTarget?.()).toBe(container.querySelector('button[aria-label="Close"]'));
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("bounds long worktree and customized metadata labels while keeping the tag field editable", async () => {
+    const branch = `vibe/${"responsive-worktree".repeat(12)}`;
+    const baseBranch = `release/${"integration-branch".repeat(12)}`;
+    const typeLabel = "CustomizedTypeWithALongLabel" as VibeTag;
+    const priorityLabel = "CustomizedHighPriorityLabel" as VibeTag;
+    const item = makeItem({
+      status: "ready-to-release",
+      branch,
+      baseBranch,
+      itemType: "bug",
+      priority: "high",
+    });
+    const { container, unmount } = await renderPanel({
+      item,
+      tagStyles: { "type:bug": { label: typeLabel }, "priority:high": { label: priorityLabel } },
+    });
+    try {
+      expect(container.querySelector(`[title="${branch}"]`)?.classList.contains("truncate")).toBe(
+        true,
+      );
+      const branchReferences = Array.from(container.querySelectorAll("code")).filter(
+        (code) => code.textContent === branch || code.textContent === baseBranch,
+      );
+      expect(branchReferences.map((code) => code.textContent)).toEqual([branch, baseBranch]);
+      expect(branchReferences.every((code) => code.classList.contains("wrap-anywhere"))).toBe(true);
+      for (const [name, label] of [
+        ["Item type", typeLabel],
+        ["Item priority", priorityLabel],
+      ]) {
+        const trigger = container.querySelector(`[aria-label="${name}"]`);
+        expect(trigger?.classList.contains("min-h-11")).toBe(true);
+        expect(trigger?.querySelector(".truncate")?.textContent).toBe(label);
+      }
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="Add custom tag"]',
+      )!;
+      expect(input.classList.contains("text-base")).toBe(true);
+      expect(input.classList.contains("h-11")).toBe(true);
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
+          input,
+          "phone",
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () =>
+        input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+      );
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, tags: ["phone"] },
+      });
+    } finally {
+      await unmount();
+    }
   });
 
   it("renders headings (at h4+ under h3 sections), emphasis, nested lists, inline code, code blocks, links, file:// links, tables, hr, and details", async () => {
@@ -1160,10 +1248,11 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
     ];
 
     const onClose = vi.fn();
-    const { container, unmount } = await renderInAppRoot({ onClose });
+    const { unmount } = await renderInAppRoot({ onClose });
 
     try {
-      const tileButton = container.querySelector<HTMLButtonElement>(
+      const panel = document.querySelector('[role="dialog"][aria-label="Item details"]')!;
+      const tileButton = panel.querySelector<HTMLButtonElement>(
         'button[aria-label="Preview Downtown view"]',
       )!;
       expect(tileButton).not.toBeNull();
@@ -1313,10 +1402,11 @@ describe("VibeItemDetailPanel image preview lightbox", () => {
         },
       ],
     });
-    const { container, rerender, unmount } = await renderInAppRoot({ item: itemA, notes: [] });
+    const { rerender, unmount } = await renderInAppRoot({ item: itemA, notes: [] });
 
     try {
-      const tileButton = container.querySelector<HTMLButtonElement>(
+      const panel = document.querySelector('[role="dialog"][aria-label="Item details"]')!;
+      const tileButton = panel.querySelector<HTMLButtonElement>(
         'button[aria-label="Preview shot.png"]',
       )!;
       await act(async () => {

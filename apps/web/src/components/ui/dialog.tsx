@@ -61,6 +61,7 @@ function DialogPopup({
   className,
   children,
   showCloseButton = true,
+  closeButtonTouchTarget = false,
   bottomStickOnMobile = true,
   focusPopupOnOpen = false,
   initialFocus,
@@ -68,6 +69,7 @@ function DialogPopup({
   ...props
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean;
+  closeButtonTouchTarget?: boolean;
   bottomStickOnMobile?: boolean;
   /** Focuses the dialog popup container instead of the first tabbable child on open. */
   focusPopupOnOpen?: boolean;
@@ -114,7 +116,7 @@ function DialogPopup({
             <DialogPrimitive.Close
               aria-label="Close"
               className="absolute end-2 top-2"
-              render={<Button size="icon" variant="ghost" />}
+              render={<Button size="icon" variant="ghost" touchTarget={closeButtonTouchTarget} />}
             >
               <XIcon />
             </DialogPrimitive.Close>

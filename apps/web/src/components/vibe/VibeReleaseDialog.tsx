@@ -816,6 +816,7 @@ export function VibeReleaseDialog({
   open,
   initialTab,
   onOpenChange,
+  onCloseComplete,
   environmentId,
   projectId,
   projectTitle,
@@ -838,6 +839,7 @@ export function VibeReleaseDialog({
   readonly open: boolean;
   readonly initialTab?: "current" | "deploy" | "history" | undefined;
   readonly onOpenChange: (open: boolean) => void;
+  readonly onCloseComplete?: (() => void) | undefined;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly projectTitle: string;
@@ -1421,7 +1423,13 @@ export function VibeReleaseDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      onOpenChangeComplete={(nextOpen) => {
+        if (!nextOpen) onCloseComplete?.();
+      }}
+    >
       <DialogContent className="sm:max-w-4xl">
         <DialogHeader className="gap-2 max-sm:px-4 max-sm:pt-4 max-sm:pb-3">
           <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2">

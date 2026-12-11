@@ -95,10 +95,12 @@ import {
   useState,
   type ClipboardEvent as ReactClipboardEvent,
   type DragEvent as ReactDragEvent,
+  type HTMLAttributes,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
 
-import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useIsMobile, useMediaQuery } from "../../hooks/useMediaQuery";
 import { useNowMinuteValue } from "../../hooks/useNowMinute";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
@@ -132,7 +134,7 @@ import {
   useChatProviderAccountSwitch,
   type PendingClaudeAccountLogin,
 } from "../chat/useChatProviderAccountSwitch";
-import { Button } from "../ui/button";
+import { Button, touchTargetClass } from "../ui/button";
 import {
   Dialog,
   DialogContent,
@@ -144,6 +146,11 @@ import {
 } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import {
+  focusElementIfAvailable,
+  restoreFocusWhenBackgroundInteractive,
+  syncAriaHiddenInert,
+} from "../ui/modalInert";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "../ui/select";
 import { SidebarTrigger } from "../ui/sidebar";
 import { Textarea } from "../ui/textarea";
@@ -180,7 +187,7 @@ const CUSTOM_AGENTS_VALUE = "__custom__";
 const FRESH_CHAT_TRADEOFF =
   "New threads may reduce mistakes and prompt bias carried over from earlier rounds. They get fewer prompt cache hits and use more tokens.";
 const TICKET_CHAT_OPTION_CLASS =
-  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring";
+  "rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-ring max-md:min-h-11 pointer-coarse:min-h-11";
 const AUTO_INTAKE_MODEL_STORAGE_PREFIX = "solla:vibe:autoIntakeModel:";
 
 function readRememberedAutoIntakeModel(
@@ -231,8 +238,8 @@ function writeRememberedAutoIntakeModel(
 const QUEUE_DROPPABLE_ID = "vibe-column-queue";
 const IN_PROGRESS_DROPPABLE_ID = "vibe-column-in-progress";
 const DONE_DROPPABLE_ID = "vibe-column-done";
-const COLUMN_SCROLL_CLASS =
-  "flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto max-md:px-3 max-md:py-2.5 md:p-3";
+const COLUMN_BODY_CLASS =
+  "flex min-h-0 flex-1 flex-col gap-2.5 max-md:px-3 max-md:py-2.5 md:overflow-y-auto md:p-3";
 
 function selectionSignature(selection: ModelSelection | null): string {
   if (selection === null) return "null";
@@ -315,7 +322,7 @@ function TicketChatModeSetting({
           aria-label="Ticket chat reuse mode"
           value={reuseChats ? "reuse" : "fresh"}
           onValueChange={(value) => saveMode(value === "reuse")}
-          className="inline-flex shrink-0 items-center self-start rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:self-center"
+          className="inline-flex max-w-full flex-wrap items-center self-start rounded-lg border border-border/80 bg-muted/40 p-0.5 sm:self-center"
         >
           <Tooltip disabled={showInlineHelp}>
             <TooltipTrigger
@@ -496,7 +503,7 @@ function RoleModelCard({
             : "border-border/75 bg-card/90 hover:border-border",
       )}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span
             className={cn(
@@ -507,7 +514,7 @@ function RoleModelCard({
             {icon}
           </span>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-semibold text-foreground">{role}</span>
               {!isCustom ? (
                 <span className="truncate rounded-full bg-muted/80 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
@@ -515,13 +522,15 @@ function RoleModelCard({
                 </span>
               ) : null}
               {providerProblem ? (
-                <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
-                  <AlertTriangleIcon className="size-2.5" />
-                  {providerProblem}
+                <span className="inline-flex min-w-0 max-w-full items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                  <AlertTriangleIcon className="size-2.5 shrink-0" />
+                  <span className="min-w-0 wrap-anywhere">{providerProblem}</span>
                 </span>
               ) : null}
             </div>
-            <p className="truncate text-[11px] leading-tight text-muted-foreground">{subtitle}</p>
+            <p className="wrap-anywhere text-[11px] leading-tight text-muted-foreground">
+              {subtitle}
+            </p>
           </div>
         </div>
 
@@ -533,7 +542,7 @@ function RoleModelCard({
                 size="xs"
                 variant="ghost"
                 disabled={applying}
-                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground max-md:min-h-11 pointer-coarse:min-h-11"
                 onClick={onRevert}
               >
                 <Undo2Icon className="size-3" />
@@ -543,7 +552,7 @@ function RoleModelCard({
                 type="button"
                 size="xs"
                 disabled={applying}
-                className="h-6 px-2 text-[11px]"
+                className="h-6 px-2 text-[11px] max-md:min-h-11 pointer-coarse:min-h-11"
                 onClick={onApply}
               >
                 <CheckIcon className="size-3" />
@@ -559,7 +568,7 @@ function RoleModelCard({
                     size="icon-xs"
                     variant="ghost"
                     aria-label={resetLabel}
-                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                    className="shrink-0 text-muted-foreground hover:text-foreground max-md:size-11 pointer-coarse:size-11"
                     onClick={() => onChangeDraft(null)}
                   />
                 }
@@ -576,7 +585,7 @@ function RoleModelCard({
         </div>
       </div>
 
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         <ProviderModelPicker
           activeInstanceId={effectiveSelection.instanceId}
           model={effectiveSelection.model}
@@ -585,7 +594,7 @@ function RoleModelCard({
           modelOptionsByInstance={modelOptionsByInstance}
           {...(showPlaceholder && placeholderLabel ? { placeholderLabel } : {})}
           triggerVariant="outline"
-          triggerClassName="h-8 max-md:min-h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+          triggerClassName="h-8 max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
           triggerAriaLabel={`${role} model`}
           onSwitchProviderAccount={onSwitchProviderAccount}
           onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
@@ -608,7 +617,7 @@ function RoleModelCard({
               modelOptions={effectiveSelection.options}
               allowPromptInjectedEffort={false}
               triggerVariant="outline"
-              triggerClassName="h-8 max-md:min-h-9 shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+              triggerClassName="h-8 max-md:min-h-11 pointer-coarse:min-h-11 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
               onModelOptionsChange={(nextOptions) => {
                 onChangeDraft(
                   createModelSelection(
@@ -620,6 +629,7 @@ function RoleModelCard({
               }}
             />
             <ProviderAccountSwitcher
+              triggerClassName={touchTargetClass}
               providers={envProviders}
               activeInstanceId={effectiveSelection.instanceId}
               activeSwitch={activeAccountSwitch}
@@ -693,7 +703,7 @@ function VibeItemCard({
   readonly latestReview: VibeReview | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
-  readonly onSelect: () => void;
+  readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly onStart?: (() => void) | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
@@ -709,7 +719,7 @@ function VibeItemCard({
   return (
     <div
       className={cn(
-        "group flex items-start gap-1.5 rounded-xl border bg-card p-3.5 text-left shadow-2xs transition-[border-color,background-color,box-shadow]",
+        "group flex min-w-0 items-start gap-1.5 rounded-xl border bg-card p-3.5 text-left shadow-2xs transition-[border-color,background-color,box-shadow]",
         selected
           ? "border-primary/70 bg-primary/[0.04] ring-1 ring-primary/35 shadow-sm"
           : "border-border/80 hover:border-primary/40 hover:shadow-xs",
@@ -721,7 +731,7 @@ function VibeItemCard({
           aria-label={dragHandleLabel ?? `Drag ${item.title}`}
           className={cn(
             "mt-0.5 shrink-0 touch-none cursor-grab items-center justify-center rounded-md p-1 text-muted-foreground/70 hover:bg-muted/70 hover:text-foreground active:cursor-grabbing",
-            hasMobileActions ? "hidden md:flex" : "flex max-md:size-9",
+            hasMobileActions ? "hidden md:flex" : "flex max-md:size-11",
           )}
           {...dragHandleProps}
         >
@@ -732,7 +742,7 @@ function VibeItemCard({
         <Menu>
           <MenuTrigger
             aria-label={`Reorder or move ${item.title}`}
-            className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
+            className="mt-0.5 flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/70 hover:text-foreground md:hidden"
             onClick={(event) => event.stopPropagation()}
           >
             <GripVerticalIcon className="size-4" />
@@ -758,14 +768,14 @@ function VibeItemCard({
       <button
         type="button"
         onClick={onSelect}
-        className="flex min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex min-h-11 min-w-0 flex-1 flex-col gap-2 text-left focus-visible:outline-2 focus-visible:outline-ring"
       >
-        <div className="flex items-start justify-between gap-2">
-          <span className="line-clamp-2 text-[13px] font-medium leading-snug text-foreground">
+        <div className="flex w-full flex-wrap items-start justify-between gap-x-2 gap-y-1">
+          <span className="line-clamp-2 min-w-0 flex-[1_1_8rem] wrap-anywhere text-[13px] font-medium leading-snug text-foreground">
             {item.title}
           </span>
           {item.mergePriority && item.status !== "done" ? (
-            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+            <span className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
               <AlertTriangleIcon className="size-2.5" />
               Merge priority
             </span>
@@ -789,15 +799,17 @@ function VibeItemCard({
               Resolving merge…
             </span>
           ) : item.status === "done" ? (
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex min-w-0 max-w-full flex-[0_1_auto] items-center gap-1">
               {item.releaseVersion ? (
-                <span className="inline-flex items-center gap-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
-                  <TagIcon className="size-2.5" />
-                  {item.releaseVersion}
+                <span className="inline-flex min-w-0 items-center gap-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  <TagIcon className="size-2.5 shrink-0" />
+                  <span className="min-w-0 truncate" title={item.releaseVersion}>
+                    {item.releaseVersion}
+                  </span>
                 </span>
               ) : null}
               {lowest ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                   <CheckCircle2Icon className="size-2.5" />
                   {lowest}
                 </span>
@@ -811,7 +823,7 @@ function VibeItemCard({
             {item.priority ? (
               <span
                 className={cn(
-                  "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                  "block max-w-full truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
                   resolvePriorityPresentation(item.priority, tagStyles).badgeClassName,
                 )}
               >
@@ -821,7 +833,7 @@ function VibeItemCard({
             {item.itemType ? (
               <span
                 className={cn(
-                  "inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
+                  "block max-w-full truncate rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none",
                   resolveItemTypePresentation(item.itemType, tagStyles).badgeClassName,
                 )}
               >
@@ -832,7 +844,7 @@ function VibeItemCard({
               <span
                 key={tag}
                 className={cn(
-                  "inline-flex max-w-[7.5rem] truncate rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none",
+                  "block max-w-full truncate md:max-w-[min(100%,7.5rem)] rounded-full border px-1.5 py-0.5 text-[10px] font-medium leading-none",
                   vibeCustomTagClassName(tag, tagStyles),
                 )}
               >
@@ -850,14 +862,14 @@ function VibeItemCard({
         {item.attention ? (
           <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:text-amber-300">
             <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
-            <span className="line-clamp-2">{item.attention.message}</span>
+            <span className="line-clamp-2 min-w-0 wrap-anywhere">{item.attention.message}</span>
           </div>
         ) : latestNote ? (
-          <p className="line-clamp-2 break-words text-xs leading-relaxed text-muted-foreground">
+          <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
             {stripMarkdownPreview(latestNote.text)}
           </p>
         ) : item.description ? (
-          <p className="line-clamp-2 break-words text-xs leading-relaxed text-muted-foreground">
+          <p className="line-clamp-2 wrap-anywhere text-xs leading-relaxed text-muted-foreground">
             {stripMarkdownPreview(item.description)}
           </p>
         ) : null}
@@ -881,7 +893,7 @@ function VibeItemCard({
               </span>
             ) : null}
             {item.branch ? (
-              <span className="inline-flex max-w-[11rem] items-center gap-1 truncate rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              <span className="inline-flex min-w-0 max-w-[min(100%,11rem)] items-center gap-1 rounded-md bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                 <GitBranchIcon className="size-2.5 shrink-0" />
                 <span className="truncate">{item.branch}</span>
               </span>
@@ -895,7 +907,7 @@ function VibeItemCard({
           size="xs"
           variant="outline"
           aria-label={`Start ${item.title}`}
-          className="h-6 shrink-0 self-start border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
+          className="h-6 max-md:min-h-11 pointer-coarse:min-h-11 shrink-0 self-start border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
           onClick={(event) => {
             event.stopPropagation();
             onStart();
@@ -924,7 +936,7 @@ function SortableQueuedCard({
   readonly latestReview: VibeReview | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
-  readonly onSelect: () => void;
+  readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly onStart?: (() => void) | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
@@ -968,7 +980,7 @@ function DraggableActiveCard({
   readonly latestReview: VibeReview | undefined;
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly selected: boolean;
-  readonly onSelect: () => void;
+  readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const canDrag =
@@ -1003,11 +1015,13 @@ function DraggableActiveCard({
 
 function InProgressDropColumn({
   hidden,
+  panelProps,
   draggingQueuedItem,
   header,
   children,
 }: {
   readonly hidden: boolean;
+  readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
   readonly draggingQueuedItem: boolean;
   readonly header: ReactNode;
   readonly children: ReactNode;
@@ -1016,6 +1030,7 @@ function InProgressDropColumn({
   return (
     <div
       ref={setNodeRef}
+      {...panelProps}
       className={cn(
         "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:bg-card/60 md:shadow-2xs md:transition-[border-color,box-shadow,background-color] md:dark:bg-card/45",
         draggingQueuedItem && isOver
@@ -1027,7 +1042,7 @@ function InProgressDropColumn({
       )}
     >
       {header}
-      <div className={COLUMN_SCROLL_CLASS}>
+      <div className={COLUMN_BODY_CLASS}>
         {draggingQueuedItem ? (
           <div className="rounded-xl border border-dashed border-sky-500/50 bg-sky-500/10 px-3 py-2 text-center text-[11px] font-medium text-sky-700 dark:text-sky-300">
             Drop here to start now
@@ -1041,11 +1056,13 @@ function InProgressDropColumn({
 
 function DoneDropColumn({
   hidden,
+  panelProps,
   draggingAcceptableItem,
   header,
   children,
 }: {
   readonly hidden: boolean;
+  readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
   readonly draggingAcceptableItem: boolean;
   readonly header: ReactNode;
   readonly children: ReactNode;
@@ -1054,6 +1071,7 @@ function DoneDropColumn({
   return (
     <div
       ref={setNodeRef}
+      {...panelProps}
       className={cn(
         "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:bg-card/60 md:shadow-2xs md:transition-[border-color,box-shadow,background-color] md:dark:bg-card/45",
         draggingAcceptableItem && isOver
@@ -1065,7 +1083,7 @@ function DoneDropColumn({
       )}
     >
       {header}
-      <div className={COLUMN_SCROLL_CLASS}>
+      <div className={COLUMN_BODY_CLASS}>
         {draggingAcceptableItem ? (
           <div className="rounded-xl border border-dashed border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-center text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
             Drop here to accept as Done
@@ -1079,11 +1097,13 @@ function DoneDropColumn({
 
 function QueueDropColumn({
   hidden,
+  panelProps,
   draggingActiveItem,
   header,
   children,
 }: {
   readonly hidden: boolean;
+  readonly panelProps: HTMLAttributes<HTMLDivElement> | undefined;
   readonly draggingActiveItem: boolean;
   readonly header: ReactNode;
   readonly children: ReactNode;
@@ -1092,6 +1112,7 @@ function QueueDropColumn({
   return (
     <div
       ref={setNodeRef}
+      {...panelProps}
       className={cn(
         "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:bg-card/60 md:shadow-2xs md:transition-[border-color,box-shadow,background-color] md:dark:bg-card/45",
         draggingActiveItem && isOver
@@ -1103,7 +1124,7 @@ function QueueDropColumn({
       )}
     >
       {header}
-      <div className={COLUMN_SCROLL_CLASS}>
+      <div className={COLUMN_BODY_CLASS}>
         {draggingActiveItem ? (
           <div className="rounded-xl border border-dashed border-primary/50 bg-primary/10 px-3 py-2 text-center text-[11px] font-medium text-primary">
             Drop here to move back to Queue
@@ -1138,6 +1159,26 @@ function ColumnEmptyState({
       {action ? <div className="mt-3">{action}</div> : null}
     </div>
   );
+}
+
+function keepFocusedTagInputVisible(input: HTMLInputElement | null) {
+  const scrollArea = input?.closest<HTMLElement>('[data-slot="scroll-area-viewport"]');
+  if (!input || !scrollArea || typeof ResizeObserver === "undefined") return;
+
+  // Safari can resize the sheet after focusing the field and leave the caret below its scroll area.
+  const observer = new ResizeObserver(() => {
+    if (input.ownerDocument.activeElement !== input) return;
+    const { top, bottom, height } = scrollArea.getBoundingClientRect();
+    const field = input.getBoundingClientRect();
+    const inset = Math.min(16, Math.max(0, (height - field.height) / 2));
+    if (field.bottom > bottom - inset) {
+      scrollArea.scrollTop += field.bottom - bottom + inset;
+    } else if (field.top < top + inset) {
+      scrollArea.scrollTop += field.top - top - inset;
+    }
+  });
+  observer.observe(scrollArea);
+  return () => observer.disconnect();
 }
 
 export function VibeBoardPage({
@@ -1194,8 +1235,38 @@ export function VibeBoardPage({
     reportFailure: false,
   });
 
+  const mobileLayout = useIsMobile();
+  const columnId = useId();
   const [selectedItemId, setSelectedItemId] = useState<VibeItemId | null>(null);
+  const detailTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const releaseDetailFocusRef = useRef<(() => HTMLButtonElement | null) | null>(null);
+  const releaseFocusCleanupRef = useRef<(() => void) | null>(null);
+  const boardHeaderRef = useRef<HTMLElement>(null);
+  const openItem = (itemId: VibeItemId, trigger?: HTMLButtonElement) => {
+    detailTriggerRef.current = trigger ?? null;
+    releaseDetailFocusRef.current = null;
+    setSelectedItemId(itemId);
+  };
   const [releaseOpen, setReleaseOpen] = useState(false);
+  const [detailMobileLayoutAtReleaseOpen, setDetailMobileLayoutAtReleaseOpen] =
+    useState(mobileLayout);
+  useEffect(() => () => releaseFocusCleanupRef.current?.(), []);
+  const handleReleaseCloseComplete = () => {
+    const resolveTarget = releaseDetailFocusRef.current;
+    releaseDetailFocusRef.current = null;
+    if (!resolveTarget) return;
+
+    // Resolve the control after the detail becomes interactive again.
+    releaseFocusCleanupRef.current = restoreFocusWhenBackgroundInteractive(() => {
+      syncAriaHiddenInert();
+      const target = resolveTarget();
+      if (!target || !focusElementIfAvailable(target) || document.activeElement !== target) {
+        return false;
+      }
+      target.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return true;
+    });
+  };
   const [releaseInitialTab, setReleaseInitialTab] = useState<"current" | "deploy" | "history">(
     "current",
   );
@@ -1833,6 +1904,16 @@ export function VibeBoardPage({
     { key: "done", label: "Done", count: columns.done.length },
   ];
 
+  const columnPanelProps = (key: MobileColumnKey) =>
+    mobileLayout
+      ? {
+          id: `${columnId}-panel-${key}`,
+          role: "tabpanel",
+          "aria-labelledby": `${columnId}-tab-${key}`,
+          tabIndex: 0,
+        }
+      : undefined;
+
   const leadAttention = columns.needsYou[0] ?? null;
   const readyToReleaseItems = useMemo(
     () => (snapshot?.items ?? []).filter((item) => item.status === "ready-to-release"),
@@ -1860,7 +1941,10 @@ export function VibeBoardPage({
     () => recentReleases.filter((entry) => entry.deployStatus === "failed").length,
     [recentReleases],
   );
-  const openReleaseDialog = (preferredTab?: "current" | "deploy" | "history") => {
+  const openReleaseDialog = (
+    preferredTab?: "current" | "deploy" | "history",
+    resolveDetailFocus?: () => HTMLButtonElement | null,
+  ) => {
     const resolvedTab =
       preferredTab ??
       (readyToReleaseItems.length === 0 &&
@@ -1868,7 +1952,11 @@ export function VibeBoardPage({
       (failedDeployCount > 0 || activeDeployCount > 0)
         ? "deploy"
         : "current");
+    releaseFocusCleanupRef.current?.();
+    releaseFocusCleanupRef.current = null;
+    releaseDetailFocusRef.current = resolveDetailFocus ?? null;
     setReleaseInitialTab(resolvedTab);
+    setDetailMobileLayoutAtReleaseOpen(mobileLayout);
     setReleaseOpen(true);
   };
   const releaseApproval = board?.releaseApproval ?? "manual";
@@ -1958,16 +2046,24 @@ export function VibeBoardPage({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background">
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden max-md:pb-safe">
+    <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background max-md:pb-safe">
+      <div
+        data-slot="vibe-board-scrollport"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto"
+      >
         {/* Top bar */}
-        <header className="flex flex-col gap-2 border-b border-border/80 bg-card/40 px-3 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-3 md:px-5 md:py-3">
-          <div className="flex min-w-0 items-center justify-between gap-2 md:justify-start">
+        <header
+          ref={boardHeaderRef}
+          tabIndex={-1}
+          className="flex flex-col gap-2 border-b border-border/80 bg-card/40 px-3 py-2 max-md:pt-[max(env(safe-area-inset-top),0.5rem)] md:flex-row md:flex-wrap md:items-center md:justify-between md:gap-3 md:px-5 md:py-3"
+        >
+          <div className="flex min-w-0 flex-col gap-2 md:flex-row md:items-center">
             <div className="flex min-w-0 items-center gap-1.5 md:gap-2.5">
-              <SidebarTrigger className="shrink-0 md:hidden" aria-label="Toggle sidebar" />
+              <SidebarTrigger className="size-11 shrink-0 md:hidden" aria-label="Toggle sidebar" />
               <Link
                 to={"/vibe" as never}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground max-md:min-h-8 md:px-2"
+                aria-label="Projects"
+                className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-lg px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:min-h-0 md:min-w-0 md:px-2"
               >
                 <ArrowLeftIcon className="size-3.5" />
                 <span className="max-sm:hidden">Projects</span>
@@ -1981,10 +2077,9 @@ export function VibeBoardPage({
                   className="size-4 shrink-0"
                 />
               ) : null}
-              <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight text-foreground">
+              <h1 className="min-w-0 wrap-anywhere text-base font-semibold tracking-tight text-foreground md:text-sm">
                 {project?.title ?? "Vibe board"}
               </h1>
-              {board ? <VibeBoardStatusBadge status={displayStatus} /> : null}
               {snapshot ? (
                 <span className="hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground lg:inline-flex">
                   {snapshot.usesWorktrees ? (
@@ -2002,13 +2097,16 @@ export function VibeBoardPage({
               ) : null}
             </div>
             {board ? (
-              <div className="flex shrink-0 items-center gap-1.5 md:hidden">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <div className="mr-auto shrink-0 md:mr-0">
+                  <VibeBoardStatusBadge status={displayStatus} />
+                </div>
                 <Button
                   type="button"
                   size="xs"
                   variant={isSchedulerEnabled ? "outline" : "default"}
                   aria-label={isSchedulerEnabled ? "Pause Vibe board" : "Resume Vibe board"}
-                  className="h-8 px-2.5 text-xs"
+                  className="h-11 px-3 text-xs md:hidden"
                   onClick={() =>
                     void updateBoard({
                       environmentId,
@@ -2026,7 +2124,7 @@ export function VibeBoardPage({
                 <Button
                   type="button"
                   size="xs"
-                  className="h-8 px-2.5 text-xs"
+                  className="h-11 px-3 text-xs md:hidden"
                   onClick={() => setCreateOpen(true)}
                 >
                   <PlusIcon className="size-3.5" />
@@ -2037,9 +2135,8 @@ export function VibeBoardPage({
           </div>
 
           {board ? (
-            <div className="flex items-center gap-1.5 max-md:justify-between md:flex-wrap md:gap-2">
-              {/* Mobile fixed, non-scrolling compact action strip (zero horizontal rubber-banding) */}
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 md:hidden">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <div className="contents md:hidden">
                 {snapshot?.usesWorktrees ? (
                   <Button
                     type="button"
@@ -2050,7 +2147,7 @@ export function VibeBoardPage({
                         : "outline"
                     }
                     className={cn(
-                      "h-8 shrink-0 px-2.5 text-xs",
+                      "h-11 shrink-0 px-2.5 text-xs",
                       failedDeployCount > 0
                         ? "border-rose-500/40 bg-rose-500/12 text-rose-800 dark:text-rose-200"
                         : readyToReleaseItems.length > 0 &&
@@ -2082,7 +2179,7 @@ export function VibeBoardPage({
                     size="xs"
                     variant={activeTagFilterCount > 0 ? "secondary" : "outline"}
                     className={cn(
-                      "h-8 shrink-0 px-2.5 text-xs",
+                      "h-11 shrink-0 px-2.5 text-xs",
                       activeTagFilterCount > 0 && "border-primary/40 bg-primary/12 text-primary",
                     )}
                     onClick={() => setMobileTagFilterOpen(true)}
@@ -2096,25 +2193,6 @@ export function VibeBoardPage({
                     ) : null}
                   </Button>
                 ) : null}
-
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
-                  className="h-8 min-w-0 flex-1 justify-center px-2.5 text-xs"
-                  aria-expanded={mobileModelsOpen}
-                  onClick={() => setMobileModelsOpen((prev) => !prev)}
-                >
-                  <SlidersHorizontalIcon className="size-3.5 shrink-0" />
-                  <span className="truncate">
-                    {board.maxConcurrentAgents}× · {board.targetGrade}
-                  </span>
-                  {dirtyRoleCount > 0 ? (
-                    <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">
-                      {dirtyRoleCount}
-                    </span>
-                  ) : null}
-                </Button>
               </div>
 
               {/* Desktop inline concurrency & target grade selectors */}
@@ -2194,34 +2272,61 @@ export function VibeBoardPage({
 
               <div className="mx-0.5 hidden h-5 w-px bg-border/80 md:block" />
 
-              {untaggedItemCount > 0 ? (
-                <Tooltip>
-                  <TooltipTrigger
-                    render={
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        variant="outline"
-                        disabled={autoTaggingBoard || autoTagRunning}
-                        aria-label={
-                          autoTagRunning
-                            ? "Auto-apply tags is already running"
-                            : "Auto-apply tags to untagged items"
-                        }
-                        className="h-8 w-8 shrink-0 text-primary"
-                        onClick={() => void handleAutoTagBoard()}
-                      />
-                    }
-                  >
-                    <SparklesIcon className="size-3.5" />
-                  </TooltipTrigger>
-                  <TooltipPopup>
-                    {autoTagRunning
-                      ? "Auto-apply is already running…"
-                      : `Auto-apply tags (${untaggedItemCount} untagged)`}
-                  </TooltipPopup>
-                </Tooltip>
-              ) : null}
+              <div
+                className={cn(
+                  "flex shrink-0 items-center gap-2",
+                  untaggedItemCount === 0 && "md:hidden",
+                )}
+              >
+                <Button
+                  type="button"
+                  size="xs"
+                  variant={mobileModelsOpen || dirtyRoleCount > 0 ? "secondary" : "outline"}
+                  className="h-11 shrink-0 px-2.5 text-xs md:hidden"
+                  aria-label="Models and board settings"
+                  aria-expanded={mobileModelsOpen}
+                  aria-controls="vibe-board-model-settings"
+                  onClick={() => setMobileModelsOpen((prev) => !prev)}
+                >
+                  <SlidersHorizontalIcon className="size-3.5 shrink-0" />
+                  <span>
+                    {board.maxConcurrentAgents}× · {board.targetGrade}
+                  </span>
+                  {dirtyRoleCount > 0 ? (
+                    <span className="rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground">
+                      {dirtyRoleCount}
+                    </span>
+                  ) : null}
+                </Button>
+                {untaggedItemCount > 0 ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="icon-sm"
+                          variant="outline"
+                          disabled={autoTaggingBoard || autoTagRunning}
+                          aria-label={
+                            autoTagRunning
+                              ? "Auto-apply tags is already running"
+                              : "Auto-apply tags to untagged items"
+                          }
+                          className="size-11 shrink-0 text-primary md:size-8 pointer-coarse:size-11"
+                          onClick={() => void handleAutoTagBoard()}
+                        />
+                      }
+                    >
+                      <SparklesIcon className="size-3.5" />
+                    </TooltipTrigger>
+                    <TooltipPopup>
+                      {autoTagRunning
+                        ? "Auto-apply is already running…"
+                        : `Auto-apply tags (${untaggedItemCount} untagged)`}
+                    </TooltipPopup>
+                  </Tooltip>
+                ) : null}
+              </div>
 
               {snapshot?.usesWorktrees ? (
                 <Button
@@ -2304,9 +2409,10 @@ export function VibeBoardPage({
         {/* Role model configuration bar + live provider usage strip */}
         {board ? (
           <div
+            id="vibe-board-model-settings"
             className={cn(
-              "flex flex-col gap-2.5 border-b border-border/70 bg-muted/20 px-3 py-2.5 md:px-5",
-              !mobileModelsOpen && dirtyRoleCount === 0 && "max-md:hidden",
+              "flex min-w-0 flex-col gap-2.5 border-b border-border/70 bg-muted/20 px-3 py-2.5 max-h-[32dvh] shrink-0 overflow-y-auto md:max-h-[min(40dvh,max(12rem,calc(100dvh-30rem)))] md:px-5",
+              !mobileModelsOpen && "max-md:hidden",
             )}
           >
             {/* Mobile board concurrency & target grade controls inside the collapsible drawer */}
@@ -2336,7 +2442,7 @@ export function VibeBoardPage({
                 <SelectTrigger
                   size="sm"
                   aria-label="Concurrent agents"
-                  className="h-9 w-full text-xs"
+                  className="min-h-11 w-full min-w-0 text-base sm:min-h-11 sm:text-base"
                 >
                   {board.maxConcurrentAgents} {board.maxConcurrentAgents === 1 ? "agent" : "agents"}
                 </SelectTrigger>
@@ -2366,7 +2472,11 @@ export function VibeBoardPage({
                   }
                 }}
               >
-                <SelectTrigger size="sm" aria-label="Target grade" className="h-9 w-full text-xs">
+                <SelectTrigger
+                  size="sm"
+                  aria-label="Target grade"
+                  className="min-h-11 w-full min-w-0 text-base sm:min-h-11 sm:text-base"
+                >
                   Target {board.targetGrade}
                 </SelectTrigger>
                 <SelectPopup>
@@ -2388,7 +2498,7 @@ export function VibeBoardPage({
                     input: { projectId, autoDequeue: !autoDequeue },
                   })
                 }
-                className="col-span-2 flex h-9 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
+                className="col-span-2 flex min-h-11 items-center justify-between rounded-lg border border-border/80 bg-background/80 px-3 text-xs"
               >
                 <span className="font-medium text-foreground">Auto-dequeue queue</span>
                 <span
@@ -2408,7 +2518,7 @@ export function VibeBoardPage({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {rolePresets.length > 0 ? (
-                    <div className="flex items-center gap-1 overflow-x-auto max-md:flex-nowrap max-md:[scrollbar-width:none] max-md:[&::-webkit-scrollbar]:hidden">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
                       <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
                         Presets
                       </span>
@@ -2455,6 +2565,7 @@ export function VibeBoardPage({
                                   }}
                                   className={cn(
                                     "inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors",
+                                    touchTargetClass,
                                     matches
                                       ? "border-primary/60 bg-primary/12 text-foreground"
                                       : "border-border/75 bg-background/75 text-muted-foreground hover:border-border hover:text-foreground",
@@ -2476,6 +2587,7 @@ export function VibeBoardPage({
 
                   {envProviders.length > 0 ? (
                     <ProviderUsageBar
+                      triggerClassName={touchTargetClass}
                       environmentId={environmentId}
                       providers={envProviders}
                       activities={[]}
@@ -2489,7 +2601,7 @@ export function VibeBoardPage({
                 </div>
 
                 {dirtyRoleCount > 0 ? (
-                  <div className="flex shrink-0 items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
+                  <div className="flex max-w-full flex-wrap items-center gap-1.5 rounded-xl border border-primary/35 bg-primary/10 px-2.5 py-1 text-xs">
                     <span className="font-medium text-foreground">
                       {dirtyRoleCount === 1
                         ? "1 role modified"
@@ -2500,6 +2612,7 @@ export function VibeBoardPage({
                       size="xs"
                       variant="ghost"
                       disabled={applyingModels}
+                      touchTarget
                       className="h-6 px-2 text-[11px]"
                       onClick={() => {
                         setDraftBuilder(undefined);
@@ -2516,6 +2629,7 @@ export function VibeBoardPage({
                       type="button"
                       size="xs"
                       disabled={applyingModels}
+                      touchTarget
                       className="h-6 px-2.5 text-[11px]"
                       onClick={() =>
                         void applyModelChanges({
@@ -2735,20 +2849,24 @@ export function VibeBoardPage({
           );
           if (!priorityBlocker) return null;
           return (
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-950 dark:text-rose-100 md:px-5">
-              <div className="flex min-w-0 items-center gap-2">
-                <AlertTriangleIcon className="size-4 shrink-0 text-rose-600 dark:text-rose-400" />
-                <span className="truncate font-medium">
-                  Priority merge blocker on &ldquo;{priorityBlocker.title}&rdquo; — other board work
-                  is paused until resolved.
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-950 dark:text-rose-100 md:px-5">
+              <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-2">
+                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <span className="font-medium">
+                    Other board work is paused until the blocker is resolved.
+                  </span>
+                  <span className="truncate" title={priorityBlocker.title}>
+                    Priority merge blocker · {priorityBlocker.title}
+                  </span>
+                </div>
               </div>
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
-                className="border-rose-500/40 bg-background/80 text-xs"
-                onClick={() => setSelectedItemId(priorityBlocker.itemId)}
+                className="border-rose-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={(event) => openItem(priorityBlocker.itemId, event.currentTarget)}
               >
                 Inspect blocker
               </Button>
@@ -2758,28 +2876,36 @@ export function VibeBoardPage({
 
         {/* Actionable release bar when passed worktree items await approval */}
         {snapshot?.usesWorktrees && readyToReleaseItems.length > 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-100 md:px-5">
-            <div className="flex min-w-0 items-center gap-2">
-              <RocketIcon className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              <span className="truncate font-medium">
-                {readyToReleaseItems.length === 1
-                  ? `"${readyToReleaseItems[0]?.title}" passed review and is ready to ship.`
-                  : `${readyToReleaseItems.length} items passed review and are ready to ship.`}
-              </span>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-950 dark:text-emerald-100 md:px-5">
+            <div className="flex min-w-0 flex-[1_1_24rem] items-start gap-2 md:items-center">
+              <RocketIcon className="mt-0.5 size-4 shrink-0 text-emerald-600 md:mt-0 dark:text-emerald-400" />
+              <div className="flex min-w-0 flex-col gap-0.5 md:flex-row md:items-center md:gap-2">
+                <span className="shrink-0 font-medium">
+                  {readyToReleaseItems.length === 1
+                    ? "Passed review and ready to ship."
+                    : `${readyToReleaseItems.length} items passed review and are ready to ship.`}
+                </span>
+                {readyToReleaseItems.length === 1 ? (
+                  <span className="min-w-0 truncate" title={readyToReleaseItems[0]?.title}>
+                    {readyToReleaseItems[0]?.title}
+                  </span>
+                ) : null}
+              </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
-                className="border-emerald-500/40 bg-background/80 text-xs"
-                onClick={() => setReleaseOpen(true)}
+                className="border-emerald-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={() => openReleaseDialog("current")}
               >
                 Review changes
               </Button>
               <Button
                 type="button"
                 size="xs"
+                className="max-md:min-h-11 pointer-coarse:min-h-11"
                 disabled={quickShipping}
                 onClick={() => void handleQuickShipAll()}
               >
@@ -2792,22 +2918,28 @@ export function VibeBoardPage({
 
         {/* Actionable board alert banner when items are paused on usage limits or errors */}
         {leadAttention?.attention ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 md:px-5">
-            <div className="flex min-w-0 items-center gap-2">
-              <AlertTriangleIcon className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span className="truncate font-medium">
-                {columns.needsYou.length === 1
-                  ? `${leadAttention.title}: ${leadAttention.attention.message}`
-                  : `${columns.needsYou.length} items need attention — ${leadAttention.title}: ${leadAttention.attention.message}`}
-              </span>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200 md:px-5">
+            <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-2">
+              <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="wrap-anywhere font-medium">{leadAttention.attention.message}</span>
+                <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                  {columns.needsYou.length > 1 ? (
+                    <span className="shrink-0">{columns.needsYou.length} items need attention</span>
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate" title={leadAttention.title}>
+                    {leadAttention.title}
+                  </span>
+                </div>
+              </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <Button
                 type="button"
                 size="xs"
                 variant="outline"
-                className="border-amber-500/40 bg-background/80 text-xs"
-                onClick={() => setSelectedItemId(leadAttention.itemId)}
+                className="border-amber-500/40 bg-background/80 text-xs max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={(event) => openItem(leadAttention.itemId, event.currentTarget)}
               >
                 Inspect item
               </Button>
@@ -2835,7 +2967,30 @@ export function VibeBoardPage({
           <div
             role="tablist"
             aria-label="Board columns"
-            className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border/80 bg-background px-3 py-2 md:hidden"
+            onKeyDown={(event) => {
+              const keys = mobileColumnTabs.map((tab) => tab.key);
+              const current = keys.indexOf(effectiveMobileColumn);
+              let next: MobileColumnKey | undefined;
+              switch (event.key) {
+                case "ArrowRight":
+                case "ArrowLeft": {
+                  const direction = event.key === "ArrowRight" ? 1 : -1;
+                  next = keys[(current + direction + keys.length) % keys.length];
+                  break;
+                }
+                case "Home":
+                  next = keys[0];
+                  break;
+                case "End":
+                  next = keys.at(-1);
+                  break;
+              }
+              if (!next) return;
+              event.preventDefault();
+              setMobileColumn(next);
+              document.getElementById(`${columnId}-tab-${next}`)?.focus();
+            }}
+            className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/80 bg-background px-3 py-2 md:hidden"
           >
             {mobileColumnTabs.map((tab) => {
               const active = effectiveMobileColumn === tab.key;
@@ -2844,10 +2999,13 @@ export function VibeBoardPage({
                   key={tab.key}
                   type="button"
                   role="tab"
+                  id={`${columnId}-tab-${tab.key}`}
                   aria-selected={active}
+                  aria-controls={`${columnId}-panel-${tab.key}`}
+                  tabIndex={active ? 0 : -1}
                   onClick={() => setMobileColumn(tab.key)}
                   className={cn(
-                    "inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
+                    "inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors",
                     active
                       ? tab.warn
                         ? "bg-amber-500/20 text-amber-700 dark:text-amber-300"
@@ -2877,23 +3035,29 @@ export function VibeBoardPage({
           onDragCancel={() => setDraggingItemId(null)}
           onDragEnd={handleBoardDragEnd}
         >
-          <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto bg-muted/[0.14] max-md:p-0 dark:bg-background md:gap-4 md:p-5">
+          <div className="flex min-h-0 min-w-0 flex-1 gap-3 bg-muted/[0.14] max-md:flex-[1_0_auto] max-md:p-0 md:min-h-64 md:overflow-x-auto dark:bg-background md:gap-4 md:p-5">
             {!snapshot ? (
               boardLoadError ? (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center">
                   <div className="flex size-10 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400">
                     <AlertTriangleIcon className="size-5" />
                   </div>
-                  <div className="max-w-md space-y-1">
+                  <div className="w-full min-w-0 max-w-md space-y-1">
                     <p className="text-sm font-semibold text-foreground">
                       Could not load Vibe board
                     </p>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
+                    <p className="wrap-anywhere text-xs leading-relaxed text-muted-foreground">
                       {boardLoadError}. If this project is hosted on another computer, make sure
                       Solla Code on that machine is updated and connected.
                     </p>
                   </div>
-                  <Button type="button" size="sm" variant="outline" onClick={() => refreshBoard()}>
+                  <Button
+                    touchTarget
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => refreshBoard()}
+                  >
                     <RotateCcwIcon className="size-3.5" />
                     Retry
                   </Button>
@@ -2908,6 +3072,7 @@ export function VibeBoardPage({
                 {/* Queue column (sortable + droppable target for active items) */}
                 <QueueDropColumn
                   hidden={effectiveMobileColumn !== "queue"}
+                  panelProps={columnPanelProps("queue")}
                   draggingActiveItem={draggingActiveItem}
                   header={
                     <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
@@ -2984,7 +3149,7 @@ export function VibeBoardPage({
                             input: { projectId, autoDequeue: true },
                           })
                         }
-                        className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
+                        className="min-h-11 min-w-11 shrink-0 font-semibold text-amber-800 underline underline-offset-2 dark:text-amber-200"
                       >
                         Auto
                       </button>
@@ -3073,7 +3238,7 @@ export function VibeBoardPage({
                           latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                           tagStyles={board?.tagStyles}
                           selected={selectedItemId === item.itemId}
-                          onSelect={() => setSelectedItemId(item.itemId)}
+                          onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                           onStart={
                             !autoDequeue ? () => void handleStartQueuedItem(item) : undefined
                           }
@@ -3105,6 +3270,7 @@ export function VibeBoardPage({
                 {/* Needs you column (only when non-empty) */}
                 {columns.needsYou.length > 0 ? (
                   <div
+                    {...columnPanelProps("needs-you")}
                     className={cn(
                       "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-amber-500/35 md:bg-amber-500/[0.04] md:shadow-2xs",
                       effectiveMobileColumn !== "needs-you" && "max-md:hidden",
@@ -3121,7 +3287,7 @@ export function VibeBoardPage({
                         </span>
                       </div>
                     </div>
-                    <div className={COLUMN_SCROLL_CLASS}>
+                    <div className={COLUMN_BODY_CLASS}>
                       {columns.needsYou.map((item) => (
                         <DraggableActiveCard
                           key={item.itemId}
@@ -3130,7 +3296,7 @@ export function VibeBoardPage({
                           latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                           tagStyles={board?.tagStyles}
                           selected={selectedItemId === item.itemId}
-                          onSelect={() => setSelectedItemId(item.itemId)}
+                          onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                           mobileActions={[
                             {
                               id: "accept-done",
@@ -3148,6 +3314,7 @@ export function VibeBoardPage({
                 {/* In progress (draggable back to Queue; droppable from Queue to start manually) */}
                 <InProgressDropColumn
                   hidden={effectiveMobileColumn !== "in-progress"}
+                  panelProps={columnPanelProps("in-progress")}
                   draggingQueuedItem={draggingQueuedItem}
                   header={
                     <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
@@ -3171,7 +3338,7 @@ export function VibeBoardPage({
                       latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                       tagStyles={board?.tagStyles}
                       selected={selectedItemId === item.itemId}
-                      onSelect={() => setSelectedItemId(item.itemId)}
+                      onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                       mobileActions={[
                         {
                           id: "return-queue",
@@ -3210,6 +3377,7 @@ export function VibeBoardPage({
 
                 {/* In review (draggable back to Queue) */}
                 <div
+                  {...columnPanelProps("in-review")}
                   className={cn(
                     "flex min-w-0 flex-1 flex-col md:min-w-[15rem] md:rounded-2xl md:border md:border-border/75 md:bg-card/60 md:shadow-2xs md:dark:bg-card/45",
                     effectiveMobileColumn !== "in-review" && "max-md:hidden",
@@ -3226,7 +3394,7 @@ export function VibeBoardPage({
                       </span>
                     </div>
                   </div>
-                  <div className={COLUMN_SCROLL_CLASS}>
+                  <div className={COLUMN_BODY_CLASS}>
                     {columns.inReview.map((item) => (
                       <DraggableActiveCard
                         key={item.itemId}
@@ -3235,7 +3403,7 @@ export function VibeBoardPage({
                         latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                         tagStyles={board?.tagStyles}
                         selected={selectedItemId === item.itemId}
-                        onSelect={() => setSelectedItemId(item.itemId)}
+                        onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                         mobileActions={[
                           {
                             id: "return-queue",
@@ -3270,6 +3438,7 @@ export function VibeBoardPage({
                 {/* Done (also droppable to accept an in-progress / in-review / needs-you item as-is) */}
                 <DoneDropColumn
                   hidden={effectiveMobileColumn !== "done"}
+                  panelProps={columnPanelProps("done")}
                   draggingAcceptableItem={draggingAcceptableItem}
                   header={
                     <div className="hidden items-center justify-between gap-2 border-b border-border/70 px-3.5 py-2.5 md:flex">
@@ -3321,7 +3490,7 @@ export function VibeBoardPage({
                           </Tooltip>
                           <button
                             type="button"
-                            onClick={() => setReleaseOpen(true)}
+                            onClick={() => openReleaseDialog("current")}
                             title="Configure target merge branch and ship Release"
                             className="inline-flex h-5 max-w-[7rem] items-center gap-1 rounded-full border border-border/75 bg-background/70 px-2 font-mono text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
                           >
@@ -3343,7 +3512,7 @@ export function VibeBoardPage({
                       latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                       tagStyles={board?.tagStyles}
                       selected={selectedItemId === item.itemId}
-                      onSelect={() => setSelectedItemId(item.itemId)}
+                      onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                     />
                   ))}
                   {columns.done.length === 0 ? (
@@ -3366,7 +3535,7 @@ export function VibeBoardPage({
                       <button
                         type="button"
                         onClick={() => setShowShippedArchive((prev) => !prev)}
-                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+                        className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[11px] max-md:min-h-11 pointer-coarse:min-h-11 font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
                       >
                         <span className="inline-flex items-center gap-1.5">
                           <RocketIcon className="size-3 text-emerald-600 dark:text-emerald-400" />
@@ -3384,7 +3553,7 @@ export function VibeBoardPage({
                               latestReview={reviewsByItem.get(item.itemId)?.at(-1)}
                               tagStyles={board?.tagStyles}
                               selected={selectedItemId === item.itemId}
-                              onSelect={() => setSelectedItemId(item.itemId)}
+                              onSelect={(event) => openItem(item.itemId, event.currentTarget)}
                             />
                           ))}
                         </div>
@@ -3408,7 +3577,13 @@ export function VibeBoardPage({
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
           tagStyles={board?.tagStyles}
           autoTagRunning={autoTagRunning}
-          onOpenRelease={() => setReleaseOpen(true)}
+          mobileLayoutOverride={releaseOpen ? detailMobileLayoutAtReleaseOpen : undefined}
+          onOpenRelease={(resolveTarget) => openReleaseDialog("current", resolveTarget)}
+          returnFocus={() =>
+            detailTriggerRef.current?.isConnected
+              ? detailTriggerRef.current
+              : boardHeaderRef.current
+          }
           onClose={() => setSelectedItemId(null)}
         />
       ) : null}
@@ -3418,6 +3593,7 @@ export function VibeBoardPage({
           open={releaseOpen}
           initialTab={releaseInitialTab}
           onOpenChange={setReleaseOpen}
+          onCloseComplete={handleReleaseCloseComplete}
           environmentId={environmentId}
           projectId={projectId}
           projectTitle={project?.title ?? "Vibe board"}
@@ -3434,7 +3610,7 @@ export function VibeBoardPage({
           envProviders={envProviders}
           environmentSettings={environmentSettings}
           tagStyles={board?.tagStyles}
-          onInspectItem={(itemId) => setSelectedItemId(itemId)}
+          onInspectItem={openItem}
           onOpenThread={(threadId) =>
             void navigate({
               to: "/$environmentId/$threadId",
@@ -3448,7 +3624,7 @@ export function VibeBoardPage({
         open={pendingDoneDropItem !== null}
         onOpenChange={(open) => !open && setPendingDoneDropItem(null)}
       >
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-md" closeButtonTouchTarget>
           {(() => {
             const targetItem = pendingDoneDropItem;
             if (!targetItem) return null;
@@ -3463,9 +3639,11 @@ export function VibeBoardPage({
             return (
               <>
                 <DialogHeader>
-                  <DialogTitle className="flex items-center gap-2 text-base">
-                    <AlertTriangleIcon className="size-4 text-amber-500" />
-                    Accept &ldquo;{targetItem.title}&rdquo;?
+                  <DialogTitle className="flex items-start gap-2 pr-8 text-base">
+                    <AlertTriangleIcon className="size-4 shrink-0 text-amber-500" />
+                    <span className="min-w-0 wrap-anywhere">
+                      Accept &ldquo;{targetItem.title}&rdquo;?
+                    </span>
                   </DialogTitle>
                   <DialogDescription className="text-xs leading-relaxed">
                     {hasInProgressWork || willResetWorktree
@@ -3481,6 +3659,7 @@ export function VibeBoardPage({
                 </DialogHeader>
                 <DialogFooter>
                   <Button
+                    touchTarget
                     type="button"
                     size="sm"
                     variant="ghost"
@@ -3490,6 +3669,7 @@ export function VibeBoardPage({
                     Cancel
                   </Button>
                   <Button
+                    touchTarget
                     type="button"
                     size="sm"
                     disabled={acceptingDoneDrop}
@@ -3542,7 +3722,7 @@ export function VibeBoardPage({
       </Dialog>
 
       <Dialog open={customAgentsOpen} onOpenChange={setCustomAgentsOpen}>
-        <DialogContent className="sm:max-w-xs">
+        <DialogContent className="sm:max-w-xs" closeButtonTouchTarget>
           <DialogHeader>
             <DialogTitle className="text-base">Custom concurrent agents</DialogTitle>
             <DialogDescription className="text-xs">
@@ -3553,6 +3733,7 @@ export function VibeBoardPage({
           <DialogPanel className="flex flex-col gap-2">
             <Input
               type="number"
+              className="sm:max-md:[&_input]:h-11 sm:max-md:[&_input]:text-base"
               inputMode="numeric"
               min={1}
               max={VIBE_MAX_CONCURRENT_AGENTS_PER_BOARD}
@@ -3589,10 +3770,16 @@ export function VibeBoardPage({
             ) : null}
           </DialogPanel>
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => setCustomAgentsOpen(false)}>
+            <Button
+              touchTarget
+              type="button"
+              variant="ghost"
+              onClick={() => setCustomAgentsOpen(false)}
+            >
               Cancel
             </Button>
             <Button
+              touchTarget
               type="button"
               onClick={() => {
                 const parsed = Number.parseInt(customAgentsInput.trim(), 10);
@@ -3668,6 +3855,7 @@ export function VibeBoardPage({
         <DialogContent
           focusPopupOnOpen
           className="max-w-lg"
+          closeButtonTouchTarget
           onPaste={handleCreateDialogPaste}
           onDragOver={(event) => {
             if (Array.from(event.dataTransfer.types).includes("Files")) {
@@ -3677,9 +3865,9 @@ export function VibeBoardPage({
           onDrop={handleCreateDialogDrop}
         >
           <DialogHeader>
-            <div className="flex items-center justify-between gap-2 pr-8">
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
               <div className="flex items-center gap-2">
-                <span className="inline-flex size-7 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
+                <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg border border-primary/25 bg-primary/10 text-primary">
                   <SparklesIcon className="size-3.5" />
                 </span>
                 <DialogTitle>New Vibe request</DialogTitle>
@@ -3687,7 +3875,7 @@ export function VibeBoardPage({
               <div
                 role="tablist"
                 aria-label="New request mode"
-                className="inline-flex rounded-lg border border-border/80 bg-muted/50 p-0.5 text-xs"
+                className="inline-flex max-w-full flex-wrap rounded-lg border border-border/80 bg-muted/50 p-0.5 text-xs"
                 onKeyDown={(event) => {
                   let nextMode: "auto" | "manual" | null = null;
                   if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
@@ -3719,7 +3907,7 @@ export function VibeBoardPage({
                     setCreateError(null);
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
+                    "inline-flex min-h-11 items-center gap-1 rounded-md px-2.5 py-1 font-medium md:pointer-fine:min-h-0 transition-colors",
                     createMode === "auto"
                       ? "bg-background text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -3741,7 +3929,7 @@ export function VibeBoardPage({
                     setCreateError(null);
                   }}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors",
+                    "inline-flex min-h-11 items-center gap-1 rounded-md px-2.5 py-1 font-medium md:pointer-fine:min-h-0 transition-colors",
                     createMode === "manual"
                       ? "bg-background text-foreground shadow-2xs"
                       : "text-muted-foreground hover:text-foreground",
@@ -3752,7 +3940,7 @@ export function VibeBoardPage({
                 </button>
               </div>
             </div>
-            <DialogDescription>
+            <DialogDescription className="max-md:in-[[data-keyboard-open=true]]:hidden">
               {createMode === "auto"
                 ? "Drop a quick bug report, tweak, or screenshots (⌘V). An agent routes it to the right active thread/item or creates a new card with the right tags."
                 : "Add a structured task to the queue. The Builder implements it in its own chat, then an independent Reviewer grades the work before landing."}
@@ -3782,7 +3970,7 @@ export function VibeBoardPage({
                         Remembered for this project
                       </span>
                     </div>
-                    <div className="flex min-w-0 items-center gap-1.5">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                       <ProviderModelPicker
                         activeInstanceId={effectiveAutoIntakeSelection.instanceId}
                         model={effectiveAutoIntakeSelection.model}
@@ -3790,7 +3978,7 @@ export function VibeBoardPage({
                         instanceEntries={instanceEntries}
                         modelOptionsByInstance={autoIntakeModelOptionsByInstance}
                         triggerVariant="outline"
-                        triggerClassName="h-9 min-w-0 flex-1 max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                        triggerClassName="h-9 max-md:min-h-11 pointer-coarse:min-h-11 min-w-0 flex-[1_1_8rem] max-w-none bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         triggerAriaLabel="Auto-route model"
                         onSwitchProviderAccount={accountSwitch.requestProviderAccountSwitch}
                         onInstanceModelChange={(instanceId: ProviderInstanceId, model: string) => {
@@ -3811,7 +3999,7 @@ export function VibeBoardPage({
                         modelOptions={effectiveAutoIntakeSelection.options}
                         allowPromptInjectedEffort={false}
                         triggerVariant="outline"
-                        triggerClassName="h-9 shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
+                        triggerClassName="h-9 max-md:min-h-11 pointer-coarse:min-h-11 max-w-full shrink-0 bg-background/80 text-xs text-foreground/90 hover:text-foreground"
                         onModelOptionsChange={(nextOptions) => {
                           updateAutoIntakeModel(
                             createModelSelection(
@@ -3823,6 +4011,7 @@ export function VibeBoardPage({
                         }}
                       />
                       <ProviderAccountSwitcher
+                        triggerClassName={touchTargetClass}
                         providers={envProviders}
                         activeInstanceId={effectiveAutoIntakeSelection.instanceId}
                         activeSwitch={accountSwitch.providerAccountSwitch}
@@ -3917,7 +4106,7 @@ export function VibeBoardPage({
                       <SelectTrigger
                         size="sm"
                         aria-label="New item type"
-                        className="w-full text-xs"
+                        className="w-full min-w-0 text-base sm:text-xs max-md:min-h-11 max-md:text-base pointer-coarse:min-h-11 pointer-coarse:text-base"
                       >
                         {newItemType ? VIBE_ITEM_TYPE_META[newItemType].label : "None"}
                       </SelectTrigger>
@@ -3944,7 +4133,7 @@ export function VibeBoardPage({
                       <SelectTrigger
                         size="sm"
                         aria-label="New item priority"
-                        className="w-full text-xs"
+                        className="w-full min-w-0 text-base sm:text-xs max-md:min-h-11 max-md:text-base pointer-coarse:min-h-11 pointer-coarse:text-base"
                       >
                         {newPriority ? VIBE_PRIORITY_META[newPriority].label : "None"}
                       </SelectTrigger>
@@ -3995,18 +4184,18 @@ export function VibeBoardPage({
                       <span
                         key={tag}
                         className={cn(
-                          "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                          "inline-flex min-w-0 max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium",
                           vibeCustomTagClassName(tag),
                         )}
                       >
-                        {tag}
+                        <span className="min-w-0 truncate">{tag}</span>
                         <button
                           type="button"
                           aria-label={`Remove tag ${tag}`}
                           onClick={() =>
                             setNewTags((prev) => prev.filter((entry) => entry !== tag))
                           }
-                          className="rounded-full p-0.5 opacity-70 hover:opacity-100"
+                          className="grid size-11 shrink-0 place-items-center rounded-full opacity-70 hover:opacity-100 md:pointer-fine:size-4"
                         >
                           <XIcon className="size-2.5" />
                         </button>
@@ -4014,6 +4203,7 @@ export function VibeBoardPage({
                     ))}
                     {newTags.length < VIBE_MAX_TAGS_PER_ITEM ? (
                       <input
+                        ref={keepFocusedTagInputVisible}
                         type="text"
                         value={newTagDraft}
                         onChange={(event) => setNewTagDraft(event.target.value)}
@@ -4028,7 +4218,7 @@ export function VibeBoardPage({
                         }}
                         placeholder="+ Add tag (Enter)"
                         aria-label="Add tag"
-                        className="h-7 min-w-28 flex-1 rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                        className="h-11 min-w-0 max-w-full flex-[1_1_10rem] rounded-lg border border-dashed border-border/80 bg-transparent px-2.5 text-base md:pointer-fine:h-7 md:pointer-fine:text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                       />
                     ) : null}
                   </div>
@@ -4056,6 +4246,7 @@ export function VibeBoardPage({
                   }}
                 />
                 <Button
+                  touchTarget
                   type="button"
                   size="xs"
                   variant="outline"
@@ -4085,7 +4276,7 @@ export function VibeBoardPage({
                         type="button"
                         aria-label={`Remove ${upload.name}`}
                         onClick={() => removeNewAttachment(id)}
-                        className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
+                        className="absolute top-1 right-1 flex size-11 items-center md:pointer-fine:size-5 justify-center rounded-full bg-background/90 text-muted-foreground shadow-xs ring-1 ring-border/70 hover:bg-destructive hover:text-destructive-foreground"
                       >
                         <XIcon className="size-3" />
                       </button>
@@ -4099,7 +4290,7 @@ export function VibeBoardPage({
               )}
             </div>
           </DialogPanel>
-          <DialogFooter className="sm:items-center sm:justify-between">
+          <DialogFooter className="sm:items-center sm:justify-between max-md:in-[[data-keyboard-open=true]]:py-2">
             <span className="hidden text-[11px] text-muted-foreground sm:inline">
               Press{" "}
               <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
@@ -4107,8 +4298,9 @@ export function VibeBoardPage({
               </kbd>{" "}
               {createMode === "auto" ? "to route" : "to queue"}
             </span>
-            <div className="flex flex-col-reverse gap-2 sm:flex-row">
+            <div className="flex flex-col-reverse gap-2 sm:flex-row max-md:in-[[data-keyboard-open=true]]:flex-row max-md:in-[[data-keyboard-open=true]]:justify-end">
               <Button
+                touchTarget
                 type="button"
                 variant="ghost"
                 disabled={creating}
@@ -4118,6 +4310,7 @@ export function VibeBoardPage({
               </Button>
               {createMode === "auto" ? (
                 <Button
+                  touchTarget
                   type="button"
                   disabled={
                     creating || (autoPrompt.trim().length === 0 && newAttachments.length === 0)
@@ -4129,6 +4322,7 @@ export function VibeBoardPage({
                 </Button>
               ) : (
                 <Button
+                  touchTarget
                   type="button"
                   disabled={creating || newTitle.trim().length === 0}
                   onClick={() => void handleCreateItem()}

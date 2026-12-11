@@ -24,6 +24,7 @@ import { deriveProviderUsageSummaries, ProviderUsageAccountMeters } from "./Prov
 import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 
 export interface ProviderAccountSwitcherProps {
+  readonly triggerClassName?: string;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly activeInstanceId: ProviderInstanceId;
   readonly activeSwitch: ProviderAccountSwitchState | null;
@@ -444,6 +445,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
             className={cn(
               "relative flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-full border border-zinc-500 bg-background/80 px-2 text-muted-foreground shadow-xs transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
               open && "bg-muted/70 text-foreground",
+              props.triggerClassName,
             )}
             aria-label={triggerLabel}
             title={triggerLabel}
