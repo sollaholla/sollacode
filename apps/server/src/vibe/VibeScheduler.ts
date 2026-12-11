@@ -3082,6 +3082,7 @@ export const make = Effect.gen(function* () {
       }
       const finalizeLanded = (commit: string) =>
         Effect.gen(function* () {
+          const legacyScope = yield* boards.releaseLegacyScope(board, context);
           const saved = yield* boards
             .withLock(
               store.withTransaction(
@@ -3101,12 +3102,17 @@ export const make = Effect.gen(function* () {
                   };
                   yield* store.saveItem(done);
                   yield* store.deleteDeployHoldsForItem(done.itemId);
-                  const autoDeployQueued = yield* boards.recordReleaseMember(
+                  const recorded = yield* boards.recordReleaseMember(
                     done,
                     { itemId: item.itemId, status: "landed", commit },
                     now,
+                    legacyScope,
                   );
-                  return { done, autoDeployQueued };
+                  const finalDone =
+                    recorded.releaseVersion !== done.releaseVersion
+                      ? { ...done, releaseVersion: recorded.releaseVersion }
+                      : done;
+                  return { done: finalDone, autoDeployQueued: recorded.autoDeployQueued };
                 }),
               ),
             )
@@ -3697,6 +3703,13 @@ export const make = Effect.gen(function* () {
         const promptMessageId = MessageId.make(
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}release:${item.itemId}:${randomSuffix()}`,
         );
+        const versionContext = yield* boards.releaseVersionContext({
+          projectId: item.projectId,
+          item,
+          workspaceRoot: repositoryRoot,
+          targetBranch,
+          context,
+        });
         const prompt = vibeReleaseAgentPrompt({
           item: {
             ...itemBrief(item, board, context),
@@ -3709,7 +3722,9 @@ export const make = Effect.gen(function* () {
           conflictFiles,
           diffStat,
           priorReviews,
-          requestedVersion: item.releaseVersion,
+          requestedVersion: versionContext.requestedVersion,
+          latestShippedVersion: versionContext.latestShippedVersion,
+          suggestedNextVersion: versionContext.suggestedNextVersion,
         });
         const now = yield* nowIso;
         const saved = yield* patchItem(item, (latest, ts) =>

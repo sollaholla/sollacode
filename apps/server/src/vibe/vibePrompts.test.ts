@@ -5,6 +5,7 @@ import {
   vibeAutoIntakePrompt,
   vibeAutoTagPrompt,
   vibeDeployAgentPrompt,
+  vibeReleaseAgentPrompt,
   vibeReviewerFollowUpPrompt,
   vibeReviewerPrompt,
   vibeWorkerRevisionPrompt,
@@ -105,6 +106,61 @@ describe("vibeReviewerPrompt & vibeReviewerFollowUpPrompt", () => {
     });
     expect(prompt).toContain("already passed an earlier review at commit `1111111aaaa`");
     expect(prompt).toContain("git diff 1111111aaaa..HEAD");
+  });
+});
+
+describe("vibeReleaseAgentPrompt", () => {
+  it("passes the latest shipped Vibe release version and suggested next version when no override is requested", () => {
+    const prompt = vibeReleaseAgentPrompt({
+      item: sampleItem,
+      targetBranch: "main",
+      conflictFiles: [],
+      diffStat: "1 file changed, 3 insertions(+)",
+      priorReviews: [],
+      requestedVersion: null,
+      latestShippedVersion: "v0.1.1013",
+      suggestedNextVersion: "v0.1.1014",
+    });
+
+    expect(prompt).toContain('the latest shipped Vibe release on `main` was "v0.1.1013"');
+    expect(prompt).toContain("do not create git tags or bump repository manifests");
+    expect(prompt).toContain('choose a `releaseVersion` strictly newer than "v0.1.1013"');
+    expect(prompt).toContain('(for example, "v0.1.1014"');
+    expect(prompt).toContain('Do not reuse "v0.1.1013" or an older version.');
+  });
+
+  it("falls back to repository inspection guidance when no prior shipped Vibe release version exists", () => {
+    const prompt = vibeReleaseAgentPrompt({
+      item: sampleItem,
+      targetBranch: "main",
+      conflictFiles: [],
+      diffStat: "",
+      priorReviews: [],
+      requestedVersion: null,
+      latestShippedVersion: null,
+      suggestedNextVersion: null,
+    });
+
+    expect(prompt).toContain("inspect the repository's versioning workflow");
+    expect(prompt).not.toContain("latest shipped Vibe release");
+  });
+
+  it("prefers an explicit requestedVersion and safely JSON-encodes untrusted version labels", () => {
+    const prompt = vibeReleaseAgentPrompt({
+      item: sampleItem,
+      targetBranch: "main",
+      conflictFiles: [],
+      diffStat: "",
+      priorReviews: [],
+      requestedVersion: "v2.0.0`evil\n- injected",
+      latestShippedVersion: "v1.9.9\n- prior",
+      suggestedNextVersion: "v1.9.10",
+    });
+
+    expect(prompt).toContain('the user requested release version "v2.0.0`evil\\n- injected"');
+    expect(prompt).toContain('(Latest prior Vibe release on `main` was "v1.9.9\\n- prior".)');
+    expect(prompt).not.toContain("\n- injected");
+    expect(prompt).not.toContain("\n- prior");
   });
 });
 

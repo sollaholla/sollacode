@@ -95,7 +95,7 @@ export const VibeSubmitReleaseDecisionInput = Schema.Struct({
   }),
   releaseVersion: Schema.optional(Schema.NullOr(NonBlank(64))).annotate({
     description:
-      "Release version badge label (e.g. 'v1.2.4' or '0.1.1014') inferred from the repo's release/versioning workflow when verdict='approve'.",
+      "Release version badge label (e.g. 'v1.2.4' or '0.1.1014') inferred from the repo's release/versioning workflow when verdict='approve'. Must advance past any prior shipped Vibe release version on the target branch unless explicitly requested.",
   }),
 });
 export type VibeSubmitReleaseDecisionInput = typeof VibeSubmitReleaseDecisionInput.Type;

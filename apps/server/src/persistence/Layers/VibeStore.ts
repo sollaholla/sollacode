@@ -60,6 +60,7 @@ import {
   type VibeLatestDeployedRelease,
   type VibePendingInterrupt,
   type VibeReleaseRecord,
+  type VibeReleaseVersionRow,
   type VibeReviewRecord,
   type VibeStoreShape,
 } from "../Services/VibeStore.ts";
@@ -772,6 +773,16 @@ const makeVibeStore = Effect.gen(function* () {
     deployStatus: Schema.Literals(["queued", "running"]),
   });
 
+  const ReleaseVersionDbRow = Schema.Struct({
+    releaseId: VibeReleaseId,
+    workspaceRoot: Schema.NullOr(Schema.String),
+    baseBranch: Schema.NullOr(Schema.String),
+    releaseVersion: Schema.String,
+    status: Schema.Literals(["shipping", "shipped"]),
+    createdAt: IsoDateTime,
+    shippedAt: Schema.NullOr(IsoDateTime),
+  });
+
   const listLatestDeployedReleaseRows = SqlSchema.findAll({
     Request: ProjectId,
     Result: LatestDeployedRow,
@@ -878,6 +889,34 @@ const makeVibeStore = Effect.gen(function* () {
       WHERE project_id = ${projectId}
       ORDER BY created_at DESC, release_id DESC
       LIMIT ${limit}
+    `,
+  });
+
+  const listReleaseVersionRows = SqlSchema.findAll({
+    Request: ProjectId,
+    Result: ReleaseVersionDbRow,
+    execute: (projectId) => sql`
+      SELECT
+        release_id AS "releaseId",
+        workspace_root AS "workspaceRoot",
+        base_branch AS "baseBranch",
+        release_version AS "releaseVersion",
+        status,
+        created_at AS "createdAt",
+        shipped_at AS "shippedAt"
+      FROM vibe_releases
+      WHERE project_id = ${projectId}
+        AND status IN ('shipped', 'shipping')
+        AND release_version IS NOT NULL
+        AND TRIM(release_version) != ''
+      ORDER BY
+        julianday(COALESCE(shipped_at, created_at)) DESC,
+        CASE WHEN julianday(COALESCE(shipped_at, created_at)) IS NULL
+          THEN COALESCE(shipped_at, created_at)
+        END DESC,
+        julianday(created_at) DESC,
+        CASE WHEN julianday(created_at) IS NULL THEN created_at END DESC,
+        release_id DESC
     `,
   });
 
@@ -2024,6 +2063,27 @@ const makeVibeStore = Effect.gen(function* () {
       listReleaseRows({ projectId, limit: NonNegativeInt.make(limit) }).pipe(
         Effect.map((rows) => rows.map(toReleaseRecord)),
         Effect.mapError(mapStoreError("VibeStore.listReleases")),
+      ),
+    listReleaseVersions: (projectId) =>
+      listReleaseVersionRows(projectId).pipe(
+        Effect.map((rows) =>
+          rows
+            .map((row): VibeReleaseVersionRow | null => {
+              const releaseVersion = nonEmptyOrNull(row.releaseVersion);
+              if (releaseVersion === null) return null;
+              return {
+                releaseId: row.releaseId,
+                workspaceRoot: nonEmptyOrNull(row.workspaceRoot),
+                baseBranch: nonEmptyOrNull(row.baseBranch),
+                releaseVersion,
+                status: row.status,
+                createdAt: row.createdAt,
+                shippedAt: row.shippedAt,
+              };
+            })
+            .filter((row): row is VibeReleaseVersionRow => row !== null),
+        ),
+        Effect.mapError(mapStoreError("VibeStore.listReleaseVersions")),
       ),
     countUnacknowledgedDeployFailures: (projectId) =>
       countUnacknowledgedDeployRows(projectId).pipe(

@@ -226,6 +226,16 @@ export interface VibeActiveDeploySummary {
   readonly deployStatus: "queued" | "running";
 }
 
+export interface VibeReleaseVersionRow {
+  readonly releaseId: VibeReleaseId;
+  readonly workspaceRoot: string | null;
+  readonly baseBranch: string | null;
+  readonly releaseVersion: string;
+  readonly status: "shipping" | "shipped";
+  readonly createdAt: string;
+  readonly shippedAt: string | null;
+}
+
 export interface VibeStoreShape {
   readonly listRecentProjectRoots: (
     excludingProjectId: ProjectId,
@@ -513,6 +523,10 @@ export interface VibeStoreShape {
     projectId: ProjectId,
     limit: number,
   ) => Effect.Effect<ReadonlyArray<VibeReleaseRecord>, ProjectionRepositoryError>;
+  /** All shipped or shipping releases for a project that carry a non-empty `releaseVersion`, newest first. */
+  readonly listReleaseVersions: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibeReleaseVersionRow>, ProjectionRepositoryError>;
   readonly countUnacknowledgedDeployFailures: (
     projectId: ProjectId,
   ) => Effect.Effect<typeof NonNegativeInt.Type, ProjectionRepositoryError>;

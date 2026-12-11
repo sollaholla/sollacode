@@ -106,6 +106,8 @@ import {
   vibeCanActivate,
   vibeItemHasBlockedCheckoutCommit,
   vibeItemReservesAgentCapacity,
+  vibeReleaseDeployScopeKey,
+  type VibeReleaseDeployScopeOptions,
 } from "@t3tools/shared/vibe";
 import { redactSensitiveTextInline } from "@t3tools/shared/sensitiveTextRedaction";
 import * as Clock from "effect/Clock";
@@ -168,6 +170,10 @@ import {
   vibeAutoTagPrompt,
   vibeWorkerReleaseKickbackPrompt,
 } from "./vibePrompts.ts";
+import {
+  resolveMonotonicVibeReleaseVersion,
+  summarizePriorVibeReleaseVersions,
+} from "./vibeReleaseVersion.ts";
 
 /** How long a project's git detection is reused before it is checked again. */
 const WORKSPACE_DETECTION_TTL_MS = 30_000;
@@ -308,7 +314,29 @@ export interface VibeBoardsShape {
     item: VibeItemRecord,
     outcome: VibeReleaseMemberOutcome,
     now: string,
-  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+    legacyScope?: VibeReleaseDeployScopeOptions,
+  ) => Effect.Effect<
+    {
+      readonly autoDeployQueued: boolean;
+      readonly releaseVersion: VibeItemRecord["releaseVersion"];
+    },
+    ProjectionRepositoryError
+  >;
+  readonly releaseVersionContext: (input: {
+    readonly projectId: ProjectId;
+    readonly item: VibeItemRecord;
+    readonly workspaceRoot: string | null;
+    readonly targetBranch: string | null;
+    readonly context: VibeProjectContext;
+  }) => Effect.Effect<{
+    readonly requestedVersion: string | null;
+    readonly latestShippedVersion: string | null;
+    readonly suggestedNextVersion: string | null;
+  }>;
+  readonly releaseLegacyScope: (
+    board: VibeStoredBoard,
+    context: VibeProjectContext,
+  ) => Effect.Effect<VibeReleaseDeployScopeOptions>;
   readonly decideReviewerEdit: (
     input: VibeReviewerEditDecisionInput,
   ) => Effect.Effect<VibeItem, VibeError>;
@@ -2444,18 +2472,200 @@ export const make = Effect.gen(function* () {
       Effect.map(({ next }) => toVibeItem(next)),
     );
 
-  const recordReleaseMember: VibeBoardsShape["recordReleaseMember"] = (item, outcome, now) =>
+  const resolveLegacyReleaseVersionScope = Effect.fn("VibeBoards.resolveLegacyReleaseVersionScope")(
+    function* (
+      board: VibeStoredBoard,
+      context: VibeProjectContext | null,
+      rows?: ReadonlyArray<{
+        readonly workspaceRoot: string | null;
+        readonly baseBranch: string | null;
+      }>,
+    ): Effect.fn.Return<VibeReleaseDeployScopeOptions> {
+      if (context === null) {
+        return { fallbackWorkspaceRoot: null, fallbackBranch: null };
+      }
+      const needsLegacyWorkspace =
+        rows === undefined || rows.some((entry) => entry.workspaceRoot === null);
+      if (!needsLegacyWorkspace) {
+        return { fallbackWorkspaceRoot: null, fallbackBranch: null };
+      }
+      const original =
+        context.gitRepoPath !== null || context.deployWorkspacePath !== null
+          ? (Option.getOrNull(
+              yield* projectContext(board.projectId, {
+                gitRepoPath: null,
+                deployWorkspacePath: null,
+              }),
+            ) ?? context)
+          : context;
+      const needsLegacyBranch =
+        original.detection.kind === "worktree" &&
+        original.workspaceRoot === original.deployWorkspaceRoot &&
+        (rows === undefined ||
+          rows.some((entry) => entry.workspaceRoot === null && !entry.baseBranch?.trim()));
+      let originalTargetBranch: string | null = null;
+      if (needsLegacyBranch && original.detection.kind === "worktree") {
+        const row = Option.getOrNull(
+          yield* store
+            .getWorkspaceSettings(board.projectId, original.workspaceRoot)
+            .pipe(Effect.orElseSucceed(() => Option.none<VibeWorkspaceSettings>())),
+        );
+        originalTargetBranch =
+          row !== null
+            ? row.targetBranch
+            : legacyWorkspaceSettings(board, original, original.workspaceRoot).targetBranch;
+      }
+      return resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: original.detection.kind === "worktree",
+        deployWorkspaceRoot: original.deployWorkspaceRoot,
+        repositoryRoot: original.workspaceRoot,
+        targetBranch:
+          needsLegacyBranch && original.detection.kind === "worktree"
+            ? (originalTargetBranch ?? original.detection.baseBranch)
+            : null,
+      });
+    },
+  );
+
+  const collectPriorReleaseVersions = Effect.fn("VibeBoards.collectPriorReleaseVersions")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly workspaceRoot: string | null;
+      readonly targetBranch: string | null;
+      readonly excludeReleaseIds: ReadonlySet<VibeReleaseId>;
+      readonly excludeItemIds?: ReadonlySet<VibeItemId>;
+      readonly board: VibeStoredBoard;
+      readonly context: VibeProjectContext | null;
+      readonly includeApprovedMergingItems: boolean;
+    }) {
+      const versionRows = yield* store.listReleaseVersions(input.projectId);
+      const scope = yield* resolveLegacyReleaseVersionScope(
+        input.board,
+        input.context,
+        versionRows,
+      );
+      const targetKey = vibeReleaseDeployScopeKey(
+        { workspaceRoot: input.workspaceRoot, baseBranch: input.targetBranch },
+        scope,
+      );
+      const priorVersions: Array<string> = [];
+      if (input.includeApprovedMergingItems) {
+        const mergingItems = yield* store.listProjectItemsByStatus(input.projectId, ["merging"]);
+        const sortedMerging = [...mergingItems].toSorted((left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt),
+        );
+        for (const other of sortedMerging) {
+          if (input.excludeItemIds?.has(other.itemId)) continue;
+          if (other.releaseDecision !== "approved" || other.releaseVersion === null) continue;
+          const otherRoot =
+            input.context !== null
+              ? yield* itemRepositoryRoot(other, input.context)
+              : (other.repositoryRoot ?? null);
+          const otherBranch =
+            other.releaseTargetBranch ??
+            vibeItemTargetBranch(
+              other,
+              otherRoot === input.context?.workspaceRoot ? input.board.targetBranch : null,
+            );
+          if (
+            vibeReleaseDeployScopeKey(
+              { workspaceRoot: otherRoot, baseBranch: otherBranch },
+              scope,
+            ) === targetKey
+          ) {
+            priorVersions.push(other.releaseVersion);
+          }
+        }
+      }
+      for (const row of versionRows) {
+        if (input.excludeReleaseIds.has(row.releaseId)) continue;
+        if (vibeReleaseDeployScopeKey(row, scope) === targetKey) {
+          priorVersions.push(row.releaseVersion);
+        }
+      }
+      return { priorVersions, scope };
+    },
+  );
+
+  const releaseLegacyScope: VibeBoardsShape["releaseLegacyScope"] = (board, context) =>
+    resolveLegacyReleaseVersionScope(board, context);
+
+  const releaseVersionContext: VibeBoardsShape["releaseVersionContext"] = Effect.fn(
+    "VibeBoards.releaseVersionContext",
+  )(function* (input) {
+    const fallback = {
+      requestedVersion: input.item.releaseVersion,
+      latestShippedVersion: null,
+      suggestedNextVersion: null,
+    };
+    const board = yield* ensureBoard(input.projectId).pipe(Effect.result);
+    if (board._tag === "Failure") return fallback;
+    const shippingReleases = yield* store
+      .listShippingReleases(input.projectId)
+      .pipe(Effect.orElseSucceed((): ReadonlyArray<VibeReleaseRecord> => []));
+    const ownReleases = shippingReleases.filter((entry) =>
+      entry.itemIds.includes(input.item.itemId),
+    );
+    const ownReleaseIds = new Set(ownReleases.map((entry) => entry.releaseId));
+    const ownBatchItemIds = new Set<VibeItemId>([
+      input.item.itemId,
+      ...ownReleases.flatMap((entry) => entry.itemIds),
+    ]);
+    const requestedVersion =
+      ownReleases.length > 0
+        ? (ownReleases.find((entry) => entry.releaseVersion !== null)?.releaseVersion ?? null)
+        : input.item.releaseVersion;
+    const collected = yield* collectPriorReleaseVersions({
+      projectId: input.projectId,
+      workspaceRoot: input.workspaceRoot,
+      targetBranch: input.targetBranch,
+      excludeReleaseIds: ownReleaseIds,
+      excludeItemIds: ownBatchItemIds,
+      board: board.success,
+      context: input.context,
+      includeApprovedMergingItems: true,
+    }).pipe(Effect.result);
+    if (collected._tag === "Failure") {
+      return {
+        ...fallback,
+        requestedVersion,
+      };
+    }
+    const summary = summarizePriorVibeReleaseVersions(collected.success.priorVersions);
+    return {
+      requestedVersion,
+      latestShippedVersion: summary.latestVersion,
+      suggestedNextVersion: summary.suggestedNextVersion,
+    };
+  });
+
+  const recordReleaseMember: VibeBoardsShape["recordReleaseMember"] = (
+    item,
+    outcome,
+    now,
+    legacyScope,
+  ) =>
     Effect.gen(function* () {
       const releases = (yield* store.listShippingReleases(item.projectId)).filter(
         (release) =>
           release.itemIds.includes(item.itemId) &&
           !release.memberOutcomes?.some((member) => member.itemId === item.itemId),
       );
-      if (releases.length === 0) return false;
+      if (releases.length === 0) {
+        return { autoDeployQueued: false, releaseVersion: item.releaseVersion };
+      }
       const items = new Map(
         (yield* store.listItems(item.projectId)).map((entry) => [entry.itemId, entry]),
       );
+      const needsMonotonicCheck =
+        outcome.status === "landed" &&
+        item.releaseVersion !== null &&
+        releases.some((release) => release.releaseVersion === null);
+      const existingVersionRows = needsMonotonicCheck
+        ? [...(yield* store.listReleaseVersions(item.projectId))]
+        : [];
       let autoDeployQueued = false;
+      let resolvedItemVersion = item.releaseVersion;
       for (const release of releases) {
         const outcomes = new Map(release.memberOutcomes?.map((member) => [member.itemId, member]));
         outcomes.set(item.itemId, outcome);
@@ -2488,18 +2698,59 @@ export const make = Effect.gen(function* () {
         if (nextDeployStatus === "queued" && release.deployStatus !== "queued") {
           autoDeployQueued = true;
         }
+        let nextReleaseVersion: VibeReleaseRecord["releaseVersion"] = release.releaseVersion;
+        if (nextReleaseVersion !== null) {
+          if (outcome.status === "landed" && resolvedItemVersion !== nextReleaseVersion) {
+            resolvedItemVersion = nextReleaseVersion;
+          }
+        } else if (outcome.status === "landed" && item.releaseVersion !== null) {
+          const scope = legacyScope ?? {
+            fallbackWorkspaceRoot: release.workspaceRoot,
+            fallbackBranch: release.baseBranch,
+          };
+          const targetKey = vibeReleaseDeployScopeKey(release, scope);
+          const priorVersions = existingVersionRows
+            .filter(
+              (row) =>
+                row.releaseId !== release.releaseId &&
+                vibeReleaseDeployScopeKey(row, scope) === targetKey,
+            )
+            .map((row) => row.releaseVersion);
+          const resolved = resolveMonotonicVibeReleaseVersion({
+            candidate: item.releaseVersion,
+            priorVersions,
+          });
+          nextReleaseVersion = resolved.version as VibeReleaseRecord["releaseVersion"];
+          resolvedItemVersion = nextReleaseVersion;
+          if (nextReleaseVersion !== null) {
+            existingVersionRows.unshift({
+              releaseId: release.releaseId,
+              workspaceRoot: release.workspaceRoot ?? null,
+              baseBranch: release.baseBranch,
+              releaseVersion: nextReleaseVersion,
+              status: status === "shipped" ? "shipped" : "shipping",
+              createdAt: release.createdAt,
+              shippedAt: status === "shipped" ? now : null,
+            });
+          }
+        }
         yield* store.saveRelease({
           ...release,
           memberOutcomes,
           landedCommits,
-          releaseVersion:
-            release.releaseVersion ?? (outcome.status === "landed" ? item.releaseVersion : null),
+          releaseVersion: nextReleaseVersion,
           status,
           shippedAt: status === "shipped" ? now : null,
           deployStatus: nextDeployStatus,
         });
       }
-      return autoDeployQueued;
+      if (outcome.status === "landed" && resolvedItemVersion !== item.releaseVersion) {
+        yield* store.saveItem({
+          ...item,
+          releaseVersion: resolvedItemVersion,
+        });
+      }
+      return { autoDeployQueued, releaseVersion: resolvedItemVersion };
     });
 
   const requireReviewerEdit = (item: VibeItemRecord, pauseId: string) => {
@@ -4348,14 +4599,64 @@ export const make = Effect.gen(function* () {
             : "main");
         const now = yield* nowIso;
         const cleanSummary = clip(input.summary, VIBE_REVIEW_SUMMARY_MAX_LENGTH);
-        const cleanVersion =
+        const submittedVersion =
           input.releaseVersion && input.releaseVersion.trim().length > 0
-            ? (input.releaseVersion.trim().slice(0, 64) as NonNullable<
-                VibeItemRecord["releaseVersion"]
-              >)
-            : item.releaseVersion;
+            ? input.releaseVersion.trim().slice(0, 64)
+            : null;
 
         if (input.verdict === "approve") {
+          const shippingReleases = yield* store
+            .listShippingReleases(item.projectId)
+            .pipe(Effect.mapError(storeFailure("loading shipping releases")));
+          const ownReleases = shippingReleases.filter((entry) =>
+            entry.itemIds.includes(item.itemId),
+          );
+          const ownReleaseIds = new Set(ownReleases.map((entry) => entry.releaseId));
+          const ownBatchItemIds = new Set<VibeItemId>([
+            item.itemId,
+            ...ownReleases.flatMap((entry) => entry.itemIds),
+          ]);
+          const explicitRequestedVersion =
+            ownReleases.length > 0
+              ? (ownReleases.find((entry) => entry.releaseVersion !== null)?.releaseVersion ?? null)
+              : item.releaseVersion;
+
+          let cleanVersion: VibeItemRecord["releaseVersion"];
+          let versionNoteSuffix = "";
+          if (explicitRequestedVersion !== null) {
+            cleanVersion = (submittedVersion ?? explicitRequestedVersion) as NonNullable<
+              VibeItemRecord["releaseVersion"]
+            >;
+            versionNoteSuffix = ` (${cleanVersion})`;
+          } else {
+            const repositoryRoot = Option.isSome(context)
+              ? yield* itemRepositoryRoot(item, context.value)
+              : (item.repositoryRoot ?? null);
+            const { priorVersions } = yield* collectPriorReleaseVersions({
+              projectId: item.projectId,
+              workspaceRoot: repositoryRoot,
+              targetBranch,
+              excludeReleaseIds: ownReleaseIds,
+              excludeItemIds: ownBatchItemIds,
+              board,
+              context: Option.getOrNull(context),
+              includeApprovedMergingItems: true,
+            }).pipe(Effect.mapError(storeFailure("checking prior release versions")));
+            const resolved = resolveMonotonicVibeReleaseVersion({
+              candidate: submittedVersion,
+              priorVersions,
+            });
+            cleanVersion = resolved.version as VibeItemRecord["releaseVersion"];
+            if (cleanVersion !== null) {
+              versionNoteSuffix =
+                resolved.autoAdjusted && resolved.previousVersion !== null
+                  ? submittedVersion !== null && submittedVersion !== resolved.previousVersion
+                    ? ` (${cleanVersion}; auto-incremented from ${submittedVersion} past ${resolved.previousVersion})`
+                    : ` (${cleanVersion}; auto-incremented past ${resolved.previousVersion})`
+                  : ` (${cleanVersion})`;
+            }
+          }
+
           const approved: VibeItemRecord = {
             ...item,
             releaseDecision: "approved",
@@ -4369,7 +4670,7 @@ export const make = Effect.gen(function* () {
           yield* addNote({
             item: approved,
             kind: "system",
-            text: `Release Agent approved merge into ${targetBranch}${cleanVersion ? ` (${cleanVersion})` : ""}: ${clip(cleanSummary, 300)}`,
+            text: `Release Agent approved merge into ${targetBranch}${versionNoteSuffix}: ${clip(cleanSummary, 300)}`,
           });
           return approved;
         }
@@ -5132,6 +5433,8 @@ export const make = Effect.gen(function* () {
     decideReviewerEdit,
     inspectReviewerEdit: inspectPausedEdit,
     recordReleaseMember,
+    releaseVersionContext,
+    releaseLegacyScope,
     retryItem,
     startItem,
     acceptItem,
