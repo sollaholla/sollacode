@@ -80,6 +80,27 @@ import { VibeReleaseDialog } from "./VibeReleaseDialog";
 const ENV_ID = "env-remote-42" as EnvironmentId;
 const PROJECT_ID = "proj-acme" as ProjectId;
 
+const FAILED_RELEASE: VibeReleaseHistoryEntry = {
+  releaseId: "rel-deploy-1" as VibeReleaseId,
+  projectId: PROJECT_ID,
+  baseBranch: "main",
+  releaseVersion: "v2.0.0",
+  status: "shipped",
+  autoApproved: false,
+  itemIds: ["item-1" as VibeItemId],
+  itemTitles: ["Render Markdown in Activity feed"],
+  landedCommits: ["abcdef1234567890"],
+  createdAt: "2026-12-10T10:00:00.000Z",
+  shippedAt: "2026-12-10T10:05:00.000Z",
+  deployStatus: "failed",
+  deployThreadId: "vibe-deploy:rel-deploy-1:abc" as ThreadId,
+  deploySummary: "Smoke check failed. Contact work@example.com.",
+  deployError: "Timeout reaching staging at https://staging.acme.internal.",
+  deployStartedAt: "2026-12-10T10:06:00.000Z",
+  deployCompletedAt: "2026-12-10T10:07:00.000Z",
+  deployFailureAcknowledgedAt: null,
+};
+
 function makePreview(reviewSummary: string): VibeReleasePreviewResult {
   return {
     projectId: PROJECT_ID,
@@ -202,26 +223,9 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
 
   it("configures Deploy mode, workflow files, custom prompt, and triggers manual deploy on shipped releases", async () => {
     fixture.noopCommand.mockClear();
-    const shippedRelease: VibeReleaseHistoryEntry = {
-      releaseId: "rel-deploy-1" as VibeReleaseId,
-      projectId: PROJECT_ID,
-      baseBranch: "main",
-      releaseVersion: "v2.0.0",
-      status: "shipped",
-      autoApproved: false,
-      itemIds: ["item-1" as VibeItemId],
-      itemTitles: ["Render Markdown in Activity feed"],
-      landedCommits: ["abcdef1234567890"],
-      createdAt: "2026-12-10T10:00:00.000Z",
-      shippedAt: "2026-12-10T10:05:00.000Z",
-      deployStatus: "failed",
-      deployThreadId: "vibe-deploy:rel-deploy-1:abc" as ThreadId,
-      deploySummary: "Smoke check failed. Contact work@example.com.",
-      deployError: "Timeout reaching staging at https://staging.acme.internal.",
-      deployStartedAt: "2026-12-10T10:06:00.000Z",
-      deployCompletedAt: "2026-12-10T10:07:00.000Z",
-      deployFailureAcknowledgedAt: null,
-    };
+    const shippedRelease = FAILED_RELEASE;
+    const pendingHistory = Atom.make(AsyncResult.initial<VibeReleaseHistoryPage>());
+    fixture.releaseHistoryAtom.mockReturnValue(pendingHistory);
     const onOpenThread = vi.fn();
 
     const container = document.createElement("div");
@@ -253,6 +257,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
                   deployError: null,
                 },
               ]}
+              failedDeployTotal={entry.deployFailureAcknowledgedAt ? 0 : 1}
               onOpenThread={onOpenThread}
             />
           </TooltipProvider>,
@@ -285,6 +290,10 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(document.body.textContent).not.toContain("work@example.com");
       expect(deployTab?.textContent).toContain("In progress: 1");
       expect(deployTab?.textContent).toContain("Failed: 1");
+      expect(tabPanel?.textContent).toContain("Clear an alert for everyone on this board.");
+      expect(
+        tabPanel?.querySelector('[aria-label="Clear deploy alert for release v2.0.0"]'),
+      ).toBeTruthy();
 
       // Release approval toggle and Refresh diff are hidden on the Deploy tab.
       expect(document.body.textContent).not.toContain("Approve manually");
@@ -456,6 +465,69 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       await act(async () => {
         root.unmount();
       });
+      container.remove();
+      fixture.releaseHistoryAtom.mockReset();
+    }
+  });
+
+  it("keeps diagnostics, deploy chat, and retry available on a legacy server", async () => {
+    fixture.noopCommand.mockClear();
+    fixture.releaseHistoryAtom.mockClear();
+    const onOpenThread = vi.fn();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              releaseApproval="manual"
+              deployMode="manual"
+              deployPrompt="Verify the release."
+              recentReleases={[FAILED_RELEASE]}
+              onOpenThread={onOpenThread}
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      for (const label of ["Deploy", "History"]) {
+        const tab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+          (element) => element.textContent?.startsWith(label),
+        )!;
+        await act(async () => tab.click());
+        const panel = document.querySelector('[role="tabpanel"]')!;
+        expect(panel.textContent).toContain("Deploy failed");
+        expect(panel.textContent).toContain("Timeout reaching staging");
+        expect(panel.textContent).toContain("Smoke check failed");
+        expect(panel.textContent).toContain("Deploy started");
+        expect(panel.textContent).not.toContain("Clear an alert for everyone");
+        expect(panel.querySelector('[aria-label^="Clear deploy alert"]')).toBeNull();
+
+        const actions = [...panel.querySelectorAll<HTMLButtonElement>("button")];
+        const retry = actions.find((button) => button.textContent?.trim() === "Retry Deploy")!;
+        const chat = actions.find((button) => button.textContent?.trim() === "Open Deploy chat")!;
+        await act(async () => chat.click());
+        await act(async () => retry.click());
+      }
+
+      expect(onOpenThread).toHaveBeenCalledTimes(2);
+      expect(onOpenThread).toHaveBeenLastCalledWith(FAILED_RELEASE.deployThreadId);
+      expect(fixture.noopCommand.mock.calls).toEqual(
+        Array.from({ length: 2 }, () => [
+          { environmentId: ENV_ID, input: { releaseId: FAILED_RELEASE.releaseId } },
+        ]),
+      );
+      expect(fixture.acknowledgeCommand).not.toHaveBeenCalled();
+      expect(fixture.releaseHistoryAtom).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => root.unmount());
       container.remove();
     }
   });

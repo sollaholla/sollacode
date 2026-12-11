@@ -120,7 +120,9 @@ export function ReleaseHistoryRow({
   readonly deployConfigured: boolean;
   readonly busy: boolean;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
-  readonly onAcknowledgeDeployFailure: (entry: VibeReleaseHistoryEntry) => Promise<void>;
+  readonly onAcknowledgeDeployFailure?:
+    | ((entry: VibeReleaseHistoryEntry) => Promise<void>)
+    | undefined;
   readonly onDeployRelease?: ((releaseId: VibeReleaseId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
@@ -149,7 +151,7 @@ export function ReleaseHistoryRow({
       : `release from ${formattedTime}`;
 
   const clearDeployAlert = async () => {
-    if (pendingRef.current) return;
+    if (!onAcknowledgeDeployFailure || pendingRef.current) return;
     pendingRef.current = true;
     setPending(true);
     try {
@@ -160,6 +162,7 @@ export function ReleaseHistoryRow({
     }
   };
   const unacknowledgedFailure = hasUnacknowledgedDeployFailure(entry);
+  const canAcknowledgeFailure = unacknowledgedFailure && onAcknowledgeDeployFailure !== undefined;
   const deployBadge = deployStatusBadge(entry, deployConfigured);
   const bindAcknowledgeButton = useCallback((button: HTMLButtonElement | null) => {
     if (!button) return;
@@ -289,10 +292,10 @@ export function ReleaseHistoryRow({
         />
       ) : null}
 
-      {unacknowledgedFailure || canTriggerDeploy || (entry.deployThreadId && onOpenThread) ? (
+      {canAcknowledgeFailure || canTriggerDeploy || (entry.deployThreadId && onOpenThread) ? (
         <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border/50 pt-2">
           <DeployChatLink threadId={entry.deployThreadId} onOpenThread={onOpenThread} />
-          {unacknowledgedFailure ? (
+          {canAcknowledgeFailure ? (
             <Button
               type="button"
               size="xs"

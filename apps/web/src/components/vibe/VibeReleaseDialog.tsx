@@ -725,6 +725,7 @@ export function VibeReleaseDialog({
     ).length;
   const recentFailures = recentReleases.filter(hasUnacknowledgedDeployFailure);
   const failedDeployCount = failedDeployTotal ?? recentFailures.length;
+  // Board-wide totals, history pagination, and acknowledgment shipped together.
   const supportsHistoryPaging = failedDeployTotal !== undefined;
   const shippedReleases = recentReleases.filter(
     (entry) => entry.status === "shipped" && !hasUnacknowledgedDeployFailure(entry),
@@ -1215,7 +1216,9 @@ export function VibeReleaseDialog({
           : undefined
       }
       onDeployRelease={(releaseId) => void handleDeployRelease(releaseId)}
-      onAcknowledgeDeployFailure={handleAcknowledgeDeployFailure}
+      onAcknowledgeDeployFailure={
+        supportsHistoryPaging ? handleAcknowledgeDeployFailure : undefined
+      }
       onOpenThread={
         onOpenThread
           ? (threadId) => {
@@ -1451,18 +1454,19 @@ export function VibeReleaseDialog({
               {failedDeployCount > 0 ? (
                 <section aria-label="Deploy failures" className="flex flex-col gap-2">
                   <h3 className="text-sm font-semibold">Deploy failures</h3>
-                  <p className="text-xs text-muted-foreground">
-                    Clear an alert for everyone on this board. Failure details stay in History.
-                  </p>
                   {supportsHistoryPaging ? (
-                    <VibeReleaseHistoryPages
-                      key="failures"
-                      environmentId={environmentId}
-                      projectId={projectId}
-                      failuresOnly
-                      initialReleases={recentFailures}
-                      renderRelease={renderRelease}
-                    />
+                    <>
+                      <p className="text-xs text-muted-foreground">
+                        Clear an alert for everyone on this board. Failure details stay in History.
+                      </p>
+                      <VibeReleaseHistoryPages
+                        environmentId={environmentId}
+                        projectId={projectId}
+                        failuresOnly
+                        initialReleases={recentFailures}
+                        renderRelease={renderRelease}
+                      />
+                    </>
                   ) : (
                     recentFailures.map(renderRelease)
                   )}
