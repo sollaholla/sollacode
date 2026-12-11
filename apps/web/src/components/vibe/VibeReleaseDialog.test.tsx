@@ -679,7 +679,10 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       ).toBeTruthy();
 
       // Release approval toggle and Refresh diff are hidden on the Deploy tab.
-      expect(document.body.textContent).not.toContain("Approve manually");
+      expect(
+        document.body.querySelector("[role='group'][aria-label='Release approval mode']"),
+      ).toBeNull();
+      expect(document.body.textContent).not.toContain("Manual release");
       expect(document.body.textContent).not.toContain("Refresh diff");
 
       // Toggling Auto deploy mode calls updateBoard.
@@ -1197,23 +1200,25 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(headerRocketBadge).not.toBeNull();
       expect(headerRocketBadge!.className.split(/\s+/)).toContain("shrink-0");
 
-      // 1b. Approval mode toggle exposes group label, aria-pressed, inner truncate spans, and touch target heights.
+      // 1b. Approval mode toggle exposes default-first ordering (Auto-merge left, Manual release right),
+      // group label, aria-pressed, inner truncate spans, and touch target heights.
       const approvalGroup = dialogHeader!.querySelector<HTMLElement>(
         "[role='group'][aria-label='Release approval mode']",
       );
       expect(approvalGroup).not.toBeNull();
-      const approveManuallyBtn = Array.from(
+      const approvalButtons = Array.from(
         approvalGroup!.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((el) => el.textContent?.includes("Approve manually"));
-      const autoApproveBtn = Array.from(
-        approvalGroup!.querySelectorAll<HTMLButtonElement>("button"),
-      ).find((el) => el.textContent?.includes("Auto-approve"));
-      expect(approveManuallyBtn?.getAttribute("aria-pressed")).toBe("true");
-      expect(autoApproveBtn?.getAttribute("aria-pressed")).toBe("false");
-      expect(approveManuallyBtn?.querySelector("span.truncate")).not.toBeNull();
-      expect(autoApproveBtn?.querySelector("span.truncate")).not.toBeNull();
-      expect(approveManuallyBtn?.className).not.toContain("pointer-coarse:min-h-11");
-      expect(autoApproveBtn?.className).not.toContain("pointer-coarse:min-h-11");
+      );
+      expect(approvalButtons).toHaveLength(2);
+      const [autoMergeBtn, manualReleaseBtn] = approvalButtons;
+      expect(autoMergeBtn?.textContent).toContain("Auto-merge");
+      expect(manualReleaseBtn?.textContent).toContain("Manual release");
+      expect(autoMergeBtn?.getAttribute("aria-pressed")).toBe("false");
+      expect(manualReleaseBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(autoMergeBtn?.querySelector("span.truncate")).not.toBeNull();
+      expect(manualReleaseBtn?.querySelector("span.truncate")).not.toBeNull();
+      expect(autoMergeBtn?.className).not.toContain("pointer-coarse:min-h-11");
+      expect(manualReleaseBtn?.className).not.toContain("pointer-coarse:min-h-11");
 
       // 1c. Deploy tab exposes accessible non-color-only mode indicator on mobile and desktop.
       const deployTabInitial = Array.from(
@@ -2140,6 +2145,96 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       expect(errorBody?.className).not.toContain("line-clamp-3");
       expect(errorBody?.className).toContain("max-h-60");
       expect(errorBody?.className).toContain("overflow-y-auto");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
+
+  it("renders default auto releaseApproval with Auto-merge first, default cues, and switches to manual on click", async () => {
+    fixture.noopCommand.mockClear();
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview(""),
+      releaseApproval: "auto",
+      stagedItems: [],
+      totalFiles: 0,
+      totalAdditions: 0,
+      totalDeletions: 0,
+      recentReleases: [],
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme Demo"
+              workspaceRoot="/Users/me/acme"
+              releaseApproval="auto"
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const approvalGroup = document.body.querySelector<HTMLElement>(
+        "[role='group'][aria-label='Release approval mode']",
+      );
+      expect(approvalGroup).not.toBeNull();
+      const [autoMergeBtn, manualReleaseBtn] = Array.from(
+        approvalGroup!.querySelectorAll<HTMLButtonElement>("button"),
+      );
+      expect(autoMergeBtn?.textContent).toContain("Auto-merge");
+      expect(autoMergeBtn?.getAttribute("aria-pressed")).toBe("true");
+      expect(manualReleaseBtn?.textContent).toContain("Manual release");
+      expect(manualReleaseBtn?.getAttribute("aria-pressed")).toBe("false");
+
+      const currentPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(currentPanel?.textContent).toContain("Auto-merge (default) is active");
+      expect(currentPanel?.textContent).toContain("Switch to Manual release anytime");
+
+      const dialogFooter = document.body.querySelector<HTMLElement>("[data-slot='dialog-footer']");
+      expect(dialogFooter?.textContent).toContain("Auto-merge (default)");
+
+      // History empty state does not imply manual approval is the standard path.
+      const historyTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
+      ).find((el) => el.textContent?.includes("History"));
+      expect(historyTab).toBeDefined();
+      await act(async () => {
+        historyTab!.click();
+      });
+      const historyPanel = document.body.querySelector<HTMLElement>("[role='tabpanel']");
+      expect(historyPanel?.textContent).toContain("No releases shipped yet.");
+      expect(historyPanel?.textContent).not.toContain("once approved and merged");
+
+      // Return to Current tab so Release approval toggle is visible, then click Manual release.
+      const currentTab = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
+      ).find((el) => el.textContent?.includes("Release"));
+      await act(async () => {
+        currentTab!.click();
+      });
+      const toggleButtonsAfterReturn = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>(
+          "[role='group'][aria-label='Release approval mode'] button",
+        ),
+      );
+      await act(async () => {
+        toggleButtonsAfterReturn[1]!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: { projectId: PROJECT_ID, releaseApproval: "manual" },
+      });
     } finally {
       await act(async () => {
         root.unmount();

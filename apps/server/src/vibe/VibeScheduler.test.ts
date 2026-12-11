@@ -1070,7 +1070,11 @@ describe("Vibe repository selection", () => {
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const sql = yield* SqlClient.SqlClient;
-        yield* boards.updateBoard({ projectId, autoReleaseReview: false });
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: false,
+        });
         const legacy = yield* startItem(world, "Legacy staged");
         yield* gradeAndSettle(
           world,
@@ -1198,7 +1202,8 @@ describe("Vibe repository selection", () => {
         assert.deepStrictEqual(yield* runMigrations(), [
           [123, "VibeDeployApproval"],
           [124, "VibeDeploySupersededIndexes"],
-          [125, "VibeReviewerEditDecisions"],
+          [125, "VibeReleaseApprovalAutoDefault"],
+          [126, "VibeReviewerEditDecisions"],
         ]);
         yield* scheduler.drain;
         const status = (id: VibeReleaseId) =>
@@ -1235,6 +1240,7 @@ describe("Vibe repository selection", () => {
         for (const cancel of ["release", "manual", "instructions"] as const) {
           yield* boards.updateBoard({
             projectId,
+            releaseApproval: "manual",
             deployMode: "auto",
             deployPrompt: "Deploy approved work",
             autoReleaseReview: false,
@@ -1434,6 +1440,7 @@ describe("Vibe repository selection", () => {
         const selected = yield* boards.updateBoard({
           projectId,
           gitRepoPath: "./app/src",
+          releaseApproval: "manual",
           autoReleaseReview: false,
         });
         assert.isTrue(selected.usesWorktrees);
@@ -1627,6 +1634,7 @@ describe("Vibe repository selection", () => {
         yield* boards.updateBoard({
           projectId,
           gitRepoPath: repoA,
+          releaseApproval: "manual",
           autoReleaseReview: false,
           deployMode: "auto",
           deployPrompt: "Deploy Repo A",
@@ -2962,7 +2970,11 @@ describe("VibeScheduler reviewer-edited decisions", () => {
           const boards = yield* setUp;
           const scheduler = yield* VibeScheduler;
           const store = yield* VibeStore;
-          yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            releaseApproval: "manual",
+          });
           const item = yield* startItem(world, "First item");
           assert.ok(item.worktreePath && item.workerThreadId);
           const next = yield* boards.createItem({
@@ -3256,7 +3268,11 @@ describe("VibeScheduler reviewer-edited decisions", () => {
           const boards = yield* setUp;
           const scheduler = yield* VibeScheduler;
           const store = yield* VibeStore;
-          yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            releaseApproval: "manual",
+          });
           const item = yield* startItem(world, "First item");
           assert.ok(item.worktreePath);
           const checkout = item.worktreePath;
@@ -3552,7 +3568,11 @@ describe("VibeScheduler reviewer-edited decisions", () => {
         Effect.gen(function* () {
           const boards = yield* setUp;
           const scheduler = yield* VibeScheduler;
-          yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            releaseApproval: "manual",
+          });
           const item = yield* startItem(world, "Kickback edit item");
           assert.ok(item.worktreePath);
           const checkout = item.worktreePath;
@@ -3644,7 +3664,11 @@ describe("VibeScheduler reviewer-edited decisions", () => {
         Effect.gen(function* () {
           const boards = yield* setUp;
           const scheduler = yield* VibeScheduler;
-          yield* boards.updateBoard({ projectId, maxConcurrentAgents: NonNegativeInt.make(1) });
+          yield* boards.updateBoard({
+            projectId,
+            maxConcurrentAgents: NonNegativeInt.make(1),
+            releaseApproval: "manual",
+          });
           const item = yield* startItem(world, "Interrupted audit item");
           assert.ok(item.worktreePath);
           const checkout = item.worktreePath;
@@ -3704,6 +3728,7 @@ describe("VibeScheduler reviewer-edited decisions", () => {
             yield* boards.updateBoard({
               projectId,
               maxConcurrentAgents: NonNegativeInt.make(1),
+              releaseApproval: "manual",
               reuseChats: false,
             });
             const first = yield* startItem(world, "First release item");
@@ -3802,6 +3827,8 @@ describe("VibeScheduler in a git project", () => {
 
     return Effect.gen(function* () {
       const boards = yield* setUp;
+      const initial = yield* boards.snapshot(projectId);
+      assert.strictEqual(initial.board.releaseApproval, "auto");
       yield* boards.updateBoard({ projectId, autoReleaseReview: false });
       const item = yield* startItem(world, "Add a second line");
       assert.strictEqual(item.workspaceKind, "worktree");
@@ -3812,26 +3839,14 @@ describe("VibeScheduler in a git project", () => {
       assert.strictEqual(created.worktreePath, item.worktreePath);
       assert.strictEqual(created.branch, item.branch);
 
-      // The agent's work, left uncommitted: staging in Release commits it cleanly.
+      // The agent's work, left uncommitted: auto-release commits it cleanly and enters merging.
       NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "one\ntwo\n");
       const review = yield* handInAndOpenReview(world, item.itemId);
       yield* gradeAndSettle(world, review, passingGrades);
 
-      // Default release mode is manual: item stages in ready-to-release with a full diff preview.
-      const staged = yield* getItem(item.itemId);
-      assert.strictEqual(staged.status, "ready-to-release");
-
-      const preview = yield* boards.releasePreview(projectId);
-      assert.strictEqual(preview.stagedItems.length, 1);
-      assert.strictEqual(preview.stagedItems[0]?.itemId, item.itemId);
-      assert.strictEqual(preview.stagedItems[0]?.mergeStatus, "clean");
-      assert.strictEqual(preview.stagedItems[0]?.files[0]?.path, "app.txt");
-      assert.include(preview.stagedItems[0]?.diff ?? "", "+two");
-
-      // Approve & ship the release -> lands on main, cleans up worktree, settles Done threads, and records release history.
-      const shipped = yield* boards.shipRelease({ projectId });
-      assert.strictEqual(shipped.shippedCount, 1);
-      assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+      // Default release mode is auto: passed worktree items enter merging immediately.
+      const merging = yield* getItem(item.itemId);
+      assert.strictEqual(merging.status, "merging");
 
       const scheduler = yield* VibeScheduler;
       yield* scheduler.drain;
@@ -3856,14 +3871,94 @@ describe("VibeScheduler in a git project", () => {
       );
 
       const afterPreview = yield* boards.releasePreview(projectId);
+      assert.strictEqual(afterPreview.releaseApproval, "auto");
       assert.strictEqual(afterPreview.stagedItems.length, 0);
       assert.strictEqual(afterPreview.recentReleases[0]?.status, "shipped");
+      assert.strictEqual(afterPreview.recentReleases[0]?.autoApproved, true);
       assert.deepStrictEqual(afterPreview.recentReleases[0]?.landedCommits, [done.mergedCommit]);
     }).pipe(
       Effect.provide(makeLayer(world, { realGit: true })),
       Effect.ensuring(Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true }))),
     );
   });
+
+  it.effect(
+    "stages passed worktree items with diff preview and ships them when releaseApproval is manual",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-manual-release-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "one\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: false,
+        });
+        const item = yield* startItem(world, "Stage manual release");
+        assert.ok(item.worktreePath && item.branch);
+
+        // Uncommitted worktree edits are committed cleanly when staging in Release.
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "app.txt"), "one\ntwo\n");
+        const review = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review, passingGrades);
+
+        const staged = yield* getItem(item.itemId);
+        assert.strictEqual(staged.status, "ready-to-release");
+
+        const preview = yield* boards.releasePreview(projectId);
+        assert.strictEqual(preview.releaseApproval, "manual");
+        assert.strictEqual(preview.stagedItems.length, 1);
+        assert.strictEqual(preview.stagedItems[0]?.itemId, item.itemId);
+        assert.strictEqual(preview.stagedItems[0]?.mergeStatus, "clean");
+        assert.strictEqual(preview.stagedItems[0]?.files[0]?.path, "app.txt");
+        assert.include(preview.stagedItems[0]?.diff ?? "", "+two");
+
+        // Approve & ship -> lands on main, cleans up worktree, and records manual release history.
+        const shipped = yield* boards.shipRelease({ projectId });
+        assert.strictEqual(shipped.shippedCount, 1);
+        assert.strictEqual((yield* getItem(item.itemId)).status, "merging");
+
+        const scheduler = yield* VibeScheduler;
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.ok(done.mergedCommit);
+        assert.strictEqual(git(repo, "rev-parse", "main"), done.mergedCommit);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"),
+          "one\ntwo\n",
+        );
+        assert.isFalse(NodeFS.existsSync(item.worktreePath), "the worktree is cleaned up");
+
+        const afterPreview = yield* boards.releasePreview(projectId);
+        assert.strictEqual(afterPreview.stagedItems.length, 0);
+        assert.strictEqual(afterPreview.recentReleases[0]?.status, "shipped");
+        assert.strictEqual(afterPreview.recentReleases[0]?.autoApproved, false);
+        assert.deepStrictEqual(afterPreview.recentReleases[0]?.landedCommits, [done.mergedCommit]);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
 
   it.effect(
     "auto-resolves merge conflicts during release shipping and finishes landing without re-approval",
@@ -3889,7 +3984,12 @@ describe("VibeScheduler in a git project", () => {
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
-        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2, autoReleaseReview: false });
+        yield* boards.updateBoard({
+          projectId,
+          maxConcurrentAgents: 2,
+          releaseApproval: "manual",
+          autoReleaseReview: false,
+        });
 
         const a = yield* boards.createItem({ projectId, title: "Change A", description: "" });
         const b = yield* boards.createItem({ projectId, title: "Change B", description: "" });
@@ -3984,7 +4084,12 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
-        yield* boards.updateBoard({ projectId, autoReleaseReview: false, reuseChats: false });
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: false,
+          reuseChats: false,
+        });
         const scheduler = yield* VibeScheduler;
         const item = yield* startItem(world, "Polish feature");
         assert.ok(item.worktreePath);
@@ -4045,7 +4150,12 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
-        yield* boards.updateBoard({ projectId, autoReleaseReview: false, reuseChats: false });
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: false,
+          reuseChats: false,
+        });
         const scheduler = yield* VibeScheduler;
         const item = yield* startItem(world, "Accept grade C snapshot");
         assert.ok(item.worktreePath);
@@ -4117,6 +4227,64 @@ describe("VibeScheduler in a git project", () => {
   );
 
   it.effect(
+    "acceptItem merges immediately without shipImmediately under the default auto releaseApproval mode",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-accept-auto-"));
+      const repo = NodePath.join(scratch, "repo");
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      NodeFS.mkdirSync(repo);
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "feature.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        // Leave releaseApproval at its default ("auto").
+        yield* boards.updateBoard({ projectId, autoReleaseReview: false, reuseChats: false });
+        const scheduler = yield* VibeScheduler;
+        const item = yield* startItem(world, "Accept grade B under auto default");
+        assert.ok(item.worktreePath);
+
+        NodeFS.writeFileSync(NodePath.join(item.worktreePath, "feature.txt"), "grade-b-version\n");
+        const review1 = yield* handInAndOpenReview(world, item.itemId);
+        yield* gradeAndSettle(world, review1, [
+          { discipline: "Quality", grade: "B", findings: "Acceptable." },
+        ]);
+
+        // Omitting shipImmediately still enters merging immediately because default releaseApproval is "auto".
+        const accepted = yield* boards.acceptItem({
+          itemId: item.itemId,
+          reviewId: review1.reviewId,
+        });
+        assert.strictEqual(accepted.status, "merging");
+
+        yield* scheduler.drain;
+        const done = yield* getItem(item.itemId);
+        assert.strictEqual(done.status, "done");
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "feature.txt"), "utf8"),
+          "grade-b-version\n",
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
     "Release Agent audits candidate merge into a custom dev branch, records version badge, and settles",
     () => {
       const world = newWorld();
@@ -4142,7 +4310,7 @@ describe("VibeScheduler in a git project", () => {
         const scheduler = yield* VibeScheduler;
 
         // Target a custom "dev" branch instead of main, with Release Agent audit enabled (default).
-        yield* boards.updateBoard({ projectId, targetBranch: "dev" });
+        yield* boards.updateBoard({ projectId, releaseApproval: "manual", targetBranch: "dev" });
         const item = yield* startItem(world, "Ship to dev branch");
         assert.strictEqual(item.baseBranch, "dev");
         assert.ok(item.worktreePath);
@@ -4315,7 +4483,7 @@ describe("VibeScheduler in a git project", () => {
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const scheduler = yield* VibeScheduler;
-        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2 });
+        yield* boards.updateBoard({ projectId, maxConcurrentAgents: 2, releaseApproval: "manual" });
 
         const a = yield* boards.createItem({ projectId, title: "Item A", description: "" });
         const b = yield* boards.createItem({ projectId, title: "Item B", description: "" });
@@ -4630,6 +4798,7 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
         const scheduler = yield* VibeScheduler;
         const canonicalReleaseId = ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`);
 
@@ -4753,6 +4922,7 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
         const scheduler = yield* VibeScheduler;
 
         const item = yield* startItem(world, "Mid-audit archive recovery");
@@ -4827,6 +4997,7 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
         const scheduler = yield* VibeScheduler;
 
         const item = yield* startItem(world, "Auto-merge diverged clean");
@@ -4885,6 +5056,7 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
         const scheduler = yield* VibeScheduler;
 
         const item = yield* startItem(world, "Auto-resolve diverged conflict");
@@ -4938,6 +5110,7 @@ describe("VibeScheduler in a git project", () => {
 
       return Effect.gen(function* () {
         const boards = yield* setUp;
+        yield* boards.updateBoard({ projectId, releaseApproval: "manual" });
         const scheduler = yield* VibeScheduler;
 
         const item = yield* startItem(world, "Retry after dirty main cleared");
@@ -5773,6 +5946,7 @@ describe("VibeBoards", () => {
       return Effect.gen(function* () {
         const boards = yield* setUp;
         const initialSnapshot = yield* boards.snapshot(projectId);
+        assert.strictEqual(initialSnapshot.board.releaseApproval, "auto");
         assert.strictEqual(initialSnapshot.board.deployMode, "manual");
         assert.deepStrictEqual(initialSnapshot.board.deployWorkflowFiles, []);
         assert.strictEqual(initialSnapshot.board.deployPrompt, null);
@@ -5794,6 +5968,7 @@ describe("VibeBoards", () => {
         };
         const updated = yield* boards.updateBoard({
           projectId,
+          releaseApproval: "manual",
           autoReleaseReview: false,
           deployMode: "manual",
           deployWorkflowFiles: [
@@ -5920,6 +6095,7 @@ describe("VibeBoards", () => {
         const boards = yield* setUp;
         yield* boards.updateBoard({
           projectId,
+          releaseApproval: "manual",
           autoReleaseReview: false,
           deployMode: "auto",
           deployWorkflowFiles: ["scripts/deploy.sh" as VibeDeployWorkflowFile],
@@ -6084,6 +6260,7 @@ describe("VibeBoards", () => {
         };
         yield* boards.updateBoard({
           projectId,
+          releaseApproval: "manual",
           autoReleaseReview: false,
           releaseModelSelection: releaseFallbackModel,
           deployMode: "manual",

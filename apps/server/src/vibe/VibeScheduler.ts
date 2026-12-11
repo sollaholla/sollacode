@@ -2340,7 +2340,7 @@ export const make = Effect.gen(function* () {
           return;
         }
 
-        const autoRelease = (board.releaseApproval ?? "manual") === "auto";
+        const autoRelease = board.releaseApproval === "auto";
         const alreadyApproved = item.releaseApprovedAt != null;
         const shouldMergeNow = autoRelease || alreadyApproved || item.mergePriority;
         const repositoryRoot = yield* boards.itemRepositoryRoot(item, context);
@@ -3394,7 +3394,7 @@ export const make = Effect.gen(function* () {
         // exact reviewed commit, fast-forward directly without another LLM pass.
         // If `targetBranch` or `HEAD` moves concurrently, fall through to the audit.
         if (
-          (board.releaseApproval ?? "manual") === "auto" &&
+          board.releaseApproval === "auto" &&
           !item.mergePriority &&
           !item.deployRecovery &&
           item.releaseAudit == null &&

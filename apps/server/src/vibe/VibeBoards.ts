@@ -12,6 +12,7 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   ThreadId,
   VIBE_DEFAULT_MAX_REVIEW_ROUNDS,
+  VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_DEFAULT_TARGET_GRADE,
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
   VIBE_DEPLOY_SUMMARY_MAX_LENGTH,
@@ -833,7 +834,7 @@ export const make = Effect.gen(function* () {
         advisorModelSelection: null,
         reviewerModelSelection: null,
         releaseModelSelection: null,
-        releaseApproval: "manual",
+        releaseApproval: VIBE_DEFAULT_RELEASE_APPROVAL,
         targetBranch: null,
         gitRepoPath: null,
         autoReleaseReview: true,
@@ -3180,7 +3181,7 @@ export const make = Effect.gen(function* () {
         const isWorktree = item.workspaceKind === "worktree";
         const shouldMergeNow =
           isWorktree &&
-          ((board.releaseApproval ?? "manual") === "auto" ||
+          (board.releaseApproval === "auto" ||
             input.shipImmediately === true ||
             item.deployRecovery !== undefined);
         const nextStatus: VibeItemRecord["status"] = !isWorktree
@@ -3835,7 +3836,7 @@ export const make = Effect.gen(function* () {
         baseBranch,
         targetBranch,
         availableBranches,
-        releaseApproval: board.releaseApproval ?? "manual",
+        releaseApproval: board.releaseApproval,
         autoReleaseReview: board.autoReleaseReview !== false,
         deployMode: board.deployMode ?? "manual",
         deployWorkflowFiles: board.deployWorkflowFiles ?? [],

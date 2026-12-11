@@ -110,9 +110,10 @@ export type VibeReleaseId = typeof VibeReleaseId.Type;
 export const VibeBoardStatus = Schema.Literals(["running", "paused"]);
 export type VibeBoardStatus = typeof VibeBoardStatus.Type;
 
-/** Whether passed worktree items wait for release approval or merge automatically. */
+/** Whether passed worktree items auto-merge on pass (default) or wait in Done/Release for manual approval. */
 export const VibeReleaseApprovalMode = Schema.Literals(["manual", "auto"]);
 export type VibeReleaseApprovalMode = typeof VibeReleaseApprovalMode.Type;
+export const VIBE_DEFAULT_RELEASE_APPROVAL: VibeReleaseApprovalMode = "auto";
 
 /** Whether a shipped release deploys only on manual trigger or automatically after landing. */
 export const VibeDeployMode = Schema.Literals(["manual", "auto"]);
@@ -233,8 +234,10 @@ export const VibeBoard = Schema.Struct({
   releaseModelSelection: Schema.NullOr(ModelSelection).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
-  /** Whether passed worktree items wait in Done/Release for approval or auto-merge on pass. */
-  releaseApproval: Schema.optionalKey(VibeReleaseApprovalMode),
+  /** Whether passed worktree items auto-merge on pass (default) or wait in Done/Release for approval. */
+  releaseApproval: VibeReleaseApprovalMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(VIBE_DEFAULT_RELEASE_APPROVAL)),
+  ),
   /** Explicit host path. Null uses project-folder detection. */
   gitRepoPath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
   deployWorkspacePath: Schema.optionalKey(Schema.NullOr(VibeGitRepoPath)),
@@ -871,7 +874,9 @@ export const VibeReleasePreviewResult = Schema.Struct({
   availableBranches: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
-  releaseApproval: VibeReleaseApprovalMode,
+  releaseApproval: VibeReleaseApprovalMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(VIBE_DEFAULT_RELEASE_APPROVAL)),
+  ),
   autoReleaseReview: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   deployMode: VibeDeployMode.pipe(Schema.withDecodingDefault(Effect.succeed("manual" as const))),
   deployWorkflowFiles: Schema.Array(VibeDeployWorkflowFile).pipe(

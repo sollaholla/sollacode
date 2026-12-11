@@ -27,6 +27,7 @@ import {
 import {
   isVibeTagThreadId,
   ProviderDriverKind,
+  VIBE_DEFAULT_RELEASE_APPROVAL,
   VIBE_GRADES,
   VIBE_ITEM_PRIORITIES,
   VIBE_ITEM_TYPES,
@@ -2151,7 +2152,7 @@ export function VibeBoardPage({
     setDetailMobileLayoutAtReleaseOpen(mobileLayout);
     setReleaseOpen(true);
   };
-  const releaseApproval = board?.releaseApproval ?? "manual";
+  const releaseApproval = board?.releaseApproval ?? VIBE_DEFAULT_RELEASE_APPROVAL;
   const activeTagFilterCount = activeVibeTagFilterCount(tagFilter);
   const hasAnyBoardTags = useMemo(
     () =>
@@ -2595,7 +2596,7 @@ export function VibeBoardPage({
                   <span className="rounded-full bg-sky-500/20 px-1.5 text-[10px] font-semibold tabular-nums text-sky-700 dark:text-sky-300">
                     {shippingItemsCount}
                   </span>
-                ) : releaseApproval === "auto" ? (
+                ) : snapshot?.usesWorktrees && releaseApproval === "auto" ? (
                   <span className="rounded-full bg-muted px-1.5 text-[10px] font-medium text-muted-foreground">
                     Auto
                   </span>
@@ -3879,8 +3880,8 @@ export function VibeBoardPage({
                             </TooltipTrigger>
                             <TooltipPopup>
                               {releaseApproval === "auto"
-                                ? "Auto-merge is ON: Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
-                                : "Manual release (default): Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
+                                ? "Auto-merge (default): Done items enter the Release workflow automatically. Click to hold Done items on their worktrees until you release."
+                                : "Manual release: Done items stay on their worktrees until you ship a Release. Click to auto-merge."}
                             </TooltipPopup>
                           </Tooltip>
                           <button
