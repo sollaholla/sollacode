@@ -30,15 +30,22 @@ export interface VibeReleaseDeployScopeOptions {
   readonly fallbackWorkspaceRoot?: string | null | undefined;
 }
 
+function normalizeOptionalTrimmed(
+  value: string | null | undefined,
+  fallback?: string | null,
+): string | null {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (trimmed.length > 0) return trimmed;
+  const fallbackTrimmed = typeof fallback === "string" ? fallback.trim() : "";
+  return fallbackTrimmed.length > 0 ? fallbackTrimmed : null;
+}
+
 /** Normalizes a release's target branch, falling back to the board/repo branch when unset. */
 export function normalizeVibeReleaseBranch(
   baseBranch: string | null | undefined,
   fallbackBranch?: string | null,
 ): string | null {
-  const trimmed = typeof baseBranch === "string" ? baseBranch.trim() : "";
-  if (trimmed.length > 0) return trimmed;
-  const fallback = typeof fallbackBranch === "string" ? fallbackBranch.trim() : "";
-  return fallback.length > 0 ? fallback : null;
+  return normalizeOptionalTrimmed(baseBranch, fallbackBranch);
 }
 
 /** Normalizes a release's workspace root, falling back to the board's deploy workspace when unset. */
@@ -46,10 +53,7 @@ export function normalizeVibeReleaseWorkspaceRoot(
   workspaceRoot: string | null | undefined,
   fallbackWorkspaceRoot?: string | null,
 ): string | null {
-  const trimmed = typeof workspaceRoot === "string" ? workspaceRoot.trim() : "";
-  if (trimmed.length > 0) return trimmed;
-  const fallback = typeof fallbackWorkspaceRoot === "string" ? fallbackWorkspaceRoot.trim() : "";
-  return fallback.length > 0 ? fallback : null;
+  return normalizeOptionalTrimmed(workspaceRoot, fallbackWorkspaceRoot);
 }
 
 /**

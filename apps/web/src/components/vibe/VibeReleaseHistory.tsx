@@ -113,12 +113,14 @@ function deployStatusBadge(
           icon: "clock",
         };
       }
-      if (
-        entry.status === "shipped" &&
-        deployConfigured &&
-        !supersededByDeploy &&
-        !blockedByNewerDeploy
-      ) {
+      if (entry.status === "shipped" && deployConfigured && !supersededByDeploy) {
+        if (blockedByNewerDeploy) {
+          return {
+            label: "Newer deploy in progress",
+            className: "bg-muted text-muted-foreground",
+            icon: "clock",
+          };
+        }
         return {
           label: "Awaiting deploy",
           className: "bg-amber-500/15 text-amber-700 dark:text-amber-300",

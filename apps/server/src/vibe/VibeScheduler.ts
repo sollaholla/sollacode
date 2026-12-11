@@ -3427,24 +3427,49 @@ export const make = Effect.gen(function* () {
           `${VIBE_PROMPT_MESSAGE_ID_PREFIX}deploy:${release.releaseId}:${randomSuffix()}`,
         );
         const prompt = buildDeployPrompt(release, execution, context, workspaceRoot);
-        const saved = yield* patchRelease(release, (latest, ts) =>
-          latest.deployStatus === release.deployStatus &&
-          latest.deployThreadId === release.deployThreadId
-            ? {
-                ...latest,
-                deployStatus: "running",
-                workspaceRoot,
-                deployThreadId,
-                deploySummary: null,
-                deployError: null,
-                deployStartedAt: ts,
-                deployCompletedAt: null,
-                deployPromptMessageId: promptMessageId,
-                deployPromptDispatchedAt: ts,
-                deployPromptAttempts: NonNegativeInt.make(1),
-                deployNudgedAt: null,
-              }
-            : null,
+        const saved = yield* boards.withLock(
+          Effect.gen(function* () {
+            const current = yield* store
+              .getRelease(release.releaseId)
+              .pipe(Effect.mapError(storeFailure("loading the release")));
+            if (Option.isNone(current)) return null;
+            const latest = current.value;
+            if (
+              latest.deployStatus !== release.deployStatus ||
+              latest.deployThreadId !== release.deployThreadId
+            ) {
+              return null;
+            }
+            const recheckedOrder = yield* boards.queuedDeployOrder(latest, board, context);
+            if (recheckedOrder === "superseded") {
+              yield* store
+                .saveRelease(clearCancelledVibeDeploy(latest))
+                .pipe(Effect.mapError(storeFailure("saving the release")));
+              yield* boards.changed(release.projectId);
+              return null;
+            }
+            if (recheckedOrder === "deferred") return null;
+            const ts = yield* nowIso;
+            const next: VibeReleaseRecord = {
+              ...latest,
+              deployStatus: "running",
+              workspaceRoot,
+              deployThreadId,
+              deploySummary: null,
+              deployError: null,
+              deployStartedAt: ts,
+              deployCompletedAt: null,
+              deployPromptMessageId: promptMessageId,
+              deployPromptDispatchedAt: ts,
+              deployPromptAttempts: NonNegativeInt.make(1),
+              deployNudgedAt: null,
+            };
+            yield* store
+              .saveRelease(next)
+              .pipe(Effect.mapError(storeFailure("saving the release")));
+            yield* boards.changed(release.projectId);
+            return next;
+          }),
         );
         if (saved === null) {
           yield* engine

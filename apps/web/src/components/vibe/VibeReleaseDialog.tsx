@@ -1438,10 +1438,10 @@ export function VibeReleaseDialog({
 
   const legacyFallbackScope = useMemo(
     () => ({
-      fallbackWorkspaceRoot: preview?.deployWorkspaceRoot ?? workspaceRoot ?? null,
-      fallbackBranch: preview?.usesWorktrees === false ? null : (effectiveTargetBranch ?? null),
+      fallbackWorkspaceRoot: deployRoot ?? null,
+      fallbackBranch: canAutoDeploy ? (effectiveTargetBranch ?? null) : null,
     }),
-    [preview?.deployWorkspaceRoot, preview?.usesWorktrees, workspaceRoot, effectiveTargetBranch],
+    [deployRoot, canAutoDeploy, effectiveTargetBranch],
   );
 
   const fallbackLatestDeployedByScope = useMemo(() => {

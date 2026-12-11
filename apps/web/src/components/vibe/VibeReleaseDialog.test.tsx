@@ -1875,6 +1875,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       ).find((row) => row.textContent?.includes("v1.9.0"));
       expect(blockedRow).toBeDefined();
       expect(blockedRow!.textContent).not.toContain("Awaiting deploy");
+      expect(blockedRow!.textContent).toContain("Newer deploy in progress");
       expect(
         Array.from(blockedRow!.querySelectorAll<HTMLButtonElement>("button")).map(
           (button) => button.textContent?.trim() ?? "",

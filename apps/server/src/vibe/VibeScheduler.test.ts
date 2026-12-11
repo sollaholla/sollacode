@@ -4200,6 +4200,14 @@ describe("VibeBoards", () => {
         );
         const focusedPreview = yield* boards.releasePreview(projectId, olderAwaiting.releaseId);
         assert.strictEqual(focusedPreview.focusedRelease?.supersededByDeploy, true);
+
+        // Even after deploy instructions are cleared, superseded rejection takes precedence over missing deploy config.
+        yield* boards.updateBoard({ projectId, deployWorkflowFiles: [], deployPrompt: null });
+        const supersededAfterClear = yield* Effect.flip(
+          boards.deployRelease({ releaseId: olderAwaiting.releaseId }),
+        );
+        assert.strictEqual(supersededAfterClear._tag, "VibeInvalidRequestError");
+        assert.include(supersededAfterClear.detail, "older than the latest deployed release");
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
