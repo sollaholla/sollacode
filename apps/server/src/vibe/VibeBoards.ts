@@ -34,6 +34,7 @@ import {
   VibeOperationError,
   VibeReleaseId,
   VibeReviewId,
+  VibeReviewerEditStaleError,
   type ChatImageAttachment,
   type ModelSelection,
   type OrchestrationThreadShell,
@@ -82,6 +83,7 @@ import {
   normalizeVibeDeployWorkflowFiles,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
+  vibeItemHasBlockedCheckoutCommit,
   vibeItemReservesAgentCapacity,
   vibeReviewPasses,
 } from "@t3tools/shared/vibe";
@@ -115,6 +117,7 @@ import {
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
   commitVibeWorktreeLeftovers,
+  checkoutFingerprint,
   detectVibeWorkspace,
   inspectVibeItemChanges,
   inspectReviewerEdit,
@@ -1338,6 +1341,7 @@ export const make = Effect.gen(function* () {
                 status: "queued",
                 position,
                 activeReviewId: null,
+                reviewAcknowledgment: null,
                 attention: null,
                 promptText: null,
                 promptMessageId: null,
@@ -1709,7 +1713,11 @@ export const make = Effect.gen(function* () {
               const resumed: VibeItemRecord = {
                 ...updated,
                 status: "working",
-                activeReviewId: null,
+                activeReviewId:
+                  review?.itemId === item.itemId && review.round === item.reviewRound
+                    ? item.activeReviewId
+                    : null,
+                reviewAcknowledgment: acknowledgment.checkout,
                 reviewRoundLimit: Math.max(item.reviewRoundLimit, item.reviewRound + 1),
                 submittedAt: null,
                 promptText: null,
@@ -1784,6 +1792,12 @@ export const make = Effect.gen(function* () {
               }),
           ),
         );
+        if (checkoutFingerprint(snapshot) !== input.checkoutToken) {
+          return yield* new VibeReviewerEditStaleError({
+            detail:
+              "The checkout changed since it was inspected. Refresh the changes before resuming.",
+          });
+        }
         acknowledgment = { checkout: snapshot, legacyTarget };
       }
 
@@ -1854,6 +1868,49 @@ export const make = Effect.gen(function* () {
       }),
     ).pipe(Effect.flatMap((item) => finishChange(item.projectId)));
 
+  // Called while holding the board lock so direct transitions and queue pickup
+  // share the same capacity check.
+  const requirePickupCapacity = (item: VibeItemRecord, board: VibeBoard, usesWorktrees: boolean) =>
+    Effect.gen(function* () {
+      const capacity = usesWorktrees ? Math.max(1, board.maxConcurrentAgents) : 1;
+      const reserved = yield* store.listCapacityItems().pipe(
+        Effect.map((items) => items.filter((entry) => entry.itemId !== item.itemId)),
+        Effect.mapError(storeFailure("reading agent capacity")),
+      );
+      const boardItems = reserved.filter(
+        (entry) => entry.projectId === item.projectId && vibeItemReservesAgentCapacity(entry),
+      );
+      if (boardItems.some((entry) => entry.mergePriority)) {
+        return yield* new VibeInvalidRequestError({
+          detail: "Resolve the priority merge item before starting more work on this board.",
+        });
+      }
+      const activeOnBoard = boardItems.length;
+      if (activeOnBoard >= capacity) {
+        return yield* new VibeInvalidRequestError({
+          detail: usesWorktrees
+            ? `All ${capacity} agent ${capacity === 1 ? "slot is" : "slots are"} currently busy on this board.`
+            : "This folder runs one active item at a time. Wait for the active item to finish or move it back to Queue.",
+        });
+      }
+      const capacityByProject = new Map<ProjectId, number>();
+      for (const entry of reserved) {
+        capacityByProject.set(entry.projectId, (capacityByProject.get(entry.projectId) ?? 0) + 1);
+      }
+      let occupied = 0;
+      for (const [projectId, count] of capacityByProject) {
+        const project = yield* projections
+          .getProjectShellById(projectId)
+          .pipe(Effect.mapError(storeFailure("checking board capacity")));
+        if (Option.isSome(project)) occupied += count;
+      }
+      if (occupied >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
+        return yield* new VibeInvalidRequestError({
+          detail: "All agent slots on this host are currently reserved.",
+        });
+      }
+    });
+
   const retryItem: VibeBoardsShape["retryItem"] = (itemId, placement) =>
     withLock(
       Effect.gen(function* () {
@@ -1870,19 +1927,20 @@ export const make = Effect.gen(function* () {
         }
         const board = yield* ensureBoard(item.projectId);
         const now = yield* nowIso;
-        if (
-          item.attention.kind === "merge-blocked" ||
-          item.attention.kind === "review-commit-blocked"
-        ) {
-          if (item.attention.kind === "review-commit-blocked" && placement === "end") {
+        if (item.attention.kind === "merge-blocked" || vibeItemHasBlockedCheckoutCommit(item)) {
+          const retryReview = item.attention.kind === "review-commit-blocked";
+          if (vibeItemHasBlockedCheckoutCommit(item) && placement === "end") {
             return yield* new VibeInvalidRequestError({
-              detail: "Use Retry now to save the reviewed checkout.",
+              detail: retryReview
+                ? "Use Retry now to save the reviewed checkout."
+                : "Use Retry merge to save the release checkout.",
             });
           }
+          yield* requirePickupCapacity(item, board, item.workspaceKind === "worktree");
           // Keep the existing verdict and retry the failed Git step.
           const next: VibeItemRecord = {
             ...item,
-            status: item.attention.kind === "merge-blocked" ? "merging" : "reviewing",
+            status: retryReview ? "reviewing" : "merging",
             attention: null,
             updatedAt: now,
           };
@@ -1890,10 +1948,7 @@ export const make = Effect.gen(function* () {
           yield* addNote({
             item,
             kind: "system",
-            text:
-              item.attention.kind === "merge-blocked"
-                ? "Retrying the merge."
-                : "Retrying the acknowledged review commit.",
+            text: retryReview ? "Retrying the acknowledged review commit." : "Retrying the merge.",
           });
           return next;
         }
@@ -1909,6 +1964,8 @@ export const make = Effect.gen(function* () {
           status: "queued",
           position,
           attention: null,
+          activeReviewId: item.reviewAcknowledgment ? null : item.activeReviewId,
+          reviewAcknowledgment: null,
           // A deleted chat cannot be resumed, and a chat that could not be opened
           // (before any prompt) cannot be opened again under the same command:
           // either way the item starts a new chat in the same worktree.
@@ -1970,47 +2027,7 @@ export const make = Effect.gen(function* () {
               detail: "Resume the board before starting queued items.",
             });
           }
-          const capacity =
-            context.detection.kind === "worktree" ? Math.max(1, board.maxConcurrentAgents) : 1;
-          const reserved = yield* store
-            .listCapacityItems()
-            .pipe(Effect.mapError(storeFailure("reading agent capacity")));
-          const boardItems = reserved.filter(
-            (entry) => entry.projectId === item.projectId && vibeItemReservesAgentCapacity(entry),
-          );
-          if (boardItems.some((entry) => entry.mergePriority)) {
-            return yield* new VibeInvalidRequestError({
-              detail: "Resolve the priority merge item before starting more work on this board.",
-            });
-          }
-          const activeOnBoard = boardItems.length;
-          if (activeOnBoard >= capacity) {
-            return yield* new VibeInvalidRequestError({
-              detail:
-                context.detection.kind === "worktree"
-                  ? `All ${capacity} agent ${capacity === 1 ? "slot is" : "slots are"} currently busy on this board.`
-                  : "This folder runs one active item at a time. Wait for the active item to finish or move it back to Queue.",
-            });
-          }
-          const capacityByProject = new Map<ProjectId, number>();
-          for (const entry of reserved) {
-            capacityByProject.set(
-              entry.projectId,
-              (capacityByProject.get(entry.projectId) ?? 0) + 1,
-            );
-          }
-          let occupied = 0;
-          for (const [projectId, count] of capacityByProject) {
-            const project = yield* projections
-              .getProjectShellById(projectId)
-              .pipe(Effect.mapError(storeFailure("checking board capacity")));
-            if (Option.isSome(project)) occupied += count;
-          }
-          if (occupied >= VIBE_MAX_CONCURRENT_AGENTS_GLOBAL) {
-            return yield* new VibeInvalidRequestError({
-              detail: "All agent slots on this host are currently reserved.",
-            });
-          }
+          yield* requirePickupCapacity(item, board, context.detection.kind === "worktree");
           const now = yield* nowIso;
           const started: VibeItemRecord = {
             ...item,
@@ -2044,7 +2061,7 @@ export const make = Effect.gen(function* () {
         }
         if (
           item.attention?.kind === "reviewer-edit-cancelled" ||
-          item.attention?.kind === "review-commit-blocked"
+          vibeItemHasBlockedCheckoutCommit(item)
         ) {
           return yield* new VibeInvalidRequestError({
             detail: "Use Retry now to continue from this state.",

@@ -15,6 +15,7 @@ import {
   type VibeNote,
   type VibeReview,
   type VibeReviewerEditDiff,
+  VibeReviewerEditStaleError,
   type VibeTag,
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
@@ -23,9 +24,11 @@ import {
   vibeGradeMeetsTarget,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
+  vibeItemHasBlockedCheckoutCommit,
 } from "@t3tools/shared/vibe";
 import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
@@ -203,6 +206,8 @@ interface VibeLightboxHostHandle {
  * Isolates lightbox modal state from live Vibe detail panel updates so incoming
  * progress notes, reviews, or status changes never re-render ExpandedImageDialog.
  */
+const isReviewerEditStaleError = Schema.is(VibeReviewerEditStaleError);
+
 const VibeLightboxHost = memo(function VibeLightboxHost({
   fullScreenMobile,
   hostRef,
@@ -519,6 +524,7 @@ export function VibeItemDetailPanel({
   tagStyles,
   autoTagRunning,
   onOpenRelease,
+  fallbackFocus,
   onClose,
 }: {
   readonly environmentId: EnvironmentId;
@@ -529,6 +535,7 @@ export function VibeItemDetailPanel({
   readonly tagStyles?: VibeTagStylesMap | undefined;
   readonly autoTagRunning?: boolean | undefined;
   readonly onOpenRelease?: (() => void) | undefined;
+  readonly fallbackFocus?: RefObject<HTMLElement | null>;
   readonly onClose: () => void;
 }) {
   const [title, setTitle] = useState(item.title);
@@ -539,12 +546,15 @@ export function VibeItemDetailPanel({
   const decisionInFlight = useRef<string | null>(null);
   const pendingDecision = useRef<{ pauseId: string } | null>(null);
   const [decisionStatus, setDecisionStatus] = useState("");
+  const [expandedDiff, setExpandedDiff] = useState<string | null>(null);
   const [diff, setDiff] = useState<{
     pauseId: string;
     result?: VibeReviewerEditDiff;
     error?: string;
+    stale?: boolean;
   } | null>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
   const titleFocus = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const narrow = useIsMobile();
@@ -557,13 +567,22 @@ export function VibeItemDetailPanel({
       // The popup and the background's inert state both clear during unmount.
       queueMicrotask(() => {
         if (document.activeElement !== document.body) return;
-        const target = opener?.isConnected
-          ? opener
-          : document.getElementById(vibeItemCardFocusId(item.itemId));
-        if (target?.getClientRects().length) target.focus();
+        const candidates = [
+          opener,
+          document.getElementById(vibeItemCardFocusId(item.itemId)),
+          fallbackFocus?.current,
+        ];
+        candidates
+          .find(
+            (element) =>
+              element?.isConnected &&
+              !element.closest("[hidden]") &&
+              element.getClientRects().length,
+          )
+          ?.focus();
       });
     };
-  }, [item.itemId, narrow]);
+  }, [fallbackFocus, item.itemId, narrow]);
   const [decisionError, setDecisionError] = useState<{ pauseId: string; message: string } | null>(
     null,
   );
@@ -661,6 +680,13 @@ export function VibeItemDetailPanel({
         })
       : null;
   const pauseId = editPause?.id;
+  const currentDiff = diff?.pauseId === pauseId ? diff : null;
+  const diffExpanded = editPause !== null && expandedDiff === pauseId;
+  const diffPending =
+    currentDiff !== null && !currentDiff.result && !currentDiff.error && !currentDiff.stale;
+  useEffect(() => {
+    if (currentDiff?.stale && !saving) refreshButton.current?.focus();
+  }, [currentDiff?.stale, saving]);
   const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
   useEffect(() => {
     const pending = pendingDecision.current;
@@ -679,7 +705,7 @@ export function VibeItemDetailPanel({
   const canAcceptAsIs =
     !awaitsReviewerEdit &&
     !cancelled &&
-    item.attention?.kind !== "review-commit-blocked" &&
+    !vibeItemHasBlockedCheckoutCommit(item) &&
     (item.status === "working" || item.status === "reviewing" || item.status === "needs-you");
   const canEditAttachments = item.status !== "done";
   const canDelete = !vibeItemHoldsAgentSlot(item.status) && !editPause?.cancelling;
@@ -909,6 +935,8 @@ export function VibeItemDetailPanel({
   async function handleInspectReviewerEdit() {
     if (!editPause) return;
     const pauseId = editPause.id;
+    setDecisionError(null);
+    setExpandedDiff(pauseId);
     setDiff({ pauseId });
     const result = await inspectReviewerEdit({
       environmentId,
@@ -927,7 +955,10 @@ export function VibeItemDetailPanel({
 
   async function handleReviewerEditDecision(decision: "resume" | "cancel") {
     if (editPause === null || saving || decisionInFlight.current === editPause.id) return;
+    const checkoutToken = currentDiff?.result?.checkoutToken;
+    if (decision === "resume" && checkoutToken === undefined) return;
     const pauseId = editPause.id;
+    const itemRef = { itemId: item.itemId, pauseId };
     decisionInFlight.current = pauseId;
     pendingDecision.current = { pauseId };
     setDecisionStatus("");
@@ -936,14 +967,26 @@ export function VibeItemDetailPanel({
     try {
       const result = await decideReviewerEdit({
         environmentId,
-        input: { itemId: item.itemId, pauseId, decision },
+        input:
+          decision === "resume" && checkoutToken !== undefined
+            ? { ...itemRef, decision, checkoutToken }
+            : { ...itemRef, decision: "cancel" },
       });
       if (result._tag === "Failure") {
         const failure = squashAtomCommandFailure(result);
+        const stale = isReviewerEditStaleError(failure);
+        if (stale) {
+          setDiff({ pauseId, stale: true });
+          setExpandedDiff(pauseId);
+        }
         setDecisionError({
           pauseId,
           message:
-            failure instanceof Error ? failure.message : "Could not save your decision. Try again.",
+            failure instanceof Error
+              ? failure.message
+              : stale
+                ? "The checkout changed. Refresh the changes before resuming."
+                : "Could not save your decision. Try again.",
         });
         decisionInFlight.current = null;
         pendingDecision.current = null;
@@ -1177,8 +1220,9 @@ export function VibeItemDetailPanel({
                             : "The checkout changed or could not be verified."}
                       </p>
                       <p className="text-foreground">
-                        Resume anyway accepts the current checkout changes and continues. Cancel
-                        keeps the checkout and frees the slot.
+                        Resume anyway accepts the version shown by Inspect. If the checkout changes,
+                        refresh the diff and confirm again. Cancel keeps the checkout and frees the
+                        slot.
                       </p>
                     </>
                   ) : (
@@ -1188,51 +1232,80 @@ export function VibeItemDetailPanel({
               </div>
               {editPause ? (
                 <>
-                  <div>
+                  <div className="flex flex-wrap gap-2">
                     <Button
                       type="button"
                       size="xs"
                       variant="ghost"
                       className="max-md:min-h-11"
-                      aria-expanded={diff?.pauseId === editPause.id}
-                      onClick={() =>
-                        diff?.pauseId === editPause.id
-                          ? setDiff(null)
-                          : void handleInspectReviewerEdit()
-                      }
+                      aria-expanded={diffExpanded}
+                      onClick={() => {
+                        if (diffExpanded) setExpandedDiff(null);
+                        else if (currentDiff) setExpandedDiff(editPause.id);
+                        else void handleInspectReviewerEdit();
+                      }}
                     >
-                      {diff?.pauseId === editPause.id ? "Hide changes" : "Inspect checkout changes"}
+                      {diffExpanded ? "Hide changes" : "Inspect checkout changes"}
                     </Button>
+                    {diffExpanded && currentDiff ? (
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        className="max-md:min-h-11"
+                        ref={refreshButton}
+                        disabled={diffPending || saving}
+                        onClick={() => void handleInspectReviewerEdit()}
+                      >
+                        Refresh changes
+                      </Button>
+                    ) : null}
                   </div>
-                  {diff?.pauseId === editPause.id ? (
-                    diff.error ? (
+                  <div role="status" className="sr-only">
+                    {diffPending
+                      ? "Reading checkout changes."
+                      : currentDiff?.result
+                        ? currentDiff.result.truncated
+                          ? "Checkout diff ready. Only the first part is shown."
+                          : "Checkout diff ready."
+                        : ""}
+                  </div>
+                  {diffExpanded ? (
+                    currentDiff?.stale ? (
+                      <p className="font-medium">The previous diff is out of date.</p>
+                    ) : currentDiff?.error ? (
                       <p role="alert" className="text-destructive">
-                        {diff.error}
+                        {currentDiff.error}
                       </p>
-                    ) : diff.result ? (
+                    ) : currentDiff?.result ? (
                       <div className="min-w-0 space-y-1">
                         <p>
-                          {diff.result.against === "check-start"
+                          {currentDiff.result.against === "check-start"
                             ? "Changes since the check began"
-                            : "Changes against the current Git commit"}
+                            : currentDiff.result.against === "check-start-commit"
+                              ? "Changes against the commit at the start of the check. The original checkout snapshot is unavailable."
+                              : "Changes against the current Git commit. The original checkout snapshot is unavailable."}
                         </p>
-                        {diff.result.diff ? (
+                        {currentDiff.result.diff ? (
                           <pre
                             tabIndex={0}
                             aria-label="Checkout diff"
                             className="max-h-64 overflow-auto rounded-md border border-border bg-background p-2 text-foreground"
                           >
-                            {diff.result.diff}
+                            {currentDiff.result.diff}
                           </pre>
                         ) : (
                           <p>No file differences in this comparison.</p>
                         )}
-                        {diff.result.truncated ? (
-                          <p>Only the first part of the diff is shown.</p>
+                        {currentDiff.result.truncated ? (
+                          <p>
+                            Only the first part of the diff is shown. Resume accepts the entire
+                            inspected checkout.
+                          </p>
                         ) : null}
                       </div>
                     ) : (
-                      <p role="status">Reading checkout changes…</p>
+                      <p>Reading checkout changes…</p>
                     )
                   ) : null}
                   {editPause.cancelling ? <p>Stopping the release turn…</p> : null}
@@ -1242,7 +1315,10 @@ export function VibeItemDetailPanel({
                       size="xs"
                       className="max-md:min-h-11 max-md:px-3"
                       disabled={
-                        saving || editPause.cancelling || decisionInFlight.current === editPause.id
+                        !currentDiff?.result ||
+                        saving ||
+                        editPause.cancelling ||
+                        decisionInFlight.current === editPause.id
                       }
                       onClick={() => void handleReviewerEditDecision("resume")}
                     >
@@ -1277,10 +1353,13 @@ export function VibeItemDetailPanel({
                     onClick={() => void handleRetry()}
                   >
                     <RotateCcwIcon className="size-3" />
-                    {item.attention.kind === "merge-blocked" ? "Retry merge" : "Retry now"}
+                    {item.attention.kind === "merge-blocked" ||
+                    item.attention.kind === "release-commit-blocked"
+                      ? "Retry merge"
+                      : "Retry now"}
                   </Button>
                   {item.attention.kind !== "merge-blocked" &&
-                  item.attention.kind !== "review-commit-blocked" &&
+                  !vibeItemHasBlockedCheckoutCommit(item) &&
                   !cancelled ? (
                     <Button
                       type="button"

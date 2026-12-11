@@ -30,6 +30,7 @@ import { isPausedFailedSession, isUsageLockedError } from "@t3tools/shared/threa
 import {
   hasVibeDeployConfig,
   lowestVibeGrade,
+  vibeItemHasBlockedCheckoutCommit,
   vibeGradeRank,
   vibeItemAwaitsReviewerEditDecision,
   vibeItemHoldsAgentSlot,
@@ -64,6 +65,7 @@ import {
 import {
   cleanUpVibeItem,
   checkoutFromFingerprint,
+  checkoutFingerprint,
   commitAcknowledgedVibeCheckout,
   commitVibeWorktreeLeftovers,
   ensureLocalBranch,
@@ -590,13 +592,25 @@ export const make = Effect.gen(function* () {
             const current = Option.getOrNull(yield* store.getItem(item.itemId));
             if (current === null) return null;
             if (source === "review") {
-              if (current.status !== "reviewing" || current.activeReviewId !== item.activeReviewId)
-                return null;
+              const decidingReview =
+                current.status === "reviewing" ||
+                (current.status === "working" && current.reviewAcknowledgment != null);
+              if (!decidingReview || current.activeReviewId !== item.activeReviewId) return null;
               if (current.activeReviewId !== null) {
                 const review = Option.getOrNull(
                   yield* store.getReview(VibeReviewId.make(current.activeReviewId)),
                 );
-                if (review?.status !== "running" && review?.status !== "passed") return null;
+                if (
+                  review?.status !== "running" &&
+                  review?.status !== "passed" &&
+                  review?.status !== "failed" &&
+                  !(
+                    current.status === "working" &&
+                    review?.status === "invalid" &&
+                    !review.grades.length
+                  )
+                )
+                  return null;
                 yield* store.saveReview({ ...review, status: "paused" });
               }
             } else if (
@@ -610,6 +624,14 @@ export const make = Effect.gen(function* () {
               ...current,
               status: "needs-you",
               reviewAcknowledgment: null,
+              ...(current.status === "working"
+                ? {
+                    promptText: null,
+                    promptMessageId: null,
+                    promptDispatchedAt: null,
+                    promptAttempts: 0,
+                  }
+                : {}),
               attention: { kind: "reviewer-edited", at: now, message, reviewerEditPause: pause },
               updatedAt: now,
             };
@@ -1035,6 +1057,28 @@ export const make = Effect.gen(function* () {
       );
     });
 
+  const verifyRevisionCheckout = (item: VibeItemRecord, context: VibeProjectContext) =>
+    Effect.gen(function* () {
+      if (!item.reviewAcknowledgment) return true;
+      const current = yield* workspaceFingerprint(boards.git, workingDirectory(item, context)).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (current === checkoutFingerprint(item.reviewAcknowledgment)) return true;
+      yield* pauseForReviewerEdit(item, "review", current !== null);
+      return false;
+    });
+
+  const finishRevisionHandoff = (item: VibeItemRecord) =>
+    item.reviewAcknowledgment
+      ? patchItem(item, (latest, now) =>
+          latest.status === "working" &&
+          latest.promptMessageId === item.promptMessageId &&
+          latest.activeReviewId === item.activeReviewId
+            ? { ...latest, reviewAcknowledgment: null, activeReviewId: null, updatedAt: now }
+            : null,
+        ).pipe(Effect.asVoid)
+      : Effect.void;
+
   const sendWorkerPrompt = (item: VibeItemRecord, board: VibeBoard, context: VibeProjectContext) =>
     Effect.gen(function* () {
       if (item.workerThreadId === null) return;
@@ -1058,6 +1102,7 @@ export const make = Effect.gen(function* () {
       );
       if (saved === null || saved.workerThreadId === null) return;
       const modelSelection = yield* resolveModel(board, context);
+      if (!(yield* verifyRevisionCheckout(saved, context))) return;
       yield* dispatchTurn({
         commandId: `vibe-turn:${saved.itemId}:${seq}`,
         threadId: saved.workerThreadId,
@@ -1068,6 +1113,7 @@ export const make = Effect.gen(function* () {
           ? { attachments: saved.attachments }
           : {}),
       }).pipe(
+        Effect.tap(() => finishRevisionHandoff(saved)),
         // The stall check re-sends under a fresh command id if this never lands.
         Effect.catchCause((cause) =>
           Effect.logWarning("vibe.scheduler.worker-prompt-dispatch-failed", {
@@ -1159,6 +1205,7 @@ export const make = Effect.gen(function* () {
               status: "reviewing",
               reviewRound: round,
               activeReviewId: reviewId,
+              reviewAcknowledgment: null,
               updatedAt: now,
             };
             yield* store.saveItem(next);
@@ -1678,13 +1725,17 @@ export const make = Effect.gen(function* () {
               : null,
           );
           if (saved === null || saved.promptMessageId === null || saved.promptText === null) return;
+          if (!(yield* verifyRevisionCheckout(saved, context))) return;
           yield* dispatchTurn({
             commandId: `vibe-turn:${saved.itemId}:${saved.promptSeq}:retry:${attempt}`,
             threadId: item.workerThreadId,
             messageId: saved.promptMessageId,
             text: saved.promptText,
             ...(builderModel !== null ? { modelSelection: builderModel } : {}),
-          }).pipe(Effect.ignoreCause({ log: true }));
+          }).pipe(
+            Effect.tap(() => finishRevisionHandoff(saved)),
+            Effect.ignoreCause({ log: true }),
+          );
           return;
         }
         case "settled": {
@@ -1934,6 +1985,7 @@ export const make = Effect.gen(function* () {
           : null;
       const previousLowest = previousFailed ? lowestVibeGrade(previousFailed.grades) : null;
       const gradeStalled =
+        !item.reviewAcknowledgment &&
         board.advisorModelSelection !== null &&
         previousLowest !== null &&
         latestLowest !== null &&
@@ -1974,8 +2026,7 @@ export const make = Effect.gen(function* () {
           ? {
               ...latest,
               status: "working",
-              activeReviewId: null,
-              reviewAcknowledgment: null,
+              activeReviewId: latest.reviewAcknowledgment ? latest.activeReviewId : null,
               promptText: prompt,
               promptMessageId: null,
               updatedAt: now,
@@ -2182,7 +2233,12 @@ export const make = Effect.gen(function* () {
         }
         case "settled": {
           if (observed.settledForMs < VIBE_SETTLE_STABLE_MS) return;
-          if (review.workspaceFingerprint !== null) {
+          // A passing verdict verifies the accepted tree as part of its commit
+          // step. Other outcomes must verify it before handing off to a Builder.
+          if (
+            !vibeReviewPasses(review.grades, review.targetGrade) &&
+            review.workspaceFingerprint !== null
+          ) {
             const fingerprint = yield* workspaceFingerprint(
               boards.git,
               workingDirectory(item, context),
@@ -2504,7 +2560,7 @@ export const make = Effect.gen(function* () {
               committed._tag === "Failure" ? committed.failure.detail : committed.success.detail;
             yield* needsYou(
               item,
-              "merge-blocked",
+              "release-commit-blocked",
               `Could not commit the acknowledged worktree changes: ${detail}`,
             );
             return;
@@ -3068,7 +3124,7 @@ export const make = Effect.gen(function* () {
     item.status === "needs-you" &&
     !vibeItemAwaitsReviewerEditDecision(item) &&
     item.attention?.kind !== "reviewer-edit-cancelled" &&
-    item.attention?.kind !== "review-commit-blocked";
+    !vibeItemHasBlockedCheckoutCommit(item);
 
   /**
    * Automatically clears "Needs you" when the user manually resumes an item's

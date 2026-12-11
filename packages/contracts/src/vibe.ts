@@ -170,6 +170,8 @@ export const VibeAttentionKind = Schema.Literals([
   "reviewer-edit-cancelled",
   /** The approved review checkout could not be committed. */
   "review-commit-blocked",
+  /** The acknowledged release checkout could not be committed. */
+  "release-commit-blocked",
   /** Every allowed review round failed. */
   "review-cap",
   /** The passed work could not land on its base branch. */
@@ -501,16 +503,26 @@ export const VibeReviewerEditRef = Schema.Struct({
 });
 export type VibeReviewerEditRef = typeof VibeReviewerEditRef.Type;
 
-export const VibeReviewerEditDecisionInput = Schema.Struct({
-  ...VibeReviewerEditRef.fields,
-  decision: Schema.Literals(["resume", "cancel"]),
-});
+// Includes the HEAD, index tree and Git-visible working tree from one inspection.
+const VibeCheckoutToken = Schema.String.check(
+  Schema.isPattern(/^tree-v1:(?:(?:[0-9a-f]{40}|[0-9a-f]{64}):){2}(?:[0-9a-f]{40}|[0-9a-f]{64})$/u),
+);
+
+export const VibeReviewerEditDecisionInput = Schema.Union([
+  Schema.Struct({
+    ...VibeReviewerEditRef.fields,
+    decision: Schema.Literal("resume"),
+    checkoutToken: VibeCheckoutToken,
+  }),
+  Schema.Struct({ ...VibeReviewerEditRef.fields, decision: Schema.Literal("cancel") }),
+]);
 export type VibeReviewerEditDecisionInput = typeof VibeReviewerEditDecisionInput.Type;
 
 export const VibeReviewerEditDiff = Schema.Struct({
   diff: Schema.String,
   truncated: Schema.Boolean,
-  against: Schema.Literals(["check-start", "head"]),
+  against: Schema.Literals(["check-start", "check-start-commit", "head"]),
+  checkoutToken: VibeCheckoutToken,
 });
 export type VibeReviewerEditDiff = typeof VibeReviewerEditDiff.Type;
 
@@ -803,10 +815,20 @@ export class VibeOperationError extends Schema.TaggedErrorClass<VibeOperationErr
   }
 }
 
+export class VibeReviewerEditStaleError extends Schema.TaggedErrorClass<VibeReviewerEditStaleError>()(
+  "VibeReviewerEditStaleError",
+  { detail: Schema.String },
+) {
+  override get message() {
+    return this.detail;
+  }
+}
+
 export const VibeError = Schema.Union([
   VibeNotFoundError,
   VibeInvalidRequestError,
   VibeOperationError,
+  VibeReviewerEditStaleError,
 ]);
 export type VibeError = typeof VibeError.Type;
 

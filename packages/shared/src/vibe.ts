@@ -65,9 +65,22 @@ export function vibeItemAwaitsReviewerEditDecision(item: Pick<VibeItem, "status"
   return item.status === "needs-you" && item.attention?.kind === "reviewer-edited";
 }
 
-/** Running work and reviewer edit pauses both count toward pickup capacity. */
+/** The user can retry an acknowledged commit in the current attempt. */
+export function vibeItemHasBlockedCheckoutCommit(item: Pick<VibeItem, "status" | "attention">) {
+  return (
+    item.status === "needs-you" &&
+    (item.attention?.kind === "review-commit-blocked" ||
+      item.attention?.kind === "release-commit-blocked")
+  );
+}
+
+/** Running work and checkout decisions or commit retries retain pickup capacity. */
 export function vibeItemReservesAgentCapacity(item: Pick<VibeItem, "status" | "attention">) {
-  return vibeItemHoldsAgentSlot(item.status) || vibeItemAwaitsReviewerEditDecision(item);
+  return (
+    vibeItemHoldsAgentSlot(item.status) ||
+    vibeItemAwaitsReviewerEditDecision(item) ||
+    vibeItemHasBlockedCheckoutCommit(item)
+  );
 }
 
 /** Whether an item is active in the scheduler and board counts. */

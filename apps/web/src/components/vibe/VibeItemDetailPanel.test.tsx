@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { VibeReviewerEditStaleError } from "@t3tools/contracts";
 import type {
   AssetResource,
   EnvironmentId,
@@ -193,11 +194,13 @@ async function renderPanel({
   notes = [],
   reviews = [],
   onClose = () => {},
+  fallbackFocus,
 }: {
   readonly item?: VibeItem;
   readonly notes?: ReadonlyArray<VibeNote>;
   readonly reviews?: ReadonlyArray<VibeReview>;
   readonly onClose?: () => void;
+  readonly fallbackFocus?: { current: HTMLElement | null };
 }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
@@ -216,6 +219,7 @@ async function renderPanel({
             item={next.item ?? item}
             notes={next.notes ?? notes}
             reviews={next.reviews ?? reviews}
+            {...(fallbackFocus ? { fallbackFocus } : {})}
             onClose={onClose}
           />
         </TooltipProvider>,
@@ -247,10 +251,18 @@ function findActivitySection(container: HTMLElement): HTMLElement {
 }
 
 describe("VibeItemDetailPanel reviewer edit actions", () => {
+  const checkoutToken = `tree-v1:${"1".repeat(40)}:${"2".repeat(40)}:${"3".repeat(40)}`;
+  const inspection = {
+    diff: "before\n+after",
+    against: "check-start",
+    truncated: false,
+    checkoutToken,
+  };
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     fixture.narrow = false;
     fixture.inspectReviewerEdit.mockReset();
+    fixture.inspectReviewerEdit.mockResolvedValue({ _tag: "Success", value: inspection });
     fixture.decideReviewerEdit.mockReset();
     fixture.decideReviewerEdit.mockResolvedValue({ _tag: "Success" });
   });
@@ -296,12 +308,15 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       expect(container.textContent).not.toMatch(/Retry now|Move to end of queue|Accept as-is/iu);
       const resume = button(container, "Resume anyway");
       const cancel = button(container, "Cancel");
+      expect(resume.disabled).toBe(true);
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(resume.disabled).toBe(false);
       await act(async () => resume.click());
       expect(resume.disabled).toBe(true);
       expect(cancel.disabled).toBe(true);
       expect(fixture.decideReviewerEdit).toHaveBeenCalledExactlyOnceWith({
         environmentId: ENV_ID,
-        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "resume" },
+        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "resume", checkoutToken },
       });
       await act(async () =>
         resolve({
@@ -351,10 +366,6 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
   });
 
   it("inspects the exact pause and renders its checkout diff", async () => {
-    fixture.inspectReviewerEdit.mockResolvedValue({
-      _tag: "Success",
-      value: { diff: "before\n+after", against: "check-start", truncated: false },
-    });
     const { container, unmount } = await renderPanel({ item: pausedItem("release") });
     try {
       await act(async () => button(container, "Inspect checkout changes").click());
@@ -365,6 +376,44 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       expect(container.querySelector('pre[aria-label="Checkout diff"]')?.textContent).toContain(
         "+after",
       );
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("discards a stale diff and requires a fresh confirmation before resuming", async () => {
+    const newToken = checkoutToken.replace(/3/gu, "4");
+    fixture.decideReviewerEdit.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(
+        new VibeReviewerEditStaleError({ detail: "Refresh the changes before resuming." }),
+      ),
+    });
+    const { container, unmount } = await renderPanel({ item: pausedItem("release") });
+    try {
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(
+        [...container.querySelectorAll('[role="status"]')].map((node) => node.textContent),
+      ).toContain("Checkout diff ready.");
+      await act(async () => button(container, "Hide changes").click());
+      await act(async () => button(container, "Inspect checkout changes").click());
+      expect(fixture.inspectReviewerEdit).toHaveBeenCalledTimes(1);
+      const resume = button(container, "Resume anyway");
+      await act(async () => resume.click());
+      expect(resume.disabled).toBe(true);
+      expect(container.querySelector("pre")).toBeNull();
+      expect(container.textContent).toContain("The previous diff is out of date.");
+      fixture.inspectReviewerEdit.mockResolvedValueOnce({
+        _tag: "Success",
+        value: { ...inspection, checkoutToken: newToken, diff: "+fresh changes" },
+      });
+      await act(async () => button(container, "Refresh changes").click());
+      expect(container.querySelector("pre")?.textContent).toBe("+fresh changes");
+      await act(async () => resume.click());
+      expect(fixture.decideReviewerEdit).toHaveBeenLastCalledWith({
+        environmentId: ENV_ID,
+        input: { itemId: ITEM_ID, pauseId: "pause-1", decision: "resume", checkoutToken: newToken },
+      });
     } finally {
       await unmount();
     }
@@ -390,6 +439,48 @@ describe("VibeItemDetailPanel reviewer edit actions", () => {
       await vi.waitFor(() => expect(document.activeElement).toBe(opener));
     } finally {
       opener.remove();
+    }
+  });
+
+  it("returns focus to the selected column when cancelling removes the last alert opener", async () => {
+    fixture.narrow = true;
+    const opener = document.createElement("button");
+    const hiddenCard = document.createElement("button");
+    const tab = document.createElement("button");
+    opener.textContent = "Inspect item";
+    hiddenCard.id = `vibe-item-card-${ITEM_ID}`;
+    hiddenCard.hidden = true;
+    tab.textContent = "Queue";
+    tab.setAttribute("role", "tab");
+    // Happy DOM does not calculate geometry.
+    vi.spyOn(tab, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+    document.body.append(opener, tab, hiddenCard);
+    opener.focus();
+    const { rerender, unmount } = await renderPanel({
+      item: pausedItem("review"),
+      fallbackFocus: { current: tab },
+    });
+    try {
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      await vi.waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+      await act(async () => button(dialog, "Cancel").click());
+      opener.remove();
+      await rerender({
+        item: makeItem({
+          status: "needs-you",
+          attention: {
+            kind: "reviewer-edit-cancelled",
+            at: "2026-12-10T10:06:00.000Z",
+            message: "Attempt cancelled.",
+          },
+        }),
+      });
+      expect(document.activeElement).toBe(button(dialog, "Retry now"));
+      await unmount();
+      await vi.waitFor(() => expect(document.activeElement).toBe(tab));
+    } finally {
+      tab.remove();
+      hiddenCard.remove();
     }
   });
 

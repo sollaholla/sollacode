@@ -290,6 +290,20 @@ describe("workspaceFingerprint", () => {
     }),
   );
 
+  it.effect("compares against the start commit if Git pruned the dirty baseline tree", () =>
+    Effect.gen(function* () {
+      initRepo();
+      write(repo, "untracked.txt", "temporary baseline\n");
+      const baseline = yield* workspaceFingerprint(runner, repo);
+      write(repo, "untracked.txt", "current contents\n");
+      git(repo, "prune", "--expire=now");
+      const diff = yield* inspectReviewerEdit(runner, repo, baseline);
+      expect(diff.against).toBe("check-start-commit");
+      expect(diff.diff).toContain("+current contents");
+      expect(diff.checkoutToken).toBe(yield* workspaceFingerprint(runner, repo));
+    }),
+  );
+
   it.effect("fails closed when a Git snapshot command returns an error", () =>
     Effect.gen(function* () {
       initRepo();
@@ -311,35 +325,106 @@ describe("workspaceFingerprint", () => {
 });
 
 describe("fastForwardTargetToWorktree", () => {
-  it.effect("refuses to merge into the wrong branch when a checkout switches after discovery", () =>
+  it.effect(
+    "refuses to merge into the wrong branch when a checkout switches at the write boundary",
+    () =>
+      Effect.gen(function* () {
+        initRepo();
+        const initial = git(repo, "rev-parse", "HEAD");
+        const item = makeItemWorktree();
+        write(item, "app.txt", "approved change\n");
+        git(item, "commit", "-am", "item");
+        const candidate = git(item, "rev-parse", "HEAD");
+        const switchingRunner: VibeGitRunner = {
+          ...runner,
+          run: (cwd, args, options) =>
+            runner.run(cwd, args, options).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  if (
+                    NodeFS.realpathSync(cwd) === NodeFS.realpathSync(repo) &&
+                    args[0] === "rev-parse" &&
+                    args.includes("HEAD") &&
+                    args.includes("index")
+                  )
+                    git(repo, "switch", "-c", "other");
+                }),
+              ),
+            ),
+        };
+        const result = yield* fastForwardTargetToWorktree(switchingRunner, {
+          root: repo,
+          worktree: item,
+          targetBranch: "main",
+          expectedItemCommit: candidate,
+          expectedTargetCommit: initial,
+        });
+        expect(result).toMatchObject({ kind: "blocked", reason: "target-moved" });
+        expect(git(repo, "rev-parse", "main", "other")).toBe(`${initial}\n${initial}`);
+        expect(git(repo, "status", "--short")).toBe("");
+        expect(read(repo, "app.txt")).toBe("line one\nline two\n");
+      }),
+  );
+  it.effect("locks the checked-out branch and index during the tree write", () =>
     Effect.gen(function* () {
       initRepo();
-      const initial = git(repo, "rev-parse", "HEAD");
+      const original = git(repo, "rev-parse", "HEAD");
+      git(repo, "branch", "other");
       const item = makeItemWorktree();
       write(item, "app.txt", "approved change\n");
       git(item, "commit", "-am", "item");
       const candidate = git(item, "rev-parse", "HEAD");
-      const switchingRunner: VibeGitRunner = {
+      let attempted = false;
+      const racingRunner: VibeGitRunner = {
         ...runner,
         run: (cwd, args, options) =>
-          runner.run(cwd, args, options).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                if (args[0] === "worktree" && args[1] === "list")
-                  git(repo, "switch", "-c", "other");
-              }),
-            ),
-          ),
+          Effect.sync(() => {
+            if (NodeFS.realpathSync(cwd) === NodeFS.realpathSync(repo) && args[0] === "read-tree") {
+              attempted = true;
+              expect(runGit(repo, ["switch", "other"]).exitCode).not.toBe(0);
+              expect(
+                runGit(item, ["update-ref", "refs/heads/main", candidate, original]).exitCode,
+              ).not.toBe(0);
+              expect(git(repo, "rev-parse", "HEAD")).toBe(original);
+            }
+          }).pipe(Effect.andThen(runner.run(cwd, args, options))),
       };
-      const result = yield* fastForwardTargetToWorktree(switchingRunner, {
+      const result = yield* fastForwardTargetToWorktree(racingRunner, {
         root: repo,
         worktree: item,
         targetBranch: "main",
         expectedItemCommit: candidate,
-        expectedTargetCommit: initial,
+        expectedTargetCommit: original,
       });
-      expect(result).toMatchObject({ kind: "blocked", reason: "target-moved" });
-      expect(git(repo, "rev-parse", "main", "other")).toBe(`${initial}\n${initial}`);
+      expect(attempted).toBe(true);
+      expect(result).toMatchObject({ kind: "landed", commit: candidate });
+      expect(git(repo, "rev-parse", "main", "other")).toBe(`${candidate}\n${original}`);
+      expect(read(repo, "app.txt")).toBe("approved change\n");
+      expect(git(repo, "status", "--short")).toBe("");
+    }),
+  );
+
+  it.effect("does not alter the checkout if Git cannot reserve the target ref", () =>
+    Effect.gen(function* () {
+      initRepo();
+      const original = git(repo, "rev-parse", "HEAD");
+      const item = makeItemWorktree();
+      write(item, "app.txt", "approved change\n");
+      git(item, "commit", "-am", "item");
+      const candidate = git(item, "rev-parse", "HEAD");
+      const lock = NodePath.join(repo, ".git", "refs", "heads", "main.lock");
+      NodeFS.writeFileSync(lock, "fixture lock", { flag: "wx" });
+      const result = yield* fastForwardTargetToWorktree(runner, {
+        root: repo,
+        worktree: item,
+        targetBranch: "main",
+        expectedItemCommit: candidate,
+        expectedTargetCommit: original,
+      });
+      expect(result.kind).toBe("blocked");
+      expect(read(repo, "app.txt")).toBe("line one\nline two\n");
+      expect(git(repo, "status", "--short")).toBe("");
+      expect(NodeFS.readFileSync(lock, "utf8")).toBe("fixture lock");
     }),
   );
 });

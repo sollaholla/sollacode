@@ -53,6 +53,7 @@ import {
   lowestVibeGrade,
   vibeColumnForStatus,
   vibeItemAwaitsReviewerEditDecision,
+  vibeItemHasBlockedCheckoutCommit,
 } from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
@@ -546,13 +547,16 @@ function VibeItemCard({
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
-  const lowest = latestReview ? lowestVibeGrade(latestReview.grades) : null;
+  const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
+  const lowest =
+    latestReview && latestReview.status !== "invalid" && !cancelled
+      ? lowestVibeGrade(latestReview.grades)
+      : null;
   const isConsultingAdvisor = item.status === "working" && (item.advisorThreadId ?? null) !== null;
   const tags = item.tags ?? [];
   const attachmentsCount = item.attachments?.length ?? 0;
   const hasTagRow = Boolean(item.priority || item.itemType || tags.length > 0);
   const hasMobileActions = (mobileActions?.length ?? 0) > 0;
-  const cancelled = item.attention?.kind === "reviewer-edit-cancelled";
 
   return (
     <div
@@ -829,7 +833,7 @@ function canAcceptNeedsYouItem(item: VibeItem) {
     item.status === "needs-you" &&
     !vibeItemAwaitsReviewerEditDecision(item) &&
     item.attention?.kind !== "reviewer-edit-cancelled" &&
-    item.attention?.kind !== "review-commit-blocked"
+    !vibeItemHasBlockedCheckoutCommit(item)
   );
 }
 
@@ -1693,6 +1697,13 @@ export function VibeBoardPage({
   };
   const effectiveMobileColumn: MobileColumnKey =
     mobileColumn === "needs-you" && columns.needsYou.length === 0 ? "queue" : mobileColumn;
+  const attentionItems = columns.needsYou.filter(
+    (item) => item.attention?.kind !== "reviewer-edit-cancelled",
+  );
+  const cancelledItems = columns.needsYou.filter(
+    (item) => item.attention?.kind === "reviewer-edit-cancelled",
+  );
+  const activeColumnFocus = useRef<HTMLButtonElement | null>(null);
   const mobileColumnTabs: ReadonlyArray<{
     readonly key: MobileColumnKey;
     readonly label: string;
@@ -1705,8 +1716,8 @@ export function VibeBoardPage({
           {
             key: "needs-you" as const,
             label: "Needs you",
-            count: columns.needsYou.length,
-            warn: true,
+            count: attentionItems.length,
+            warn: attentionItems.length > 0,
           },
         ]
       : []),
@@ -1715,9 +1726,6 @@ export function VibeBoardPage({
     { key: "done", label: "Done", count: columns.done.length },
   ];
 
-  const attentionItems = columns.needsYou.filter(
-    (item) => item.attention?.kind !== "reviewer-edit-cancelled",
-  );
   const leadAttention = selectVibeAttentionItem(attentionItems);
   const readyToReleaseItems = useMemo(
     () => (snapshot?.items ?? []).filter((item) => item.status === "ready-to-release"),
@@ -2821,6 +2829,7 @@ export function VibeBoardPage({
               return (
                 <button
                   key={tab.key}
+                  ref={active ? activeColumnFocus : undefined}
                   type="button"
                   role="tab"
                   aria-selected={active}
@@ -3096,12 +3105,12 @@ export function VibeBoardPage({
                           Needs you
                         </span>
                         <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium tabular-nums text-amber-800 dark:text-amber-300">
-                          {columns.needsYou.length}
+                          {attentionItems.length}
                         </span>
                       </div>
                     </div>
                     <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto max-md:px-3 max-md:py-2.5 md:p-3">
-                      {columns.needsYou.map((item) => (
+                      {attentionItems.map((item) => (
                         <DraggableActiveCard
                           key={item.itemId}
                           item={item}
@@ -3124,6 +3133,22 @@ export function VibeBoardPage({
                           }
                         />
                       ))}
+                      {cancelledItems.length > 0 ? (
+                        <section aria-label="Cancelled items" className="flex flex-col gap-2.5">
+                          <h3 className="text-xs font-medium text-muted-foreground">Cancelled</h3>
+                          {cancelledItems.map((item) => (
+                            <VibeItemCard
+                              key={item.itemId}
+                              item={item}
+                              latestNote={notesByItem.get(item.itemId)?.at(-1)}
+                              latestReview={undefined}
+                              tagStyles={board?.tagStyles}
+                              selected={selectedItemId === item.itemId}
+                              onSelect={() => setSelectedItemId(item.itemId)}
+                            />
+                          ))}
+                        </section>
+                      ) : null}
                     </div>
                   </div>
                 ) : null}
@@ -3392,6 +3417,7 @@ export function VibeBoardPage({
           tagStyles={board?.tagStyles}
           autoTagRunning={autoTagRunning}
           onOpenRelease={() => setReleaseOpen(true)}
+          fallbackFocus={activeColumnFocus}
           onClose={() => setSelectedItemId(null)}
         />
       ) : null}
