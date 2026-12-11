@@ -71,8 +71,10 @@ import {
 } from "@t3tools/contracts";
 import {
   hasVibeDeployConfig,
+  isVibeItemInShippedArchive,
   lowestVibeGrade,
   normalizeVibeDeployWorkflowFiles,
+  vibeColumnForStatus,
   vibeItemHoldsAgentSlot,
 } from "@t3tools/shared/vibe";
 import * as Clock from "effect/Clock";
@@ -555,11 +557,12 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const board = yield* ensureBoard(projectId);
       const context = yield* projectContext(projectId);
-      const [items, notes, reviews, releases] = yield* Effect.all([
+      const [items, notes, reviews, releases, activeDeploys] = yield* Effect.all([
         store.listItems(projectId),
         store.listRecentNotes(projectId, VIBE_SNAPSHOT_NOTES_PER_ITEM),
         store.listReviews(projectId),
         store.listReleases(projectId, 20),
+        store.activeDeployCounts(projectId),
       ]).pipe(Effect.mapError(storeFailure("reading the board")));
       const usesWorktrees = Option.isSome(context) && context.value.detection.kind === "worktree";
       const baseBranch =
@@ -576,6 +579,7 @@ export const make = Effect.gen(function* () {
         notes,
         reviews: reviews.map(toVibeReview),
         recentReleases: releases.map(toVibeReleaseHistoryEntry),
+        activeDeployCount: activeDeploys[0]?.count ?? 0,
         usesWorktrees,
         baseBranch,
         availableBranches,
@@ -583,20 +587,36 @@ export const make = Effect.gen(function* () {
     });
 
   const overview: VibeBoardsShape["overview"] = Effect.gen(function* () {
-    const [boards, statusCounts, reviewCounts, activeTitles, attentionItems, failedDeploys] =
-      yield* Effect.all([
-        store.listBoards(),
-        store.statusCounts(),
-        store.reviewCounts(),
-        store.activeTitles(),
-        store.attentionItems(),
-        store.failedDeploys(),
-      ]).pipe(Effect.mapError(storeFailure("reading the boards")));
+    const [
+      boards,
+      statusCounts,
+      reviewCounts,
+      activeTitles,
+      attentionItems,
+      failedDeploys,
+      activeDeploys,
+    ] = yield* Effect.all([
+      store.listBoards(),
+      store.statusCounts(),
+      store.reviewCounts(),
+      store.activeTitles(),
+      store.attentionItems(),
+      store.failedDeploys(),
+      store.activeDeployCounts(),
+    ]).pipe(Effect.mapError(storeFailure("reading the boards")));
+    const activeDeploysByProject = new Map(activeDeploys.map((row) => [row.projectId, row.count]));
     const summaries = boards.map((board): VibeBoardSummary => {
-      const count = (...statuses: ReadonlyArray<string>) =>
-        statusCounts
-          .filter((row) => row.projectId === board.projectId && statuses.includes(row.status))
+      const itemCounts = statusCounts.filter((row) => row.projectId === board.projectId);
+      const count = (status: VibeItem["status"]) =>
+        itemCounts
+          .filter((row) => row.status === status)
           .reduce((total, row) => total + row.count, 0);
+      const done = itemCounts
+        .filter(
+          (row) => vibeColumnForStatus(row.status) === "done" && !isVibeItemInShippedArchive(row),
+        )
+        .reduce((total, row) => total + row.count, 0);
+      const readyToRelease = count("ready-to-release");
       const reviews = (status: string) =>
         reviewCounts
           .filter((row) => row.projectId === board.projectId && row.status === status)
@@ -617,9 +637,10 @@ export const make = Effect.gen(function* () {
         counts: {
           queued: count("queued"),
           working: count("working"),
-          reviewing: count("reviewing", "merging"),
-          ...(count("ready-to-release") > 0 ? { readyToRelease: count("ready-to-release") } : {}),
-          done: count("done"),
+          reviewing: count("reviewing"),
+          merging: count("merging"),
+          ...(readyToRelease > 0 ? { readyToRelease } : {}),
+          done,
           needsYou: count("needs-you"),
         },
         reviewsPassed: reviews("passed"),
@@ -636,6 +657,7 @@ export const make = Effect.gen(function* () {
             message: row.attention.message,
             at: row.attention.at,
           })),
+        activeDeployCount: activeDeploysByProject.get(board.projectId) ?? 0,
         ...(boardDeployFailures.length > 0 ? { deployFailures: boardDeployFailures } : {}),
         updatedAt: board.updatedAt,
       };

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   hasVibeDeployConfig,
+  isVibeItemInShippedArchive,
   lowestVibeGrade,
   normalizeVibeDeployWorkflowFiles,
   validateVibeDeployWorkflowPath,
@@ -45,6 +46,18 @@ describe("vibe columns", () => {
     expect(vibeColumnForStatus("reviewing")).toBe("in-review");
     expect(vibeColumnForStatus("needs-you")).toBe("needs-you");
     expect(vibeColumnForStatus("queued")).toBe("queue");
+  });
+
+  it("archives only done worktree items as shipped", () => {
+    expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: "worktree" })).toBe(true);
+    expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: "folder" })).toBe(false);
+    expect(isVibeItemInShippedArchive({ status: "done", workspaceKind: null })).toBe(false);
+    expect(isVibeItemInShippedArchive({ status: "merging", workspaceKind: "worktree" })).toBe(
+      false,
+    );
+    expect(
+      isVibeItemInShippedArchive({ status: "ready-to-release", workspaceKind: "worktree" }),
+    ).toBe(false);
   });
 
   it("counts only active items against the agent limit", () => {

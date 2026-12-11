@@ -301,9 +301,8 @@ describe("VibeOverviewPage", () => {
       }),
       makeBoardSummary("proj-reviewing", {
         status: "running",
-        // Server folds merging into counts.reviewing
-        counts: { queued: 0, working: 0, reviewing: 1, done: 0, needsYou: 0 },
-        activeTitles: ["Merge release"],
+        counts: { queued: 0, working: 0, reviewing: 1, merging: 0, done: 0, needsYou: 0 },
+        activeTitles: ["Review changes"],
       }),
       makeBoardSummary("proj-paused", { status: "paused" }),
       makeBoardSummary("proj-draining", {
@@ -402,6 +401,112 @@ describe("VibeOverviewPage", () => {
           iconAriaHidden: "true",
         },
       ]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  it("shows Deploying badge during active deploys, counts merging under Done and active agents, and preserves passed-reviews footer when shipped", async () => {
+    fixture.projects = [
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-deploying" as ProjectId,
+        title: "Acme Deploying",
+        workspaceRoot: "/Users/me/acme-deploying",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-merging" as ProjectId,
+        title: "Acme Merging",
+        workspaceRoot: "/Users/me/acme-merging",
+      },
+      {
+        environmentId: "env-1" as EnvironmentId,
+        id: "proj-shipped" as ProjectId,
+        title: "Acme Shipped",
+        workspaceRoot: "/Users/me/acme-shipped",
+      },
+    ];
+
+    fixture.boards = [
+      makeBoardSummary("proj-deploying", {
+        status: "paused",
+        counts: { queued: 0, working: 0, reviewing: 0, merging: 0, done: 0, needsYou: 0 },
+        activeDeployCount: 1,
+      }),
+      makeBoardSummary("proj-merging", {
+        status: "running",
+        counts: {
+          queued: 0,
+          working: 0,
+          reviewing: 0,
+          merging: 1,
+          readyToRelease: 2,
+          done: 3,
+          needsYou: 0,
+        },
+        activeTitles: ["Ship release"],
+      }),
+      makeBoardSummary("proj-shipped", {
+        status: "running",
+        counts: { queued: 0, working: 0, reviewing: 0, merging: 0, done: 0, needsYou: 0 },
+        reviewsPassed: 4,
+        reviewsFailed: 1,
+      }),
+    ];
+    fixture.overviewResult = AsyncResult.success({ boards: fixture.boards });
+
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <SidebarProvider>
+            <VibeOverviewPage />
+          </SidebarProvider>,
+        ),
+      );
+
+      const cards = [...container.querySelectorAll("button")].filter((btn) =>
+        btn.querySelector('[data-testid="vibe-board-status-badge"]'),
+      );
+      expect(cards).toHaveLength(3);
+
+      const byTitle = new Map(
+        cards.map((card) => [
+          card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent ?? "",
+          card,
+        ]),
+      );
+
+      // Both active-agent and deploying boards rank above the idle shipped board.
+      const orderedTitles = cards.map(
+        (card) => card.querySelector('[data-testid="vibe-overview-project-title"]')?.textContent,
+      );
+      expect(orderedTitles).toEqual(["Acme Merging", "Acme Deploying", "Acme Shipped"]);
+
+      // Deploying card shows "Deploying" badge even with 0 active item agents and paused scheduler.
+      const deployingBadge = byTitle
+        .get("Acme Deploying")
+        ?.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(deployingBadge?.textContent?.trim()).toBe("Deploying");
+      expect(deployingBadge?.getAttribute("aria-label")).toBe(
+        "Deploying: 1 release deployment queued or running. The item scheduler is paused.",
+      );
+
+      // Merging card keeps Review at 0 (not merging, not readyToRelease), Done at 3, and active agents at 1.
+      const mergingCard = byTitle.get("Acme Merging")!;
+      expect(mergingCard.textContent).toContain("1/ 2 agents");
+      expect(mergingCard.textContent).toContain("0Review");
+      expect(mergingCard.textContent).not.toContain("ready");
+      expect(mergingCard.textContent).toContain("3Done");
+
+      // Shipped card has Done at 0 but still shows its passed-reviews summary in the footer.
+      const shippedCard = byTitle.get("Acme Shipped")!;
+      expect(shippedCard.textContent).toContain("0Done");
+      expect(shippedCard.textContent).toContain("4 passed · 1 revised");
     } finally {
       await act(async () => root.unmount());
       container.remove();

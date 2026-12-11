@@ -253,9 +253,6 @@ function VibeProjectCard({
             )}
           >
             {board?.counts.reviewing ?? 0}
-            {(board?.counts.readyToRelease ?? 0) > 0
-              ? ` · ${board?.counts.readyToRelease} ready`
-              : ""}
           </div>
           <div className="text-[10px] text-muted-foreground">Review</div>
         </div>
@@ -292,7 +289,7 @@ function VibeProjectCard({
           Active:{" "}
           <span className="font-medium text-foreground">{board.activeTitles.join(", ")}</span>
         </div>
-      ) : board && board.counts.done > 0 ? (
+      ) : board && (board.reviewsPassed > 0 || board.reviewsFailed > 0) ? (
         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
           <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" />
           <span>
@@ -412,6 +409,7 @@ export function VibeOverviewPage() {
           ? resolveVibeBoardDisplayStatus({
               boardStatus: board?.status ?? null,
               activeAgents: board ? countActiveVibeAgentsFromSummary(board.counts) : 0,
+              activeDeployCount: board?.activeDeployCount,
             })
           : null;
         entries.push({

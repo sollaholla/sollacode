@@ -382,6 +382,8 @@ export const VibeBoardSnapshot = Schema.Struct({
   recentReleases: Schema.Array(VibeReleaseHistoryEntry).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /** Queued and running deployments, including releases outside recent history. */
+  activeDeployCount: Schema.optionalKey(NonNegativeInt),
   /** Whether items get their own git worktree; `false` for a folder that is not a git repository. */
   usesWorktrees: Schema.Boolean,
   /** Repository's detected base branch, or `null` for non-worktree boards. */
@@ -397,7 +399,10 @@ export const VibeItemCounts = Schema.Struct({
   queued: NonNegativeInt,
   working: NonNegativeInt,
   reviewing: NonNegativeInt,
+  /** Items in Done that still hold an agent slot. */
+  merging: Schema.optionalKey(NonNegativeInt),
   readyToRelease: Schema.optionalKey(NonNegativeInt),
+  /** Items in the Done column, including merging and ready-to-release items. */
   done: NonNegativeInt,
   needsYou: NonNegativeInt,
 });
@@ -433,6 +438,8 @@ export const VibeBoardSummary = Schema.Struct({
   activeTitles: Schema.Array(Schema.String),
   /** Items currently waiting on user attention (usage limit, error, merge block, etc.). */
   attentionItems: Schema.optionalKey(Schema.Array(VibeBoardAttentionItem)),
+  /** Queued and running deployments. */
+  activeDeployCount: Schema.optionalKey(NonNegativeInt),
   /** Releases whose latest Deploy Agent run failed. */
   deployFailures: Schema.optionalKey(Schema.Array(VibeBoardDeployFailure)),
   updatedAt: IsoDateTime,

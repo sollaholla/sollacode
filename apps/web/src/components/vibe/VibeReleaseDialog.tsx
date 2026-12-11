@@ -829,6 +829,7 @@ export function VibeReleaseDialog({
   deployPrompt,
   deployModelSelection,
   recentReleases: liveRecentReleases,
+  activeDeployCount: liveActiveDeployCount,
   instanceEntries,
   envProviders,
   environmentSettings,
@@ -851,6 +852,7 @@ export function VibeReleaseDialog({
   readonly deployWorkflowFiles?: ReadonlyArray<string> | undefined;
   readonly deployPrompt?: string | null | undefined;
   readonly deployModelSelection?: ModelSelection | null | undefined;
+  readonly activeDeployCount?: number | undefined;
   readonly recentReleases?: ReadonlyArray<VibeReleaseHistoryEntry> | undefined;
   readonly instanceEntries?: ReadonlyArray<ProviderInstanceEntry> | undefined;
   readonly envProviders?: ReadonlyArray<ServerProvider> | undefined;
@@ -966,9 +968,11 @@ export function VibeReleaseDialog({
       setWorkflowFileError(null);
     }
   }, [open, savedWorkflowFilesKey, savedDeployPrompt]);
-  const activeDeployCount = recentReleases.filter(
-    (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
-  ).length;
+  const activeDeployCount =
+    liveActiveDeployCount ??
+    recentReleases.filter(
+      (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
+    ).length;
   const failedDeployCount = recentReleases.filter(
     (entry) => entry.deployStatus === "failed",
   ).length;

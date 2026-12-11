@@ -887,11 +887,18 @@ const makeVibeStore = Effect.gen(function* () {
 
   const statusCountRows = SqlSchema.findAll({
     Request: Schema.Void,
-    Result: Schema.Struct({ projectId: ProjectId, status: Schema.String, count: NonNegativeInt }),
+    Result: Schema.Struct({
+      projectId: ProjectId,
+      status: VibeItemStatus,
+      workspaceKind: Schema.NullOr(VibeWorkspaceKind),
+      count: NonNegativeInt,
+    }),
     execute: () => sql`
-      SELECT project_id AS "projectId", status, COUNT(*) AS count
+      SELECT project_id AS "projectId", status,
+        CASE WHEN status = 'done' THEN workspace_kind END AS "workspaceKind",
+        COUNT(*) AS count
       FROM vibe_items
-      GROUP BY project_id, status
+      GROUP BY project_id, status, "workspaceKind"
     `,
   });
 
@@ -941,6 +948,18 @@ const makeVibeStore = Effect.gen(function* () {
         AND attention_message IS NOT NULL
         AND attention_at IS NOT NULL
       ORDER BY updated_at DESC
+    `,
+  });
+
+  const activeDeployCountRows = SqlSchema.findAll({
+    Request: Schema.UndefinedOr(ProjectId),
+    Result: Schema.Struct({ projectId: ProjectId, count: NonNegativeInt }),
+    execute: (projectId) => sql`
+      SELECT project_id AS "projectId", COUNT(*) AS count
+      FROM vibe_releases
+      WHERE deploy_status IN ('queued', 'running')
+        ${projectId === undefined ? sql`` : sql`AND project_id = ${projectId}`}
+      GROUP BY project_id
     `,
   });
 
@@ -1266,6 +1285,10 @@ const makeVibeStore = Effect.gen(function* () {
           }),
         ),
         Effect.mapError(mapStoreError("VibeStore.attentionItems")),
+      ),
+    activeDeployCounts: (projectId) =>
+      activeDeployCountRows(projectId).pipe(
+        Effect.mapError(mapStoreError("VibeStore.activeDeployCounts")),
       ),
     failedDeploys: () =>
       failedDeployRows(undefined).pipe(

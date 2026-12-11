@@ -49,7 +49,11 @@ import {
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
-import { lowestVibeGrade, vibeColumnForStatus } from "@t3tools/shared/vibe";
+import {
+  isVibeItemInShippedArchive,
+  lowestVibeGrade,
+  vibeColumnForStatus,
+} from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -1211,7 +1215,6 @@ export function VibeBoardPage({
     const done: VibeItem[] = [];
     const shippedArchive: VibeItem[] = [];
     const needsYou: VibeItem[] = [];
-    const usesWorktrees = snapshot?.usesWorktrees === true;
     for (const item of filteredItems) {
       switch (vibeColumnForStatus(item.status)) {
         case "queue":
@@ -1224,7 +1227,7 @@ export function VibeBoardPage({
           inReview.push(item);
           break;
         case "done":
-          if (usesWorktrees && item.status === "done") {
+          if (isVibeItemInShippedArchive(item)) {
             shippedArchive.push(item);
           } else {
             done.push(item);
@@ -1240,7 +1243,7 @@ export function VibeBoardPage({
       (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt),
     );
     return { queued, inProgress, inReview, done, shippedArchive, needsYou };
-  }, [filteredItems, snapshot?.usesWorktrees]);
+  }, [filteredItems]);
 
   const selectedItem = useMemo(
     () =>
@@ -1697,13 +1700,23 @@ export function VibeBoardPage({
     () => countActiveVibeAgentsFromItems(snapshot?.items ?? []),
     [snapshot?.items],
   );
+  const activeDeployCount = useMemo(
+    () =>
+      snapshot?.activeDeployCount ??
+      snapshot?.recentReleases.filter(
+        (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
+      ).length ??
+      0,
+    [snapshot?.activeDeployCount, snapshot?.recentReleases],
+  );
   const displayStatus = useMemo(
     () =>
       resolveVibeBoardDisplayStatus({
         boardStatus: board?.status ?? null,
         activeAgents,
+        activeDeployCount,
       }),
-    [activeAgents, board?.status],
+    [activeAgents, activeDeployCount, board?.status],
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
@@ -1779,13 +1792,6 @@ export function VibeBoardPage({
     [snapshot?.items],
   );
   const recentReleases = snapshot?.recentReleases ?? [];
-  const activeDeployCount = useMemo(
-    () =>
-      recentReleases.filter(
-        (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
-      ).length,
-    [recentReleases],
-  );
   const failedDeployCount = useMemo(
     () => recentReleases.filter((entry) => entry.deployStatus === "failed").length,
     [recentReleases],
@@ -3462,7 +3468,7 @@ export function VibeBoardPage({
                     <ColumnEmptyState
                       icon={<LayersIcon className="size-4" />}
                       title={
-                        snapshot?.usesWorktrees && columns.shippedArchive.length > 0
+                        columns.shippedArchive.length > 0
                           ? "All Done items shipped"
                           : "Nothing done yet"
                       }
@@ -3473,7 +3479,7 @@ export function VibeBoardPage({
                       }
                     />
                   ) : null}
-                  {snapshot?.usesWorktrees && columns.shippedArchive.length > 0 ? (
+                  {columns.shippedArchive.length > 0 ? (
                     <div className="mt-1 border-t border-border/60 pt-2">
                       <button
                         type="button"
@@ -3549,6 +3555,7 @@ export function VibeBoardPage({
           deployPrompt={board?.deployPrompt ?? null}
           deployModelSelection={board?.deployModelSelection ?? null}
           recentReleases={snapshot.recentReleases ?? []}
+          activeDeployCount={snapshot.activeDeployCount}
           instanceEntries={instanceEntries}
           envProviders={envProviders}
           environmentSettings={environmentSettings}

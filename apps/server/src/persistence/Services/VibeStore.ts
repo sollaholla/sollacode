@@ -14,6 +14,8 @@ import {
   VibeReview,
   type VibeItemId,
   type VibeReleaseId,
+  type VibeItemStatus,
+  type VibeWorkspaceKind,
   type VibeReviewId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -97,7 +99,8 @@ export interface VibeAssistantMessage {
 
 export interface VibeStatusCount {
   readonly projectId: ProjectId;
-  readonly status: string;
+  readonly status: VibeItemStatus;
+  readonly workspaceKind: VibeWorkspaceKind | null;
   readonly count: number;
 }
 
@@ -222,6 +225,12 @@ export interface VibeStoreShape {
   >;
   readonly attentionItems: () => Effect.Effect<
     ReadonlyArray<VibeAttentionItemRow>,
+    ProjectionRepositoryError
+  >;
+  readonly activeDeployCounts: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly projectId: ProjectId; readonly count: number }>,
     ProjectionRepositoryError
   >;
   readonly failedDeploys: () => Effect.Effect<

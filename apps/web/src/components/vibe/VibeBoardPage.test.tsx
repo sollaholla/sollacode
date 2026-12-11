@@ -538,7 +538,7 @@ describe("VibeBoardPage", () => {
       makeItem("needs-you", "needs-you"),
       makeItem("working", "working"),
       makeItem("reviewing", "reviewing"),
-      makeItem("shipped", "done"),
+      { ...makeItem("shipped", "done"), workspaceKind: "worktree" as const },
     ];
     fixture.boardResult = AsyncResult.success({
       ...makeSnapshot({ items }),
@@ -1397,6 +1397,41 @@ describe("VibeBoardPage", () => {
       await vi.waitFor(() => {
         expect(document.querySelector('[data-slot="dialog-popup"]')).toBeNull();
       });
+    } finally {
+      await unmount();
+      container.remove();
+    }
+  });
+
+  it("shows Deploying status badge during active deploys and excludes shipped worktree items from Done count", async () => {
+    const items = [
+      { ...makeItem("merging", "merging"), workspaceKind: "worktree" as const },
+      { ...makeItem("ready", "ready-to-release"), workspaceKind: "worktree" as const },
+      { ...makeItem("shipped", "done"), workspaceKind: "worktree" as const },
+    ];
+    fixture.boardResult = AsyncResult.success({
+      ...makeSnapshot({ items }),
+      usesWorktrees: true,
+      activeDeployCount: 1,
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const { render, unmount } = renderBoard(container);
+    try {
+      await render();
+
+      const badge = container.querySelector('[data-testid="vibe-board-status-badge"]');
+      expect(badge?.textContent?.trim()).toBe("Deploying");
+      expect(badge?.getAttribute("aria-label")).toBe(
+        "Deploying: 1 release deployment queued or running",
+      );
+
+      // Done column counts merging + ready-to-release (2), while shipped worktree item moves to Shipped archive (1).
+      const doneHeading = Array.from(container.querySelectorAll("span")).find(
+        (el) => el.textContent === "Done",
+      );
+      expect(doneHeading?.nextElementSibling?.textContent?.trim()).toBe("2");
+      expect(container.textContent).toContain("Shipped archive (1)");
     } finally {
       await unmount();
       container.remove();

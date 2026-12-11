@@ -9,24 +9,32 @@ import {
 } from "./vibeBoardStatus.ts";
 
 describe("countActiveVibeAgentsFromSummary", () => {
-  it("sums working and reviewing counts and clamps negative values", () => {
+  it("sums working, reviewing, and merging counts and clamps negative values", () => {
     expect(countActiveVibeAgentsFromSummary({ working: 0, reviewing: 0 })).toBe(0);
     expect(countActiveVibeAgentsFromSummary({ working: 2, reviewing: 1 })).toBe(3);
-    expect(countActiveVibeAgentsFromSummary({ working: -1, reviewing: 2 })).toBe(2);
+    expect(countActiveVibeAgentsFromSummary({ working: 1, reviewing: 1, merging: 2 })).toBe(4);
+    expect(countActiveVibeAgentsFromSummary({ working: -1, reviewing: 2, merging: -3 })).toBe(2);
   });
 
   it("sanitizes non-finite and fractional counts independently without wiping out the sibling count", () => {
     expect(countActiveVibeAgentsFromSummary({ working: Number.NaN, reviewing: 2 })).toBe(2);
     expect(
-      countActiveVibeAgentsFromSummary({ working: 3, reviewing: Number.POSITIVE_INFINITY }),
-    ).toBe(3);
+      countActiveVibeAgentsFromSummary({
+        working: 3,
+        reviewing: Number.POSITIVE_INFINITY,
+        merging: 1,
+      }),
+    ).toBe(4);
     expect(
       countActiveVibeAgentsFromSummary({
         working: Number.NEGATIVE_INFINITY,
         reviewing: Number.NaN,
+        merging: Number.NaN,
       }),
     ).toBe(0);
-    expect(countActiveVibeAgentsFromSummary({ working: 1.9, reviewing: 2.4 })).toBe(3);
+    expect(countActiveVibeAgentsFromSummary({ working: 1.9, reviewing: 2.4, merging: 1.8 })).toBe(
+      4,
+    );
   });
 });
 
@@ -70,6 +78,7 @@ describe("resolveVibeBoardDisplayStatus", () => {
       label: "Idle",
       isSchedulerEnabled: true,
       activeAgents: 0,
+      activeDeployCount: 0,
       isDraining: false,
     });
   });
@@ -85,6 +94,7 @@ describe("resolveVibeBoardDisplayStatus", () => {
       label: "Idle",
       isSchedulerEnabled: true,
       activeAgents: 0,
+      activeDeployCount: 0,
       isDraining: false,
     });
 
@@ -107,6 +117,7 @@ describe("resolveVibeBoardDisplayStatus", () => {
       label: "Running",
       isSchedulerEnabled: true,
       activeAgents: 2,
+      activeDeployCount: 0,
       isDraining: false,
     });
   });
@@ -122,6 +133,7 @@ describe("resolveVibeBoardDisplayStatus", () => {
       label: "Paused",
       isSchedulerEnabled: false,
       activeAgents: 0,
+      activeDeployCount: 0,
       isDraining: false,
     });
   });
@@ -137,15 +149,64 @@ describe("resolveVibeBoardDisplayStatus", () => {
       label: "Pausing",
       isSchedulerEnabled: false,
       activeAgents: 1,
+      activeDeployCount: 0,
       isDraining: true,
     });
   });
 
-  it("sanitizes negative or non-finite activeAgents inputs", () => {
+  it("returns Deploying whenever a release deployment is active, with or without item agents", () => {
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: "running",
+        activeAgents: 0,
+        activeDeployCount: 1,
+      }),
+    ).toEqual({
+      kind: "deploying",
+      label: "Deploying",
+      isSchedulerEnabled: true,
+      activeAgents: 0,
+      activeDeployCount: 1,
+      isDraining: false,
+    });
+
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: "running",
+        activeAgents: 2,
+        activeDeployCount: 2,
+      }),
+    ).toEqual({
+      kind: "deploying",
+      label: "Deploying",
+      isSchedulerEnabled: true,
+      activeAgents: 2,
+      activeDeployCount: 2,
+      isDraining: false,
+    });
+
+    expect(
+      resolveVibeBoardDisplayStatus({
+        boardStatus: "paused",
+        activeAgents: 1,
+        activeDeployCount: 1,
+      }),
+    ).toEqual({
+      kind: "deploying",
+      label: "Deploying",
+      isSchedulerEnabled: false,
+      activeAgents: 1,
+      activeDeployCount: 1,
+      isDraining: true,
+    });
+  });
+
+  it("sanitizes negative or non-finite activeAgents and activeDeployCount inputs", () => {
     expect(
       resolveVibeBoardDisplayStatus({
         boardStatus: "running",
         activeAgents: -3,
+        activeDeployCount: -2,
       }).kind,
     ).toBe("idle");
 
@@ -153,13 +214,34 @@ describe("resolveVibeBoardDisplayStatus", () => {
       resolveVibeBoardDisplayStatus({
         boardStatus: "running",
         activeAgents: Number.NaN,
+        activeDeployCount: Number.POSITIVE_INFINITY,
       }).kind,
     ).toBe("idle");
   });
 });
 
 describe("formatVibeBoardDisplayStatusTitle", () => {
-  it("describes running, idle, paused, and draining states clearly", () => {
+  it("describes deploying, running, idle, paused, and draining states clearly", () => {
+    expect(
+      formatVibeBoardDisplayStatusTitle(
+        resolveVibeBoardDisplayStatus({
+          boardStatus: "running",
+          activeAgents: 0,
+          activeDeployCount: 1,
+        }),
+      ),
+    ).toBe("Deploying: 1 release deployment queued or running");
+
+    expect(
+      formatVibeBoardDisplayStatusTitle(
+        resolveVibeBoardDisplayStatus({
+          boardStatus: "paused",
+          activeAgents: 0,
+          activeDeployCount: 2,
+        }),
+      ),
+    ).toBe("Deploying: 2 release deployments queued or running. The item scheduler is paused.");
+
     expect(
       formatVibeBoardDisplayStatusTitle(
         resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 1 }),
@@ -193,10 +275,26 @@ describe("formatVibeBoardDisplayStatusTitle", () => {
 });
 
 describe("vibeOverviewPriorityRank", () => {
-  it("ranks active, needs-you, and ready-to-release boards highest (rank 0)", () => {
+  it("ranks deploying, active, needs-you, and ready-to-release boards highest (rank 0)", () => {
+    const deploying = resolveVibeBoardDisplayStatus({
+      boardStatus: "paused",
+      activeAgents: 0,
+      activeDeployCount: 1,
+    });
     const running = resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 1 });
     const draining = resolveVibeBoardDisplayStatus({ boardStatus: "paused", activeAgents: 1 });
     const idle = resolveVibeBoardDisplayStatus({ boardStatus: "running", activeAgents: 0 });
+
+    expect(
+      vibeOverviewPriorityRank({
+        displayStatus: deploying,
+        needsYou: 0,
+        readyToRelease: 0,
+        queued: 0,
+        done: 0,
+        tokens30d: 0,
+      }),
+    ).toBe(0);
 
     expect(
       vibeOverviewPriorityRank({

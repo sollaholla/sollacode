@@ -6,6 +6,7 @@ import {
   type VibeDisciplineGrade,
   type VibeGrade,
   type VibeItemStatus,
+  type VibeWorkspaceKind,
 } from "@t3tools/contracts";
 
 /** Rank of a grade: 0 is the best (`A+`). */
@@ -58,6 +59,14 @@ export function vibeColumnForStatus(status: VibeItemStatus): VibeColumn {
     case "needs-you":
       return "needs-you";
   }
+}
+
+/** Worktree items move to the shipped archive after landing. */
+export function isVibeItemInShippedArchive(item: {
+  readonly status: VibeItemStatus;
+  readonly workspaceKind: VibeWorkspaceKind | null;
+}): boolean {
+  return item.status === "done" && item.workspaceKind === "worktree";
 }
 
 /** Whether an item holds one of its board's agent slots. */
