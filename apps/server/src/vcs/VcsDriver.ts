@@ -38,6 +38,11 @@ export interface VcsDeleteCheckpointRefsInput {
   readonly checkpointRefs: ReadonlyArray<CheckpointRef>;
 }
 
+export interface VcsDeleteCheckpointRefsByPrefixInput {
+  readonly cwd: string;
+  readonly refPrefix: string;
+}
+
 export interface VcsCheckpointOps {
   readonly captureCheckpoint: (input: VcsCaptureCheckpointInput) => Effect.Effect<void, VcsError>;
   readonly hasCheckpointRef: (
@@ -49,6 +54,9 @@ export interface VcsCheckpointOps {
   readonly diffCheckpoints: (input: VcsDiffCheckpointsInput) => Effect.Effect<string, VcsError>;
   readonly deleteCheckpointRefs: (
     input: VcsDeleteCheckpointRefsInput,
+  ) => Effect.Effect<void, VcsError>;
+  readonly deleteCheckpointRefsByPrefix?: (
+    input: VcsDeleteCheckpointRefsByPrefixInput,
   ) => Effect.Effect<void, VcsError>;
 }
 

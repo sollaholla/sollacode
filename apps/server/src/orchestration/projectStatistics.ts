@@ -589,6 +589,7 @@ const utcDay = (epochMs: number) => isoAt(epochMs).slice(0, 10);
 export function assembleProjectStatistics(input: {
   readonly rows: ProjectStatisticsRows;
   readonly attachmentBytes: (threadId: string) => number;
+  readonly projectExtraAttachmentBytes?: (projectId: string) => number;
   readonly nowEpochMs: number;
 }): OrchestrationGetProjectStatisticsResult {
   const firstRecentDay = utcDay(input.nowEpochMs - (PROJECT_STATISTICS_DAYS - 1) * DAY_MS);
@@ -674,6 +675,7 @@ export function assembleProjectStatistics(input: {
     options: {
       readonly includeInEnvironmentAnalytics: boolean;
       readonly projectWorkspaceRoot?: string;
+      readonly extraAttachmentBytes?: number;
     },
   ): Omit<OrchestrationProjectStatistics, "projectId"> & {
     readonly analytics: OrchestrationUsageAnalytics;
@@ -686,7 +688,7 @@ export function assembleProjectStatistics(input: {
     const projectAnalyticsLast30 = emptyAnalyticsWindow();
     const worktrees = new Set<string>();
     let historyBytes = 0;
-    let attachmentBytes = 0;
+    let attachmentBytes = safe(options.extraAttachmentBytes);
     let artifactBytes = 0;
     let turns = 0;
     let messages = 0;
@@ -920,6 +922,9 @@ export function assembleProjectStatistics(input: {
         includeInEnvironmentAnalytics: true,
         ...(input.rows.projectWorkspaceRoots?.[projectId] !== undefined
           ? { projectWorkspaceRoot: input.rows.projectWorkspaceRoots[projectId] }
+          : {}),
+        ...(input.projectExtraAttachmentBytes !== undefined
+          ? { extraAttachmentBytes: input.projectExtraAttachmentBytes(projectId) }
           : {}),
       }),
     }),

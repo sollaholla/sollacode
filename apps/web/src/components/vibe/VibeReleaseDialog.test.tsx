@@ -2322,4 +2322,105 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       container.remove();
     }
   });
+
+  it("enables Auto deploy when Windows repo and deploy paths differ only in slashes, and styles disabled Auto clearly when directories genuinely differ", async () => {
+    fixture.noopCommand.mockClear();
+    fixture.previewResult = AsyncResult.success({
+      ...makePreview(""),
+      usesWorktrees: true,
+      repositoryRoot: "D:/AcmeRepo",
+      workspaceRoot: "D:/AcmeRepo",
+      deployWorkspaceRoot: "D:\\AcmeRepo",
+      gitRepoPath: "D:\\AcmeRepo",
+      deployWorkspacePath: "D:\\AcmeRepo",
+      deployMode: "manual",
+      deployPrompt: "Deploy Acme package.",
+    });
+
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="deploy"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              workspaceRoot="D:\\AcmeProject"
+              releaseApproval="auto"
+              deployMode="manual"
+              deployPrompt="Deploy Acme package."
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const autoButton = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.trim() === "Auto");
+      expect(autoButton).toBeDefined();
+      expect(autoButton?.disabled).toBe(false);
+      await act(async () => {
+        autoButton!.click();
+      });
+      expect(fixture.noopCommand).toHaveBeenCalledWith({
+        environmentId: ENV_ID,
+        input: {
+          projectId: PROJECT_ID,
+          deployMode: "auto",
+          expectedWorkspaceRoot: "D:\\AcmeRepo",
+        },
+      });
+
+      // When deploy workspace genuinely differs from Release repository, Auto is disabled with clear styling and tooltip.
+      fixture.noopCommand.mockClear();
+      fixture.previewResult = AsyncResult.success({
+        ...makePreview(""),
+        usesWorktrees: true,
+        repositoryRoot: "D:\\AcmeRepo",
+        workspaceRoot: "D:\\AcmeRepo",
+        deployWorkspaceRoot: "D:\\AcmeDeploy",
+        gitRepoPath: "D:\\AcmeRepo",
+        deployWorkspacePath: "D:\\AcmeDeploy",
+        deployMode: "manual",
+        deployPrompt: "Deploy Acme package.",
+      });
+      await act(async () => {
+        root.render(
+          <TooltipProvider>
+            <VibeReleaseDialog
+              open
+              initialTab="deploy"
+              onOpenChange={() => {}}
+              environmentId={ENV_ID}
+              projectId={PROJECT_ID}
+              projectTitle="Acme"
+              workspaceRoot="D:\\AcmeProject"
+              releaseApproval="auto"
+              deployMode="manual"
+              deployPrompt="Deploy Acme package."
+            />
+          </TooltipProvider>,
+        );
+      });
+
+      const disabledAuto = Array.from(
+        document.body.querySelectorAll<HTMLButtonElement>("button"),
+      ).find((el) => el.textContent?.trim() === "Auto");
+      expect(disabledAuto).toBeDefined();
+      expect(disabledAuto?.disabled).toBe(true);
+      expect(disabledAuto?.className).toContain("disabled:opacity-45");
+      expect(disabledAuto?.getAttribute("title")).toContain("matches the Release repository");
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      container.remove();
+    }
+  });
 });

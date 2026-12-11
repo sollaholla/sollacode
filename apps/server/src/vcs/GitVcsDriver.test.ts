@@ -322,3 +322,50 @@ it.effect("hardens git env and prevents captureCheckpoint from leaking server en
     ),
   );
 });
+
+it.effect(
+  "deleteCheckpointRefsByPrefix lists matching refs and deletes them via update-ref --stdin",
+  () => {
+    const capturedInputs: Array<VcsProcess.VcsProcessInput> = [];
+    const mockVcsProcess = Layer.succeed(VcsProcess.VcsProcess, {
+      run: (input) =>
+        Effect.sync(() => {
+          capturedInputs.push(input);
+          const stdout = input.args.includes("for-each-ref")
+            ? "refs/t3/checkpoints/dGhyZWFkLTE/turn/0\nrefs/t3/checkpoints/dGhyZWFkLTE/turn/1\n"
+            : "";
+          return {
+            exitCode: ChildProcessSpawner.ExitCode(0),
+            stdout,
+            stderr: "",
+            stdoutTruncated: false,
+            stderrTruncated: false,
+          };
+        }),
+    });
+
+    return Effect.gen(function* () {
+      const vcsDriver = yield* VcsDriver.VcsDriver;
+      yield* vcsDriver.checkpoints!.deleteCheckpointRefsByPrefix!({
+        cwd: "/repo",
+        refPrefix: "refs/t3/checkpoints/dGhyZWFkLTE/",
+      });
+
+      const listCall = capturedInputs.find((call) => call.args.includes("for-each-ref"));
+      const deleteCall = capturedInputs.find((call) => call.args.includes("update-ref"));
+      assert.isDefined(listCall);
+      assert.isDefined(deleteCall);
+      assert.strictEqual(
+        deleteCall?.stdin,
+        "delete refs/t3/checkpoints/dGhyZWFkLTE/turn/0\ndelete refs/t3/checkpoints/dGhyZWFkLTE/turn/1\n",
+      );
+    }).pipe(
+      Effect.provide(
+        GitVcsDriver.vcsLayer.pipe(
+          Layer.provide(mockVcsProcess),
+          Layer.provideMerge(NodeServices.layer),
+        ),
+      ),
+    );
+  },
+);

@@ -204,4 +204,65 @@ describe("chat history cleanup", () => {
       assert.equal(preview.estimatedAttachmentBytes, 8);
     }).pipe(Effect.provide(layer)),
   );
+
+  it.effect(
+    "includes finished Vibe Builder + reused Reviewer/Advisor side-chat groups while keeping active Vibe items",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* createProject(sql, "example");
+        yield* sql`
+        INSERT INTO vibe_boards (
+          project_id, status, max_concurrent_agents, target_grade, max_review_rounds, created_at, updated_at
+        ) VALUES ('example', 'running', 2, 'A', 6, ${old}, ${old})
+      `;
+
+        // Finished Vibe item with reused Reviewer + Advisor side chats.
+        yield* createThread(sql, "vibe-item:done-1:aaaa");
+        yield* createThread(sql, "vibe-review:done-1:reuse");
+        yield* createThread(sql, "vibe-advisor:done-1:reuse");
+        yield* sql`
+        UPDATE projection_threads
+        SET is_side_chat = 1, side_chat_parent_thread_id = 'vibe-item:done-1:aaaa'
+        WHERE thread_id IN ('vibe-review:done-1:reuse', 'vibe-advisor:done-1:reuse')
+      `;
+        yield* sql`
+        INSERT INTO vibe_items (
+          item_id, project_id, title, description, status, position, review_round_limit,
+          worker_thread_id, advisor_thread_id, created_at, updated_at, completed_at
+        ) VALUES (
+          'done-1', 'example', 'Finished item', 'Done', 'done', 1, 6,
+          'vibe-item:done-1:aaaa', 'vibe-advisor:done-1:reuse', ${old}, ${old}, ${old}
+        )
+      `;
+
+        // Active (non-done) Vibe item parked in needs-you must NOT be selected even if old.
+        yield* createThread(sql, "vibe-item:active-1:bbbb");
+        yield* createThread(sql, "vibe-review:active-1:reuse");
+        yield* sql`
+        UPDATE projection_threads
+        SET is_side_chat = 1, side_chat_parent_thread_id = 'vibe-item:active-1:bbbb'
+        WHERE thread_id = 'vibe-review:active-1:reuse'
+      `;
+        yield* sql`
+        INSERT INTO vibe_items (
+          item_id, project_id, title, description, status, position, review_round_limit,
+          worker_thread_id, created_at, updated_at
+        ) VALUES (
+          'active-1', 'example', 'Parked item', 'Waiting', 'needs-you', 2, 6,
+          'vibe-item:active-1:bbbb', ${old}, ${old}
+        )
+      `;
+
+        const candidates = yield* listChatHistoryCandidates(sql, cutoff);
+        const ids = candidates.map((candidate) => candidate.threadId);
+
+        // Finished Vibe side chats appear BEFORE their parent so transactional delete succeeds cleanly.
+        assert.deepEqual(ids, [
+          ThreadId.make("vibe-advisor:done-1:reuse"),
+          ThreadId.make("vibe-review:done-1:reuse"),
+          ThreadId.make("vibe-item:done-1:aaaa"),
+        ]);
+      }).pipe(Effect.provide(layer)),
+  );
 });

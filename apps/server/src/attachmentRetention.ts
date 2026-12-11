@@ -175,46 +175,74 @@ const PersonSentAttachments = Schema.fromJsonString(
 const decodePersonSentAttachments = Schema.decodeUnknownOption(PersonSentAttachments);
 
 /**
- * Which of these attachments are images a person sent, so they stay until their
- * thread is deleted. Browser snapshots and read-image copies hang off activities and
- * voice notes are not images, so those keep the retention limit. Looked up one thread
- * at a time through the `(thread_id, role)` index, because this runs on the server's
- * single SQLite connection; a thread already deleted keeps nothing.
+ * Which of these attachments are images a person sent (in a chat or on a Vibe
+ * board item / Auto intake), so they stay until their thread or Vibe item is
+ * deleted. Browser snapshots and read-image copies hang off activities and
+ * voice notes are not images, so those keep the retention limit. Looked up one
+ * thread at a time through the `(thread_id, role)` index, because this runs on
+ * the server's single SQLite connection; a thread already deleted keeps nothing.
  */
 export const personSentImageAttachmentIds = Effect.fn("personSentImageAttachmentIds")(function* (
   attachmentIds: ReadonlyArray<string>,
 ) {
   const sql = yield* SqlClient.SqlClient;
+  const kept = new Set<string>();
+  if (attachmentIds.length === 0) return kept;
   const wantedSegments = new Set(
     attachmentIds.flatMap((id) => {
       const segment = parseThreadSegmentFromAttachmentId(id);
       return segment === null ? [] : [segment];
     }),
   );
-  const kept = new Set<string>();
-  if (wantedSegments.size === 0) return kept;
-  const threads = yield* sql<{ readonly threadId: string }>`
-    SELECT thread_id AS "threadId"
-    FROM projection_threads
-    WHERE deleted_at IS NULL
-  `;
-  for (const { threadId } of threads) {
-    const segment = toSafeThreadAttachmentSegment(threadId);
-    if (segment === null || !wantedSegments.has(segment)) continue;
-    const rows = yield* sql<{ readonly attachments: string }>`
-      SELECT attachments_json AS "attachments"
-      FROM projection_thread_messages
-      WHERE thread_id = ${threadId}
-        AND role = 'user'
-        AND attachments_json IS NOT NULL
+  const hasVibeCandidate = attachmentIds.some((id) => id.startsWith("vibe-"));
+  const hasVibeIntakeCandidate = attachmentIds.some((id) => id.startsWith("vibe-intake-"));
+
+  if (wantedSegments.size > 0) {
+    const threads = yield* sql<{ readonly threadId: string }>`
+      SELECT thread_id AS "threadId"
+      FROM projection_threads
+      WHERE deleted_at IS NULL
     `;
-    for (const row of rows) {
+    for (const { threadId } of threads) {
+      const segment = toSafeThreadAttachmentSegment(threadId);
+      const isLiveIntakeThread = hasVibeIntakeCandidate && threadId.startsWith("vibe-intake:");
+      if (!isLiveIntakeThread && (segment === null || !wantedSegments.has(segment))) continue;
+      const rows = yield* sql<{ readonly attachments: string }>`
+        SELECT attachments_json AS "attachments"
+        FROM projection_thread_messages
+        WHERE thread_id = ${threadId}
+          AND role = 'user'
+          AND attachments_json IS NOT NULL
+      `;
+      for (const row of rows) {
+        const attachments = Option.getOrElse(
+          decodePersonSentAttachments(row.attachments),
+          () => [],
+        );
+        for (const attachment of attachments) {
+          if (attachment.type === "image") kept.add(attachment.id);
+        }
+      }
+    }
+  }
+
+  // Keep images attached to any live Vibe board item regardless of age; they
+  // are removed when the item is edited or deleted.
+  if (hasVibeCandidate) {
+    const vibeRows = yield* sql<{ readonly attachments: string }>`
+      SELECT attachments_json AS "attachments"
+      FROM vibe_items
+      WHERE attachments_json IS NOT NULL
+        AND attachments_json != '[]'
+    `;
+    for (const row of vibeRows) {
       const attachments = Option.getOrElse(decodePersonSentAttachments(row.attachments), () => []);
       for (const attachment of attachments) {
         if (attachment.type === "image") kept.add(attachment.id);
       }
     }
   }
+
   return kept;
 });
 

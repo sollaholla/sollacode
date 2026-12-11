@@ -38,6 +38,7 @@ import {
 const VIBE_WORKER_ALLOWED_BOARD_ACTIONS: ReadonlySet<VibeBoardToolAction> = new Set([
   "list_boards",
   "get_board",
+  "get_item_detail",
   "create_item",
 ]);
 
@@ -264,6 +265,16 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         board,
       };
     }
+    case "get_item_detail": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const itemDetail = yield* boards.itemDetail(itemId).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Loaded full detail for "${itemDetail.item.title}" (${itemDetail.notes.length} notes, ${itemDetail.reviews.length} reviews).`,
+        item: itemDetail.item,
+        itemDetail,
+      };
+    }
     case "provider_usage": {
       const providerRegistry = yield* ProviderRegistry;
       const providers = yield* providerRegistry.getProviders;
@@ -365,12 +376,44 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         detail: "Deleted the Vibe board item.",
       };
     }
-    case "retry_item": {
-      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
-      const item = yield* boards.retryItem(itemId, "front").pipe(Effect.mapError(mapErr));
+    case "clear_done": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const result = yield* boards
+        .clearDone({
+          projectId,
+          ...(input.olderThanDays != null ? { olderThanDays: input.olderThanDays } : {}),
+        })
+        .pipe(Effect.mapError(mapErr));
       return {
         action: input.action,
-        detail: `Scheduled "${item.title}" to retry.`,
+        detail: `Cleared ${result.deletedCount} finished Done ${result.deletedCount === 1 ? "item" : "items"} from the Vibe board.`,
+        deletedCount: result.deletedCount,
+      };
+    }
+    case "cleanup_storage": {
+      const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
+      const storageCleanup = yield* boards.cleanupStorage(projectId).pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Removed ${storageCleanup.removedWorktrees} worktree(s) and ${storageCleanup.removedBranches} branch(es); ${storageCleanup.keptWorktrees} worktree(s) kept.`,
+        storageCleanup,
+      };
+    }
+    case "retry_item": {
+      const itemId = yield* requireItemId(threadId, input.itemId, input.action);
+      const item = yield* boards
+        .retryItem(
+          itemId,
+          "front",
+          input.stashTargetChanges === true ? { stashTargetChanges: true } : undefined,
+        )
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail:
+          input.stashTargetChanges === true
+            ? `Stashed target local changes and scheduled "${item.title}" to retry merging.`
+            : `Scheduled "${item.title}" to retry.`,
         item,
       };
     }

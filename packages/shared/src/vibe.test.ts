@@ -17,15 +17,18 @@ import {
   hasVibeDeployConfig,
   hasVibeReleaseEverDeployed,
   isVibeItemInShippedArchive,
+  isVibeMergeBlockedByLocalChanges,
   isVibeReleaseSupersededByDeploy,
   isVibeTagAllowed,
   lowestVibeGrade,
   normalizeVibeAllowedTags,
   normalizeVibeDeployWorkflowFiles,
   normalizeVibeHumanTags,
+  normalizeVibePathForCompare,
   normalizeVibeReleaseBranch,
   resolveVibeAllowedTags,
   resolveVibeReleaseLegacyFallbackScope,
+  sameVibeWorkspacePath,
   validateVibeAgentTags,
   validateVibeDeployWorkflowPath,
   vibeColumnForStatus,
@@ -392,6 +395,81 @@ describe("vibe deploy helpers", () => {
       fallbackWorkspaceRoot: "/Users/me/site",
       fallbackBranch: null,
     });
+
+    // Windows slash/casing mismatch between Git (`D:/AcmeRepo`) and Node realpath (`D:\AcmeRepo`):
+    // still treated as the same repository and keeps fallbackBranch.
+    expect(
+      resolveVibeReleaseLegacyFallbackScope({
+        usesWorktrees: true,
+        deployWorkspaceRoot: "D:\\AcmeRepo",
+        repositoryRoot: "d:/AcmeRepo/",
+        targetBranch: "main",
+      }),
+    ).toEqual({
+      fallbackWorkspaceRoot: "d:/AcmeRepo",
+      fallbackBranch: "main",
+    });
+  });
+
+  it("canonicalizes Windows workspace paths for equality without distorting POSIX paths", () => {
+    expect(normalizeVibePathForCompare("D:\\AcmeRepo\\")).toBe("d:/AcmeRepo");
+    expect(normalizeVibePathForCompare("d:/AcmeRepo")).toBe("d:/AcmeRepo");
+    expect(normalizeVibePathForCompare("\\\\Server\\Share\\Acme\\")).toBe("//server/share/acme");
+    expect(normalizeVibePathForCompare("/Users/me/Acme/")).toBe("/Users/me/Acme");
+    expect(normalizeVibePathForCompare("/")).toBe("/");
+    expect(normalizeVibePathForCompare("  ")).toBeNull();
+
+    expect(sameVibeWorkspacePath("D:\\AcmeRepo", "D:/AcmeRepo")).toBe(true);
+    expect(sameVibeWorkspacePath("d:\\AcmeRepo\\", "D:/AcmeRepo")).toBe(true);
+    expect(sameVibeWorkspacePath("D:\\AcmeRepo", "D:\\OtherRepo")).toBe(false);
+    expect(sameVibeWorkspacePath("/Users/me/Acme", "/Users/me/acme")).toBe(false);
+    expect(sameVibeWorkspacePath(null, "D:/AcmeRepo")).toBe(false);
+
+    // Shipped releases recorded with forward slashes and backslashes share one deploy scope.
+    const olderSlash = {
+      releaseId: "rel-win-1" as never,
+      workspaceRoot: "D:/AcmeRepo",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T10:00:00.000Z",
+      shippedAt: "2026-12-10T10:05:00.000Z",
+      deployStatus: null,
+    };
+    const newerBackslash = {
+      releaseId: "rel-win-2" as never,
+      workspaceRoot: "D:\\AcmeRepo",
+      baseBranch: "main",
+      status: "shipped" as const,
+      createdAt: "2026-12-10T11:00:00.000Z",
+      shippedAt: "2026-12-10T11:05:00.000Z",
+      deployStatus: "succeeded" as const,
+    };
+    expect(isVibeReleaseSupersededByDeploy(olderSlash, [olderSlash, newerBackslash])).toBe(true);
+  });
+
+  it("identifies merge-blocked errors caused by overlapping target local changes or untracked files", () => {
+    expect(
+      isVibeMergeBlockedByLocalChanges(
+        "Cannot merge into main: the checked-out workspace has uncommitted local changes in src/app.ts. Commit, stash, or discard them in the target checkout, then retry.",
+      ),
+    ).toBe(true);
+    expect(
+      isVibeMergeBlockedByLocalChanges(
+        "Cannot merge into main: untracked files in the checked-out workspace would be overwritten (draft.txt). Move, commit, or remove them in the target checkout, then retry.",
+      ),
+    ).toBe(true);
+    expect(
+      isVibeMergeBlockedByLocalChanges("error: Entry 'src/app.ts' not uptodate. Cannot merge."),
+    ).toBe(true);
+    expect(
+      isVibeMergeBlockedByLocalChanges(
+        "error: Untracked working tree file 'draft.txt' would be overwritten by merge.",
+      ),
+    ).toBe(true);
+    expect(
+      isVibeMergeBlockedByLocalChanges("The Release Agent chat was archived repeatedly."),
+    ).toBe(false);
+    expect(isVibeMergeBlockedByLocalChanges(null)).toBe(false);
   });
 });
 

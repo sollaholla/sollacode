@@ -894,3 +894,129 @@ it.effect(
       });
     }),
 );
+
+it.effect(
+  "vibe_board supports get_item_detail, clear_done, and cleanup_storage while restricting worker chats",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-acme");
+      const itemId = VibeItemId.make("item-1");
+      const baseItem: VibeItem = {
+        itemId,
+        projectId,
+        title: "Polish filter bar",
+        description: "",
+        status: "done",
+        position: 0,
+        workerThreadId: null,
+        advisorThreadId: null,
+        workspaceKind: null,
+        branch: null,
+        baseBranch: null,
+        worktreePath: null,
+        reviewRound: 0,
+        reviewRoundLimit: 6,
+        submittedSummary: null,
+        attention: null,
+        mergedCommit: null,
+        releaseThreadId: null,
+        releaseDecision: null,
+        releaseSummary: null,
+        releaseVersion: null,
+        mergePriority: false,
+        tags: ["ui"],
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+        startedAt: null,
+        completedAt: "2026-12-10T01:00:00.000Z",
+      };
+      const calls: Array<{ readonly op: string; readonly payload: unknown }> = [];
+
+      const makeLayer = (callerThreadId: ThreadId) =>
+        Layer.mergeAll(
+          Layer.succeed(McpInvocationContext.McpInvocationContext, {
+            environmentId: EnvironmentId.make("env-test"),
+            threadId: callerThreadId,
+            providerSessionId: "session-test",
+            providerInstanceId: ProviderInstanceId.make("mock-provider"),
+            capabilities: new Set<McpInvocationContext.McpCapability>(["collaboration", "vibe"]),
+            issuedAt: 1_700_000_000_000,
+          }),
+          Layer.mock(ProjectionSnapshotQuery)({
+            getThreadShellById: () => Effect.succeed(Option.some({ projectId } as never)),
+          }),
+          Layer.mock(ProviderRegistry)({
+            getProviders: Effect.succeed([]),
+          }),
+          Layer.mock(VibeBoards)({
+            store: {} as VibeBoardsShape["store"],
+            git: {} as VibeBoardsShape["git"],
+            itemDetail: (id) => {
+              calls.push({ op: "itemDetail", payload: id });
+              return Effect.succeed({
+                item: baseItem,
+                notes: [],
+                reviews: [],
+              });
+            },
+            clearDone: (input) => {
+              calls.push({ op: "clearDone", payload: input });
+              return Effect.succeed({ deletedCount: 3 as never });
+            },
+            cleanupStorage: (pid) => {
+              calls.push({ op: "cleanupStorage", payload: pid });
+              return Effect.succeed({
+                removedWorktrees: 2 as never,
+                removedBranches: 2 as never,
+                keptWorktrees: 1 as never,
+                notes: ["Kept dirty worktree"],
+              });
+            },
+          }),
+        );
+
+      const userLayer = makeLayer(ThreadId.make("user-thread-1"));
+      const detailRes = yield* handleVibeBoard({ action: "get_item_detail", itemId }).pipe(
+        Effect.provide(userLayer),
+      );
+      assert.strictEqual(detailRes.itemDetail?.item.itemId, itemId);
+
+      const clearRes = yield* handleVibeBoard({
+        action: "clear_done",
+        olderThanDays: 7 as never,
+      }).pipe(Effect.provide(userLayer));
+      assert.strictEqual(clearRes.deletedCount, 3);
+
+      const cleanRes = yield* handleVibeBoard({ action: "cleanup_storage" }).pipe(
+        Effect.provide(userLayer),
+      );
+      assert.strictEqual(cleanRes.storageCleanup?.removedWorktrees, 2);
+      assert.strictEqual(cleanRes.storageCleanup?.keptWorktrees, 1);
+
+      // Worker threads can inspect detail, but cannot clear_done or cleanup_storage.
+      const workerLayer = makeLayer(ThreadId.make("vibe-item:item-1:abcd"));
+      const workerDetail = yield* handleVibeBoard({ action: "get_item_detail", itemId }).pipe(
+        Effect.provide(workerLayer),
+      );
+      assert.strictEqual(workerDetail.itemDetail?.item.itemId, itemId);
+
+      const workerClearErr = yield* handleVibeBoard({ action: "clear_done" }).pipe(
+        Effect.provide(workerLayer),
+        Effect.flip,
+      );
+      assert.strictEqual(workerClearErr._tag, "VibeToolError");
+
+      const workerCleanupErr = yield* handleVibeBoard({ action: "cleanup_storage" }).pipe(
+        Effect.provide(workerLayer),
+        Effect.flip,
+      );
+      assert.strictEqual(workerCleanupErr._tag, "VibeToolError");
+
+      assert.deepStrictEqual(calls, [
+        { op: "itemDetail", payload: itemId },
+        { op: "clearDone", payload: { projectId, olderThanDays: 7 } },
+        { op: "cleanupStorage", payload: projectId },
+        { op: "itemDetail", payload: itemId },
+      ]);
+    }),
+);

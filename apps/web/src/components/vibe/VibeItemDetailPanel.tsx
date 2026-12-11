@@ -20,6 +20,7 @@ import {
   type VibeTagStylesMap,
 } from "@t3tools/contracts";
 import {
+  isVibeMergeBlockedByLocalChanges,
   lowestVibeGrade,
   resolveVibeAllowedTags,
   vibeGradeMeetsTarget,
@@ -35,6 +36,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
   AlertTriangleIcon,
+  ArchiveIcon,
   ArrowLeftToLineIcon,
   CheckCircle2Icon,
   ChevronDownIcon,
@@ -59,6 +61,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -109,6 +112,38 @@ import {
 
 export const vibeItemCardFocusId = (itemId: VibeItem["itemId"]) => `vibe-item-card-${itemId}`;
 
+interface HydratedVibeItemDetail {
+  readonly itemId: VibeItem["itemId"];
+  readonly notes: ReadonlyArray<VibeNote>;
+  readonly reviews: ReadonlyArray<VibeReview>;
+}
+
+function VibeDoneItemDetailHydrator({
+  environmentId,
+  itemId,
+  onDetail,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly itemId: VibeItem["itemId"];
+  readonly onDetail: (detail: HydratedVibeItemDetail | null) => void;
+}) {
+  const detailAtom = useMemo(
+    () => vibeEnvironment.itemDetail({ environmentId, input: { itemId } }),
+    [environmentId, itemId],
+  );
+  const detailResult = useAtomValue(detailAtom);
+  const value = Option.getOrNull(AsyncResult.value(detailResult));
+  useEffect(() => {
+    if (!value) return;
+    onDetail({
+      itemId,
+      notes: value.notes,
+      reviews: value.reviews,
+    });
+  }, [itemId, onDetail, value]);
+  return null;
+}
+
 function statusMeta(item: VibeItem): { readonly label: string; readonly className: string } {
   if (item.status === "working" && item.advisorThreadId !== null) {
     return {
@@ -147,6 +182,12 @@ function statusMeta(item: VibeItem): { readonly label: string; readonly classNam
     case "needs-you":
       if (item.attention?.kind === "reviewer-edit-cancelled") {
         return { label: "Cancelled", className: "bg-muted text-muted-foreground" };
+      }
+      if (item.attention?.kind === "low-disk") {
+        return {
+          label: "Low disk",
+          className: "bg-amber-500/20 text-amber-800 dark:text-amber-300",
+        };
       }
       return item.attention?.kind === "usage-limit"
         ? {
@@ -367,6 +408,11 @@ function VibeReviewCard({
   readonly onAcceptReview?: ((review: VibeReview) => void) | undefined;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const bodyId = useId();
+  const hasSummary = (review.summary?.trim().length ?? 0) > 0;
+  const hasGrades = review.grades.length > 0;
+  const hasBodyContent = hasSummary || hasGrades;
+  const isExpanded = hasBodyContent && expanded;
   const lowest = lowestVibeGrade(review.grades);
   const reviewThreadRef = useMemo(
     () => scopeThreadRef(environmentId, review.reviewerThreadId),
@@ -375,36 +421,59 @@ function VibeReviewCard({
   const acceptEligible =
     canAccept &&
     onAcceptReview !== undefined &&
-    review.grades.length > 0 &&
+    hasGrades &&
     review.status !== "running" &&
     review.status !== "invalid" &&
     review.status !== "paused";
 
+  const statusIcon =
+    review.status === "passed" ? (
+      <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
+    ) : review.status === "paused" ? (
+      <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" aria-hidden="true" />
+    ) : review.status === "failed" || review.status === "invalid" ? (
+      <XCircleIcon className="size-3.5 shrink-0 text-destructive" aria-hidden="true" />
+    ) : null;
+
+  const headerContent = (
+    <>
+      {statusIcon}
+      <span className="min-w-0 wrap-anywhere">
+        Round {review.round} · {review.status}
+        {lowest ? ` (min ${lowest} / target ${review.targetGrade})` : ""}
+      </span>
+    </>
+  );
+
   return (
     <div className="flex flex-col rounded-xl border border-border/80 bg-background/70 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2.5">
-        <button
-          type="button"
-          onClick={() => setExpanded((prev) => !prev)}
-          className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5 text-left font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          {expanded ? (
-            <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          ) : (
-            <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          )}
-          {review.status === "passed" ? (
-            <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-500" />
-          ) : review.status === "paused" ? (
-            <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-500" />
-          ) : review.status === "failed" || review.status === "invalid" ? (
-            <XCircleIcon className="size-3.5 shrink-0 text-destructive" />
-          ) : null}
-          <span className="min-w-0 wrap-anywhere">
-            Round {review.round} · {review.status}
-            {lowest ? ` (min ${lowest} / target ${review.targetGrade})` : ""}
-          </span>
-        </button>
+        {hasBodyContent ? (
+          <button
+            type="button"
+            aria-expanded={isExpanded}
+            aria-controls={isExpanded ? bodyId : undefined}
+            onClick={() => setExpanded((prev) => !prev)}
+            className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5 rounded-sm text-left font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {isExpanded ? (
+              <ChevronDownIcon
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+            ) : (
+              <ChevronRightIcon
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+            )}
+            {headerContent}
+          </button>
+        ) : (
+          <div className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5 text-left font-medium text-foreground">
+            {headerContent}
+          </div>
+        )}
         <div className="flex shrink-0 items-center gap-2">
           {acceptEligible ? (
             <Button
@@ -414,7 +483,7 @@ function VibeReviewCard({
               className="h-6 border-emerald-500/40 bg-emerald-500/10 px-2 text-[11px] text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
               onClick={() => onAcceptReview(review)}
             >
-              <CheckCircle2Icon className="size-3" />
+              <CheckCircle2Icon className="size-3" aria-hidden="true" />
               Accept
             </Button>
           ) : null}
@@ -424,14 +493,14 @@ function VibeReviewCard({
             className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-primary hover:underline"
           >
             Review chat
-            <ExternalLinkIcon className="size-3" />
+            <ExternalLinkIcon className="size-3" aria-hidden="true" />
           </Link>
         </div>
       </div>
 
-      {expanded ? (
-        <div className="flex flex-col gap-2.5 border-t border-border/60 p-3">
-          {review.summary ? (
+      {isExpanded ? (
+        <div id={bodyId} className="flex flex-col gap-2.5 border-t border-border/60 p-3">
+          {hasSummary && review.summary ? (
             <div className="max-h-36 min-w-0 overflow-x-hidden overflow-y-auto rounded-lg border border-border/50 bg-muted/20 px-2.5 py-2 text-xs leading-relaxed text-muted-foreground">
               <ChatMarkdown
                 text={review.summary}
@@ -444,10 +513,11 @@ function VibeReviewCard({
               />
             </div>
           ) : null}
-          {review.grades.length > 0 ? (
+          {hasGrades ? (
             <div className="flex max-h-72 flex-col gap-2 overflow-y-auto pr-0.5">
               {review.grades.map((entry) => {
                 const meets = vibeGradeMeetsTarget(entry.grade, review.targetGrade);
+                const hasFindings = entry.findings.trim().length > 0;
                 return (
                   <div
                     key={entry.discipline}
@@ -466,7 +536,7 @@ function VibeReviewCard({
                         {entry.grade}
                       </span>
                     </div>
-                    {entry.findings ? (
+                    {hasFindings ? (
                       <div className="mt-1.5 max-h-36 min-w-0 overflow-x-hidden overflow-y-auto pr-1 text-[11px] leading-relaxed text-muted-foreground">
                         <ChatMarkdown
                           text={entry.findings}
@@ -508,8 +578,8 @@ export function VibeItemDetailPanel({
   workspaceRoot,
   item,
   activationHold,
-  notes,
-  reviews,
+  notes: snapshotNotes,
+  reviews: snapshotReviews,
   tagStyles,
   allowedTags,
   autoTagRunning,
@@ -719,6 +789,19 @@ export function VibeItemDetailPanel({
     [environmentId, item.itemId],
   );
   const imagesResult = useAtomValue(imagesAtom);
+  const [hydratedDetailState, setHydratedDetailState] = useState<HydratedVibeItemDetail | null>(
+    null,
+  );
+  const hydratedDetail =
+    item.status === "done" && hydratedDetailState?.itemId === item.itemId
+      ? hydratedDetailState
+      : null;
+  const notes =
+    hydratedDetail && hydratedDetail.notes.length >= snapshotNotes.length
+      ? hydratedDetail.notes
+      : snapshotNotes;
+  const reviews =
+    hydratedDetail && hydratedDetail.reviews.length > 0 ? hydratedDetail.reviews : snapshotReviews;
   const images = useMemo(() => {
     const raw = Option.getOrNull(AsyncResult.value(imagesResult))?.images ?? [];
     return raw.toSorted((left, right) => {
@@ -1228,10 +1311,16 @@ export function VibeItemDetailPanel({
     }
   }
 
-  async function handleRetry() {
+  async function handleRetry(options?: { readonly stashTargetChanges?: boolean }) {
     setSaving(true);
     setError(null);
-    const result = await retryItem({ environmentId, input: { itemId: item.itemId } });
+    const result = await retryItem({
+      environmentId,
+      input: {
+        itemId: item.itemId,
+        ...(options?.stashTargetChanges ? { stashTargetChanges: true } : {}),
+      },
+    });
     setSaving(false);
     if (result._tag === "Failure") {
       const failure = squashAtomCommandFailure(result);
@@ -1685,17 +1774,29 @@ export function VibeItemDetailPanel({
                         ? "Retry recovery"
                         : "Retry now"}
                   </Button>
-                  {item.attention.kind !== "merge-blocked" ? (
+                  {item.attention.kind === "merge-blocked" &&
+                  isVibeMergeBlockedByLocalChanges(item.attention.message) ? (
                     <Button
                       type="button"
                       size="xs"
                       variant="outline"
-                      disabled={saving}
-                      onClick={() => void handleRequeue()}
+                      disabled={saving || Boolean(activationHold)}
+                      title="Safely runs git stash push --include-untracked on the target checkout (restorable with git stash pop) and retries the merge."
+                      onClick={() => void handleRetry({ stashTargetChanges: true })}
                     >
-                      Move to end of queue
+                      <ArchiveIcon className="size-3" />
+                      Stash local changes &amp; retry
                     </Button>
                   ) : null}
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={saving}
+                    onClick={() => void handleRequeue()}
+                  >
+                    Move to end of queue
+                  </Button>
                 </div>
               ) : null}
             </div>
@@ -2536,6 +2637,13 @@ export function VibeItemDetailPanel({
       </Dialog>
 
       <VibeLightboxHost fullScreenMobile={isCompactMobileViewer} hostRef={lightboxRef} />
+      {item.status === "done" && typeof vibeEnvironment.itemDetail === "function" ? (
+        <VibeDoneItemDetailHydrator
+          environmentId={environmentId}
+          itemId={item.itemId}
+          onDetail={setHydratedDetailState}
+        />
+      ) : null}
     </ExpandedImagePreviewProvider>
   );
   return isMobile ? (

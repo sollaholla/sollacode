@@ -173,6 +173,8 @@ export type VibeItemStatus = typeof VibeItemStatus.Type;
 export const VibeAttentionKind = Schema.Literals([
   /** Creating the item's worktree or chat failed. */
   "setup-failed",
+  /** Not enough free disk space to create a new git worktree. */
+  "low-disk",
   /** The worker, advisor, or reviewer hit a provider usage limit. */
   "usage-limit",
   /** The worker, advisor, or reviewer's turn errored. */
@@ -555,6 +557,8 @@ export const VibeBoardSnapshot = Schema.Struct({
   availableBranches: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /** Done items on this board that still have a worktree path waiting on cleanup. */
+  keptWorktreeCount: Schema.optionalKey(NonNegativeInt),
 });
 export type VibeBoardSnapshot = typeof VibeBoardSnapshot.Type;
 
@@ -640,6 +644,18 @@ export type VibeBoardRef = typeof VibeBoardRef.Type;
 
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
+
+export const VibeItemRetryInput = Schema.Struct({
+  itemId: VibeItemId,
+  /**
+   * When true on a `merge-blocked` item whose target checkout has overlapping
+   * uncommitted local changes or untracked files, safely runs
+   * `git stash push --include-untracked` on the target checkout before retrying
+   * the merge.
+   */
+  stashTargetChanges: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeItemRetryInput = typeof VibeItemRetryInput.Type;
 
 export const VibeReviewerEditRef = Schema.Struct({
   itemId: VibeItemId,
@@ -825,6 +841,33 @@ export const VibeItemImagesResult = Schema.Struct({
   images: Schema.Array(VibeItemImage),
 });
 export type VibeItemImagesResult = typeof VibeItemImagesResult.Type;
+
+export const VibeItemDetailResult = Schema.Struct({
+  item: VibeItem,
+  notes: Schema.Array(VibeNote),
+  reviews: Schema.Array(VibeReview),
+});
+export type VibeItemDetailResult = typeof VibeItemDetailResult.Type;
+
+export const VibeClearDoneInput = Schema.Struct({
+  projectId: ProjectId,
+  /** When set, only deletes done items completed more than this many days ago. */
+  olderThanDays: Schema.optional(NonNegativeInt),
+});
+export type VibeClearDoneInput = typeof VibeClearDoneInput.Type;
+
+export const VibeClearDoneResult = Schema.Struct({
+  deletedCount: NonNegativeInt,
+});
+export type VibeClearDoneResult = typeof VibeClearDoneResult.Type;
+
+export const VibeStorageCleanupResult = Schema.Struct({
+  removedWorktrees: NonNegativeInt,
+  removedBranches: NonNegativeInt,
+  keptWorktrees: NonNegativeInt,
+  notes: Schema.Array(Schema.String),
+});
+export type VibeStorageCleanupResult = typeof VibeStorageCleanupResult.Type;
 
 // ---------------------------------------------------------------------------
 // Release inspection & shipping
@@ -1046,5 +1089,19 @@ export const isVibeIntakeThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_INTAKE_THREAD_ID_PREFIX);
 export const isVibeTagThreadId = (threadId: string): boolean =>
   threadId.startsWith(VIBE_TAG_THREAD_ID_PREFIX);
+export const isVibeThreadId = (threadId: string): boolean =>
+  isVibeWorkerThreadId(threadId) ||
+  isVibeAdvisorThreadId(threadId) ||
+  isVibeReviewThreadId(threadId) ||
+  isVibeReleaseThreadId(threadId) ||
+  isVibeDeployThreadId(threadId) ||
+  isVibeIntakeThreadId(threadId) ||
+  isVibeTagThreadId(threadId);
+export const isVibeReadOnlyThreadId = (threadId: string): boolean =>
+  isVibeAdvisorThreadId(threadId) ||
+  isVibeReviewThreadId(threadId) ||
+  isVibeReleaseThreadId(threadId) ||
+  isVibeIntakeThreadId(threadId) ||
+  isVibeTagThreadId(threadId);
 export const isVibePromptMessageId = (messageId: string): boolean =>
   messageId.startsWith(VIBE_PROMPT_MESSAGE_ID_PREFIX);

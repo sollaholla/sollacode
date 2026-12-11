@@ -33,6 +33,7 @@ import {
   hasUnacknowledgedDeployFailure,
   hasVibeDeployConfig,
   resolveVibeReleaseLegacyFallbackScope,
+  sameVibeWorkspacePath,
   validateVibeDeployWorkflowPath,
 } from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
@@ -776,7 +777,9 @@ export function VibeReleaseDialog({
   const repository = preview && previewMatchesUpdate ? preview : currentSnapshot;
   const scopedSnapshot =
     !previewHasNewerSettings &&
-    currentSnapshot?.deployWorkspaceRoot === repository?.deployWorkspaceRoot
+    currentSnapshot &&
+    ((currentSnapshot.deployWorkspaceRoot == null && repository?.deployWorkspaceRoot == null) ||
+      sameVibeWorkspacePath(currentSnapshot.deployWorkspaceRoot, repository?.deployWorkspaceRoot))
       ? currentSnapshot
       : undefined;
   const previewRootKey = JSON.stringify([
@@ -940,7 +943,8 @@ export function VibeReleaseDialog({
     draftDeployPrompt.trim() !== savedDeployPrompt.trim() ||
     workflowFileInput.trim().length > 0;
   const canAutoDeploy =
-    repository?.usesWorktrees === true && deployRoot === repository.repositoryRoot;
+    repository?.usesWorktrees === true &&
+    sameVibeWorkspacePath(deployRoot, repository.repositoryRoot);
   const activeDeployCount =
     activeDeployTotal ??
     recentReleases.filter(
@@ -1357,7 +1361,7 @@ export function VibeReleaseDialog({
   };
 
   const handleClearDeployConfig = async () => {
-    if (busy || !clearDeployRoot || clearDeployRoot !== deployRoot) return;
+    if (busy || !clearDeployRoot || !sameVibeWorkspacePath(clearDeployRoot, deployRoot)) return;
     setClearDeployRoot(undefined);
     setBusy(true);
     try {
@@ -1806,7 +1810,7 @@ export function VibeReleaseDialog({
               reason={repository?.gitDetectionReason ?? null}
               suggestions={[
                 ...new Set([...(preview?.repositorySuggestions ?? []), ...suggestions]),
-              ].filter((path) => path !== repository?.repositoryRoot)}
+              ].filter((path) => !sameVibeWorkspacePath(path, repository?.repositoryRoot))}
               stagedElsewhere={previewMatchesUpdate ? (preview?.stagedInOtherRepositories ?? 0) : 0}
               busy={checkingRepository || busy}
               onSelect={(path) => selectWorkspace(path, "git")}
@@ -1919,12 +1923,19 @@ export function VibeReleaseDialog({
                       type="button"
                       disabled={busy || !canAutoDeploy}
                       aria-pressed={effectiveDeployMode === "auto" && canAutoDeploy}
+                      title={
+                        !canAutoDeploy
+                          ? "Automatic deploy takes effect when the deployment directory matches the Release repository."
+                          : undefined
+                      }
                       onClick={() => void handleToggleDeployMode("auto")}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45",
                         effectiveDeployMode === "auto"
                           ? "bg-emerald-500/15 text-emerald-700 shadow-xs dark:text-emerald-300"
-                          : "text-muted-foreground hover:text-foreground",
+                          : canAutoDeploy
+                            ? "text-muted-foreground hover:text-foreground"
+                            : "text-muted-foreground",
                       )}
                     >
                       <SparklesIcon className="size-3" aria-hidden="true" />
@@ -2177,7 +2188,7 @@ export function VibeReleaseDialog({
                   {deployConfigured ||
                   explicitDeployModelSelection !== null ||
                   effectiveDeployMode === "auto" ? (
-                    clearDeployRoot && clearDeployRoot === deployRoot ? (
+                    clearDeployRoot && sameVibeWorkspacePath(clearDeployRoot, deployRoot) ? (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
                           Clear all deploy settings?

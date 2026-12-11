@@ -79,6 +79,7 @@ export function vibeWorkerStartPrompt(
     "- Confirm every acceptance criterion and obvious edge case (empty/null states, error paths, concurrency/locks, and cross-surface parity across contracts/server/web/mobile/docs where applicable).",
     "- Run targeted tests, typecheck, and lint on touched files and confirm all pass cleanly; never submit an empty diff or unverified fix.",
     "- For UI changes, check light/dark appearance, narrow mobile and desktop widths, and keyboard/screen-reader semantics.",
+    "- Stop any dev servers or background watchers you started, and delete stray untracked temporary files, scratch scripts, or screenshots before calling `vibe_submit_work`.",
     item.workspace.kind === "worktree" && item.workspace.baseBranch
       ? `- Inspect your own \`git diff ${item.workspace.baseBranch}..HEAD\` critically once for regressions or missed cleanup before handing in.`
       : "- Inspect your own diff critically once for regressions or missed cleanup before handing in.",
@@ -338,6 +339,8 @@ export function vibeReleaseAgentPrompt(input: {
     readonly grades: ReadonlyArray<VibeDisciplineGrade>;
   }>;
   readonly requestedVersion?: string | null;
+  readonly latestShippedVersion?: string | null;
+  readonly suggestedNextVersion?: string | null;
 }): string {
   const reviewHistory =
     input.priorReviews.length > 0
@@ -347,6 +350,22 @@ export function vibeReleaseAgentPrompt(input: {
           ...findingsBlock(review.grades),
         ])
       : ["(No prior review records.)"];
+
+  const trimmedRequestedVersion = input.requestedVersion?.trim() ?? "";
+  const formattedRequestedVersion =
+    trimmedRequestedVersion.length > 0 ? JSON.stringify(trimmedRequestedVersion) : null;
+  const trimmedLatestShippedVersion = input.latestShippedVersion?.trim() ?? "";
+  const formattedLatestShippedVersion =
+    trimmedLatestShippedVersion.length > 0 ? JSON.stringify(trimmedLatestShippedVersion) : null;
+  const trimmedSuggestedNextVersion = input.suggestedNextVersion?.trim() ?? "";
+  const formattedSuggestedNextVersion =
+    trimmedSuggestedNextVersion.length > 0 ? JSON.stringify(trimmedSuggestedNextVersion) : null;
+
+  const versionChecklistLine = formattedRequestedVersion
+    ? `4. Version badge: the user requested release version ${formattedRequestedVersion} — pass ${formattedRequestedVersion} in \`releaseVersion\` unless repository release conventions require adjusting it.${formattedLatestShippedVersion ? ` (Latest prior Vibe release on \`${input.targetBranch}\` was ${formattedLatestShippedVersion}.)` : ""}`
+    : formattedLatestShippedVersion
+      ? `4. Version badge: the latest shipped Vibe release on \`${input.targetBranch}\` was ${formattedLatestShippedVersion}. Because Vibe releases do not create git tags or bump repository manifests (\`package.json\`, \`Cargo.toml\`, \`pyproject.toml\`), repository tags and manifests may still reflect an older version. Inspect the repository's versioning workflow and choose a \`releaseVersion\` strictly newer than ${formattedLatestShippedVersion}${formattedSuggestedNextVersion ? ` (for example, ${formattedSuggestedNextVersion}, or a higher minor/major version if warranted by the changes or bumped manifests)` : ""}. Do not reuse ${formattedLatestShippedVersion} or an older version.`
+      : "4. Version badge: inspect the repository's versioning workflow (e.g. `package.json`, `Cargo.toml`, `pyproject.toml`, recent `git tag` history, or CHANGELOG) and determine the appropriate release version label (e.g. `v1.2.4` or `0.1.1014`) to pass in `releaseVersion` when approving.";
 
   return [
     `You are the final Release Agent auditing "${input.item.title}" before merging into \`${input.targetBranch}\`.`,
@@ -380,9 +399,7 @@ export function vibeReleaseAgentPrompt(input: {
     `1. Inspect \`git diff ${input.targetBranch}..HEAD\` and verify the final merge commit is clean, complete, and has no semantic conflicts or regressions against recent changes on \`${input.targetBranch}\`.`,
     "2. Cross-check all prior review findings above to confirm nothing slipped through or regressed after merging with the target branch.",
     "3. Run targeted checks/tests if needed to confirm the merged state is healthy.",
-    input.requestedVersion
-      ? `4. Version badge: the user requested release version \`${input.requestedVersion}\` — pass that in \`releaseVersion\` unless repository release conventions require adjusting it.`
-      : "4. Version badge: inspect the repository's versioning workflow (e.g. `package.json`, `Cargo.toml`, `pyproject.toml`, recent `git tag` history, or CHANGELOG) and determine the appropriate release version label (e.g. `v1.2.4` or `0.1.1014`) to pass in `releaseVersion` when approving.",
+    versionChecklistLine,
     "",
     "Read only. Do not edit, create, delete, or commit any files in the worktree.",
     "When finished, call the t3-code MCP tool `vibe_submit_release_decision` exactly once:",
@@ -448,6 +465,7 @@ export function vibeDeployAgentPrompt(input: {
         ]
       : []),
     "- Pre-authorized deployment: This deployment was explicitly authorized by the Vibe release workflow. Proceed directly with executing the configured deploy steps without calling `present_ship_it` or asking for another ship-it confirmation, unless a workflow step explicitly requires user credentials, 2FA, or interactive verification.",
+    "- Storage hygiene: Check available disk space before large builds or packaging steps, stop any temporary background processes you started, and remove temporary staging files you created outside expected release outputs.",
     ...(input.workflowFiles.length > 0
       ? [
           "",

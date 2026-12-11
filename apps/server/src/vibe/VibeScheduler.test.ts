@@ -14,6 +14,7 @@ import {
   ThreadId,
   TurnId,
   VIBE_ADVISOR_THREAD_ID_PREFIX,
+  VIBE_MAX_ITEM_ATTACHMENTS,
   VIBE_MAX_ITEMS_PER_BOARD,
   VIBE_RELEASE_THREAD_ID_PREFIX,
   VIBE_REVIEW_THREAD_ID_PREFIX,
@@ -34,9 +35,11 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { ServerConfig } from "../config.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { VibeStoreLive } from "../persistence/Layers/VibeStore.ts";
@@ -61,6 +64,7 @@ import {
   VibeSchedulerLive,
 } from "./VibeScheduler.ts";
 
+const encodeUnknownJson = Schema.encodeEffect(Schema.UnknownFromJsonString);
 const projectId = ProjectId.make("project-vibe");
 const model: ModelSelection = {
   instanceId: ProviderInstanceId.make("mock-provider"),
@@ -250,14 +254,60 @@ const makeLayer = (world: World, options: { readonly realGit?: boolean } = {}) =
               if (world.onThreadCreate) {
                 yield* world.onThreadCreate(command.threadId);
               }
-            } else if (command.type === "thread.meta.update" && command.modelSelection) {
+            } else if (command.type === "thread.meta.update") {
               const existing = world.shells.get(command.threadId);
               if (existing) {
                 world.shells.set(command.threadId, {
                   ...existing,
-                  modelSelection: command.modelSelection,
+                  ...(command.modelSelection ? { modelSelection: command.modelSelection } : {}),
+                  ...(command.worktreePath !== undefined
+                    ? { worktreePath: command.worktreePath }
+                    : {}),
                 });
               }
+              if (command.worktreePath !== undefined) {
+                yield* sql`
+                  UPDATE projection_threads
+                  SET worktree_path = ${command.worktreePath}
+                  WHERE thread_id = ${command.threadId}
+                `.pipe(Effect.ignoreCause({ log: false }));
+              }
+            } else if (command.type === "thread.archive") {
+              const now = DateTime.formatIso(yield* DateTime.now);
+              const existing = world.shells.get(command.threadId);
+              if (existing) {
+                world.shells.set(command.threadId, {
+                  ...existing,
+                  archivedAt: now,
+                  updatedAt: now,
+                });
+              }
+              yield* sql`
+                UPDATE projection_threads
+                SET archived_at = ${now}, updated_at = ${now}
+                WHERE thread_id = ${command.threadId}
+              `.pipe(Effect.ignoreCause({ log: false }));
+            } else if (command.type === "thread.turn.start") {
+              const attachmentsJson =
+                command.message.attachments.length > 0
+                  ? yield* encodeUnknownJson(command.message.attachments).pipe(
+                      Effect.orElseSucceed(() => null),
+                    )
+                  : null;
+              yield* sql`
+                INSERT OR IGNORE INTO projection_thread_messages
+                  (message_id, thread_id, role, text, attachments_json, is_streaming, created_at, updated_at)
+                VALUES (
+                  ${command.message.messageId},
+                  ${command.threadId},
+                  'user',
+                  ${command.message.text},
+                  ${attachmentsJson},
+                  0,
+                  ${command.createdAt},
+                  ${command.createdAt}
+                )
+              `.pipe(Effect.ignoreCause({ log: false }));
             }
             return { sequence: world.commands.length };
           }),
@@ -7258,6 +7308,764 @@ describe("VibeBoards", () => {
           Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
         ),
         Effect.provide(makeLayer(world)),
+      );
+    },
+  );
+
+  it.effect(
+    "stashes overlapping target local changes on retryItem({ stashTargetChanges: true }) and allows moving a merge-blocked item to the end of the queue",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-merge-stash-retry-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: false,
+        });
+        const scheduler = yield* VibeScheduler;
+
+        const first = yield* startItem(world, "Overlap merge stash item");
+        NodeFS.writeFileSync(NodePath.join(first.worktreePath!, "app.txt"), "from-first\n");
+        const firstReview = yield* handInAndOpenReview(world, first.itemId);
+        yield* gradeAndSettle(world, firstReview, passingGrades);
+
+        // Leave overlapping uncommitted edits + an untracked file in checked-out main.
+        NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "uncommitted local edit\n");
+        NodeFS.writeFileSync(NodePath.join(repo, "local-notes.txt"), "keep me\n");
+
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const blocked = yield* getItem(first.itemId);
+        assert.strictEqual(blocked.status, "needs-you");
+        assert.strictEqual(blocked.attention?.kind, "merge-blocked");
+        assert.include(blocked.attention?.message ?? "", "uncommitted local changes");
+
+        // Rejects stashTargetChanges when moving to end of queue.
+        const rejectedEndStash = yield* boards
+          .retryItem(first.itemId, "end", { stashTargetChanges: true })
+          .pipe(Effect.flip);
+        assert.strictEqual(rejectedEndStash._tag, "VibeInvalidRequestError");
+
+        // Stashing and retrying saves local edits to git stash, logs recovery note, and lands cleanly.
+        const retried = yield* boards.retryItem(first.itemId, "front", {
+          stashTargetChanges: true,
+        });
+        assert.strictEqual(retried.status, "merging");
+        yield* scheduler.drain;
+
+        const landed = yield* getItem(first.itemId);
+        assert.strictEqual(landed.status, "done");
+        assert.strictEqual(landed.attention, null);
+        assert.strictEqual(
+          NodeFS.readFileSync(NodePath.join(repo, "app.txt"), "utf8"),
+          "from-first\n",
+        );
+        const stashList = runGit(repo, ["stash", "list"]).stdout;
+        assert.include(stashList, "Overlap merge stash item");
+
+        const snap = yield* boards.snapshot(projectId);
+        const stashNote = snap.notes.find(
+          (note) => note.itemId === first.itemId && note.text.includes("git stash pop"),
+        );
+        assert.ok(stashNote);
+
+        // Second item also hits merge-blocked, and Move to end of queue cleanly requeues it and settles its release.
+        const second = yield* startItem(world, "Overlap merge requeue item");
+        NodeFS.writeFileSync(NodePath.join(second.worktreePath!, "app.txt"), "from-second\n");
+        const secondReview = yield* handInAndOpenReview(world, second.itemId);
+        yield* gradeAndSettle(world, secondReview, passingGrades);
+        NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "dirty again\n");
+
+        const release = yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+
+        const blockedSecond = yield* getItem(second.itemId);
+        assert.strictEqual(blockedSecond.status, "needs-you");
+        assert.strictEqual(blockedSecond.attention?.kind, "merge-blocked");
+
+        const requeued = yield* boards.retryItem(second.itemId, "end");
+        assert.strictEqual(requeued.status, "queued");
+        assert.strictEqual(requeued.attention, null);
+        assert.strictEqual(requeued.releaseDecision, null);
+
+        const store = yield* VibeStore;
+        const storedRequeued = Option.getOrUndefined(yield* store.getItem(second.itemId));
+        assert.strictEqual(storedRequeued?.releaseApprovedAt, null);
+        assert.strictEqual(storedRequeued?.releaseThreadId, null);
+        const settledRelease = Option.getOrUndefined(yield* store.getRelease(release.releaseId));
+        assert.strictEqual(settledRelease?.status, "cancelled");
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "passes latest shipped release version to Release Agent, auto-increments repeated/stale versions, preserves explicit overrides, and forwards distinct versions to Deploy Agent",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-ver-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      world.workspaceRoot = repo;
+
+      const stagePassedItem = (title: string, fileName: string, content: string) =>
+        Effect.gen(function* () {
+          const item = yield* startItem(world, title);
+          NodeFS.writeFileSync(NodePath.join(item.worktreePath!, fileName), content);
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* gradeAndSettle(world, review, passingGrades);
+          return item;
+        });
+
+      const finishDeployForRelease = (releaseId: VibeReleaseId, expectedVersion: string) =>
+        Effect.gen(function* () {
+          const boards = yield* VibeBoards;
+          const scheduler = yield* VibeScheduler;
+          const store = yield* VibeStore;
+          yield* scheduler.drain;
+          const deploying = Option.getOrThrow(yield* store.getRelease(releaseId));
+          assert.strictEqual(deploying.releaseVersion, expectedVersion);
+          assert.strictEqual(deploying.deployStatus, "running");
+          assert.ok(deploying.deployThreadId);
+          const deployCreate = world.commands.find(
+            (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.create" }> =>
+              cmd.type === "thread.create" && cmd.threadId === deploying.deployThreadId,
+          );
+          assert.ok(deployCreate);
+          assert.strictEqual(deployCreate.title, `Deploy ${expectedVersion}`);
+          const deployPrompt = world.commands.findLast(
+            (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+              cmd.type === "thread.turn.start" && cmd.threadId === deploying.deployThreadId,
+          );
+          assert.ok(deployPrompt);
+          assert.include(deployPrompt.message.text, `- Release version: "${expectedVersion}"`);
+          yield* boards.submitDeployResult({
+            threadId: deploying.deployThreadId,
+            status: "succeeded",
+            summary: `Deployed ${expectedVersion}.`,
+          });
+          yield* scheduler.drain;
+        });
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+          deployMode: "auto",
+          deployPrompt: "Deploy release.",
+          deployModelSelection: model,
+        });
+
+        // Release 1: no prior shipped release versions yet -> accepts v0.1.1013.
+        const item1 = yield* stagePassedItem("Release item 1", "r1.txt", "one\n");
+        const ship1 = yield* boards.shipRelease({ projectId, itemIds: [item1.itemId] });
+        yield* scheduler.drain;
+        const audit1 = yield* getItem(item1.itemId);
+        assert.ok(audit1.releaseThreadId);
+        const prompt1 = lastTurnStart(world);
+        assert.strictEqual(prompt1.threadId, audit1.releaseThreadId);
+        assert.notInclude(prompt1.message.text, "latest shipped Vibe release");
+        yield* boards.submitReleaseDecision({
+          threadId: audit1.releaseThreadId,
+          verdict: "approve",
+          summary: "Release 1 clean.",
+          releaseVersion: "v0.1.1013",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item1.itemId)).releaseVersion, "v0.1.1013");
+        yield* finishDeployForRelease(ship1.releaseId, "v0.1.1013");
+
+        // Release 2: prompt surfaces v0.1.1013 + suggested v0.1.1014; even if Release Agent repeats v0.1.1013, server bumps to v0.1.1014.
+        const item2 = yield* stagePassedItem("Release item 2", "r2.txt", "two\n");
+        const ship2 = yield* boards.shipRelease({ projectId, itemIds: [item2.itemId] });
+        yield* scheduler.drain;
+        const audit2 = yield* getItem(item2.itemId);
+        assert.ok(audit2.releaseThreadId);
+        const prompt2 = lastTurnStart(world);
+        assert.strictEqual(prompt2.threadId, audit2.releaseThreadId);
+        assert.include(
+          prompt2.message.text,
+          'the latest shipped Vibe release on `main` was "v0.1.1013"',
+        );
+        assert.include(prompt2.message.text, '(for example, "v0.1.1014"');
+        yield* boards.submitReleaseDecision({
+          threadId: audit2.releaseThreadId,
+          verdict: "approve",
+          summary: "Release 2 clean.",
+          releaseVersion: "v0.1.1013",
+        });
+        yield* scheduler.drain;
+        const landed2 = yield* getItem(item2.itemId);
+        assert.strictEqual(landed2.releaseVersion, "v0.1.1014");
+        const snapAfter2 = yield* boards.snapshot(projectId);
+        assert.ok(
+          snapAfter2.notes.some(
+            (n) =>
+              n.itemId === item2.itemId &&
+              n.text.includes("v0.1.1014; auto-incremented past v0.1.1013"),
+          ),
+        );
+        yield* finishDeployForRelease(ship2.releaseId, "v0.1.1014");
+
+        // Release 3: Release Agent omits releaseVersion -> server still advances monotonically to v0.1.1015.
+        const item3 = yield* stagePassedItem("Release item 3", "r3.txt", "three\n");
+        const ship3 = yield* boards.shipRelease({ projectId, itemIds: [item3.itemId] });
+        yield* scheduler.drain;
+        const audit3 = yield* getItem(item3.itemId);
+        assert.ok(audit3.releaseThreadId);
+        const prompt3 = lastTurnStart(world);
+        assert.include(
+          prompt3.message.text,
+          'the latest shipped Vibe release on `main` was "v0.1.1014"',
+        );
+        assert.include(prompt3.message.text, '(for example, "v0.1.1015"');
+        yield* boards.submitReleaseDecision({
+          threadId: audit3.releaseThreadId,
+          verdict: "approve",
+          summary: "Release 3 clean.",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item3.itemId)).releaseVersion, "v0.1.1015");
+        yield* finishDeployForRelease(ship3.releaseId, "v0.1.1015");
+
+        // Release 4: explicit user override via shipRelease is preserved verbatim even if lower.
+        const item4 = yield* stagePassedItem("Release item 4", "r4.txt", "four\n");
+        const ship4 = yield* boards.shipRelease({
+          projectId,
+          itemIds: [item4.itemId],
+          releaseVersion: "v0.1.1014",
+        });
+        yield* scheduler.drain;
+        const audit4 = yield* getItem(item4.itemId);
+        assert.ok(audit4.releaseThreadId);
+        const prompt4 = lastTurnStart(world);
+        assert.include(prompt4.message.text, 'the user requested release version "v0.1.1014"');
+        yield* boards.submitReleaseDecision({
+          threadId: audit4.releaseThreadId,
+          verdict: "approve",
+          summary: "Release 4 explicit override.",
+          releaseVersion: "v0.1.1014",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item4.itemId)).releaseVersion, "v0.1.1014");
+        yield* finishDeployForRelease(ship4.releaseId, "v0.1.1014");
+
+        // Release 5: auto-inferred release after an explicit lower override still advances past the highest prior semver (v0.1.1015 -> v0.1.1016).
+        const item5 = yield* stagePassedItem("Release item 5", "r5.txt", "five\n");
+        const ship5 = yield* boards.shipRelease({ projectId, itemIds: [item5.itemId] });
+        yield* scheduler.drain;
+        const audit5 = yield* getItem(item5.itemId);
+        assert.ok(audit5.releaseThreadId);
+        const prompt5 = lastTurnStart(world);
+        assert.include(
+          prompt5.message.text,
+          'the latest shipped Vibe release on `main` was "v0.1.1015"',
+        );
+        yield* boards.submitReleaseDecision({
+          threadId: audit5.releaseThreadId,
+          verdict: "approve",
+          summary: "Release 5 clean.",
+          releaseVersion: "v0.1.1013",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(item5.itemId)).releaseVersion, "v0.1.1016");
+        yield* finishDeployForRelease(ship5.releaseId, "v0.1.1016");
+
+        // Verify Release Preview & Release History expose the distinct versions in reverse chronological order.
+        const preview = yield* boards.releasePreview(projectId);
+        const history = yield* boards.releaseHistory({ projectId });
+        const expectedOrder = ["v0.1.1016", "v0.1.1014", "v0.1.1015", "v0.1.1014", "v0.1.1013"];
+        assert.deepStrictEqual(
+          preview.recentReleases.slice(0, 5).map((entry) => entry.releaseVersion),
+          expectedOrder,
+        );
+        assert.deepStrictEqual(
+          history.releases.slice(0, 5).map((entry) => entry.releaseVersion),
+          expectedOrder,
+        );
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "isolates release versions per branch, keeps multi-item batch releases on one version, and prevents concurrent releases from colliding at approval or landing",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-release-scope-"));
+      const repo = NodePath.join(scratch, "repo");
+      makeRepository(repo);
+      runGit(repo, ["branch", "dev"]);
+      world.workspaceRoot = repo;
+
+      const stagePassedItem = (title: string, fileName: string, content: string) =>
+        Effect.gen(function* () {
+          const item = yield* startItem(world, title);
+          NodeFS.writeFileSync(NodePath.join(item.worktreePath!, fileName), content);
+          const review = yield* handInAndOpenReview(world, item.itemId);
+          yield* gradeAndSettle(world, review, passingGrades);
+          return item;
+        });
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+          reuseChats: false,
+        });
+
+        // 1. Ship v1.0.0 on main.
+        const mainSeed = yield* stagePassedItem("Main baseline", "base.txt", "main\n");
+        yield* boards.shipRelease({ projectId, itemIds: [mainSeed.itemId] });
+        yield* scheduler.drain;
+        const mainSeedAudit = yield* getItem(mainSeed.itemId);
+        yield* boards.submitReleaseDecision({
+          threadId: mainSeedAudit.releaseThreadId!,
+          verdict: "approve",
+          summary: "Main baseline.",
+          releaseVersion: "v1.0.0",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(mainSeed.itemId)).releaseVersion, "v1.0.0");
+
+        // 2. Branch isolation: shipping on `dev` does not inherit `main`'s v1.0.0.
+        yield* boards.updateBoard({ projectId, targetBranch: "dev" });
+        const devItem = yield* stagePassedItem("Dev item", "dev.txt", "dev\n");
+        const devShip = yield* boards.shipRelease({
+          projectId,
+          itemIds: [devItem.itemId],
+          targetBranch: "dev",
+        });
+        yield* scheduler.drain;
+        const devAudit = yield* getItem(devItem.itemId);
+        const devPrompt = world.commands.findLast(
+          (cmd): cmd is Extract<OrchestrationCommand, { type: "thread.turn.start" }> =>
+            cmd.type === "thread.turn.start" && cmd.threadId === devAudit.releaseThreadId,
+        );
+        assert.ok(devPrompt);
+        assert.notInclude(devPrompt.message.text, "v1.0.0");
+        yield* boards.submitReleaseDecision({
+          threadId: devAudit.releaseThreadId!,
+          verdict: "approve",
+          summary: "Dev release.",
+          releaseVersion: "v0.5.0",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(devShip.releaseId)).releaseVersion,
+          "v0.5.0",
+        );
+
+        // 3. Multi-item batch on main stays on a single incremented version (v1.0.1).
+        yield* boards.updateBoard({ projectId, targetBranch: "main" });
+        const batchA = yield* stagePassedItem("Batch A", "batch-a.txt", "a\n");
+        const batchB = yield* stagePassedItem("Batch B", "batch-b.txt", "b\n");
+        const batchShip = yield* boards.shipRelease({
+          projectId,
+          itemIds: [batchA.itemId, batchB.itemId],
+        });
+        yield* scheduler.drain;
+
+        const batchAAudit = yield* getItem(batchA.itemId);
+        const batchBAudit = yield* getItem(batchB.itemId);
+        assert.ok(batchAAudit.releaseThreadId);
+        assert.ok(batchBAudit.releaseThreadId);
+
+        // Approve & land batchA first (repeats v1.0.0 -> auto-incremented to v1.0.1).
+        yield* boards.submitReleaseDecision({
+          threadId: batchAAudit.releaseThreadId,
+          verdict: "approve",
+          summary: "Batch A ok.",
+          releaseVersion: "v1.0.0",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual((yield* getItem(batchA.itemId)).releaseVersion, "v1.0.1");
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(batchShip.releaseId)).releaseVersion,
+          "v1.0.1",
+        );
+
+        // Now approve & land batchB -> belongs to the same batch release, keeps v1.0.1.
+        yield* boards.submitReleaseDecision({
+          threadId: batchBAudit.releaseThreadId,
+          verdict: "approve",
+          summary: "Batch B ok.",
+          releaseVersion: "v1.0.1",
+        });
+        yield* scheduler.drain;
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(batchShip.releaseId)).status,
+          "shipped",
+        );
+        assert.strictEqual(
+          Option.getOrThrow(yield* store.getRelease(batchShip.releaseId)).releaseVersion,
+          "v1.0.1",
+        );
+        assert.strictEqual((yield* getItem(batchB.itemId)).releaseVersion, "v1.0.1");
+
+        // 4. Concurrent separate releases: approval-time deduplication + landing-time atomic safeguard.
+        const concA = yield* stagePassedItem("Concurrent A", "conc-a.txt", "ca\n");
+        const concB = yield* stagePassedItem("Concurrent B", "conc-b.txt", "cb\n");
+        const shipA = yield* boards.shipRelease({ projectId, itemIds: [concA.itemId] });
+        const shipB = yield* boards.shipRelease({ projectId, itemIds: [concB.itemId] });
+        yield* scheduler.drain;
+
+        const auditA = yield* getItem(concA.itemId);
+        const auditB = yield* getItem(concB.itemId);
+        assert.ok(auditA.releaseThreadId);
+        assert.ok(auditB.releaseThreadId);
+
+        // Approve both before either lands; concB must see concA's claimed v1.0.2 and advance to v1.0.3.
+        yield* boards.submitReleaseDecision({
+          threadId: auditA.releaseThreadId,
+          verdict: "approve",
+          summary: "Conc A ok.",
+          releaseVersion: "v1.0.1",
+        });
+        yield* boards.submitReleaseDecision({
+          threadId: auditB.releaseThreadId,
+          verdict: "approve",
+          summary: "Conc B ok.",
+          releaseVersion: "v1.0.1",
+        });
+        assert.strictEqual((yield* getItem(concA.itemId)).releaseVersion, "v1.0.2");
+        assert.strictEqual((yield* getItem(concB.itemId)).releaseVersion, "v1.0.3");
+
+        // Also simulate a pre-existing stale duplicate on concB right before landing to prove recordReleaseMember enforces uniqueness atomically.
+        const concBBeforeLand = yield* getItem(concB.itemId);
+        yield* store.saveItem({ ...concBBeforeLand, releaseVersion: "v1.0.2" as never });
+
+        yield* scheduler.drain;
+        const releaseA = Option.getOrThrow(yield* store.getRelease(shipA.releaseId));
+        const releaseB = Option.getOrThrow(yield* store.getRelease(shipB.releaseId));
+        assert.strictEqual(releaseA.status, "shipped");
+        assert.strictEqual(releaseB.status, "shipped");
+        const landedVersions = [releaseA.releaseVersion, releaseB.releaseVersion].toSorted();
+        assert.deepStrictEqual(landedVersions, ["v1.0.2", "v1.0.3"]);
+        assert.strictEqual((yield* getItem(concA.itemId)).releaseVersion, releaseA.releaseVersion);
+        assert.strictEqual((yield* getItem(concB.itemId)).releaseVersion, releaseB.releaseVersion);
+      }).pipe(
+        Effect.provide(makeLayer(world, { realGit: true })),
+        Effect.ensuring(
+          Effect.sync(() => NodeFS.rmSync(scratch, { recursive: true, force: true })),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "cleans up attachments, worktrees, dead fields, compacted done snapshots, clearDone, low-disk guard, release rotation, and storage maintenance",
+    () => {
+      const world = newWorld();
+      const scratch = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "vibe-storage-a-plus-"));
+      const repo = NodePath.join(scratch, "repo");
+      const stateDir = NodePath.join(scratch, "state");
+      const attachmentsDir = NodePath.join(stateDir, "attachments");
+      const worktreesDir = NodePath.join(stateDir, "worktrees");
+      NodeFS.mkdirSync(repo, { recursive: true });
+      NodeFS.mkdirSync(attachmentsDir, { recursive: true });
+      NodeFS.mkdirSync(worktreesDir, { recursive: true });
+
+      const git = (cwd: string, ...args: Array<string>) => {
+        const result = runGit(cwd, args);
+        if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.trim();
+      };
+      git(repo, "init", "--initial-branch=main");
+      git(repo, "config", "user.name", "Test Author");
+      git(repo, "config", "user.email", "work@example.com");
+      git(repo, "config", "commit.gpgsign", "false");
+      NodeFS.writeFileSync(NodePath.join(repo, "app.txt"), "base\n");
+      git(repo, "add", "--all");
+      git(repo, "commit", "--message", "initial");
+      world.workspaceRoot = repo;
+
+      const tinyPng =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      const makeUpload = (name: string): UploadChatImageAttachment => ({
+        type: "image",
+        name,
+        mimeType: "image/png",
+        sizeBytes: 68,
+        dataUrl: tinyPng,
+      });
+
+      const prevMinDisk = process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+      const prevMaxRelTurns = process.env.T3CODE_VIBE_MAX_RELEASE_THREAD_TURNS;
+
+      const testServerConfig = Layer.succeed(ServerConfig, {
+        attachmentsDir,
+        worktreesDir,
+        stateDir,
+        baseDir: stateDir,
+      } as never);
+
+      return Effect.gen(function* () {
+        const boards = yield* setUp;
+        const scheduler = yield* VibeScheduler;
+        const store = yield* VibeStore;
+        const sql = yield* SqlClient.SqlClient;
+
+        // 1. Attachment cap pre-slicing + ref-safe deletion on deleteItem + restart-safe intake lookup.
+        const intake = yield* boards.autoIntake({
+          projectId,
+          prompt: "Attach screenshot",
+          attachments: [makeUpload("intake.png")],
+        });
+        assert.ok(intake.threadId.startsWith("vibe-intake:"));
+        const intakeFiles = NodeFS.readdirSync(attachmentsDir);
+        assert.strictEqual(intakeFiles.length, 1);
+        const intakeAttachmentId = NodePath.parse(intakeFiles[0]!).name;
+
+        const uploads12 = Array.from({ length: VIBE_MAX_ITEM_ATTACHMENTS + 2 }, (_, idx) =>
+          makeUpload(`shot-${idx}.png`),
+        );
+        const itemWithCap = yield* boards.createItem({
+          projectId,
+          title: "Capped uploads",
+          description: "Should only write 10 files",
+          attachments: uploads12,
+        });
+        assert.strictEqual(itemWithCap.attachments?.length, VIBE_MAX_ITEM_ATTACHMENTS);
+        // 1 intake + 10 item files (NOT 12 — excess 2 were never written to disk!).
+        assert.strictEqual(
+          NodeFS.readdirSync(attachmentsDir).length,
+          VIBE_MAX_ITEM_ATTACHMENTS + 1,
+        );
+
+        // Create two items referencing the same intake image, then delete one -> file must stay!
+        const sharedA = yield* boards.createItem({
+          projectId,
+          title: "Shared A",
+          description: "",
+          attachmentIds: [intakeAttachmentId],
+        });
+        const sharedB = yield* boards.createItem({
+          projectId,
+          title: "Shared B",
+          description: "",
+          attachmentIds: [intakeAttachmentId],
+        });
+        assert.strictEqual(sharedA.attachments?.[0]?.id, intakeAttachmentId);
+        assert.strictEqual(sharedB.attachments?.[0]?.id, intakeAttachmentId);
+
+        // Deleting itemWithCap removes its 10 unreferenced files cleanly.
+        yield* boards.deleteItem(itemWithCap.itemId);
+        assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 1);
+
+        // Deleting sharedA keeps the shared intake attachment (referenced by sharedB + live intake thread).
+        yield* boards.deleteItem(sharedA.itemId);
+        assert.strictEqual(NodeFS.readdirSync(attachmentsDir).length, 1);
+        yield* boards.deleteItem(sharedB.itemId);
+
+        // 2. Low-disk preflight pauses worktree creation and auto-recovers when disk space returns.
+        yield* boards.updateBoard({
+          projectId,
+          releaseApproval: "auto",
+          autoReleaseReview: true,
+        });
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER);
+        const diskItem = yield* boards.createItem({
+          projectId,
+          title: "Needs disk headroom",
+          description: "Wait for free space",
+        });
+        yield* scheduler.drain;
+        const pausedLowDisk = yield* getItem(diskItem.itemId);
+        assert.strictEqual(pausedLowDisk.status, "needs-you");
+        assert.strictEqual(pausedLowDisk.attention?.kind, "low-disk");
+        assert.strictEqual(pausedLowDisk.worktreePath, null);
+
+        // Restore disk headroom -> auto-requeues and starts worktree cleanly.
+        process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = "0";
+        yield* scheduler.drain;
+        const resumedDisk = yield* getItem(diskItem.itemId);
+        assert.strictEqual(resumedDisk.status, "working");
+        assert.ok(resumedDisk.worktreePath);
+
+        // 3. Delete an unmerged item -> removes clean worktree & branch, archives idle worker thread.
+        const abandonedWorktree = resumedDisk.worktreePath!;
+        const abandonedBranch = resumedDisk.branch!;
+        const abandonedThread = resumedDisk.workerThreadId!;
+        yield* boards.moveItem({ itemId: diskItem.itemId, beforeItemId: null });
+        yield* boards.deleteItem(diskItem.itemId);
+        assert.strictEqual(NodeFS.existsSync(abandonedWorktree), false);
+        assert.strictEqual(git(repo, "branch", "--list", abandonedBranch), "");
+        assert.ok(
+          world.commands.some(
+            (cmd) => cmd.type === "thread.archive" && cmd.threadId === abandonedThread,
+          ),
+        );
+
+        // 4. Landed item clears dead fields & worktreePath, compacts snapshot vs full itemDetail,
+        //    and rotates canonical Release Agent thread after max turns.
+        process.env.T3CODE_VIBE_MAX_RELEASE_THREAD_TURNS = "1";
+        yield* boards.updateBoard({
+          projectId,
+          status: "running",
+          releaseApproval: "manual",
+          autoReleaseReview: true,
+        });
+        const item1 = yield* startItem(world, "First landed feature");
+        const wt1 = item1.worktreePath!;
+        NodeFS.writeFileSync(NodePath.join(wt1, "app.txt"), "base\nfirst\n");
+        const rev1 = yield* handInAndOpenReview(world, item1.itemId);
+        const detailedGrades: ReadonlyArray<VibeDisciplineGrade> = [
+          { discipline: "Programming", grade: "A", findings: "Detailed full finding body." },
+        ];
+        yield* gradeAndSettle(world, rev1, detailedGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+        const merging1 = yield* getItem(item1.itemId);
+        assert.strictEqual(
+          merging1.releaseThreadId,
+          ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}`),
+        );
+        yield* boards.submitReleaseDecision({
+          threadId: merging1.releaseThreadId!,
+          verdict: "approve",
+          summary: "Clean release 1",
+        });
+        yield* scheduler.drain;
+
+        const done1 = yield* getItem(item1.itemId);
+        assert.strictEqual(done1.status, "done");
+        assert.strictEqual(done1.worktreePath, null);
+        assert.strictEqual(done1.promptText, null);
+        assert.strictEqual(done1.resumeNote, null);
+        assert.deepStrictEqual(done1.releaseConflictFiles, []);
+        assert.strictEqual(NodeFS.existsSync(wt1), false);
+        assert.strictEqual(world.shells.get(done1.workerThreadId!)?.worktreePath, null);
+
+        // Snapshot compacts done findings to "" while itemDetail returns full findings!
+        const snap = yield* boards.snapshot(projectId);
+        const snapReview = snap.reviews.find((r) => r.reviewId === rev1.reviewId);
+        assert.strictEqual(snapReview?.grades[0]?.findings, "");
+        const detail = yield* boards.itemDetail(item1.itemId);
+        const detailReview = detail.reviews.find((r) => r.reviewId === rev1.reviewId);
+        assert.strictEqual(detailReview?.grades[0]?.findings, "Detailed full finding body.");
+
+        // Second release audit rotates away from saturated canonical thread to `:e1`!
+        const item2 = yield* startItem(world, "Second landed feature");
+        NodeFS.writeFileSync(
+          NodePath.join(item2.worktreePath!, "app.txt"),
+          "base\nfirst\nsecond\n",
+        );
+        const rev2 = yield* handInAndOpenReview(world, item2.itemId);
+        yield* gradeAndSettle(world, rev2, detailedGrades);
+        yield* boards.shipRelease({ projectId });
+        yield* scheduler.drain;
+        const merging2 = yield* getItem(item2.itemId);
+        assert.strictEqual(
+          merging2.releaseThreadId,
+          ThreadId.make(`${VIBE_RELEASE_THREAD_ID_PREFIX}${projectId}:e1`),
+        );
+        yield* boards.submitReleaseDecision({
+          threadId: merging2.releaseThreadId!,
+          verdict: "approve",
+          summary: "Clean release 2",
+        });
+        yield* scheduler.drain;
+
+        // 5. clearDone clears finished items cleanly.
+        const cleared = yield* boards.clearDone({ projectId });
+        assert.strictEqual(cleared.deletedCount, 2);
+        const afterClear = yield* boards.snapshot(projectId);
+        assert.strictEqual(afterClear.items.length, 0);
+
+        // 6. Release retention keeps newest N + latest ever_deployed.
+        const deployedOld = makeInitialReleaseRecord({
+          releaseId: VibeReleaseId.make("rel-deployed-old"),
+          projectId,
+          baseBranch: "main",
+          workspaceRoot: repo,
+          releaseVersion: "v1.0.0",
+          status: "shipped",
+          autoApproved: true,
+          itemIds: [],
+          itemTitles: [],
+          landedCommits: [],
+          createdAt: "2025-01-01T00:00:00.000Z",
+          shippedAt: "2025-01-01T00:00:00.000Z",
+        });
+        yield* store.insertRelease({ ...deployedOld, deployStatus: "succeeded" });
+        for (let i = 0; i < 4; i += 1) {
+          yield* store.insertRelease(
+            makeInitialReleaseRecord({
+              releaseId: VibeReleaseId.make(`rel-prune-${i}`),
+              projectId,
+              baseBranch: "main",
+              workspaceRoot: repo,
+              releaseVersion: `v1.0.${i + 1}`,
+              status: "shipped",
+              autoApproved: true,
+              itemIds: [],
+              itemTitles: [],
+              landedCommits: [],
+              createdAt: `2025-02-0${i + 1}T00:00:00.000Z`,
+              shippedAt: `2025-02-0${i + 1}T00:00:00.000Z`,
+            }),
+          );
+        }
+        const prunedReleases = yield* store.pruneOldReleases(projectId, 2);
+        assert.isAbove(prunedReleases, 0);
+        // Latest ever_deployed release is strictly preserved!
+        assert.isTrue(Option.isSome(yield* store.getRelease(deployedOld.releaseId)));
+
+        // 7. runStorageMaintenance auto-archives settled helper threads older than 24h.
+        const oldSettled = "2020-01-01T00:00:00.000Z";
+        const oldHelperId = ThreadId.make(`vibe-tag:${projectId}:oldhelper`);
+        yield* sql`
+          INSERT INTO projection_threads (
+            thread_id, project_id, title, created_at, updated_at, settled_override, settled_at
+          ) VALUES (
+            ${oldHelperId}, ${projectId}, 'Old auto-tag', ${oldSettled}, ${oldSettled}, 'settled', ${oldSettled}
+          )
+        `;
+        yield* scheduler.runStorageMaintenance;
+        assert.ok(
+          world.commands.some(
+            (cmd) => cmd.type === "thread.archive" && cmd.threadId === oldHelperId,
+          ),
+        );
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (prevMinDisk === undefined) delete process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES;
+            else process.env.T3CODE_VIBE_MIN_FREE_DISK_BYTES = prevMinDisk;
+            if (prevMaxRelTurns === undefined)
+              delete process.env.T3CODE_VIBE_MAX_RELEASE_THREAD_TURNS;
+            else process.env.T3CODE_VIBE_MAX_RELEASE_THREAD_TURNS = prevMaxRelTurns;
+            NodeFS.rmSync(scratch, { recursive: true, force: true });
+          }),
+        ),
+        Effect.provide(
+          makeLayer(world, { realGit: true }).pipe(Layer.provideMerge(testServerConfig)),
+        ),
       );
     },
   );
