@@ -25,7 +25,8 @@ import { usePrimaryEnvironment } from "../../state/environments";
 import { primaryServerProvidersAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderSettingsAuthDialog } from "../settings/ProviderSettingsSignIn";
-import { RedactedSensitiveText } from "../settings/RedactedSensitiveText";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
+import { RedactedInlineText, RedactedSensitiveText } from "../settings/RedactedSensitiveText";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -409,6 +410,7 @@ function ProviderSignInRow({
 
   let detail: ReactNode;
   let actions: ReactNode = null;
+  const safeHostLabel = notificationDisplayText(environmentLabel);
   switch (need.kind) {
     case "checking":
       detail = (
@@ -447,13 +449,15 @@ function ProviderSignInRow({
       );
       break;
     case "install":
-      detail =
-        need.error ??
-        (need.canInstall
-          ? `Not installed on ${environmentLabel}.`
-          : need.command
-            ? `Not installed. Run this command in a terminal on ${environmentLabel}, then check again: ${need.command}`
-            : `Not installed. Install ${label} on ${environmentLabel}, then check again.`);
+      detail = need.error ? (
+        <RedactedInlineText text={need.error} />
+      ) : need.canInstall ? (
+        `Not installed on ${safeHostLabel}.`
+      ) : need.command ? (
+        `Not installed. Run this command in a terminal on ${safeHostLabel}, then check again: ${need.command}`
+      ) : (
+        `Not installed. Install ${label} on ${safeHostLabel}, then check again.`
+      );
       actions = need.canInstall ? (
         <Button size="sm" disabled={busy} onClick={onInstall}>
           <DownloadIcon aria-hidden className="size-3.5" />
@@ -501,7 +505,7 @@ function ProviderSignInRow({
       );
       break;
     case "attention":
-      detail = need.detail;
+      detail = <RedactedInlineText text={need.detail} />;
       actions = checkAgain;
       break;
   }

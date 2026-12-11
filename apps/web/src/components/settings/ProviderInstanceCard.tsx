@@ -41,6 +41,7 @@ import {
   ProviderInstallPopover,
   ProviderUpdateAdvisoryPopover,
 } from "./ProviderInstanceActionPopovers";
+import { providerNeedsAccountRepair } from "../chat/providerAccountActions";
 import { RedactedInlineText, RedactedSensitiveText } from "./RedactedSensitiveText";
 import {
   describeProviderStatus,
@@ -242,8 +243,11 @@ export function ProviderInstanceCard({
   // The server-reported status wins when present; otherwise fall back to
   // "disabled"/"warning" based on the local `enabled` flag so the dot
   // reflects the persisted intent even before the first probe completes.
-  const statusKey: ProviderStatusKey =
-    (liveProvider?.status as ProviderStatusKey | undefined) ?? (enabled ? "warning" : "disabled");
+  const statusKey: ProviderStatusKey = !enabled
+    ? "disabled"
+    : providerNeedsAccountRepair(liveProvider)
+      ? "warning"
+      : ((liveProvider?.status as ProviderStatusKey | undefined) ?? "warning");
   const statusStyle = PROVIDER_STATUS_STYLES[statusKey];
   const statusLabel = describeProviderStatus(statusKey);
   // A provider that is off is never probed, so "waiting for the server" would
@@ -562,7 +566,7 @@ export function ProviderInstanceCard({
             {authRowNode}
             {updateOutcome?.tone === "error" ? (
               <p role="alert" className="text-[13px] leading-[1.45] text-destructive">
-                {updateOutcome.text}
+                <RedactedInlineText text={updateOutcome.text} />
               </p>
             ) : null}
           </div>
@@ -631,7 +635,7 @@ export function ProviderInstanceCard({
       <Collapsible open={isExpanded} onOpenChange={onExpandedChange}>
         <CollapsibleContent>
           <div id={detailsId} className="space-y-5 px-3 pb-4 pt-2 sm:px-4">
-            {signInCommand || liveProvider?.supportsAccountSwitch === true ? (
+            {enabled && (signInCommand || liveProvider?.supportsAccountSwitch === true) ? (
               <ProviderSettingsSignIn
                 command={signInCommand ?? ""}
                 displayName={displayName}

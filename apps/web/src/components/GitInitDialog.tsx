@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ProviderInstanceId, ServerProvider } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import {
   DEFAULT_GIT_INIT_INSTRUCTIONS,
@@ -88,15 +88,9 @@ export function GitInitDialog(props: {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const effectiveEnvironmentId = props.environmentId ?? primaryEnvironmentId ?? undefined;
   if (effectiveEnvironmentId !== undefined) {
-    return (
-      <GitInitDialogForEnvironment
-        key={effectiveEnvironmentId}
-        {...props}
-        environmentId={effectiveEnvironmentId}
-      />
-    );
+    return <GitInitDialogForEnvironment {...props} environmentId={effectiveEnvironmentId} />;
   }
-  return <GitInitDialogForPrimary key="primary" {...props} />;
+  return <GitInitDialogForPrimary {...props} />;
 }
 
 function GitInitDialogContent(
@@ -107,7 +101,9 @@ function GitInitDialogContent(
   },
 ) {
   const { effectiveEnvironmentId, settings, serverProviders } = props;
+  const promptInputId = useId();
   const [instructions, setInstructions] = useState(DEFAULT_GIT_INIT_INSTRUCTIONS);
+  const userEditedSelectionRef = useRef(false);
 
   const defaultSelection = resolveAppModelSelectionState(settings, serverProviders);
   const [selection, setSelection] = useState<{
@@ -115,15 +111,20 @@ function GitInitDialogContent(
     readonly model: string;
   }>({ instanceId: defaultSelection.instanceId, model: defaultSelection.model });
 
-  // Reopening is the user's way of starting over, so the fields reset with it.
-  // Guarded on `open` so edits survive a re-render mid-session.
+  // Reopening or switching environments resets the draft; late provider
+  // hydration re-seeds the picker only if the user hasn't picked a model yet.
   useEffect(() => {
     if (!props.open) return;
+    userEditedSelectionRef.current = false;
     setInstructions(DEFAULT_GIT_INIT_INSTRUCTIONS);
     setSelection({ instanceId: defaultSelection.instanceId, model: defaultSelection.model });
-    // Re-seeding on every selection change would fight the picker.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.open, effectiveEnvironmentId]);
+
+  useEffect(() => {
+    if (!props.open || userEditedSelectionRef.current || serverProviders.length === 0) return;
+    setSelection({ instanceId: defaultSelection.instanceId, model: defaultSelection.model });
+  }, [defaultSelection.instanceId, defaultSelection.model, props.open, serverProviders.length]);
 
   const instanceEntries = sortProviderInstanceEntries(
     applyProviderInstanceSettings(deriveProviderInstanceEntries(serverProviders), settings),
@@ -153,11 +154,11 @@ function GitInitDialogContent(
 
         <DialogPanel className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
-            <label className="text-xs font-medium text-muted-foreground" htmlFor="git-init-prompt">
+            <label className="text-xs font-medium text-muted-foreground" htmlFor={promptInputId}>
               Instructions
             </label>
             <Textarea
-              id="git-init-prompt"
+              id={promptInputId}
               value={instructions}
               rows={10}
               spellCheck={false}
@@ -183,7 +184,10 @@ function GitInitDialogContent(
               disabled={props.busy || !props.canUseProvider}
               triggerVariant="outline"
               triggerAriaLabel="Provider that initializes the repository"
-              onInstanceModelChange={(instanceId, model) => setSelection({ instanceId, model })}
+              onInstanceModelChange={(instanceId, model) => {
+                userEditedSelectionRef.current = true;
+                setSelection({ instanceId, model });
+              }}
             />
           </div>
 

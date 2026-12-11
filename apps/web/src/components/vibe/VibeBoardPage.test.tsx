@@ -1100,6 +1100,7 @@ describe("VibeBoardPage", () => {
       installed: true,
       version: "1.0.0",
       status: "ready",
+      supportsAccountSwitch: true,
       auth: { status: "authenticated", email: "work@example.com" },
       checkedAt: "2026-12-10T12:00:00.000Z",
       models: [
@@ -1122,6 +1123,7 @@ describe("VibeBoardPage", () => {
       installed: true,
       version: "1.0.0",
       status: "ready",
+      supportsAccountSwitch: true,
       auth: { status: "authenticated", email: "dev@example.com" },
       checkedAt: "2026-12-10T12:00:00.000Z",
       models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],

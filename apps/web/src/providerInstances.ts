@@ -214,7 +214,10 @@ export function applyProviderInstanceSettings(
   >;
 
   return entries.map((entry) => {
-    const explicitInstance = settings.providerInstances?.[entry.instanceId];
+    const explicitInstance =
+      settings.providerInstances && Object.hasOwn(settings.providerInstances, entry.instanceId)
+        ? settings.providerInstances[entry.instanceId]
+        : undefined;
     const enabled = explicitInstance
       ? (explicitInstance.enabled ?? true)
       : entry.isDefault

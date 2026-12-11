@@ -14,6 +14,7 @@ import {
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { isThreadWorking } from "@t3tools/client-runtime/state/thread-activity";
@@ -253,7 +254,8 @@ type VibeClaudeAccountTarget =
   | "autoIntake";
 
 function roleAccountSelectionContext(role: string, environmentLabel: string | undefined) {
-  return `Choose an account for ${role} on ${environmentLabel ?? "this environment"}. Select Apply to save the draft.`;
+  const host = environmentLabel ? notificationDisplayText(environmentLabel) : "this environment";
+  return `Choose an account for ${role} on ${host}. Select Apply to save the draft.`;
 }
 
 function RoleModelCard({
@@ -1352,7 +1354,7 @@ export function VibeBoardPage({
         readonly refreshReleasePreview?: boolean;
       },
     ) => {
-      if (applyingModelsRef.current) return;
+      if (applyingModelsRef.current && !options?.notifyRole) return;
       applyingModelsRef.current = true;
       setApplyingModels(true);
       try {
@@ -1361,14 +1363,14 @@ export function VibeBoardPage({
           input: { projectId, ...patch },
         });
         if (result._tag === "Failure") {
-          if (options?.notifyRole) {
-            const failure = squashAtomCommandFailure(result);
-            toastManager.add({
-              type: "error",
-              title: `Could not update ${options.notifyRole} model`,
-              description: failure instanceof Error ? failure.message : String(failure),
-            });
-          }
+          const failure = squashAtomCommandFailure(result);
+          toastManager.add({
+            type: "error",
+            title: options?.notifyRole
+              ? `Could not update ${options.notifyRole} model`
+              : "Could not save model changes",
+            description: failure instanceof Error ? failure.message : String(failure),
+          });
         } else {
           if ("modelSelection" in patch) setDraftBuilder(undefined);
           if ("advisorModelSelection" in patch) setDraftAdvisor(undefined);
@@ -1560,7 +1562,7 @@ export function VibeBoardPage({
           addingAccount={claudeAccounts.addingClaudeAccount}
           selectionContext={
             savesImmediately
-              ? `Choose an account for ${roleLabel} on ${boardEnvironmentLabel ?? "this environment"}. Your selection is saved for this project.`
+              ? `Choose an account for ${roleLabel} on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "this environment"}. Your selection is saved for this project.`
               : roleAccountSelectionContext(roleLabel, boardEnvironmentLabel ?? undefined)
           }
           onRemoveAccount={claudeAccounts.removeClaudeAccount}
@@ -1594,43 +1596,44 @@ export function VibeBoardPage({
       triggerAddClaudeAccount,
     ],
   );
-  const renderUsageClaudeAccounts = useCallback(
-    (provider: ServerProvider, close: () => void) => {
-      const roleSelections: ReadonlyArray<
-        readonly [VibeClaudeAccountTarget, ModelSelection | null | undefined]
-      > = [
-        ["builder", effectiveBuilderSelection],
-        ["advisor", draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection],
-        ["reviewer", effectiveReviewerSelection],
-        ["release", draftRelease !== undefined ? draftRelease : board?.releaseModelSelection],
-        ["deploy", draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection],
-      ];
-      const exactRole = roleSelections.find(
-        ([, selection]) => selection?.instanceId === provider.instanceId,
+  const usageHeaderTarget = useMemo<{
+    readonly target: VibeClaudeAccountTarget;
+    readonly selection: ModelSelection;
+  }>(() => {
+    const roleSelections: ReadonlyArray<
+      readonly [VibeClaudeAccountTarget, ModelSelection | null | undefined]
+    > = [
+      ["builder", effectiveBuilderSelection],
+      ["advisor", draftAdvisor !== undefined ? draftAdvisor : board?.advisorModelSelection],
+      ["reviewer", effectiveReviewerSelection],
+      ["release", draftRelease !== undefined ? draftRelease : board?.releaseModelSelection],
+      ["deploy", draftDeploy !== undefined ? draftDeploy : board?.deployModelSelection],
+    ];
+    const claudeRole = roleSelections.find(([, selection]) => {
+      if (!selection) return false;
+      return (
+        envProviders.find((entry) => entry.instanceId === selection.instanceId)?.driver ===
+        "claudeAgent"
       );
-      const claudeRole =
-        exactRole ??
-        roleSelections.find(([, selection]) => {
-          if (!selection) return false;
-          return (
-            envProviders.find((entry) => entry.instanceId === selection.instanceId)?.driver ===
-            "claudeAgent"
-          );
-        });
-      return renderClaudeAccountsForTarget(claudeRole?.[0] ?? "builder")(provider, close);
-    },
-    [
-      board?.advisorModelSelection,
-      board?.deployModelSelection,
-      board?.releaseModelSelection,
-      draftAdvisor,
-      draftDeploy,
-      draftRelease,
-      effectiveBuilderSelection,
-      effectiveReviewerSelection,
-      envProviders,
-      renderClaudeAccountsForTarget,
-    ],
+    });
+    if (claudeRole && claudeRole[1]) {
+      return { target: claudeRole[0], selection: claudeRole[1] };
+    }
+    return { target: "builder", selection: effectiveBuilderSelection };
+  }, [
+    board?.advisorModelSelection,
+    board?.deployModelSelection,
+    board?.releaseModelSelection,
+    draftAdvisor,
+    draftDeploy,
+    draftRelease,
+    effectiveBuilderSelection,
+    effectiveReviewerSelection,
+    envProviders,
+  ]);
+  const renderUsageClaudeAccounts = useMemo(
+    () => renderClaudeAccountsForTarget(usageHeaderTarget.target),
+    [renderClaudeAccountsForTarget, usageHeaderTarget.target],
   );
   const renderDialogClaudeAccounts = useMemo(
     () => renderClaudeAccountsForTarget(pendingClaudeTarget),
@@ -2666,10 +2669,10 @@ export function VibeBoardPage({
                       environmentId={environmentId}
                       providers={envProviders}
                       activities={[]}
-                      selectedModelSelection={effectiveBuilderSelection}
+                      selectedModelSelection={usageHeaderTarget.selection}
                       detailsSide="bottom"
                       onRefreshProvider={handleRefreshProvider}
-                      onSwitchUser={requestRoleProviderAccountSwitch("builder")}
+                      onSwitchUser={requestRoleProviderAccountSwitch(usageHeaderTarget.target)}
                       onUseReset={handleUseProviderReset}
                       renderAccounts={renderUsageClaudeAccounts}
                       activeSwitch={accountSwitch.providerAccountSwitch}
@@ -3951,7 +3954,9 @@ export function VibeBoardPage({
             <DialogHeader>
               <DialogTitle>Provider sign-in</DialogTitle>
               <DialogDescription>
-                Authentication runs on {boardEnvironmentLabel ?? "the host machine"}.
+                {accountSwitch.providerAuthOpensHere
+                  ? `Sign in here; credentials are saved on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "the host machine"}.`
+                  : `Authentication runs on ${boardEnvironmentLabel ? notificationDisplayText(boardEnvironmentLabel) : "the host machine"}.`}
               </DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-5">

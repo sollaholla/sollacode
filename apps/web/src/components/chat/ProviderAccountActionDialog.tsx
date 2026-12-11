@@ -1,3 +1,4 @@
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import {
   PROVIDER_DISPLAY_NAMES,
   type EnvironmentId,
@@ -5,6 +6,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import {
+  providerCanSwitchAccount,
   providerNeedsAccountRepair,
   type RequestProviderAccountAction,
 } from "./providerAccountActions";
@@ -29,7 +31,9 @@ export function ProviderAccountActionDialog(props: {
   if (!pending) return null;
   const provider = props.providers.find((entry) => entry.instanceId === pending.instanceId);
   if (!provider) return null;
-  const host = props.environmentLabel || "this environment";
+  const host = props.environmentLabel
+    ? notificationDisplayText(props.environmentLabel)
+    : "this environment";
   const providerName = PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver;
 
   switch (pending.surface) {
@@ -37,11 +41,11 @@ export function ProviderAccountActionDialog(props: {
       return (
         <Dialog open onOpenChange={(open) => !open && onClose()}>
           <DialogPopup className="max-h-[90dvh] max-w-sm overflow-y-auto">
-            <DialogHeader>
+            <DialogHeader className="sr-only">
               <DialogTitle>Switch Claude account</DialogTitle>
               <DialogDescription>Choose an account on {host}.</DialogDescription>
             </DialogHeader>
-            <div className="px-5 pb-5">{props.renderClaudeAccounts(provider, onClose)}</div>
+            <div className="p-5">{props.renderClaudeAccounts(provider, onClose)}</div>
           </DialogPopup>
         </Dialog>
       );
@@ -78,6 +82,7 @@ export function ProviderAccountRecoveryButton(props: {
 }) {
   const { instanceId } = props;
   const provider = props.providers.find((entry) => entry.instanceId === instanceId);
+  if (provider && !providerCanSwitchAccount(provider)) return null;
   return (
     <Button
       size="xs"

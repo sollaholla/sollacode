@@ -33,6 +33,7 @@ import { RadioGroup } from "../ui/radio-group";
 import { toastManager } from "../ui/toast";
 import { DRIVER_OPTION_BY_VALUE, DRIVER_OPTIONS } from "./providerDriverMeta";
 import { ProviderSettingsForm, deriveProviderSettingsFields } from "./ProviderSettingsForm";
+import { RedactedInlineText } from "./RedactedSensitiveText";
 import { AnimatedHeight } from "../AnimatedHeight";
 import {
   ADD_PROVIDER_WIZARD_STEPS,
@@ -109,11 +110,20 @@ const COMING_SOON_DRIVER_OPTIONS: readonly ComingSoonDriverOption[] = [
  * `ProviderInstanceId` (see `packages/contracts/src/providerInstance.ts`).
  * Returns a user-facing error string, or `null` if valid.
  */
+const RESERVED_INSTANCE_IDS = new Set<string>([
+  ...Object.getOwnPropertyNames(Object.prototype),
+  "__proto__",
+  "prototype",
+]);
+
 function validateInstanceId(id: string, existing: ReadonlySet<string>): string | null {
   if (id.length === 0) return "Instance ID is required.";
   if (id.length > 64) return "Instance ID must be 64 characters or fewer.";
   if (!INSTANCE_ID_PATTERN.test(id)) {
     return "Instance ID must start with a letter and use only letters, digits, '-', or '_'.";
+  }
+  if (RESERVED_INSTANCE_IDS.has(id)) {
+    return `'${id}' is a reserved name and cannot be used as an instance ID.`;
   }
   if (existing.has(id)) return `An instance named '${id}' already exists.`;
   return null;
@@ -144,6 +154,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
   // they update live so fixing the problem clears the message in place.
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
 
+  const driverLabelId = useId();
   const instanceIdErrorId = useId();
   const existingIds = useMemo(
     () =>
@@ -273,13 +284,13 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
           >
             <AnimatedHeight>
               <div className={cn("grid gap-2", wizardStep !== 0 && "hidden")}>
-                <div id="add-instance-driver-label" className="text-sm font-medium text-foreground">
+                <div id={driverLabelId} className="text-sm font-medium text-foreground">
                   Driver
                 </div>
                 <RadioGroup
                   value={driver}
                   onValueChange={(value) => setDriver(ProviderDriverKind.make(value))}
-                  aria-labelledby="add-instance-driver-label"
+                  aria-labelledby={driverLabelId}
                   className="grid grid-cols-1 gap-2 sm:grid-cols-2"
                 >
                   {DRIVER_OPTIONS.map((option) => {
@@ -393,7 +404,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                           key={swatch}
                           type="button"
                           className={cn(
-                            "size-6 cursor-pointer rounded-full border transition",
+                            "relative size-6 cursor-pointer rounded-full border transition pointer-coarse:after:absolute pointer-coarse:after:-inset-2",
                             selected
                               ? "scale-110 border-foreground ring-2 ring-ring ring-offset-1 ring-offset-background"
                               : "border-black/10 hover:scale-105 dark:border-white/20",
@@ -445,7 +456,7 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
 
           {saveError ? (
             <p role="alert" className="px-6 pt-3 text-sm text-destructive">
-              {saveError}
+              <RedactedInlineText text={saveError} />
             </p>
           ) : null}
           <DialogFooter variant="bare">

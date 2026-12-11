@@ -2379,7 +2379,7 @@ describe("provider usage summaries", () => {
 
   it("offers the existing account switch flow from the usage popup", () => {
     const summary = {
-      provider: makeProvider("codex"),
+      provider: { ...makeProvider("codex"), supportsAccountSwitch: true },
       state: "available" as const,
       windows: [],
       reportedAt: null,

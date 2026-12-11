@@ -23,6 +23,7 @@ import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { deriveProviderUsageSummaries, ProviderUsageAccountMeters } from "./ProviderUsageBar";
 import {
   providerAccountActionSurface,
+  providerCanSwitchAccount,
   providerNeedsAccountRepair,
   type RequestProviderAccountAction,
 } from "./providerAccountActions";
@@ -193,7 +194,7 @@ function ClaudeAccountRow(props: {
             {props.selected ? " · Selected" : ""}
           </span>
           {signedIn && provider.auth.email?.trim() && !props.signingIn ? (
-            <div className="max-w-full self-start">
+            <div className="w-full max-w-full">
               <RedactedSensitiveText
                 value={provider.auth.email}
                 ariaLabel={`Toggle ${name} account visibility`}
@@ -245,7 +246,9 @@ function ClaudeAccountRow(props: {
         >
           Finish signing in
         </Button>
-      ) : !props.signingIn && !signedIn && props.onSignIn ? (
+      ) : !props.signingIn &&
+        (signedOut || providerNeedsAccountRepair(provider)) &&
+        props.onSignIn ? (
         <Button
           size="xs"
           variant="outline"
@@ -589,7 +592,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
             type="button"
             data-chat-provider-account-switcher="true"
             className={cn(
-              "relative flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-full border border-zinc-500 bg-background/80 px-2 text-muted-foreground shadow-xs transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+              "relative flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-full border border-input bg-background/80 px-2 text-muted-foreground shadow-xs transition-colors pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-9 hover:bg-muted/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
               open && "bg-muted/70 text-foreground",
             )}
             aria-label={triggerLabel}
@@ -635,7 +638,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
                 className="size-8"
                 iconClassName="size-7"
               />
-              <div className="flex min-w-0 flex-col items-start">
+              <div className="flex min-w-0 flex-1 flex-col">
                 {accountIdentity.sensitive ? (
                   <RedactedSensitiveText
                     value={accountIdentity.sensitive}
@@ -658,6 +661,14 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
             </div>
 
             {(() => {
+              const canSwitch = providerCanSwitchAccount(activeProvider);
+              if (!canSwitch) {
+                return (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    In-app account switching is not supported for this provider.
+                  </p>
+                );
+              }
               const needsRepair = providerNeedsAccountRepair(activeProvider);
               const signedOut = activeProvider.auth.status === "unauthenticated";
               const isDeepCode = activeProvider.driver === "deepcode";

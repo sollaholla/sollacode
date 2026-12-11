@@ -1,5 +1,7 @@
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import type { ServerProvider } from "@t3tools/contracts";
 import {
+  providerCanSwitchAccount,
   providerNeedsAccountRepair,
   type ProviderAccountActionIntent,
 } from "./providerAccountActions";
@@ -34,10 +36,6 @@ export type ProviderModelAccessNotice = {
  * type it somewhere else - so those count too, and the notice offers the same
  * Switch account action for both.
  */
-function hasInAppAccountSwitch(driver: string, signInCommand: string | undefined): boolean {
-  return driver === "deepcode" || (signInCommand?.trim().length ?? 0) > 0;
-}
-
 export function describeProviderModelAccess(
   provider: ServerProvider | undefined,
   options: { readonly canSwitchAccount: boolean; readonly environmentLabel?: string },
@@ -66,13 +64,16 @@ export function describeProviderModelAccess(
   }
 
   if (providerNeedsAccountRepair(provider)) {
-    const host = options.environmentLabel ?? "this host";
+    const host = options.environmentLabel
+      ? notificationDisplayText(options.environmentLabel)
+      : "this host";
+    const canRepairHere = options.canSwitchAccount && providerCanSwitchAccount(provider);
     return {
       title: "Sign-in needs repair",
-      detail: options.canSwitchAccount
+      detail: canRepairHere
         ? `Replace the saved credential to repair ${provider.displayName} sign-in on ${host}.`
-        : `${provider.displayName} sign-in on ${host} needs repair. Open a chat or Vibe board on ${host} to repair it.`,
-      action: options.canSwitchAccount
+        : `${provider.displayName} sign-in on ${host} needs repair.`,
+      action: canRepairHere
         ? { kind: "switch-account", label: "Repair sign-in", intent: "reauthenticate" }
         : null,
     };
@@ -87,10 +88,7 @@ export function describeProviderModelAccess(
   }
   if (access?.state === "signed-out" || provider.auth.status === "unauthenticated") {
     const detail = access?.detail ?? `Sign in to ${provider.displayName} to load its models.`;
-    if (
-      options.canSwitchAccount &&
-      hasInAppAccountSwitch(provider.driver, provider.auth.signInCommand)
-    ) {
+    if (options.canSwitchAccount && providerCanSwitchAccount(provider)) {
       return {
         title: "Not signed in",
         detail,

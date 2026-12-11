@@ -10,7 +10,7 @@ import {
   LoaderCircleIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useEffect, useId, useRef } from "react";
 
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -80,16 +80,34 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
     PROVIDER_DISPLAY_NAMES[props.state.driver] ||
     props.state.driver;
 
+  const codeHintId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (props.embedded) return;
+    dialogRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        props.onDismiss();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [props.embedded, props.onDismiss]);
+
   return (
     <div
+      ref={dialogRef}
+      tabIndex={props.embedded ? undefined : -1}
+      role={props.embedded ? undefined : "dialog"}
+      aria-modal={props.embedded ? undefined : true}
+      aria-label={props.embedded ? undefined : `${providerName} sign-in`}
       className={
         props.embedded
           ? "relative"
-          : "absolute inset-0 z-40 flex items-center justify-center bg-background/92 px-5 pt-safe pb-safe backdrop-blur-sm"
+          : "absolute inset-0 z-50 flex items-center justify-center bg-background/92 px-5 pt-safe pb-safe backdrop-blur-sm outline-none"
       }
       data-provider-account-switch-overlay
-      role={active ? "status" : "alert"}
-      aria-live={active ? "polite" : "assertive"}
     >
       <div
         className={
@@ -124,7 +142,11 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
               </span>
             ) : null}
           </div>
-          <div className="min-w-0 flex-1">
+          <div
+            className="min-w-0 flex-1"
+            role={active ? "status" : "alert"}
+            aria-live={active ? "polite" : "assertive"}
+          >
             {/* Several Claude logins share one overlay; name the one signing in. */}
             <p className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
               {providerName}
@@ -200,10 +222,10 @@ export const ProviderAccountSwitchOverlay = memo(function ProviderAccountSwitchO
                 autoFocus={!opensHere}
                 disabled={props.submittingCode}
                 placeholder="Paste authentication code"
-                aria-describedby="provider-auth-code-hint"
+                aria-describedby={codeHintId}
                 spellCheck={false}
               />
-              <p id="provider-auth-code-hint" className="text-xs text-muted-foreground">
+              <p id={codeHintId} className="text-xs text-muted-foreground">
                 Paste the code as text. Screenshots cannot be used here.
               </p>
               <Button

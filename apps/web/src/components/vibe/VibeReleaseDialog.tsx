@@ -1,4 +1,5 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   ProviderDriverKind,
@@ -1779,7 +1780,7 @@ export function VibeReleaseDialog({
                                   onAddDeployAccount(effectiveDeploySelection.model),
                               }
                             : {})}
-                          selectionContext={`Choose an account for Deploy on ${environmentLabel ?? "this environment"}. Your selection is saved for this project.`}
+                          selectionContext={`Choose an account for Deploy on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
                           {...(onRemoveAccount ? { onRemoveAccount } : {})}
                           {...(onManageAccounts ? { onManageAccounts } : {})}
                           {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
@@ -1787,7 +1788,7 @@ export function VibeReleaseDialog({
                       ) : null}
                     </div>
                   ) : (
-                    <div className="flex h-11 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8 pointer-coarse:h-11">
+                    <div className="flex h-8 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground">
                       Matches Release Agent model
                     </div>
                   )}
@@ -2193,7 +2194,7 @@ export function VibeReleaseDialog({
                         disabled={busy}
                         onClick={() => void handleToggleReleaseReview(!effectiveAutoReleaseReview)}
                         className={cn(
-                          "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors",
+                          "inline-flex h-5 items-center rounded-full border px-2 text-[10px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           effectiveAutoReleaseReview
                             ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
                             : "border-border bg-muted text-muted-foreground",
@@ -2278,7 +2279,7 @@ export function VibeReleaseDialog({
                                     onAddReleaseAccount(effectiveReleaseSelection.model),
                                 }
                               : {})}
-                            selectionContext={`Choose an account for Release on ${environmentLabel ?? "this environment"}. Your selection is saved for this project.`}
+                            selectionContext={`Choose an account for Release on ${environmentLabel ? notificationDisplayText(environmentLabel) : "this environment"}. Your selection is saved for this project.`}
                             {...(onRemoveAccount ? { onRemoveAccount } : {})}
                             {...(onManageAccounts ? { onManageAccounts } : {})}
                             {...(onShowAccountSwitch ? { onShowAccountSwitch } : {})}
@@ -2286,7 +2287,7 @@ export function VibeReleaseDialog({
                         ) : null}
                       </div>
                     ) : (
-                      <div className="flex h-11 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground sm:h-8 pointer-coarse:h-11">
+                      <div className="flex h-8 items-center rounded-lg border border-border/60 bg-background/60 px-2.5 text-xs text-muted-foreground">
                         {effectiveAutoReleaseReview
                           ? "Matches Reviewer model"
                           : "Direct git merge (skips Release Agent audit)"}

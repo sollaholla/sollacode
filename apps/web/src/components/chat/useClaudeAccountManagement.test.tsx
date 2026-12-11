@@ -41,6 +41,8 @@ vi.mock("~/state/use-atom-command", () => ({
 }));
 
 vi.mock("../../hooks/useSettings", () => ({
+  getClientSettings: () => ({ providerModelPreferences: {}, favorites: [] }),
+  applyClientSettingsPatch: vi.fn(),
   useUpdateEnvironmentSettings: () => mocks.updateEnvironmentSettings,
 }));
 

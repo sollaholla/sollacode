@@ -12,6 +12,7 @@ function provider(overrides: Partial<ServerProvider> = {}): ServerProvider {
     installed: true,
     version: "1.1.1",
     status: "ready",
+    supportsAccountSwitch: true,
     auth: { status: "authenticated" },
     checkedAt: "2026-09-11T00:00:00.000Z",
     availability: "available",
@@ -108,8 +109,8 @@ describe("describeProviderModelAccess", () => {
       );
       expect(readOnlyNotice?.action).toBeNull();
       expect(readOnlyNotice?.detail).toContain("Workshop PC");
+      expect(readOnlyNotice?.detail).toContain("needs repair");
       expect(readOnlyNotice?.detail).not.toContain("Settings");
-      expect(readOnlyNotice?.detail).toContain("chat or Vibe board");
     },
   );
 

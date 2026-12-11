@@ -792,7 +792,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     href={emptyPaneNotice.action.href}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-3 inline-flex items-center gap-1 font-medium text-primary text-xs hover:underline"
+                    className="mt-3 inline-flex items-center gap-1 rounded-sm font-medium text-primary text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {emptyPaneNotice.action.label}
                     <ExternalLinkIcon className="size-3" />
@@ -803,7 +803,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                 selectedInstanceId !== "favorites" ? (
                   <button
                     type="button"
-                    className="mt-3 inline-flex items-center font-medium text-primary text-xs hover:underline"
+                    className="mt-3 inline-flex items-center rounded-sm font-medium text-primary text-xs hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     onClick={() => {
                       props.onRequestClose?.();
                       const action = emptyPaneNotice.action;
@@ -878,7 +878,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             >
               <button
                 type="button"
-                className="flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-muted-foreground text-xs outline-none transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:bg-foreground/[0.05] focus-visible:text-foreground pointer-coarse:h-11 pointer-coarse:px-3 pointer-coarse:text-sm"
+                className="relative flex h-8 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-left text-muted-foreground text-xs outline-none transition-colors hover:bg-foreground/[0.05] hover:text-foreground focus-visible:bg-foreground/[0.05] focus-visible:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-y-1.5 pointer-coarse:after:inset-x-0"
                 onClick={() => {
                   props.onRequestClose?.();
                   props.onManageModelRestrictions?.();

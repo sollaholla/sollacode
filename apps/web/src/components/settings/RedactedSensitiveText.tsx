@@ -61,9 +61,7 @@ export function RedactedSensitiveText(props: {
               type="button"
               className={cn(
                 "relative inline-flex min-h-6 min-w-0 cursor-pointer items-center overflow-visible rounded-sm font-mono text-[11px] leading-none outline-none transition pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-11 pointer-coarse:after:min-w-11 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                props.inline
-                  ? "min-w-6 align-baseline"
-                  : "max-md:min-h-11 max-md:min-w-11 pointer-coarse:min-h-11 pointer-coarse:min-w-11",
+                props.inline ? "min-w-6 align-baseline" : "min-w-6",
                 revealed ? "text-muted-foreground" : "select-none text-muted-foreground blur-[2px]",
                 props.className,
               )}
@@ -105,16 +103,16 @@ export function RedactedSensitiveText(props: {
           </span>
           <span className="grid grid-cols-2 gap-2">
             <Button
-              size="sm"
+              size="xs"
               variant="outline"
-              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              className="pointer-coarse:after:-inset-y-1.5"
               onClick={() => setConfirming(false)}
             >
               Cancel
             </Button>
             <Button
-              size="sm"
-              className="max-md:min-h-11 pointer-coarse:min-h-11"
+              size="xs"
+              className="pointer-coarse:after:-inset-y-1.5"
               onClick={() => {
                 setConfirming(false);
                 setRevealed(true);

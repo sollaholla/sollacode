@@ -9,7 +9,11 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObje
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { toastManager } from "../ui/toast";
 import { chatActionErrorMessage } from "./chatViewHelpers";
-import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
+import {
+  applyClientSettingsPatch,
+  getClientSettings,
+  useUpdateEnvironmentSettings,
+} from "../../hooks/useSettings";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { PendingClaudeAccountLogin } from "./useChatProviderAccountSwitch";
@@ -138,12 +142,27 @@ export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManage
   }, [pendingAdd]);
 
   const removeClaudeAccount = useCallback(
-    (instanceId: ProviderInstanceId, options?: { readonly reportFailure?: boolean }) => {
-      if (instanceId === "claudeAgent") return Promise.resolve(false);
-      return updateEnvironmentSettings(
+    async (instanceId: ProviderInstanceId, options?: { readonly reportFailure?: boolean }) => {
+      if (instanceId === "claudeAgent") return false;
+      const saved = await updateEnvironmentSettings(
         { providerInstanceChanges: { [instanceId]: null } },
         options,
       );
+      if (saved) {
+        const current = getClientSettings();
+        const nextPreferences = current.providerModelPreferences
+          ? Object.fromEntries(
+              Object.entries(current.providerModelPreferences).filter(
+                ([key]) => key !== instanceId,
+              ),
+            )
+          : undefined;
+        applyClientSettingsPatch({
+          ...(nextPreferences ? { providerModelPreferences: nextPreferences } : {}),
+          favorites: (current.favorites ?? []).filter((fav) => fav.provider !== instanceId),
+        });
+      }
+      return saved;
     },
     [updateEnvironmentSettings],
   );

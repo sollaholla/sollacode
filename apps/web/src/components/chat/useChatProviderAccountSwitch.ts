@@ -550,18 +550,38 @@ export function useChatProviderAccountSwitch(
   const accountSwitchDiscoveryKey = accountSwitchDiscoveryIds.join("\0");
   const accountSwitchOwnInstanceId = activeProviderStatus?.instanceId ?? null;
 
+  const discoveryForbiddenEnvironmentRef = useRef<EnvironmentId | null>(null);
   useEffect(() => {
-    if (providerAccountSwitch || accountSwitchDiscoveryKey.length === 0) return;
+    if (
+      providerAccountSwitch ||
+      accountSwitchDiscoveryKey.length === 0 ||
+      discoveryForbiddenEnvironmentRef.current === environmentId
+    ) {
+      return;
+    }
     const instanceIds = accountSwitchDiscoveryKey.split("\0") as ProviderInstanceId[];
     let disposed = false;
     let polling = false;
     const discoverHostAccountSwitch = async () => {
-      if (disposed || polling) return;
+      if (disposed || polling || discoveryForbiddenEnvironmentRef.current === environmentId) return;
       polling = true;
       for (const instanceId of instanceIds) {
         const result = await getProviderAccountSwitch({ environmentId, input: { instanceId } });
         if (disposed) break;
-        if (result._tag === "Failure" || result.value === null) continue;
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          if (
+            typeof failure === "object" &&
+            failure !== null &&
+            "_tag" in failure &&
+            failure._tag === "EnvironmentAuthorizationError"
+          ) {
+            discoveryForbiddenEnvironmentRef.current = environmentId;
+            break;
+          }
+          continue;
+        }
+        if (result.value === null) continue;
         if (result.value.id === dismissedProviderAccountSwitchIdRef.current) continue;
         if (
           instanceId !== accountSwitchOwnInstanceId &&
@@ -639,23 +659,44 @@ export function useChatProviderAccountSwitch(
     providerStatuses,
   ]);
 
-  return {
-    providerAccountSwitch,
-    providerAccountSwitchCancelling,
-    providerAccountSwitchHidden,
-    providerAccountSwitchSubmittingCode,
-    pendingProviderAccountAction,
-    providerAuthOpensHere,
-    beginProviderAccountSwitch,
-    requestProviderAccountSwitch,
-    confirmProviderAccountSwitch,
-    clearPendingProviderAccountSwitch,
-    dismissProviderAccountSwitch,
-    retryProviderAccountSwitch,
-    showProviderAccountSwitch,
-    cancelActiveProviderAccountSwitch,
-    submitActiveProviderAuthenticationCode,
-    openProviderAuthenticationLink,
-    openProviderAuthenticationLinkHere,
-  };
+  return useMemo(
+    () => ({
+      providerAccountSwitch,
+      providerAccountSwitchCancelling,
+      providerAccountSwitchHidden,
+      providerAccountSwitchSubmittingCode,
+      pendingProviderAccountAction,
+      providerAuthOpensHere,
+      beginProviderAccountSwitch,
+      requestProviderAccountSwitch,
+      confirmProviderAccountSwitch,
+      clearPendingProviderAccountSwitch,
+      dismissProviderAccountSwitch,
+      retryProviderAccountSwitch,
+      showProviderAccountSwitch,
+      cancelActiveProviderAccountSwitch,
+      submitActiveProviderAuthenticationCode,
+      openProviderAuthenticationLink,
+      openProviderAuthenticationLinkHere,
+    }),
+    [
+      beginProviderAccountSwitch,
+      cancelActiveProviderAccountSwitch,
+      clearPendingProviderAccountSwitch,
+      confirmProviderAccountSwitch,
+      dismissProviderAccountSwitch,
+      openProviderAuthenticationLink,
+      openProviderAuthenticationLinkHere,
+      pendingProviderAccountAction,
+      providerAccountSwitch,
+      providerAccountSwitchCancelling,
+      providerAccountSwitchHidden,
+      providerAccountSwitchSubmittingCode,
+      providerAuthOpensHere,
+      requestProviderAccountSwitch,
+      retryProviderAccountSwitch,
+      showProviderAccountSwitch,
+      submitActiveProviderAuthenticationCode,
+    ],
+  );
 }

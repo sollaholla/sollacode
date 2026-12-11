@@ -568,11 +568,14 @@ export function useChatViewEnvironmentAndBannerState(
     selectedProvider: selectedProviderByThreadId,
     threadProvider,
   });
-  // Once a thread selects an environment, never substitute the primary
+  // Once a thread or draft selects an environment, never substitute the primary
   // environment's config while the selected environment is still loading.
-  const serverConfig = activeThread
-    ? (activeEnvironment?.serverConfig ?? null)
-    : (primaryEnvironment?.serverConfig ?? null);
+  const serverConfig =
+    activeThread ||
+    (activeEnvironment !== null &&
+      activeEnvironment.environmentId !== primaryEnvironment?.environmentId)
+      ? (activeEnvironment?.serverConfig ?? null)
+      : (primaryEnvironment?.serverConfig ?? null);
   const versionMismatch = resolveServerConfigVersionMismatch(serverConfig);
   const versionMismatchDismissKey =
     versionMismatch && activeThread

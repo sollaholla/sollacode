@@ -12,6 +12,7 @@ import { isProviderUsageRefreshEligible } from "../../settings/providerUsageRefr
 import { Popover, PopoverPopup, PopoverTrigger } from "../../ui/popover";
 import {
   providerAccountActionSurface,
+  providerCanSwitchAccount,
   providerNeedsAccountRepair,
 } from "../providerAccountActions";
 import { isProviderAccountSwitchActive } from "../providerAccountSwitchState";
@@ -121,8 +122,9 @@ export function ProviderUsageBadgeDetails(props: {
     }
   };
 
+  const canSwitchThisProvider = providerCanSwitchAccount(provider);
   const renderAccounts =
-    providerAccountActionSurface(provider, "choose") === "claude"
+    canSwitchThisProvider && providerAccountActionSurface(provider, "choose") === "claude"
       ? props.renderAccounts
       : undefined;
   if (renderAccounts && accountsOpen) {
@@ -139,7 +141,7 @@ export function ProviderUsageBadgeDetails(props: {
           type="button"
           aria-label="Back to usage details"
           onClick={() => setAccountsOpen(false)}
-          className="flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="relative flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:-inset-2"
         >
           <ChevronLeftIcon className="size-3.5" aria-hidden />
           Usage
@@ -196,7 +198,7 @@ export function ProviderUsageBadgeDetails(props: {
                     props.onShowAccountSwitch?.();
                   },
                 }
-              : onSwitchUser
+              : onSwitchUser && canSwitchThisProvider
                 ? { onSwitchUser: () => onSwitchUser(provider.instanceId) }
                 : {})}
           {...(onUseReset

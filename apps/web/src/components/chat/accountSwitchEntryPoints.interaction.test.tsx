@@ -9,6 +9,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
+import { providerAccountActionSurface, providerCanSwitchAccount } from "./providerAccountActions";
 import { ProviderAccountRecoveryButton } from "./ProviderAccountActionDialog";
 import { ClaudeAccountsPanel } from "./ProviderAccountSwitcher";
 import { deriveProviderUsageSummaries, ProviderUsageBadgeDetails } from "./ProviderUsageBar";
@@ -21,6 +22,7 @@ const claude: ServerProvider = {
   installed: true,
   version: "1.0.0",
   status: "ready",
+  supportsAccountSwitch: true,
   auth: { status: "authenticated", email: "work@example.com" },
   checkedAt: "2026-11-11T15:00:00.000Z",
   models: [],
@@ -197,15 +199,45 @@ it("confirms removal of a signed-in secondary Claude account", async () => {
 
 it("offers the Claude chooser from the expired-login action", async () => {
   const request = vi.fn();
+  const switchableClaude: ServerProvider = { ...claude, supportsAccountSwitch: true };
   await act(async () =>
     root.render(
       <ProviderAccountRecoveryButton
-        instanceId={claude.instanceId}
-        providers={[claude]}
+        instanceId={switchableClaude.instanceId}
+        providers={[switchableClaude]}
         onRequest={request}
       />,
     ),
   );
   await click("Choose account");
-  expect(request).toHaveBeenCalledWith(claude.instanceId, "choose");
+  expect(request).toHaveBeenCalledWith(switchableClaude.instanceId, "choose");
+});
+
+it("keeps the Claude chooser for repair-required Claude and hides recovery button for unsupported providers", async () => {
+  const repairClaude: ServerProvider = {
+    ...claude,
+    supportsAccountSwitch: true,
+    auth: { status: "unknown", recovery: "repair-required" },
+  };
+  expect(providerAccountActionSurface(repairClaude, "choose")).toBe("claude");
+
+  const grok: ServerProvider = {
+    ...claude,
+    instanceId: ProviderInstanceId.make("grok"),
+    driver: ProviderDriverKind.make("grok"),
+    displayName: "Grok",
+    supportsAccountSwitch: false,
+    auth: { status: "unauthenticated" },
+  };
+  expect(providerCanSwitchAccount(grok)).toBe(false);
+  await act(async () =>
+    root.render(
+      <ProviderAccountRecoveryButton
+        instanceId={grok.instanceId}
+        providers={[grok]}
+        onRequest={vi.fn()}
+      />,
+    ),
+  );
+  expect(document.querySelector("button")).toBeNull();
 });

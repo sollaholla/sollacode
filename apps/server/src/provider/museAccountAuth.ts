@@ -116,9 +116,11 @@ function readRegularFileNoFollow(filePath: string) {
     try: async () => {
       const noFollow = NodeFS.constants.O_NOFOLLOW ?? 0;
       const nonBlock = NodeFS.constants.O_NONBLOCK ?? 0;
-      // On Windows O_NOFOLLOW is 0; reject symlinks via lstat before opening.
+      // On Windows O_NOFOLLOW is 0; reject symlinks via lstat before opening and
+      // confirm the opened descriptor matches the lstat target.
+      let linkInfo: NodeFS.Stats | null = null;
       if (noFollow === 0) {
-        const linkInfo = await NodeFSP.lstat(filePath);
+        linkInfo = await NodeFSP.lstat(filePath);
         if (linkInfo.isSymbolicLink()) {
           const err = new Error("Symbolic link not allowed") as NodeJS.ErrnoException;
           err.code = "ELOOP";
@@ -138,12 +140,18 @@ function readRegularFileNoFollow(filePath: string) {
           err.code = "EISDIR";
           throw err;
         }
+        if (linkInfo !== null && !statsMatch(linkInfo, info)) {
+          const err = new Error("File changed during open") as NodeJS.ErrnoException;
+          err.code = "ELOOP";
+          throw err;
+        }
         if (info.size > MAX_MUSE_AUTH_FILE_BYTES) {
           const err = new Error("Muse credential file is too large") as NodeJS.ErrnoException;
           err.code = "EFBIG";
           throw err;
         }
-        const maxBuffer = Buffer.allocUnsafe(MAX_MUSE_AUTH_FILE_BYTES + 1);
+        const readCap = Math.min(Math.max(info.size, 0) + 1, MAX_MUSE_AUTH_FILE_BYTES + 1);
+        const maxBuffer = Buffer.allocUnsafe(readCap);
         let offset = 0;
         while (offset < maxBuffer.length) {
           const { bytesRead } = await handle.read(
@@ -240,7 +248,7 @@ const OSC8_PATTERN = new RegExp(
   "g",
 );
 const COMPLETE_OSC_PATTERN = new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${BEL}|${ESC}\\\\)`, "g");
-const TRAILING_OSC_PATTERN = new RegExp(`${ESC}\\][^${BEL}${ESC}]*$`);
+const TRAILING_OSC_PATTERN = new RegExp(`${ESC}\\][^${BEL}${ESC}]*(?:${ESC})?$`);
 const ANSI_CSI_PATTERN = new RegExp(`${ESC}\\[[0-9;?]*[ -/]*[@-~]`, "g");
 const TRAILING_ESC_PATTERN = new RegExp(`${ESC}(?:\\[[0-9;?]*)?$`);
 const CONTROL_CHARS = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x1f)}${String.fromCharCode(0x7f)}`;
@@ -263,9 +271,9 @@ export function extractMuseAuthUrl(output: string): string | null {
     if (validated) return validated;
   }
   const stripped = output
-    .replace(COMPLETE_OSC_PATTERN, "")
+    .replace(COMPLETE_OSC_PATTERN, " ")
     .replace(TRAILING_OSC_PATTERN, "")
-    .replace(ANSI_CSI_PATTERN, "")
+    .replace(ANSI_CSI_PATTERN, " ")
     .replace(TRAILING_ESC_PATTERN, "");
   for (const match of stripped.matchAll(PLAIN_URL_PATTERN)) {
     const validated = validateMuseAuthUrl(match[0]);
@@ -301,14 +309,16 @@ export function makeMuseAccountAuth(config: {
     switchAccount: Effect.fn("MuseAccountAuth.switchAccount")(function* (input) {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
+      const path = yield* Path.Path;
       const fs = yield* FileSystem.FileSystem;
       const platform = yield* HostProcessPlatform;
-      const credentialPath = museAuthFilePath(config.environment, platform);
-      if (credentialPath === null) {
+      const rawCredentialPath = museAuthFilePath(config.environment, platform);
+      if (rawCredentialPath === null) {
         return yield* authError(
           "Could not determine where Muse stores its credentials on this host.",
         );
       }
+      const credentialPath = path.resolve(rawCredentialPath);
       const initialRead = yield* readRegularFileNoFollow(credentialPath).pipe(Effect.result);
       let existing:
         | { readonly kind: "missing" }
@@ -363,7 +373,6 @@ export function makeMuseAccountAuth(config: {
         );
       }
 
-      const path = yield* Path.Path;
       const configDir = path.dirname(credentialPath);
       const temporaryConfigHome = yield* Effect.gen(function* () {
         yield* fs.makeDirectory(configDir, { recursive: true, mode: 0o700 });
@@ -377,22 +386,6 @@ export function makeMuseAccountAuth(config: {
         Effect.mapError(() => authError("Could not prepare a private Muse sign-in directory.")),
       );
 
-      // When no credential exists yet, we install via fs.link so we never overwrite a
-      // credential created concurrently. Verify hard-link support before waiting for login.
-      if (existing.kind === "missing") {
-        yield* Effect.gen(function* () {
-          const probeSrc = path.join(temporaryConfigHome, "link-probe-src");
-          const probeDst = path.join(temporaryConfigHome, "link-probe-dst");
-          yield* fs.writeFileString(probeSrc, "");
-          yield* fs.link(probeSrc, probeDst);
-          yield* fs.remove(probeDst, { force: true });
-          yield* fs.remove(probeSrc, { force: true });
-        }).pipe(
-          Effect.mapError(() =>
-            authError("Could not prepare atomic Muse credential installation on this filesystem."),
-          ),
-        );
-      }
       const stagedPath = path.join(temporaryConfigHome, "muse", "auth.json");
       const loginEnvironment = {
         ...config.environment,
@@ -416,6 +409,7 @@ export function makeMuseAccountAuth(config: {
             env: loginEnvironment,
             extendEnv: false,
             shell: command.shell,
+            forceKillAfter: "2 seconds",
           }),
         )
         .pipe(Effect.mapError(() => authError("Could not start muse login.")));
@@ -460,10 +454,12 @@ export function makeMuseAccountAuth(config: {
         Effect.forkScoped,
       );
 
-      // Surface the page as soon as it is printed. Without this the UI shows
-      // a bare spinner for the whole approval, which is the part that needs
-      // the person to actually do something.
-      yield* Deferred.await(urlSeen).pipe(Effect.timeout("30 seconds"), Effect.ignore);
+      // Surface the page as soon as it is printed, or return immediately if the
+      // login process exits early without printing a URL.
+      yield* Effect.raceFirst(
+        Deferred.await(urlSeen),
+        child.exitCode.pipe(Effect.asVoid, Effect.ignore),
+      ).pipe(Effect.timeout("30 seconds"), Effect.ignore);
 
       // The wall clock for a human to open a page and approve a code. Shorter
       // than this and a phone unlock loses the sign-in.
@@ -497,8 +493,35 @@ export function makeMuseAccountAuth(config: {
       // Tighten permissions before touching the live credential file.
       yield* fs.chmod(stagedPath, 0o600).pipe(Effect.mapError(() => installFailure));
       if (existing.kind === "missing") {
-        // A hard link never overwrites a destination, preserving any concurrent login.
-        yield* fs.link(stagedPath, credentialPath).pipe(Effect.mapError(() => installFailure));
+        // Prefer hard-link installation (never overwrites); on filesystems without
+        // hard links, fall back to atomic O_CREAT | O_EXCL creation with 0o600 mode.
+        yield* fs.link(stagedPath, credentialPath).pipe(
+          Effect.catch(() =>
+            Effect.tryPromise({
+              try: async () => {
+                const noFollow = NodeFS.constants.O_NOFOLLOW ?? 0;
+                const handle = await NodeFSP.open(
+                  credentialPath,
+                  NodeFS.constants.O_WRONLY |
+                    NodeFS.constants.O_CREAT |
+                    NodeFS.constants.O_EXCL |
+                    noFollow,
+                  0o600,
+                );
+                try {
+                  await handle.writeFile(
+                    stagedRead._tag === "Success" ? stagedRead.success.content : "",
+                    "utf8",
+                  );
+                } finally {
+                  await handle.close();
+                }
+              },
+              catch: () => installFailure,
+            }),
+          ),
+          Effect.mapError(() => installFailure),
+        );
       } else if (existing.kind === "readable") {
         const expectedContent = existing.content;
         const expectedInfo = existing.info;
@@ -509,8 +532,8 @@ export function makeMuseAccountAuth(config: {
           if (!statsMatch(current.info, expectedInfo) || current.content !== expectedContent) {
             return yield* installFailure;
           }
-          // Single atomic rename avoids any missing-file window and never moves or
-          // destroys a swapped directory/symlink (rename(file, dir) fails safely).
+          // Single atomic rename avoids any missing-file window and fails safely if
+          // destination became a directory; pre-verification guards against symlinks.
           yield* fs.rename(stagedPath, credentialPath).pipe(Effect.mapError(() => installFailure));
         }).pipe(Effect.uninterruptible);
       } else {

@@ -1,3 +1,4 @@
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { Button } from "../ui/button";
 import {
   AlertDialog,
@@ -20,7 +21,9 @@ export function ProviderAccountSwitchConfirmation(props: {
   readonly onConfirm: () => void;
 }) {
   const isRepair = props.mode === "repair";
-  const host = props.environmentLabel || "the host machine";
+  const host = props.environmentLabel
+    ? notificationDisplayText(props.environmentLabel)
+    : "the host machine";
   return (
     <AlertDialog open={props.open} onOpenChange={(open) => !open && props.onClose()}>
       <AlertDialogPopup>

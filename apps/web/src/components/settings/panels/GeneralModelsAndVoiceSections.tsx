@@ -54,7 +54,6 @@ function useTextGenerationModelContext() {
     primaryEnvironmentId,
     settings,
     updateSettings,
-    serverProviders,
     textGenerationCapableProviders,
     textGenerationModelSelection,
     textGenerationModelInstanceEntries,
@@ -66,7 +65,6 @@ export function GeneralModelsSection() {
     primaryEnvironmentId,
     settings,
     updateSettings,
-    serverProviders,
     textGenerationCapableProviders,
     textGenerationModelSelection,
     textGenerationModelInstanceEntries,
@@ -163,7 +161,7 @@ export function GeneralModelsSection() {
                         nextOptions,
                       ),
                     },
-                    serverProviders,
+                    textGenerationCapableProviders,
                   ),
                 });
               }}

@@ -1,3 +1,4 @@
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { useEffect, useId, useRef, useState } from "react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type {
@@ -16,7 +17,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Checkbox } from "../ui/checkbox";
 import { Dialog, DialogPopup, DialogHeader, DialogTitle, DialogDescription } from "../ui/dialog";
-import { RedactedSensitiveText } from "./RedactedSensitiveText";
+import { RedactedInlineText, RedactedSensitiveText } from "./RedactedSensitiveText";
 
 export function ProviderApiKeyAccountsView(props: {
   readonly instanceId: ProviderInstanceId;
@@ -175,22 +176,22 @@ export function ProviderApiKeyAccountsView(props: {
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  className="size-9 max-sm:size-10"
+                  className="size-7 pointer-coarse:after:-inset-1.5"
                   disabled={props.pending}
                   aria-label={`Edit ${account.name}`}
                   onClick={() => startEdit(account)}
                 >
-                  <PencilIcon className="size-4" />
+                  <PencilIcon className="size-3.5" />
                 </Button>
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  className="size-9 max-sm:size-10"
+                  className="size-7 text-muted-foreground hover:text-destructive pointer-coarse:after:-inset-1.5"
                   disabled={props.pending}
                   aria-label={`Remove ${account.name}`}
                   onClick={() => setRemoveId(account.id)}
                 >
-                  <Trash2Icon className="size-4" />
+                  <Trash2Icon className="size-3.5" />
                 </Button>
               </div>
             </div>
@@ -363,7 +364,7 @@ export function ProviderApiKeyAccountsView(props: {
       ) : null}
       {validation || props.error ? (
         <p role="alert" className="text-xs text-destructive">
-          {validation ?? props.error}
+          <RedactedInlineText text={validation ?? props.error ?? ""} />
         </p>
       ) : null}
       <p className="border-border/60 border-t pt-3 text-muted-foreground text-xs leading-relaxed">
@@ -448,8 +449,9 @@ export function ProviderApiKeyAccountDialog(props: {
         <DialogHeader className="pb-0">
           <DialogTitle>Switch Deep Code account</DialogTitle>
           <DialogDescription>
-            Choose a key for {props.displayName} on {props.environmentLabel}. New work on this
-            provider instance will use that key.
+            Choose a key for {props.displayName} on{" "}
+            {notificationDisplayText(props.environmentLabel)}. New work on this provider instance
+            will use that key.
           </DialogDescription>
         </DialogHeader>
         {/* The view is unpadded by design - inside the provider card its parent

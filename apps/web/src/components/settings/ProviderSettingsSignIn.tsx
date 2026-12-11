@@ -1,3 +1,4 @@
+import { notificationDisplayText } from "@t3tools/client-runtime/state/thread-notifications";
 import { isAgentsProjectId } from "@t3tools/shared/vmAgents";
 import { isOrchestratorProjectId } from "@t3tools/shared/orchestratorIds";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -208,7 +209,9 @@ export function SettingsClaudeAccountsProvider(props: {
                 {providers.find((account) => account.instanceId === flow.instanceId)?.displayName ??
                   "Claude"}
               </DialogTitle>
-              <DialogDescription>Authentication runs on {environmentLabel}.</DialogDescription>
+              <DialogDescription>
+                Authentication runs on {notificationDisplayText(environmentLabel)}.
+              </DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-5">
               <ProviderAccountSwitchOverlay
@@ -247,9 +250,24 @@ function SettingsClaudeAccountsCard(props: {
   readonly controller: SettingsClaudeAccountsContextValue;
 }) {
   const { environmentLabel, displayName, provider, signedIn, controller } = props;
+  const host = notificationDisplayText(environmentLabel);
   const resolvedName = provider.displayName?.trim() || displayName;
   const needsRepair = providerNeedsAccountRepair(provider);
   const hasHiddenActiveFlow = controller.hiddenActiveInstanceId === provider.instanceId;
+  const buttonLabel = hasHiddenActiveFlow
+    ? "Finish signing in"
+    : needsRepair
+      ? "Repair sign-in"
+      : signedIn
+        ? "Switch account"
+        : `Sign in to ${resolvedName}`;
+  const buttonAriaLabel = hasHiddenActiveFlow
+    ? `Finish signing in to ${resolvedName}`
+    : needsRepair
+      ? `Repair sign-in for ${resolvedName}`
+      : signedIn
+        ? `Switch ${resolvedName} account`
+        : `Sign in to ${resolvedName}`;
   return (
     <div className="rounded-lg border border-border/60 bg-muted/20 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -260,6 +278,7 @@ function SettingsClaudeAccountsCard(props: {
           type="button"
           size="sm"
           variant="outline"
+          aria-label={buttonAriaLabel}
           onClick={() =>
             hasHiddenActiveFlow
               ? controller.showSignIn()
@@ -269,19 +288,13 @@ function SettingsClaudeAccountsCard(props: {
           }
         >
           <LogInIcon className="size-3.5" />
-          {hasHiddenActiveFlow
-            ? "Finish signing in"
-            : needsRepair
-              ? "Repair sign-in"
-              : signedIn
-                ? "Switch account"
-                : `Sign in to ${resolvedName}`}
+          {buttonLabel}
         </Button>
       </div>
       <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
         {needsRepair
-          ? `${resolvedName} sign-in on ${environmentLabel} needs repair. Confirm replacing the saved credential to sign in again.`
-          : `Sign-in runs on ${environmentLabel}, where ${resolvedName} is installed.`}
+          ? `${resolvedName} sign-in on ${host} needs repair. Confirm replacing the saved credential to sign in again.`
+          : `Sign-in runs on ${host}, where ${resolvedName} is installed.`}
       </p>
     </div>
   );
@@ -412,6 +425,7 @@ function ProviderSettingsNativeSignInConnected(
     accountSwitch.providerAccountSwitchHidden &&
     isProviderAccountSwitchActive(flow);
   const showFlow = flow !== null && !accountSwitch.providerAccountSwitchHidden;
+  const host = notificationDisplayText(environment.label);
   const label = hasHiddenActiveFlow
     ? "Finish signing in"
     : needsCredentialRepair
@@ -419,6 +433,17 @@ function ProviderSettingsNativeSignInConnected(
       : replacesLogin
         ? "Switch user"
         : `Sign in to ${props.displayName}`;
+  const buttonAriaLabel = launching
+    ? undefined
+    : needsProject
+      ? `Add a project to sign in to ${props.displayName}`
+      : hasHiddenActiveFlow
+        ? `Finish signing in to ${props.displayName}`
+        : needsCredentialRepair
+          ? `Repair sign-in for ${props.displayName}`
+          : replacesLogin
+            ? `Switch ${props.displayName} user`
+            : `Sign in to ${props.displayName}`;
   const driverKey = (props.provider?.driver ?? props.driver) as ProviderDriverKind;
   const providerDisplayName = PROVIDER_DISPLAY_NAMES[driverKey] ?? props.driver;
 
@@ -460,7 +485,7 @@ function ProviderSettingsNativeSignInConnected(
           size="sm"
           variant="outline"
           disabled={launching}
-          aria-label={needsProject ? `Add a project to sign in to ${props.displayName}` : label}
+          aria-label={buttonAriaLabel}
           onClick={() => {
             if (!props.supportsAccountSwitch) {
               void launchTerminalSignIn();
@@ -479,12 +504,12 @@ function ProviderSettingsNativeSignInConnected(
       </div>
       <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
         {needsProject
-          ? `${props.displayName} uses a terminal to sign in. Choose a project on ${environment.label} first; sign-in will continue there.`
+          ? `${props.displayName} uses a terminal to sign in. Choose a project on ${host} first; sign-in will continue there.`
           : needsCredentialRepair
             ? props.supportsAccountSwitch
-              ? `${props.displayName} sign-in on ${environment.label} needs repair. Confirm replacing the saved credential to sign in again.`
-              : `${props.displayName} sign-in on ${environment.label} needs repair. Open a terminal on ${environment.label} to sign in again.`
-            : `Sign-in runs on ${environment.label}, where ${props.displayName} is installed.`}
+              ? `${props.displayName} sign-in on ${host} needs repair. Confirm replacing the saved credential to sign in again.`
+              : `${props.displayName} sign-in on ${host} needs repair. Open a terminal on ${host} to sign in again.`
+            : `Sign-in runs on ${host}, where ${props.displayName} is installed.`}
       </p>
       {error ? (
         <p role="alert" className="mt-2 text-xs text-destructive">
@@ -506,7 +531,11 @@ function ProviderSettingsNativeSignInConnected(
           <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Sign in to {props.displayName}</DialogTitle>
-              <DialogDescription>Authentication runs on {environment.label}.</DialogDescription>
+              <DialogDescription>
+                {accountSwitch.providerAuthOpensHere
+                  ? `Sign in here; credentials are saved on ${host}.`
+                  : `Authentication runs on ${host}.`}
+              </DialogDescription>
             </DialogHeader>
             <div className="px-5 pb-5">
               <ProviderAccountSwitchOverlay
@@ -553,7 +582,7 @@ export function ProviderSettingsAuthDialog(props: {
     providerStatuses: providers,
     activeProviderStatus: props.provider,
     discoverOtherClaudeAccounts: false,
-    discoverHostSwitches: false,
+    discoverHostSwitches: true,
     consumeSignInRequests: false,
     autoDismiss: false,
     newClaudeAccountLoginRef,
@@ -561,6 +590,7 @@ export function ProviderSettingsAuthDialog(props: {
   const [starting, setStarting] = useState(props.provider !== null);
   const startedKeyRef = useRef<string | null>(null);
   const onCloseRef = useLatestRef(props.onClose);
+  const { beginProviderAccountSwitch } = accountSwitch;
 
   useEffect(() => {
     const key = `${props.environmentId}:${props.instanceId}`;
@@ -571,11 +601,15 @@ export function ProviderSettingsAuthDialog(props: {
     if (startedKeyRef.current === key) return;
     startedKeyRef.current = key;
     setStarting(true);
+    let cancelled = false;
     void (async () => {
-      await accountSwitch.beginProviderAccountSwitch(props.instanceId);
-      setStarting(false);
+      await beginProviderAccountSwitch(props.instanceId);
+      if (!cancelled) setStarting(false);
     })();
-  }, [accountSwitch, props.environmentId, props.instanceId, props.provider]);
+    return () => {
+      cancelled = true;
+    };
+  }, [beginProviderAccountSwitch, props.environmentId, props.instanceId, props.provider]);
 
   const flow = accountSwitch.providerAccountSwitch;
   const terminalStatus =
@@ -616,20 +650,30 @@ export function ProviderSettingsAuthDialog(props: {
   }
 
   const retry = () => {
+    const failedIntent = accountSwitch.providerAccountSwitch?.intent;
     accountSwitch.dismissProviderAccountSwitch();
     if (props.provider === null) return;
+    if (failedIntent === "reauthenticate") {
+      accountSwitch.requestProviderAccountSwitch(props.instanceId, "reauthenticate");
+      return;
+    }
     setStarting(true);
     void accountSwitch.beginProviderAccountSwitch(props.instanceId).finally(() => {
       setStarting(false);
     });
   };
 
+  const dialogHost = notificationDisplayText(props.environmentLabel);
   return (
     <Dialog open onOpenChange={(open) => !open && props.onClose()}>
       <DialogPopup showCloseButton={false} className="max-h-[90dvh] max-w-xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Sign in to {props.displayName}</DialogTitle>
-          <DialogDescription>Authentication runs on {props.environmentLabel}.</DialogDescription>
+          <DialogDescription>
+            {accountSwitch.providerAuthOpensHere
+              ? `Sign in here; credentials are saved on ${dialogHost}.`
+              : `Authentication runs on ${dialogHost}.`}
+          </DialogDescription>
         </DialogHeader>
         <div className="px-5 pb-5">
           {flow ? (

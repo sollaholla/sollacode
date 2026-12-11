@@ -534,7 +534,36 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
     });
   });
 
+  let recycled = false;
+  const hasActiveTurn = (threadId: ThreadId) => {
+    const context = sessions.get(threadId);
+    if (!context) return false;
+    return (
+      context.activeTurnId !== null ||
+      context.pendingSteers.size > 0 ||
+      context.pendingApprovals.size > 0 ||
+      context.pendingUserInputs.size > 0
+    );
+  };
+  const closeForRecycle = Effect.fn("MuseAdapter.closeForRecycle")(function* () {
+    recycled = true;
+    const latestSessions = [...sessions.values()].map((context) => context.session);
+    sessions.clear();
+    threadsBySessionId.clear();
+    const handle = getConnection();
+    setConnection(null);
+    if (handle)
+      yield* handle.kill().pipe(
+        Effect.andThen(handle.exitCode),
+        Effect.timeout("2 seconds"),
+        Effect.catch(() => handle.kill({ killSignal: "SIGKILL" })),
+        Effect.ignore,
+      );
+    return latestSessions;
+  });
+
   const stopAll = Effect.fn("MuseAdapter.stopHost")(function* () {
+    if (recycled) return;
     yield* Effect.forEach([...sessions.keys()], stopSession, { discard: true });
     const handle = getConnection();
     setConnection(null);
@@ -578,8 +607,26 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
     // catalog is served by the same MSP host, and only this driver reads it.
     listModels,
   };
-  return { ...adapter, readStoredPage };
+  return { ...adapter, readStoredPage, hasActiveTurn, closeForRecycle };
 });
+
+type MuseScopedHost =
+  | {
+      readonly kind: "live";
+      readonly adapter: MuseAdapterShape & {
+        readonly hasActiveTurn: (threadId: ThreadId) => boolean;
+        readonly closeForRecycle: () => Effect.Effect<ReadonlyArray<ProviderSession>>;
+      };
+      readonly scope: Scope.Closeable;
+      session: ProviderSession;
+      readonly startInput: Parameters<MuseAdapterShape["startSession"]>[0];
+      recycleAfterIdle: boolean;
+    }
+  | {
+      readonly kind: "dormant";
+      readonly session: ProviderSession;
+      readonly startInput: Parameters<MuseAdapterShape["startSession"]>[0];
+    };
 
 /**
  * Muse fixes sandbox posture at process startup and exposes no session unload.
@@ -589,6 +636,7 @@ const makeMuseHostAdapter = Effect.fn("makeMuseHostAdapter")(function* (
 export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
   config: Omit<Parameters<typeof makeMuseHostAdapter>[0], "disableSandbox">,
 ) {
+  const adapterScope = yield* Scope.Scope;
   const events = yield* Effect.acquireRelease(
     PubSub.unbounded<ProviderRuntimeEvent>(),
     PubSub.shutdown,
@@ -596,14 +644,7 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
   const catalog = yield* makeMuseHostAdapter(config);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fs = yield* FileSystem.FileSystem;
-  const hosts = new Map<
-    ThreadId,
-    {
-      adapter: MuseAdapterShape;
-      scope: Scope.Closeable;
-      session: ProviderSession;
-    }
-  >();
+  const hosts = new Map<ThreadId, MuseScopedHost>();
   const sessionMutex = yield* Semaphore.make(1);
   const missing = (method: string) =>
     new ProviderAdapterRequestError({
@@ -615,53 +656,117 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
     const host = hosts.get(threadId);
     if (!host) return;
     hosts.delete(threadId);
+    if (host.kind === "dormant") return;
     yield* host.adapter
       .stopSession(threadId)
       .pipe(Effect.ensuring(Scope.close(host.scope, Exit.void)));
+  });
+  const recycleLiveHost = Effect.fn("MuseAdapter.recycleLiveHost")(function* (
+    threadId: ThreadId,
+    expected: Extract<MuseScopedHost, { readonly kind: "live" }>,
+  ) {
+    const current = hosts.get(threadId);
+    if (current !== expected || current.adapter.hasActiveTurn(threadId)) return;
+    const latestSessions = yield* current.adapter.closeForRecycle();
+    const latestSession =
+      latestSessions.find((session) => session.threadId === threadId) ?? current.session;
+    hosts.set(threadId, {
+      kind: "dormant",
+      session: latestSession,
+      startInput: current.startInput,
+    });
+    yield* Scope.close(current.scope, Exit.void).pipe(Effect.ignore);
+  });
+  const recycleWarmSessions = Effect.fn("MuseAdapter.recycleWarmSessions")(function* () {
+    yield* catalog.closeForRecycle().pipe(Effect.ignore);
+    for (const [threadId, entry] of hosts.entries()) {
+      if (entry.kind !== "live") continue;
+      if (entry.adapter.hasActiveTurn(threadId)) {
+        entry.recycleAfterIdle = true;
+      } else {
+        yield* recycleLiveHost(threadId, entry);
+      }
+    }
   });
   const stopAll = () =>
     Effect.forEach([...hosts.keys()], stopSession, { discard: true }).pipe(
       Effect.andThen(catalog.stopAll()),
     );
   yield* Effect.addFinalizer(() => stopAll().pipe(Effect.ignore));
-  const startSession: MuseAdapterShape["startSession"] = (input) =>
-    Effect.gen(function* () {
-      const existing = hosts.get(input.threadId);
-      const current = existing
-        ? (yield* existing.adapter.listSessions()).find(
-            (session) => session.threadId === input.threadId,
-          )
-        : undefined;
+  const startSessionUnlocked = Effect.fn("MuseAdapter.startSessionUnlocked")(function* (
+    input: Parameters<MuseAdapterShape["startSession"]>[0],
+  ) {
+    const existing = hosts.get(input.threadId);
+    if (existing?.kind === "live") {
+      const current = (yield* existing.adapter.listSessions()).find(
+        (session) => session.threadId === input.threadId,
+      );
       if (
-        existing &&
         current?.runtimeMode === input.runtimeMode &&
         (yield* existing.adapter.hasSession(input.threadId))
-      )
+      ) {
+        existing.session = current;
         return current;
-      const resumeCursor =
-        input.resumeCursor ?? current?.resumeCursor ?? existing?.session.resumeCursor;
-      if (existing) yield* stopSession(input.threadId);
-      const hostScope = yield* Scope.make();
-      const host = yield* makeMuseHostAdapter({
-        ...config,
-        disableSandbox: input.runtimeMode === "full-access",
-        readStoredPage: catalog.readStoredPage,
-      }).pipe(
-        Effect.provideService(Scope.Scope, hostScope),
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-        Effect.provideService(FileSystem.FileSystem, fs),
-        Effect.onError(() => Scope.close(hostScope, Exit.void)),
-      );
-      yield* host.streamEvents.pipe(
-        Stream.runForEach((event) => PubSub.publish(events, event)),
-        Effect.forkIn(hostScope),
-      );
-      const session = yield* host
-        .startSession({ ...input, ...(resumeCursor ? { resumeCursor } : {}) })
-        .pipe(Effect.onError(() => Scope.close(hostScope, Exit.void)));
-      hosts.set(input.threadId, { adapter: host, scope: hostScope, session });
-      return session;
-    }).pipe(sessionMutex.withPermit);
+      }
+    }
+    const resumeCursor = input.resumeCursor ?? existing?.session.resumeCursor;
+    if (existing) yield* stopSession(input.threadId);
+    const hostScope = yield* Scope.make();
+    const host = yield* makeMuseHostAdapter({
+      ...config,
+      disableSandbox: input.runtimeMode === "full-access",
+      readStoredPage: catalog.readStoredPage,
+    }).pipe(
+      Effect.provideService(Scope.Scope, hostScope),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.onError(() => Scope.close(hostScope, Exit.void)),
+    );
+    const entry: Extract<MuseScopedHost, { readonly kind: "live" }> = {
+      kind: "live",
+      adapter: host,
+      scope: hostScope,
+      session: existing?.session as ProviderSession,
+      startInput: input,
+      recycleAfterIdle: false,
+    };
+    yield* host.streamEvents.pipe(
+      Stream.runForEach((event) =>
+        PubSub.publish(events, event).pipe(
+          Effect.andThen(
+            event.type === "turn.completed" && entry.recycleAfterIdle
+              ? recycleLiveHost(input.threadId, entry).pipe(
+                  sessionMutex.withPermit,
+                  Effect.ignore,
+                  Effect.forkIn(adapterScope),
+                  Effect.asVoid,
+                )
+              : Effect.void,
+          ),
+        ),
+      ),
+      Effect.forkIn(hostScope),
+    );
+    const session = yield* host
+      .startSession({ ...input, ...(resumeCursor ? { resumeCursor } : {}) })
+      .pipe(Effect.onError(() => Scope.close(hostScope, Exit.void)));
+    entry.session = session;
+    hosts.set(input.threadId, entry);
+    return session;
+  });
+  const startSession: MuseAdapterShape["startSession"] = (input) =>
+    startSessionUnlocked(input).pipe(sessionMutex.withPermit);
+  const ensureLiveHost = Effect.fn("MuseAdapter.ensureLiveHost")(function* (threadId: ThreadId) {
+    const existing = hosts.get(threadId);
+    if (!existing) return null;
+    if (existing.kind === "live") return existing.adapter;
+    yield* startSessionUnlocked({
+      ...existing.startInput,
+      resumeCursor: existing.session.resumeCursor,
+    });
+    const woke = hosts.get(threadId);
+    return woke?.kind === "live" ? woke.adapter : null;
+  });
   const replayStoredTranscript = Effect.fn("MuseAdapter.replayStoredTranscript")(function* (input: {
     readonly threadId: ThreadId;
     readonly sessionId: string;
@@ -742,22 +847,33 @@ export const makeMuseAdapter = Effect.fn("makeMuseAdapter")(function* (
     replayStoredTranscript,
     startSession,
     sendTurn: (input, options) =>
-      hosts.get(input.threadId)?.adapter.sendTurn(input, options) ??
-      Effect.fail(missing("sendTurn")),
-    interruptTurn: (threadId, turnId) =>
-      hosts.get(threadId)?.adapter.interruptTurn(threadId, turnId) ?? Effect.void,
-    respondToRequest: (threadId, requestId, decision) =>
-      hosts.get(threadId)?.adapter.respondToRequest(threadId, requestId, decision) ??
-      Effect.fail(missing("respondToRequest")),
+      Effect.gen(function* () {
+        const host = yield* ensureLiveHost(input.threadId).pipe(sessionMutex.withPermit);
+        if (!host) return yield* missing("sendTurn");
+        return yield* host.sendTurn(input, options);
+      }),
+    interruptTurn: (threadId, turnId) => {
+      const host = hosts.get(threadId);
+      return host?.kind === "live" ? host.adapter.interruptTurn(threadId, turnId) : Effect.void;
+    },
+    respondToRequest: (threadId, requestId, decision) => {
+      const host = hosts.get(threadId);
+      return host?.kind === "live"
+        ? host.adapter.respondToRequest(threadId, requestId, decision)
+        : Effect.fail(missing("respondToRequest"));
+    },
     stopSession: (threadId) => stopSession(threadId).pipe(sessionMutex.withPermit),
     stopAll: () => stopAll().pipe(sessionMutex.withPermit),
-    recycleWarmSessions: () => stopAll().pipe(sessionMutex.withPermit, Effect.ignore),
+    recycleWarmSessions: () => recycleWarmSessions().pipe(sessionMutex.withPermit, Effect.ignore),
     listSessions: () =>
-      Effect.forEach([...hosts.values()], (host) => host.adapter.listSessions()).pipe(
-        Effect.map((sessions) => sessions.flat()),
-      ),
-    hasSession: (threadId) =>
-      hosts.get(threadId)?.adapter.hasSession(threadId) ?? Effect.succeed(false),
+      Effect.forEach([...hosts.values()], (host) =>
+        host.kind === "live" ? host.adapter.listSessions() : Effect.succeed([host.session]),
+      ).pipe(Effect.map((sessions) => sessions.flat())),
+    hasSession: (threadId) => {
+      const host = hosts.get(threadId);
+      if (!host) return Effect.succeed(false);
+      return host.kind === "live" ? host.adapter.hasSession(threadId) : Effect.succeed(true);
+    },
     streamEvents: Stream.fromPubSub(events),
   };
   return adapter;

@@ -18,6 +18,7 @@ import {
   isRetiredCodexFiveHourWindow,
   museUsageWindows,
 } from "@t3tools/shared/providerUsageWindows";
+import { providerNeedsAccountRepair } from "../providerAccountActions";
 import {
   activeResetCredits,
   mergeProviderUsageEntry,
@@ -583,7 +584,7 @@ export function compactProviderUsageMetric(
   if (summary.provider.driver === "muse") {
     if (
       summary.provider.auth.status !== "authenticated" &&
-      summary.provider.auth.recovery !== "repair-required"
+      !providerNeedsAccountRepair(summary.provider)
     ) {
       return null;
     }

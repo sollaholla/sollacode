@@ -352,20 +352,24 @@ export function makeAntigravityAccountAuth(config: {
     const environment = { ...config.environment, TERM: "xterm-256color" };
     const cols = 2000;
     const rows = 50;
-    const authDirectory = yield* fs.makeTempDirectory({ prefix: "solla-agy-auth-" });
+    const authDirectory = yield* fs
+      .makeTempDirectory({ prefix: "solla-agy-auth-" })
+      .pipe(Effect.mapError(() => authError("Could not start Antigravity sign-in.")));
     yield* Effect.addFinalizer(() => removeTempDirectoryBestEffort(fs, authDirectory));
     const logPath = path.join(authDirectory, "native.log");
     const command = yield* resolveSpawnCommand(config.binaryPath, ["--log-file", logPath], {
       env: environment,
-    });
-    const child = yield* pty.spawn({
-      shell: command.command,
-      args: [...command.args],
-      cwd: authDirectory,
-      env: environment,
-      cols,
-      rows,
-    });
+    }).pipe(Effect.mapError(() => authError("Could not start Antigravity sign-in.")));
+    const child = yield* pty
+      .spawn({
+        shell: command.command,
+        args: [...command.args],
+        cwd: authDirectory,
+        env: environment,
+        cols,
+        rows,
+      })
+      .pipe(Effect.mapError(() => authError("Could not start Antigravity sign-in.")));
     let ptyExited = false;
     const disposeExitWatch = child.onExit(() => {
       ptyExited = true;

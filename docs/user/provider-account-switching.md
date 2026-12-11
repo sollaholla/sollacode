@@ -3,10 +3,12 @@
 Use the account control by the chat composer or the usage chips above a Vibe board to switch
 accounts on the environment that owns the chat or board. **Switch account** opens the Claude
 login list or the Deep Code saved-key dialog. For providers with one login, **Switch user** asks
-for confirmation before signing out. Choose **Cancel** to keep the current login or **Sign out
-and continue** to replace it.
+for confirmation before signing out (choose **Cancel** to keep the current login or **Sign out
+and continue** to replace it). When a host reports a credential file that needs repair, **Repair
+sign-in** opens a confirmation (**Repair and sign in**) to replace the saved credential and start
+a fresh sign-in.
 
-When you confirm a sign-out, Solla Code signs out in the background, starts the provider’s browser
+When you confirm a sign-out, Solla Code signs out in the background, starts the provider's browser
 login, and shows its status in the app. The provider CLI opens the browser itself, so Solla Code does not
 open a duplicate browser window. If the window is missing or was closed, choose **Don't see the
 browser? Open sign-in link** to reopen it. The project and thread sidebar remains available.
@@ -61,17 +63,18 @@ the session, weekly and Fable limits Claude reports for that login. The login th
   chooser after reconnecting. If sign-in fails, choose **Try again** or use **Sign in** from the chooser.
 - **Sign in** appears for signed-out logins, including the selected login. It starts a
   login with no permission to sign out an existing account.
-- **Sign in to &lt;name&gt; with a different login** opens a confirmation that names the provider
+- **Sign in to <name> with a different login** opens a confirmation that names the provider
   instance and host before you can replace its current login.
 - **Manage** opens Settings → Providers on the primary environment. On a connected environment,
   use the chooser to add, select, sign in to, or remove secondary logins there.
 
-On a Vibe board, the header chooser names Builder and the board’s host before you act. A role's
-own chooser names that role; select **Apply** on the role card to save the draft, while **Auto-route**
-and **Release / Deploy** inside the Release dialog save directly for the project. A Deep Code
-key selection applies to new work on the provider instance and host named in its dialog.
-In **Settings → Providers**, the Claude card opens the same login list. Select
-**Open account settings** on another signed-in login to open its provider card.
+On a Vibe board, the header chooser targets the board role using Claude (or Builder when no role
+uses Claude) and names that role and the board's host before you act. A role's own chooser names
+that role; select **Apply** on the role card to save the draft, while **Auto-route** and
+**Release / Deploy** inside the Release dialog save directly for the project. A Deep Code key
+selection applies to new work on the provider instance and host named in its dialog. In
+**Settings → Providers**, the Claude card opens the same login list. Select **Open account
+settings** on another signed-in login to open its provider card.
 
 Connected hosts must support account management to start sign-in, replace a login, or edit
 provider instances. If Solla Code asks you to update the host, update it before retrying. Older

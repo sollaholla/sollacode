@@ -24,6 +24,8 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import { collectUint8StreamText } from "../stream/collectUint8StreamText.ts";
+import { AntigravityAccountAuthError } from "./antigravityAccountAuth.ts";
+import { MuseAccountAuthError } from "./museAccountAuth.ts";
 import type {
   ProviderAccountAuthCapability,
   ProviderCommandAccountAuthCapability,
@@ -51,8 +53,32 @@ class ProviderAccountSwitchFlowError extends Data.TaggedError("ProviderAccountSw
 
 interface AccountSwitchFlow {
   state: ProviderAccountSwitchState;
+  readonly lockKey: string;
   interrupt: Effect.Effect<void> | null;
   submitAuthCode: ((code: string) => Effect.Effect<void, ProviderAccountSwitchFlowError>) | null;
+}
+
+function credentialLockKey(instance: {
+  readonly instanceId: ProviderInstanceId;
+  readonly driverKind: ProviderDriverKind;
+}): string {
+  if (
+    instance.driverKind === ProviderDriverKind.make("antigravity") ||
+    instance.driverKind === ProviderDriverKind.make("muse")
+  ) {
+    return `shared:${instance.driverKind}`;
+  }
+  return `instance:${instance.instanceId}`;
+}
+
+function hasDisallowedAuthCodeCharacter(code: string): boolean {
+  for (const ch of code) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (cp < 0x20 || cp === 0x7f || (cp >= 0x80 && cp <= 0x9f) || cp === 0x2028 || cp === 0x2029) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const alreadySignedInMessage = (legacyClient: boolean | undefined) =>
@@ -92,9 +118,7 @@ export class ProviderAccountSwitch extends Context.Service<
   ProviderAccountSwitchShape
 >()("t3/provider/providerAccountSwitch") {}
 
-function nowIso(): string {
-  return DateTime.formatIso(DateTime.nowUnsafe());
-}
+const nowIsoEffect = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
 function accountLabel(snapshot: {
   readonly auth: {
@@ -162,19 +186,29 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
   const authPath = yield* Path.Path;
   const authPty = Option.getOrUndefined(yield* Effect.serviceOption(PtyAdapter));
   const flows = new Map<ProviderInstanceId, AccountSwitchFlow>();
+  yield* Effect.addFinalizer(() =>
+    Effect.forEach(
+      [...flows.values()],
+      (flow) => (flow.interrupt ? flow.interrupt.pipe(Effect.ignore) : Effect.void),
+      { discard: true },
+    ),
+  );
 
   const updateState = (
     instanceId: ProviderInstanceId,
     switchId: string,
     patch: Partial<Omit<ProviderAccountSwitchState, "id" | "instanceId" | "driver" | "startedAt">>,
   ) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
+      const updatedAt = yield* nowIsoEffect;
       const flow = flows.get(instanceId);
-      if (!flow || flow.state.id !== switchId) return null;
+      if (!flow || flow.state.id !== switchId || !activeStatuses.has(flow.state.status)) {
+        return null;
+      }
       flow.state = {
         ...flow.state,
         ...patch,
-        updatedAt: nowIso(),
+        updatedAt,
       };
       return flow.state;
     });
@@ -234,10 +268,11 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           ],
           { concurrency: "unbounded" },
         ).pipe(
+          Effect.timeout("30 seconds"),
           Effect.mapError(
             (cause) =>
               new ProviderAccountSwitchFlowError({
-                message: "The provider authentication command could not be read.",
+                message: "The provider authentication command timed out or could not be read.",
                 cause,
               }),
           ),
@@ -350,10 +385,11 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         ],
         { concurrency: "unbounded" },
       ).pipe(
+        Effect.timeout("10 minutes"),
         Effect.mapError(
           (cause) =>
             new ProviderAccountSwitchFlowError({
-              message: "The provider login process ended unexpectedly.",
+              message: "The provider login process timed out or ended unexpectedly.",
               cause,
             }),
         ),
@@ -435,7 +471,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
               (progress.waitingForCode
                 ? "Open the sign-in link, finish signing in, and paste the authorization code below."
                 : "Complete sign-in in the browser, then return here."),
-            updatedAt: nowIso(),
+            updatedAt: DateTime.formatIso(DateTime.nowUnsafe()),
           };
         },
         onSubmitCode: (submit: (code: string) => Effect.Effect<void, Error>) => {
@@ -484,7 +520,11 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
             if (flow?.state.id === input.switchId) flow.submitAuthCode = null;
           }),
         ),
-        Effect.mapError((cause) => new ProviderAccountSwitchFlowError({ message: cause.message })),
+        Effect.mapError((cause) =>
+          cause instanceof AntigravityAccountAuthError || cause instanceof MuseAccountAuthError
+            ? new ProviderAccountSwitchFlowError({ message: cause.message })
+            : cause,
+        ),
       );
       if (!status.loggedIn)
         return yield* new ProviderAccountSwitchFlowError({
@@ -586,6 +626,20 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           reason: "A different sign-in action is in progress for this account.",
         });
       }
+      const lockKey = credentialLockKey(instance);
+      for (const [otherInstanceId, otherFlow] of flows) {
+        if (
+          otherInstanceId !== instanceId &&
+          otherFlow.lockKey === lockKey &&
+          activeStatuses.has(otherFlow.state.status)
+        ) {
+          return yield* new ProviderAccountSwitchError({
+            instanceId,
+            reason:
+              "Another sign-in for this provider's shared host credentials is already in progress.",
+          });
+        }
+      }
       const wasAuthenticated = snapshot.auth.status === "authenticated";
       if (intent === "sign-in" && wasAuthenticated) {
         return yield* new ProviderAccountSwitchError({
@@ -594,7 +648,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         });
       }
       const willSignOut = intent === "reauthenticate" && wasAuthenticated;
-      const startedAt = nowIso();
+      const startedAt = yield* nowIsoEffect;
       const switchId = NodeCrypto.randomUUID();
       const state: ProviderAccountSwitchState = {
         id: switchId,
@@ -618,7 +672,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           flows.delete(key);
         }
       }
-      const flow: AccountSwitchFlow = { state, interrupt: null, submitAuthCode: null };
+      const flow: AccountSwitchFlow = { state, lockKey, interrupt: null, submitAuthCode: null };
       flows.set(instanceId, flow);
 
       const fiber = yield* runFlow({
@@ -636,23 +690,12 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
           return providerRegistry.refreshInstance(instanceId).pipe(
             Effect.ignore,
             Effect.andThen(
-              Effect.sync(() => {
-                const current = flows.get(instanceId);
-                if (
-                  !current ||
-                  current.state.id !== switchId ||
-                  current.state.status === "cancelled"
-                ) {
-                  return;
-                }
-                current.state = {
-                  ...current.state,
-                  status: "failed",
-                  updatedAt: nowIso(),
-                  message: publicFlowFailureMessage(cause),
-                };
+              updateState(instanceId, switchId, {
+                status: "failed",
+                message: publicFlowFailureMessage(cause),
               }),
             ),
+            Effect.asVoid,
           );
         }),
         Effect.ensuring(
@@ -695,12 +738,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         reason: "Paste the authentication code from the browser.",
       });
     }
-    if (
-      Array.from(code).some((ch) => {
-        const cp = ch.codePointAt(0) ?? 0;
-        return cp < 0x20 || cp === 0x7f;
-      })
-    ) {
+    if (hasDisallowedAuthCodeCharacter(code)) {
       return yield* new ProviderAccountSwitchError({
         instanceId: input.instanceId,
         reason: "The authentication code must be a single line without control characters.",
@@ -745,10 +783,11 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
         });
       }
       if (!activeStatuses.has(flow.state.status)) return flow.state;
+      const updatedAt = yield* nowIsoEffect;
       flow.state = {
         ...flow.state,
         status: "cancelled",
-        updatedAt: nowIso(),
+        updatedAt,
         message: "Account switching was cancelled.",
       };
       if (flow.interrupt) yield* flow.interrupt;

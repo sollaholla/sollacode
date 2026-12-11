@@ -315,7 +315,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   addingProviderAccount?: boolean | undefined;
   onAddProviderAccount: () => Promise<boolean>;
   onRemoveProviderAccount: (instanceId: ProviderInstanceId) => void;
-  onManageProviderAccounts: () => void;
+  onManageProviderAccounts?: (() => void) | undefined;
   onShowProviderAccountSwitch: () => void;
   environmentId: EnvironmentId;
   onPreviousPendingQuestion: () => void;
@@ -410,7 +410,7 @@ export interface ComposerFooterProps {
   showMobilePendingAnswerActions: boolean;
   canOpenProviderModelPicker: boolean;
   activeThreadProviderDisplayName: string | null;
-  onManageProviderAccounts: () => void;
+  onManageProviderAccounts?: (() => void) | undefined;
   selectedInstanceId: ProviderInstanceId;
   selectedModelForPickerWithCustomFallback: string;
   lockedProvider: ProviderDriverKind | null;
@@ -534,9 +534,10 @@ export const ComposerFooter = memo(function ComposerFooter(props: ComposerFooter
             data-chat-provider-unavailable="true"
             aria-label={
               props.activeThreadProviderDisplayName
-                ? `${props.activeThreadProviderDisplayName} unavailable — open provider settings`
-                : "No provider available — open provider settings"
+                ? `${props.activeThreadProviderDisplayName} unavailable${props.onManageProviderAccounts ? " — open provider settings" : ""}`
+                : `No provider available${props.onManageProviderAccounts ? " — open provider settings" : ""}`
             }
+            disabled={!props.onManageProviderAccounts}
             onClick={props.onManageProviderAccounts}
             className={cn(
               "shrink-0 gap-1.5 text-muted-foreground hover:text-foreground",
