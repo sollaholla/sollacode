@@ -177,7 +177,7 @@ function ClaudeAccountRow(props: {
     <li
       ref={rowRef}
       className={cn(
-        "flex flex-col gap-2 rounded-xl border px-3 py-2.5",
+        "flex min-w-0 flex-col gap-2 rounded-xl border px-3 py-2.5",
         props.selected ? "border-gold-500/40 bg-gold-500/[0.07]" : "border-border/60 bg-muted/20",
       )}
       aria-current={props.selected ? "true" : undefined}
@@ -252,6 +252,7 @@ function ClaudeAccountRow(props: {
         <Button
           size="xs"
           variant="outline"
+          className="w-full justify-center"
           onClick={props.onShowSignIn}
           aria-label={`Finish signing in to ${name}`}
         >
@@ -263,6 +264,7 @@ function ClaudeAccountRow(props: {
         <Button
           size="xs"
           variant="outline"
+          className="w-full justify-center"
           onClick={props.onSignIn}
           aria-label={
             providerNeedsAccountRepair(provider)
@@ -276,6 +278,7 @@ function ClaudeAccountRow(props: {
         <Button
           size="xs"
           variant="outline"
+          className="w-full justify-center"
           onClick={props.onOpenSettings}
           aria-label={`Open account settings for ${name}`}
         >
@@ -285,6 +288,7 @@ function ClaudeAccountRow(props: {
         <Button
           size="xs"
           variant="outline"
+          className="w-full justify-center"
           onClick={props.onUse}
           aria-label={`Use account ${name}`}
         >
@@ -465,15 +469,15 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
   };
   const isAdding = adding || props.addingAccount === true;
   return (
-    <div ref={panelRef} className="flex flex-col gap-3" data-claude-accounts-panel>
-      <div className="flex items-center justify-between gap-2 px-0.5">
+    <div ref={panelRef} className="flex w-full min-w-0 flex-col gap-3" data-claude-accounts-panel>
+      <div className="flex min-w-0 items-center justify-between gap-2 px-0.5">
         <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
           Claude accounts
         </p>
         {props.onManageAccounts ? (
           <button
             type="button"
-            className="relative flex min-h-6 max-md:min-h-8 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
+            className="relative flex min-h-6 max-md:min-h-8 shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
             onClick={() => {
               props.close();
               props.onManageAccounts?.();
@@ -485,9 +489,11 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
         ) : null}
       </div>
       {selectionContext ? (
-        <p className="px-0.5 text-xs leading-relaxed text-muted-foreground">{selectionContext}</p>
+        <p className="break-words px-0.5 text-xs leading-relaxed text-muted-foreground">
+          {selectionContext}
+        </p>
       ) : null}
-      <ul className="flex flex-col gap-1.5" aria-label="Claude accounts">
+      <ul className="flex min-w-0 flex-col gap-1.5" aria-label="Claude accounts">
         {accounts.map((provider) => {
           const model = accountModel(provider, props.activeModel);
           return (
@@ -553,18 +559,18 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
           );
         })}
       </ul>
-      <div className="flex flex-col gap-1.5">
+      <div className="flex min-w-0 flex-col gap-1.5">
         {props.onAddAccount ? (
           <Button
             ref={addButtonRef}
             type="button"
             size="sm"
             variant="outline"
-            className="w-full justify-center"
+            className="w-full justify-center text-xs sm:text-xs"
             disabled={isAdding || signingInId !== null}
             onClick={() => void addAccount()}
           >
-            <PlusIcon className="size-4" aria-hidden="true" />
+            <PlusIcon className="size-3.5" aria-hidden="true" />
             {isAdding ? "Adding account…" : "Add account"}
           </Button>
         ) : null}
@@ -578,7 +584,7 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
         !providerNeedsAccountRepair(reauthTarget) ? (
           <button
             type="button"
-            className="relative self-center min-h-6 max-md:min-h-8 rounded-md px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
+            className="relative max-w-full self-center min-h-6 max-md:min-h-8 rounded-md px-2 py-1 text-center text-[11px] leading-snug text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 pointer-coarse:after:absolute pointer-coarse:after:inset-1/2 pointer-coarse:after:-translate-1/2 pointer-coarse:after:min-h-10 pointer-coarse:after:min-w-10"
             disabled={signingInId !== null}
             onClick={() => {
               props.close();
@@ -648,7 +654,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
           isClaude &&
             "border border-gold-500/30 shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]",
         )}
-        viewportClassName="p-3"
+        viewportClassName="max-h-[min(36rem,calc(100dvh-2rem),var(--available-height,100dvh))] p-3"
         aria-label="Provider account"
       >
         {isClaude ? (
