@@ -3339,9 +3339,12 @@ export const make = Effect.gen(function* () {
             ) {
               return;
             }
-            const contextOpt = yield* boards.projectContext(release.projectId);
+            const board = yield* boards.ensureBoard(release.projectId);
+            const contextOpt = yield* boards.projectContext(release.projectId, {
+              gitRepoPath: board.gitRepoPath ?? null,
+              deployWorkspacePath: board.deployWorkspacePath ?? null,
+            });
             if (Option.isSome(contextOpt)) {
-              const board = yield* boards.ensureBoard(release.projectId);
               const order = yield* boards.queuedDeployOrder(latest, board, contextOpt.value);
               if (order === "superseded") {
                 yield* store
@@ -3367,13 +3370,16 @@ export const make = Effect.gen(function* () {
         );
         return;
       }
-      const contextOpt = yield* boards.projectContext(release.projectId);
+      const board = yield* boards.ensureBoard(release.projectId);
+      const contextOpt = yield* boards.projectContext(release.projectId, {
+        gitRepoPath: board.gitRepoPath ?? null,
+        deployWorkspacePath: board.deployWorkspacePath ?? null,
+      });
       if (Option.isNone(contextOpt)) {
         yield* failDeploy(release, "Project no longer exists.");
         return;
       }
       const context = contextOpt.value;
-      const board = yield* boards.ensureBoard(release.projectId);
       const deployModel = execution.modelSelection;
       const validateExecution = Effect.gen(function* () {
         const detail = yield* validateVibeDeployExecution(
@@ -3452,7 +3458,10 @@ export const make = Effect.gen(function* () {
               return null;
             }
             const latestBoard = yield* boards.ensureBoard(release.projectId);
-            const latestContextOpt = yield* boards.projectContext(release.projectId);
+            const latestContextOpt = yield* boards.projectContext(release.projectId, {
+              gitRepoPath: latestBoard.gitRepoPath ?? null,
+              deployWorkspacePath: latestBoard.deployWorkspacePath ?? null,
+            });
             if (Option.isNone(latestContextOpt)) return null;
             const recheckedOrder = yield* boards.queuedDeployOrder(
               latest,

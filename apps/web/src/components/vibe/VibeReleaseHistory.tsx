@@ -116,8 +116,8 @@ function deployStatusBadge(
       if (entry.status === "shipped" && deployConfigured && !supersededByDeploy) {
         if (blockedByNewerDeploy) {
           return {
-            label: "Waiting on newer deploy",
-            className: "bg-muted text-muted-foreground",
+            label: "Newer deploy in progress",
+            className: "border border-border/70 bg-background/60 text-muted-foreground",
             icon: "clock",
           };
         }
@@ -288,10 +288,10 @@ export function ReleaseHistoryRow({
           !supersededByDeploy &&
           effectiveDeployConfigured &&
           entry.status === "shipped" &&
-          (entry.deployStatus === "failed" || entry.deployStatus === "succeeded") ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+          entry.deployStatus === "failed" ? (
+            <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-background/60 px-2 py-0.5 text-[10px] font-semibold text-muted-foreground">
               <ClockIcon className="size-2.5" aria-hidden="true" />
-              Waiting on newer deploy
+              Newer deploy in progress
             </span>
           ) : null}
           <span className="rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">

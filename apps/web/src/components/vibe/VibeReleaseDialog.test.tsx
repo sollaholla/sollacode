@@ -1851,6 +1851,20 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
           supersededByDeploy: false,
           blockedByNewerDeploy: true,
         };
+        const blockedSucceeded: VibeReleaseHistoryEntry = {
+          ...FAILED_RELEASE,
+          releaseId: "rel-blocked-succeeded" as VibeReleaseId,
+          releaseVersion: "v1.7.0",
+          itemTitles: ["Already deployed release while newer deploy runs"],
+          createdAt: "2026-12-10T10:00:00.000Z",
+          shippedAt: "2026-12-10T10:05:00.000Z",
+          deployStatus: "succeeded",
+          deployThreadId: null,
+          deploySummary: "Deployed cleanly.",
+          deployError: null,
+          supersededByDeploy: false,
+          blockedByNewerDeploy: true,
+        };
         root.render(
           <RegistryContext.Provider value={registry}>
             <TooltipProvider>
@@ -1860,7 +1874,13 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
                 deployMode="manual"
                 deployPrompt="Run deploy verification."
                 failedDeployTotal={1}
-                recentReleases={[legacySucceeded, legacyOlderFailed, blockedOlder, blockedFailed]}
+                recentReleases={[
+                  legacySucceeded,
+                  legacyOlderFailed,
+                  blockedOlder,
+                  blockedFailed,
+                  blockedSucceeded,
+                ]}
                 onOpenChange={() => {}}
                 environmentId={ENV_ID}
                 projectId={PROJECT_ID}
@@ -1890,7 +1910,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       ).find((row) => row.textContent?.includes("v1.9.0"));
       expect(blockedRow).toBeDefined();
       expect(blockedRow!.textContent).not.toContain("Awaiting deploy");
-      expect(blockedRow!.textContent).toContain("Waiting on newer deploy");
+      expect(blockedRow!.textContent).toContain("Newer deploy in progress");
       expect(
         Array.from(blockedRow!.querySelectorAll<HTMLButtonElement>("button")).map(
           (button) => button.textContent?.trim() ?? "",
@@ -1902,12 +1922,24 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       ).find((row) => row.textContent?.includes("v1.8.0"));
       expect(blockedFailedRow).toBeDefined();
       expect(blockedFailedRow!.textContent).toContain("Failure acknowledged");
-      expect(blockedFailedRow!.textContent).toContain("Waiting on newer deploy");
+      expect(blockedFailedRow!.textContent).toContain("Newer deploy in progress");
       expect(
         Array.from(blockedFailedRow!.querySelectorAll<HTMLButtonElement>("button")).map(
           (button) => button.textContent?.trim() ?? "",
         ),
       ).not.toContain("Retry Deploy");
+
+      const blockedSucceededRow = Array.from(
+        deployPanel.querySelectorAll<HTMLElement>("div.rounded-xl.border"),
+      ).find((row) => row.textContent?.includes("v1.7.0"));
+      expect(blockedSucceededRow).toBeDefined();
+      expect(blockedSucceededRow!.textContent).toContain("Deployed");
+      expect(blockedSucceededRow!.textContent).not.toContain("Newer deploy in progress");
+      expect(
+        Array.from(blockedSucceededRow!.querySelectorAll<HTMLButtonElement>("button")).map(
+          (button) => button.textContent?.trim() ?? "",
+        ),
+      ).not.toContain("Redeploy");
     } finally {
       await act(async () => {
         root.unmount();

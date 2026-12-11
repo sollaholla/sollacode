@@ -921,31 +921,35 @@ export const make = Effect.gen(function* () {
     releases: ReadonlyArray<VibeReleaseRecord>,
     options?: {
       readonly preloaded?: {
-        readonly latestDeployed: ReadonlyArray<VibeLatestDeployedRelease>;
-        readonly activeDeploys: ReadonlyArray<VibeActiveDeploySummary>;
+        readonly latestDeployed?: ReadonlyArray<VibeLatestDeployedRelease>;
+        readonly activeDeploys?: ReadonlyArray<VibeActiveDeploySummary>;
       };
-      readonly originalContext?: VibeProjectContext | null;
     },
   ) =>
     Effect.gen(function* () {
-      const [latestDeployed, activeDeploys] = options?.preloaded
-        ? [options.preloaded.latestDeployed, options.preloaded.activeDeploys]
-        : yield* Effect.all([
-            store.listLatestDeployedReleases(board.projectId),
-            store.listProjectActiveDeploys(board.projectId),
-          ]).pipe(Effect.mapError(storeFailure("checking newer deployed releases")));
+      const [latestDeployed, activeDeploys] = yield* Effect.all([
+        options?.preloaded?.latestDeployed !== undefined
+          ? Effect.succeed(options.preloaded.latestDeployed)
+          : store
+              .listLatestDeployedReleases(board.projectId)
+              .pipe(Effect.mapError(storeFailure("checking newer deployed releases"))),
+        options?.preloaded?.activeDeploys !== undefined
+          ? Effect.succeed(options.preloaded.activeDeploys)
+          : store
+              .listProjectActiveDeploys(board.projectId)
+              .pipe(Effect.mapError(storeFailure("checking newer deployed releases"))),
+      ]);
       const needsLegacyWorkspace =
         releases.some((release) => !release.workspaceRoot) ||
         latestDeployed.some((release) => !release.workspaceRoot) ||
         activeDeploys.some((release) => !release.workspaceRoot);
       const original = needsLegacyWorkspace
-        ? (options?.originalContext ??
-          (context.gitRepoPath !== null || context.deployWorkspacePath !== null
-            ? yield* requireProject(board.projectId, {
-                gitRepoPath: null,
-                deployWorkspacePath: null,
-              })
-            : context))
+        ? context.gitRepoPath !== null || context.deployWorkspacePath !== null
+          ? yield* requireProject(board.projectId, {
+              gitRepoPath: null,
+              deployWorkspacePath: null,
+            })
+          : context
         : null;
       const hasLegacyNullBranch =
         original !== null &&
@@ -954,9 +958,22 @@ export const make = Effect.gen(function* () {
         (releases.some((r) => !r.workspaceRoot && !r.baseBranch?.trim()) ||
           latestDeployed.some((r) => !r.workspaceRoot && !r.baseBranch?.trim()) ||
           activeDeploys.some((r) => !r.workspaceRoot && !r.baseBranch?.trim()));
-      const originalSettings = hasLegacyNullBranch
-        ? yield* workspaceSettings(board, original, original.workspaceRoot)
+      const checkedOriginalSettings = hasLegacyNullBranch
+        ? {
+            root: original.workspaceRoot,
+            row: Option.getOrNull(
+              yield* store
+                .getWorkspaceSettings(board.projectId, original.workspaceRoot)
+                .pipe(Effect.mapError(storeFailure("reading workspace settings"))),
+            ),
+          }
         : null;
+      const originalTargetBranch =
+        checkedOriginalSettings === null
+          ? null
+          : checkedOriginalSettings.row !== null
+            ? checkedOriginalSettings.row.targetBranch
+            : legacyWorkspaceSettings(board, context, checkedOriginalSettings.root).targetBranch;
       const scope =
         original !== null
           ? resolveVibeReleaseLegacyFallbackScope({
@@ -965,7 +982,7 @@ export const make = Effect.gen(function* () {
               repositoryRoot: original.workspaceRoot,
               targetBranch:
                 hasLegacyNullBranch && original.detection.kind === "worktree"
-                  ? (originalSettings?.targetBranch ?? original.detection.baseBranch)
+                  ? (originalTargetBranch ?? original.detection.baseBranch)
                   : null,
             })
           : {
@@ -978,7 +995,7 @@ export const make = Effect.gen(function* () {
         release.workspaceRoot ?? original?.deployWorkspaceRoot ?? context.deployWorkspaceRoot;
       return {
         original,
-        originalSettings,
+        checkedOriginalSettings,
         scope,
         latestDeployedByScope,
         latestActiveByScope,
@@ -995,8 +1012,8 @@ export const make = Effect.gen(function* () {
     board: VibeStoredBoard,
     context: VibeProjectContext,
     preloaded?: {
-      readonly latestDeployed: ReadonlyArray<VibeLatestDeployedRelease>;
-      readonly activeDeploys: ReadonlyArray<VibeActiveDeploySummary>;
+      readonly latestDeployed?: ReadonlyArray<VibeLatestDeployedRelease>;
+      readonly activeDeploys?: ReadonlyArray<VibeActiveDeploySummary>;
     },
   ) =>
     Effect.gen(function* () {
@@ -1010,12 +1027,9 @@ export const make = Effect.gen(function* () {
       const roots = [
         ...new Set(releases.map((release) => deployState.resolveWorkspaceRoot(release))),
       ];
-      const cachedOriginalRoot =
-        deployState.original !== null && deployState.originalSettings !== null
-          ? deployState.original.workspaceRoot
-          : null;
+      const checkedOriginalRoot = deployState.checkedOriginalSettings?.root ?? null;
       const uncachedRoots =
-        cachedOriginalRoot !== null ? roots.filter((root) => root !== cachedOriginalRoot) : roots;
+        checkedOriginalRoot !== null ? roots.filter((root) => root !== checkedOriginalRoot) : roots;
       const fetchedSettings =
         uncachedRoots.length > 0
           ? yield* store
@@ -1023,8 +1037,12 @@ export const make = Effect.gen(function* () {
               .pipe(Effect.mapError(storeFailure("reading release workspace settings")))
           : new Map<string, VibeWorkspaceSettings>();
       const settings =
-        cachedOriginalRoot !== null && deployState.originalSettings !== null
-          ? new Map([...fetchedSettings, [cachedOriginalRoot, deployState.originalSettings]])
+        deployState.checkedOriginalSettings !== null &&
+        deployState.checkedOriginalSettings.row !== null
+          ? new Map([
+              ...fetchedSettings,
+              [deployState.checkedOriginalSettings.root, deployState.checkedOriginalSettings.row],
+            ])
           : fetchedSettings;
       return releases.map((release) => {
         const workspaceRoot = deployState.resolveWorkspaceRoot(release);
@@ -1066,7 +1084,6 @@ export const make = Effect.gen(function* () {
         notes,
         reviews,
         releases,
-        latestDeployed,
         activeDeploys,
         pendingInterrupts,
         interruptStopUnconfirmed,
@@ -1081,11 +1098,6 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listReviews(projectId).pipe(Effect.mapError(storeFailure("reading the board"))),
         store.listReleases(projectId, 20).pipe(Effect.mapError(storeFailure("reading the board"))),
-        Option.isSome(context)
-          ? store
-              .listLatestDeployedReleases(projectId)
-              .pipe(Effect.mapError(storeFailure("checking newer deployed releases")))
-          : Effect.succeed([] as ReadonlyArray<VibeLatestDeployedRelease>),
         store
           .listProjectActiveDeploys(projectId)
           .pipe(Effect.mapError(storeFailure("checking newer deployed releases"))),
@@ -1119,7 +1131,6 @@ export const make = Effect.gen(function* () {
       );
       const enrichedReleases = Option.isSome(context)
         ? yield* enrichReleaseHistory([...releases, ...overflowHeld], storedBoard, context.value, {
-            latestDeployed,
             activeDeploys,
           })
         : [...releases, ...overflowHeld].map((release) => toVibeReleaseHistoryEntry(release));
@@ -3698,15 +3709,12 @@ export const make = Effect.gen(function* () {
             });
           }
           board = yield* ensureBoard(release.projectId);
-          const cachedContext = yield* requireProject(projectId);
-          const originalContext = release.workspaceRoot
-            ? null
-            : cachedContext.gitRepoPath === null && cachedContext.deployWorkspacePath === null
-              ? cachedContext
-              : yield* requireProject(projectId, { gitRepoPath: null, deployWorkspacePath: null });
-          const deployState = yield* loadDeployScopeState(board, cachedContext, [release], {
-            originalContext,
-          });
+          const boardPathOptions = {
+            gitRepoPath: board.gitRepoPath ?? null,
+            deployWorkspacePath: board.deployWorkspacePath ?? null,
+          };
+          const cachedContext = yield* requireProject(projectId, boardPathOptions);
+          const deployState = yield* loadDeployScopeState(board, cachedContext, [release]);
           const superseding = deployState.findSuperseding(release);
           if (superseding !== null) {
             const label = superseding.releaseVersion ?? superseding.releaseId.slice(0, 8);
@@ -3721,8 +3729,20 @@ export const make = Effect.gen(function* () {
               detail: `Cannot deploy a release while a newer release (${label}) is already queued or running.`,
             });
           }
-          context = yield* requireProject(projectId, { fresh: true });
-          workspaceRoot = release.workspaceRoot ?? originalContext!.deployWorkspaceRoot;
+          context = yield* requireProject(projectId, { ...boardPathOptions, fresh: true });
+          const freshOriginal = release.workspaceRoot
+            ? null
+            : boardPathOptions.gitRepoPath === null && boardPathOptions.deployWorkspacePath === null
+              ? context
+              : yield* requireProject(projectId, {
+                  gitRepoPath: null,
+                  deployWorkspacePath: null,
+                  fresh: true,
+                });
+          workspaceRoot =
+            release.workspaceRoot ??
+            freshOriginal?.deployWorkspaceRoot ??
+            context.deployWorkspaceRoot;
         } else {
           context = yield* requireProject(projectId, { fresh: true });
           if (
