@@ -306,7 +306,7 @@ function RoleModelCard({
   readonly onRevert: () => void;
   readonly onSwitchProviderAccount: RequestProviderAccountAction;
   readonly onSignInAccount: (instanceId: ProviderInstanceId) => void;
-  readonly onAddAccount: (preferredModel: string) => void;
+  readonly onAddAccount: (preferredModel: string) => Promise<boolean>;
   readonly onRemoveAccount: (instanceId: ProviderInstanceId) => void;
   readonly onManageAccounts: (() => void) | undefined;
   readonly onShowAccountSwitch: () => void;
@@ -487,6 +487,7 @@ function RoleModelCard({
             <ProviderAccountSwitcher
               providers={envProviders}
               activeInstanceId={effectiveSelection.instanceId}
+              triggerLabel={`${role} provider account`}
               activeSwitch={activeAccountSwitch}
               activeModel={effectiveSelection.model}
               environmentId={environmentId}
@@ -1114,7 +1115,8 @@ export function VibeBoardPage({
   const createAttachmentInputRef = useRef<HTMLInputElement | null>(null);
   const createAutoTabRef = useRef<HTMLButtonElement | null>(null);
   const createManualTabRef = useRef<HTMLButtonElement | null>(null);
-  const newClaudeAccountLoginRef = useRef<PendingClaudeAccountLogin | null>(null);
+  const newClaudeAccountLoginRef =
+    useRef<PendingClaudeAccountLogin<VibeClaudeAccountTarget> | null>(null);
 
   useEffect(() => {
     setDraftBuilder(undefined);
@@ -1306,7 +1308,11 @@ export function VibeBoardPage({
     primaryEnvironmentId === environmentId ? openProviderSettings : undefined;
 
   const handleClaudeAccountAddedAndSignedIn = useCallback(
-    (target: VibeClaudeAccountTarget, instanceId: ProviderInstanceId, model: string) => {
+    (
+      instanceId: ProviderInstanceId,
+      model: string,
+      target: VibeClaudeAccountTarget | undefined,
+    ) => {
       const nextSelection = createModelSelection(instanceId, model);
       switch (target) {
         case "advisor": {
@@ -1368,6 +1374,8 @@ export function VibeBoardPage({
 
   const claudeAccounts = useClaudeAccountManagement({
     environmentId,
+    scopeKey: projectId,
+    onAccountAddedAndSignedIn: handleClaudeAccountAddedAndSignedIn,
     providerStatuses: envProviders,
     providerAccountSwitch: accountSwitch.providerAccountSwitch,
     newClaudeAccountLoginRef,
@@ -1377,14 +1385,9 @@ export function VibeBoardPage({
 
   const { addClaudeAccount } = claudeAccounts;
   const triggerAddClaudeAccount = useCallback(
-    (target: VibeClaudeAccountTarget, preferredModel: string) => {
-      addClaudeAccount({
-        preferredModel,
-        onSignedIn: (instanceId, model) =>
-          handleClaudeAccountAddedAndSignedIn(target, instanceId, model),
-      });
-    },
-    [addClaudeAccount, handleClaudeAccountAddedAndSignedIn],
+    (target: VibeClaudeAccountTarget, preferredModel: string) =>
+      addClaudeAccount({ preferredModel, target }),
+    [addClaudeAccount],
   );
 
   const renderUsageClaudeAccounts = useCallback(
@@ -3931,6 +3934,7 @@ export function VibeBoardPage({
                         activeSwitch={accountSwitch.providerAccountSwitch}
                         activeModel={effectiveAutoIntakeSelection.model}
                         environmentId={environmentId}
+                        triggerLabel="Auto-intake provider account"
                         onSwitchUser={accountSwitch.requestProviderAccountSwitch}
                         onUseAccount={(instanceId, model) => {
                           const nextSelection = selectAppModelWithHighEffort(

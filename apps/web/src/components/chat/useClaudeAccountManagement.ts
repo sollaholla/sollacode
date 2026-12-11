@@ -6,19 +6,27 @@ import type {
 } from "@t3tools/contracts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { toastManager } from "../ui/toast";
+import { chatActionErrorMessage } from "./chatViewHelpers";
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import type { PendingClaudeAccountLogin } from "./useChatProviderAccountSwitch";
 
-export interface UseClaudeAccountManagementInput {
+export interface UseClaudeAccountManagementInput<Target> {
   readonly environmentId: EnvironmentId;
   readonly providerStatuses: ReadonlyArray<ServerProvider>;
   readonly providerAccountSwitch: ProviderAccountSwitchState | null;
-  readonly newClaudeAccountLoginRef: RefObject<PendingClaudeAccountLogin | null>;
+  readonly newClaudeAccountLoginRef: RefObject<PendingClaudeAccountLogin<Target> | null>;
+  readonly scopeKey?: string | undefined;
   readonly beginProviderAccountSwitch: (instanceId: ProviderInstanceId) => Promise<void>;
   readonly clearProviderAccountSwitchState: (dismissedId?: string | null) => void;
-  readonly onAccountAddedAndSignedIn?: PendingClaudeAccountLogin["onSignedIn"];
+  readonly onAccountAddedAndSignedIn?: (
+    instanceId: ProviderInstanceId,
+    model: string,
+    target: Target | undefined,
+  ) => void;
   readonly activeModel?: string | null;
 }
 
@@ -27,9 +35,10 @@ export interface UseClaudeAccountManagementInput {
  * first-login completion (selecting the newly signed-in account or removing
  * an unfinished account if its initial sign-in is cancelled).
  */
-export function useClaudeAccountManagement(input: UseClaudeAccountManagementInput) {
+export function useClaudeAccountManagement<Target>(input: UseClaudeAccountManagementInput<Target>) {
   const {
     environmentId,
+    scopeKey,
     providerStatuses,
     providerAccountSwitch,
     newClaudeAccountLoginRef,
@@ -40,11 +49,10 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
   } = input;
 
   const updateEnvironmentSettings = useUpdateEnvironmentSettings(environmentId);
-  const createClaudeAccount = useAtomCommand(
-    serverEnvironment.createClaudeAccount,
-    "add Claude account",
-  );
-  const [pendingAdd, setPendingAdd] = useState<PendingClaudeAccountLogin | null>(null);
+  const createClaudeAccount = useAtomCommand(serverEnvironment.createClaudeAccount, {
+    reportFailure: false,
+  });
+  const [pendingAdd, setPendingAdd] = useState<PendingClaudeAccountLogin<Target> | null>(null);
   const pendingAddRef = useRef<object | null>(null);
 
   useLayoutEffect(() => {
@@ -53,32 +61,36 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
     return () => {
       pendingAddRef.current = null;
     };
-  }, [environmentId, newClaudeAccountLoginRef]);
+  }, [environmentId, scopeKey, newClaudeAccountLoginRef]);
 
   const addClaudeAccount = useCallback(
-    (options?: {
+    async (options?: {
       readonly preferredModel?: string | null;
-      readonly onSignedIn?: PendingClaudeAccountLogin["onSignedIn"];
-    }) => {
+      readonly target?: Target;
+    }): Promise<boolean> => {
       if (pendingAddRef.current !== null) return false;
       const request = {};
       pendingAddRef.current = request;
-      void createClaudeAccount({ environmentId, input: {} }).then((result) => {
-        if (pendingAddRef.current !== request) return;
-        if (result._tag !== "Success") {
-          pendingAddRef.current = null;
-          return;
-        }
-        setPendingAdd({
-          environmentId,
-          instanceId: result.value.instanceId,
-          preferredModel: options?.preferredModel ?? activeModel ?? null,
-          onSignedIn: options?.onSignedIn ?? onAccountAddedAndSignedIn,
+      const result = await createClaudeAccount({ environmentId, input: {} });
+      if (pendingAddRef.current !== request) return false;
+      if (result._tag !== "Success") {
+        pendingAddRef.current = null;
+        toastManager.add({
+          type: "error",
+          title: "Could not add Claude account",
+          description: chatActionErrorMessage(squashAtomCommandFailure(result)),
         });
+        return false;
+      }
+      setPendingAdd({
+        environmentId,
+        instanceId: result.value.instanceId,
+        preferredModel: options?.preferredModel ?? activeModel ?? null,
+        target: options?.target,
       });
       return true;
     },
-    [activeModel, createClaudeAccount, environmentId, onAccountAddedAndSignedIn],
+    [activeModel, createClaudeAccount, environmentId],
   );
 
   // Login needs the server to have built the new instance first.
@@ -105,6 +117,11 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
       if (pendingAddRef.current !== request) return;
       pendingAddRef.current = null;
       setPendingAdd(null);
+      toastManager.add({
+        type: "warning",
+        title: "Claude account created",
+        description: "Open the account chooser to sign in when the host finishes loading it.",
+      });
     }, 15_000);
     return () => window.clearTimeout(timeoutId);
   }, [pendingAdd]);
@@ -145,11 +162,12 @@ export function useClaudeAccountManagement(input: UseClaudeAccountManagementInpu
       account.models.find((candidate) => candidate.slug === pendingLogin.preferredModel)?.slug ??
       account.models.find((candidate) => candidate.isDefault === true)?.slug ??
       account.models[0]?.slug;
-    if (model !== undefined) pendingLogin.onSignedIn?.(instanceId, model);
+    if (model !== undefined) onAccountAddedAndSignedIn?.(instanceId, model, pendingLogin.target);
   }, [
     clearProviderAccountSwitchState,
     environmentId,
     newClaudeAccountLoginRef,
+    onAccountAddedAndSignedIn,
     providerAccountSwitch,
     providerStatuses,
     removeClaudeAccount,

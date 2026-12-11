@@ -1323,7 +1323,20 @@ describe("VibeBoardPage", () => {
         slug: "claude-opus-4-6",
         name: "Opus 4.6",
         isCustom: false,
-        capabilities: null,
+        capabilities: {
+          optionDescriptors: [
+            {
+              type: "select" as const,
+              id: "reasoningEffort",
+              label: "Reasoning",
+              currentValue: "low",
+              options: [
+                { id: "low", label: "Low", isDefault: true },
+                { id: "high", label: "High" },
+              ],
+            },
+          ],
+        },
       };
       const claudeWithModels = { ...claudePrimary, models: [...claudePrimary.models, opus] };
       const localConfig = fixture.configs.get(ENV_ID)!;
@@ -1338,14 +1351,11 @@ describe("VibeBoardPage", () => {
         }),
       );
       await render(ENV_ID);
-      const reviewerModel = container.querySelector('[aria-label="Reviewer model"]')!;
-      const reviewerCard = Array.from(container.querySelectorAll("div")).findLast(
-        (element) =>
-          element.contains(reviewerModel) &&
-          element.querySelector('button[aria-label="Provider account and switch-user controls"]'),
-      )!;
-      const reviewerTrigger = reviewerCard.querySelector<HTMLButtonElement>(
-        'button[aria-label="Provider account and switch-user controls"]',
+      expect(
+        container.querySelector('button[aria-label="Builder provider account"]'),
+      ).not.toBeNull();
+      const reviewerTrigger = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Reviewer provider account"]',
       )!;
       await act(async () => reviewerTrigger.click());
       expect(document.body.textContent).toContain("Reviewer on Studio Mac");
@@ -1401,6 +1411,7 @@ describe("VibeBoardPage", () => {
           reviewerModelSelection: expect.objectContaining({
             instanceId: addedId,
             model: opus.slug,
+            options: [{ id: "reasoningEffort", value: "high" }],
           }),
         }),
       });

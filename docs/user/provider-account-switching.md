@@ -31,8 +31,8 @@ your phone when remote control is available and authorized. Closing remote contr
 the login panel.
 
 A sign-in keeps running on the host when you reload or reconnect. In Settings, reopen the
-provider’s configuration to see an active Claude sign-in. If you hid the panel in the chooser,
-choose **Finish signing in** on that login’s row to reopen it.
+configuration card for the specific Claude login to see its active sign-in. If you hid the
+panel, open the account chooser and select **Finish signing in** on that login’s row.
 
 An active turn is not interrupted. After the provider confirms the new login, Solla Code refreshes
 the account status and quota information automatically. The current conversation remains selected,
@@ -54,9 +54,10 @@ the session, weekly and Fable limits Claude reports for that login. The login th
 - **Use account** selects a signed-in login for the chat. Apply the choice or send a message
   to continue with the same history.
 - **Add account** creates another login on the current host. After you sign in, the chat or
-  board stages the newly added login for the model you were configuring. Cancelling the
-  first sign-in removes the new entry. If it fails, choose **Try again** or use **Sign in**
-  from the chooser.
+  board stages the new login for the model you were configuring. Cancelling the first sign-in
+  in the view where you added the login removes the entry. After reloading or leaving that
+  view, the entry stays in the chooser and you can remove it there. If sign-in fails, choose
+  **Try again** or use **Sign in** from the chooser.
 - **Sign in** appears for signed-out logins, including the selected login. It starts a
   login with no permission to sign out an existing account.
 - **Sign in with a different login** opens a confirmation that names the provider instance
@@ -67,8 +68,12 @@ the session, weekly and Fable limits Claude reports for that login. The login th
 On a Vibe board, the header chooser names Builder and the board’s host before you act. A role's
 own chooser names that role. Select **Apply** on the role card to save the change. A Deep Code
 key selection applies to new work on the provider instance and host named in its dialog.
-In **Settings → Providers**, the Claude card opens the same login list. Choosing a saved login
-there opens its provider settings.
+In **Settings → Providers**, the Claude card opens the same login list. Select
+**Open account settings** on a saved login to open its provider card.
+
+Connected hosts must support account management to start sign-in, replace a login, or edit
+provider instances. If Solla Code asks you to update the host, update it before retrying. Older
+clients connected to an updated host must update before replacing a signed-in account.
 
 If two logins turn out to be the same Claude account, the second one is marked "same as" the first.
 

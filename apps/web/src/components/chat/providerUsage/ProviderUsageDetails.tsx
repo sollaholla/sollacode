@@ -1,6 +1,6 @@
 import type { ProviderUsageResetOutcome } from "@t3tools/contracts";
 import { ExternalLinkIcon, RefreshCwIcon, UserRoundIcon } from "lucide-react";
-import { useState } from "react";
+import { type Ref, useState } from "react";
 import { randomUUID } from "../../../lib/utils";
 import { RedactedSensitiveText } from "../../settings/RedactedSensitiveText";
 import { Button } from "../../ui/button";
@@ -36,6 +36,7 @@ export function ProviderUsageDetails({
   refreshError = null,
   onSwitchUser,
   switchAccountLabel = "Switch user",
+  switchAccountButtonRef,
   resetCredits = null,
   onUseReset,
   onDismissResetCredit,
@@ -56,6 +57,7 @@ export function ProviderUsageDetails({
   refreshError?: string | null;
   onSwitchUser?: () => void;
   switchAccountLabel?: string;
+  switchAccountButtonRef?: Ref<HTMLButtonElement>;
   resetCredits?: ProviderUsageResetCredits | null;
   externalUsageLink?: ProviderUsageExternalLink | null;
   onUseReset?: (
@@ -154,7 +156,12 @@ export function ProviderUsageDetails({
                 </button>
               ) : null}
               {onSwitchUser ? (
-                <button type="button" onClick={onSwitchUser} className={USAGE_CARD_ACTION_CLASS}>
+                <button
+                  type="button"
+                  ref={switchAccountButtonRef}
+                  onClick={onSwitchUser}
+                  className={USAGE_CARD_ACTION_CLASS}
+                >
                   <UserRoundIcon className="size-3" aria-hidden />
                   <span>{switchAccountLabel}</span>
                 </button>

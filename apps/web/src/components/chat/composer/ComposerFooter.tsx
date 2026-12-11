@@ -312,7 +312,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   activeModel: string;
   onUseProviderAccount: (instanceId: ProviderInstanceId, model: string) => void;
   onSignInProviderAccount: (instanceId: ProviderInstanceId) => void;
-  onAddProviderAccount: () => void;
+  onAddProviderAccount: () => Promise<boolean>;
   onRemoveProviderAccount: (instanceId: ProviderInstanceId) => void;
   onManageProviderAccounts: () => void;
   onShowProviderAccountSwitch: () => void;
@@ -481,7 +481,7 @@ export interface ComposerFooterProps {
   onPromoteQueued: () => void;
   selectedModel: string;
   onSignInProviderAccount: (instanceId: ProviderInstanceId) => void;
-  onAddProviderAccount: () => void;
+  onAddProviderAccount: () => Promise<boolean>;
   onRemoveProviderAccount: (instanceId: ProviderInstanceId) => void;
   onShowProviderAccountSwitch: () => void;
   environmentId: EnvironmentId;

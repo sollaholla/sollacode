@@ -126,7 +126,7 @@ it("opens the Settings Claude chooser and selects a saved account without starti
   expect(document.body.textContent).toContain("Choose an account on Studio Mac.");
   expect(document.body.textContent).not.toContain("Sign out and switch provider account?");
   const account = document.querySelector<HTMLButtonElement>(
-    '[data-claude-account="claude_2"] button[aria-label="Use Claude 2"]',
+    '[data-claude-account="claude_2"] button[aria-label="Open settings for Claude 2"]',
   );
   expect(account).not.toBeNull();
   await act(async () => account!.click());

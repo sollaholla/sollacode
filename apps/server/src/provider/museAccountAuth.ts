@@ -8,7 +8,7 @@ import * as ChildProcess from "effect/unstable/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 
-import { museAuthFilePath } from "./museProtocol.ts";
+import { museAuthFilePath, museConfigDir } from "./museProtocol.ts";
 import type {
   ProviderAccountAuthStatus,
   ProviderInteractiveAccountAuthCapability,
@@ -105,6 +105,37 @@ export function makeMuseAccountAuth(config: {
     switchAccount: Effect.fn("MuseAccountAuth.switchAccount")(function* (input) {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
+      const fs = yield* FileSystem.FileSystem;
+      const credentialPath = museAuthFilePath(config.environment);
+      let loginEnvironment = config.environment;
+
+      if (!input.allowLogout) {
+        const existing = yield* fs
+          .exists(credentialPath)
+          .pipe(Effect.mapError(() => authError("Could not check the existing Muse credential.")));
+        if (existing) {
+          return yield* authError(
+            "Muse is already signed in. Confirm an account replacement to use a different login.",
+          );
+        }
+
+        // Muse login may overwrite a credential after browser approval. Write
+        // into an isolated config directory, then install only if the real
+        // credential is still absent. Keeping both on the same volume allows
+        // an atomic no-replace install.
+        const configDir = museConfigDir(config.environment);
+        const temporaryConfigHome = yield* Effect.gen(function* () {
+          yield* fs.makeDirectory(configDir, { recursive: true, mode: 0o700 });
+          return yield* fs.makeTempDirectoryScoped({
+            directory: configDir,
+            prefix: ".solla-login-",
+          });
+        }).pipe(
+          Effect.mapError(() => authError("Could not prepare a private Muse sign-in directory.")),
+        );
+        loginEnvironment = { ...config.environment, XDG_CONFIG_HOME: temporaryConfigHome };
+      }
+
       if (input.allowLogout && input.wasAuthenticated) {
         // Best effort. A logout that fails must not strand the person on the
         // old account with no way forward - `muse login` overwrites the
@@ -129,13 +160,13 @@ export function makeMuseAccountAuth(config: {
       }
 
       const command = yield* resolveSpawnCommand(config.binaryPath, ["login"], {
-        env: config.environment,
+        env: loginEnvironment,
       }).pipe(Effect.mapError(() => authError("Could not start muse login.")));
 
       const child = yield* spawner
         .spawn(
           ChildProcess.make(command.command, command.args, {
-            env: config.environment,
+            env: loginEnvironment,
             extendEnv: false,
             shell: command.shell,
           }),
@@ -185,14 +216,24 @@ export function makeMuseAccountAuth(config: {
         ),
       );
 
-      const fs = yield* FileSystem.FileSystem;
-      const status = yield* readMuseAuthStatus({ environment: config.environment, fs });
+      const status = yield* readMuseAuthStatus({ environment: loginEnvironment, fs });
       if (!status.loggedIn) {
         return yield* Effect.fail(
           authError(
             exitCode === 0
               ? "Muse reported a completed sign-in but wrote no credential."
               : "Muse sign-in did not complete. Approve the page in your browser, then try again.",
+          ),
+        );
+      }
+      if (!input.allowLogout) {
+        const newCredential = museAuthFilePath(loginEnvironment);
+        yield* fs.chmod(newCredential, 0o600).pipe(
+          Effect.andThen(fs.link(newCredential, credentialPath)),
+          Effect.mapError(() =>
+            authError(
+              "Could not install the new Muse login. Any credential already on this host was kept.",
+            ),
           ),
         );
       }

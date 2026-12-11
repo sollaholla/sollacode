@@ -631,9 +631,6 @@ export function museConfigDir(environment: NodeJS.ProcessEnv): string {
  * that sits beside it (`.auth.json.lock`), which exists from the CLI's first
  * run and so says nothing about whether anyone has signed in - reading that
  * one reports every account as signed out forever.
- *
- * Only its existence is read. Nothing here can create it, so the probe points
- * at `muse login` rather than offering an in-app flow it cannot complete.
  */
 export function museAuthFilePath(environment: NodeJS.ProcessEnv): string {
   return `${museConfigDir(environment)}/auth.json`;

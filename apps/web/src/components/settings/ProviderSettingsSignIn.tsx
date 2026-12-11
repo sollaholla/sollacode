@@ -140,7 +140,8 @@ function SettingsClaudeAccounts(props: {
             reauthInstanceId={target.instanceId}
             activeSwitch={flow}
             close={close}
-            onUseAccount={(instanceId) => onSelectAccount(instanceId)}
+            onOpenAccountSettings={onSelectAccount}
+            selectionContext="Open account settings to view or edit a saved login on this host."
             onAddAccount={addClaudeAccount}
             onRemoveAccount={removeClaudeAccount}
             onSignInAccount={accountSwitch.beginProviderAccountSwitch}

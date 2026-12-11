@@ -2,14 +2,18 @@
 
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { CheckIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ProviderInstanceId,
   ProviderDriverKind,
   type ProviderInstanceConfig,
 } from "@t3tools/contracts";
 
-import { usePrimarySettings, useUpdatePrimarySettings } from "../../hooks/useSettings";
+import { usePrimarySettings } from "../../hooks/useSettings";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { usePrimaryEnvironment } from "../../state/environments";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { cn } from "../../lib/utils";
 import { normalizeProviderAccentColor } from "../../providerInstances";
 import { Button } from "../ui/button";
@@ -121,7 +125,11 @@ interface AddProviderInstanceDialogProps {
 
 export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderInstanceDialogProps) {
   const settings = usePrimarySettings();
-  const updateSettings = useUpdatePrimarySettings();
+  const environment = usePrimaryEnvironment();
+  const updateSettings = useAtomCommand(serverEnvironment.updateSettings, { reportFailure: false });
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [wizardStep, setWizardStep] = useState(0);
   const [driver, setDriver] = useState<ProviderDriverKind>(DEFAULT_DRIVER_KIND);
@@ -179,9 +187,13 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
     );
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     setHasAttemptedSubmit(true);
-    if (instanceIdError !== null) return;
+    if (instanceIdError !== null || savingRef.current) return;
+    if (!environment) {
+      setSaveError("Connect to the host before adding a provider instance.");
+      return;
+    }
 
     const config = configByDriver[driver] ?? {};
     const hasConfig = Object.keys(config).length > 0;
@@ -199,25 +211,40 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
     // keeps the type boundary honest and guards against any future drift in
     // the slug rules.
     const brandedId = ProviderInstanceId.make(instanceId);
+    setSaving(true);
+    savingRef.current = true;
+    setSaveError(null);
     try {
-      updateSettings({ providerInstanceChanges: { [brandedId]: nextInstance } });
+      const result = await updateSettings({
+        environmentId: environment.environmentId,
+        input: { patch: { providerInstanceChanges: { [brandedId]: nextInstance } } },
+      });
+      if (result._tag === "Failure") {
+        const error = squashAtomCommandFailure(result);
+        setSaveError(
+          error instanceof Error ? error.message : "Check the host connection and try again.",
+        );
+        return;
+      }
       toastManager.add({
         type: "success",
         title: "Provider instance added",
         description: `${driverOption.label} instance '${instanceId}' was added.`,
       });
       onOpenChange(false);
-    } catch (error) {
-      toastManager.add({
-        type: "error",
-        title: "Could not add provider instance",
-        description: error instanceof Error ? error.message : "Update failed.",
-      });
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!savingRef.current) onOpenChange(next);
+      }}
+    >
       <DialogPopup className="max-w-xl overflow-hidden">
         <div className="flex min-h-0 flex-col overflow-hidden">
           <DialogHeader>
@@ -402,10 +429,16 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
             </AnimatedHeight>
           </div>
 
+          {saveError ? (
+            <p role="alert" className="px-6 pt-3 text-sm text-destructive">
+              {saveError}
+            </p>
+          ) : null}
           <DialogFooter variant="bare">
             <Button
               variant="outline"
               size="sm"
+              disabled={saving}
               onClick={() => {
                 if (wizardStep === 0) {
                   onOpenChange(false);
@@ -421,8 +454,8 @@ export function AddProviderInstanceDialog({ open, onOpenChange }: AddProviderIns
                 Next
               </Button>
             ) : (
-              <Button size="sm" onClick={handleSave}>
-                Add instance
+              <Button size="sm" disabled={saving} onClick={() => void handleSave()}>
+                {saving ? "Adding instance…" : "Add instance"}
               </Button>
             )}
           </DialogFooter>

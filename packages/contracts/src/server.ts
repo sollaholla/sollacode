@@ -707,6 +707,8 @@ export const ServerConfig = Schema.Struct({
   shellResumeCompletionMarker: Schema.optionalKey(Schema.Boolean),
   /** Whether shell subscriptions can emit opt-in `thread-pending-work` items. */
   shellPendingWorkUpdates: Schema.optionalKey(Schema.Boolean),
+  /** Host supports authentication intent, Claude creation, and scoped provider edits. */
+  providerAccountManagement: Schema.optionalKey(Schema.Boolean),
   /** Whether the server runs Vibe boards (`vibe.*` RPCs). */
   vibeBoards: Schema.optionalKey(Schema.Boolean),
   /** Whether thread subscriptions can emit an opt-in catch-up completion marker. */

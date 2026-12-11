@@ -4,7 +4,7 @@ import type {
   ServerProvider,
 } from "@t3tools/contracts";
 import { ChevronLeftIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLatestRef } from "~/hooks/useLatestRef";
 import { useMediaQuery } from "../../../hooks/useMediaQuery";
 import { isProviderUsageRefreshEligible } from "../../settings/providerUsageRefresh";
@@ -48,15 +48,26 @@ export function ProviderUsageBadgeDetails(props: {
    * usage, so a Claude login is picked the same way as from the composer.
    */
   readonly renderAccounts?: RenderProviderAccounts;
+  readonly accountView?: { readonly open: boolean; readonly setOpen: (open: boolean) => void };
   /** Closes the popup this card sits in. */
   readonly onClose?: () => void;
 }) {
   const { summary, onRefreshProvider, onSwitchUser, onUseReset, onDismissResetCredit } = props;
-  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [localAccountsOpen, setLocalAccountsOpen] = useState(false);
+  const accountsOpen = props.accountView?.open ?? localAccountsOpen;
+  const setAccountsOpen = props.accountView?.setOpen ?? setLocalAccountsOpen;
+  const chooserRef = useRef<HTMLDivElement>(null);
+  const usageActionRef = useRef<HTMLButtonElement>(null);
+  const wasShowingAccounts = useRef(false);
+  useLayoutEffect(() => {
+    if (accountsOpen) chooserRef.current?.focus();
+    else if (wasShowingAccounts.current) usageActionRef.current?.focus();
+    wasShowingAccounts.current = accountsOpen;
+  }, [accountsOpen]);
   const { provider } = summary;
   useEffect(() => {
     setAccountsOpen(false);
-  }, [provider.instanceId]);
+  }, [provider.instanceId, setAccountsOpen]);
   const name = providerUsageName(provider);
   const windows =
     provider.driver === "claudeAgent" ? claudePopupWindows(summary.windows) : summary.windows;
@@ -110,11 +121,16 @@ export function ProviderUsageBadgeDetails(props: {
   if (renderAccounts && accountsOpen) {
     return (
       <div
+        ref={chooserRef}
+        role="region"
+        aria-label="Claude accounts"
+        tabIndex={-1}
         data-provider-usage-accounts
         className="flex max-h-[min(36rem,calc(100vh-2rem))] w-[min(21rem,calc(100vw-1rem))] flex-col gap-2 overflow-y-auto"
       >
         <button
           type="button"
+          aria-label="Back to usage details"
           onClick={() => setAccountsOpen(false)}
           className="flex items-center gap-1 self-start rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
         >
@@ -141,6 +157,7 @@ export function ProviderUsageBadgeDetails(props: {
           {...(summary.message ? { message: summary.message } : {})}
           resetCredits={summary.resetCredits ?? null}
           account={providerUsageAccount(provider)}
+          switchAccountButtonRef={usageActionRef}
           switchAccountLabel={
             provider.driver === "deepcode" || renderAccounts ? "Switch account" : "Switch user"
           }
@@ -191,6 +208,11 @@ export function ProviderUsageBadge({
 }) {
   const nowMs = useMinuteTick();
   const [open, setOpen] = useState(false);
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const setPopupOpen = (next: boolean) => {
+    if (!next) setAccountsOpen(false);
+    setOpen(next);
+  };
   const hoverCapable = useMediaQuery("(hover: hover) and (pointer: fine)");
   const triggerOpen = providerUsageBadgeTriggerOpen(hoverCapable);
   const { provider } = summary;
@@ -229,7 +251,7 @@ export function ProviderUsageBadge({
           compactPaceDelta === null ? "" : `, ${compactPaceDelta}`
         }`;
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={setPopupOpen}>
       <PopoverTrigger
         openOnHover={triggerOpen.openOnHover}
         delay={150}
@@ -283,7 +305,7 @@ export function ProviderUsageBadge({
         align="start"
         side={detailsSide}
         sideOffset={8}
-        aria-label={usageDetailsLabel}
+        aria-label={accountsOpen ? "Claude account chooser" : usageDetailsLabel}
         className="border border-gold-500/30 bg-popover shadow-[0_24px_64px_-24px_rgba(0,0,0,0.75),0_0_0_1px_color-mix(in_srgb,var(--gold-500)_6%,transparent)]"
       >
         <ProviderUsageBadgeDetails
@@ -295,7 +317,7 @@ export function ProviderUsageBadge({
                 // popup, so the popup has to get out of the way: left open it
                 // covers the very form it just sent the person to.
                 onSwitchUser: (instanceId: ProviderInstanceId) => {
-                  setOpen(false);
+                  setPopupOpen(false);
                   onSwitchUser(instanceId);
                 },
               }
@@ -303,7 +325,8 @@ export function ProviderUsageBadge({
           {...(onUseReset ? { onUseReset } : {})}
           {...(onDismissResetCredit ? { onDismissResetCredit } : {})}
           {...(renderAccounts ? { renderAccounts } : {})}
-          onClose={() => setOpen(false)}
+          accountView={{ open: accountsOpen, setOpen: setAccountsOpen }}
+          onClose={() => setPopupOpen(false)}
         />
       </PopoverPopup>
     </Popover>

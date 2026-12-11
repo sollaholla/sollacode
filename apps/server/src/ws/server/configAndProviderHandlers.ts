@@ -131,6 +131,7 @@ export const makeConfigAndProviderServerHandlers = (
         shellResumeCompletionMarker: true,
         shellPendingWorkUpdates: true,
         vibeBoards: true,
+        providerAccountManagement: true,
         threadResumeCompletionMarker: true,
         storageCleanupThreads: true,
         storageCleanupAskChats: true,
@@ -198,7 +199,7 @@ export const makeConfigAndProviderServerHandlers = (
       [WS_METHODS.serverLegacyStartProviderAccountSwitch]: (input) =>
         observeRpcEffect(
           WS_METHODS.serverLegacyStartProviderAccountSwitch,
-          providerAccountSwitch.start({ ...input, intent: "sign-in" }),
+          providerAccountSwitch.start({ ...input, intent: "sign-in", legacyClient: true }),
           { "rpc.aggregate": "server" },
         ),
       [WS_METHODS.serverCreateClaudeAccount]: () =>

@@ -33,11 +33,11 @@ import {
   reconcileProviderAccountSwitch,
 } from "./providerAccountSwitchState";
 
-export interface PendingClaudeAccountLogin {
+export interface PendingClaudeAccountLogin<Target = unknown> {
   readonly environmentId: EnvironmentId;
   readonly instanceId: ProviderInstanceId;
   readonly preferredModel: string | null;
-  readonly onSignedIn: ((instanceId: ProviderInstanceId, model: string) => void) | undefined;
+  readonly target: Target | undefined;
 }
 
 export interface UseChatProviderAccountSwitchInput {

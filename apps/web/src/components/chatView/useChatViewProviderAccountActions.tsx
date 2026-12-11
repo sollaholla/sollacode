@@ -182,6 +182,7 @@ export function useChatViewProviderAccountActions(
   const { updateEnvironmentSettings, addedClaudeAccountId, addClaudeAccount, removeClaudeAccount } =
     useClaudeAccountManagement({
       environmentId,
+      scopeKey: activeThread?.id,
       providerStatuses,
       providerAccountSwitch,
       newClaudeAccountLoginRef,

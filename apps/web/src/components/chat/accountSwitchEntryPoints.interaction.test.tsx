@@ -65,7 +65,9 @@ it("shows the Claude account list in place of usage, with a way back", async () 
   await click("Switch account");
   expect(document.querySelector("[data-test-accounts]")?.textContent).toBe("claude_2");
   expect(onSwitchUser).not.toHaveBeenCalled();
+  expect(document.activeElement?.getAttribute("aria-label")).toBe("Claude accounts");
   await click("Usage");
+  expect(document.activeElement?.textContent).toContain("Switch account");
   expect(document.querySelector("[data-test-accounts]")).toBeNull();
   expect(document.querySelector("[data-provider-usage-card]")).not.toBeNull();
 });

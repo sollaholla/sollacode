@@ -12,7 +12,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { useProviderUsageStore } from "../../providerUsageStore";
@@ -45,10 +45,12 @@ export interface ProviderAccountSwitcherProps {
   /** The composer's model, kept when the other account offers it. */
   readonly activeModel?: string;
   readonly selectionContext?: string;
+  readonly triggerLabel?: string;
+  readonly onOpenAccountSettings?: (instanceId: ProviderInstanceId) => void;
   readonly onUseAccount?: (instanceId: ProviderInstanceId, model: string) => void;
   /** Starts login directly: an account with no login has nothing to sign out of. */
   readonly onSignInAccount?: (instanceId: ProviderInstanceId) => void;
-  readonly onAddAccount?: () => void;
+  readonly onAddAccount?: () => Promise<boolean>;
   /** Removes a secondary Claude login from the environment. */
   readonly onRemoveAccount?: (instanceId: ProviderInstanceId) => void;
   readonly onManageAccounts?: (() => void) | undefined;
@@ -114,6 +116,7 @@ function ClaudeAccountRow(props: {
   readonly signingIn: boolean;
   readonly duplicateOf: string | null;
   readonly onUse: (() => void) | undefined;
+  readonly onOpenSettings: (() => void) | undefined;
   readonly onShowSignIn: (() => void) | undefined;
   readonly onSignIn: (() => void) | undefined;
   readonly onRemove: (() => void) | undefined;
@@ -212,6 +215,15 @@ function ClaudeAccountRow(props: {
         >
           Sign in
         </Button>
+      ) : !props.signingIn && signedIn && !props.selected && props.onOpenSettings ? (
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={props.onOpenSettings}
+          aria-label={`Open settings for ${name}`}
+        >
+          Open account settings
+        </Button>
       ) : !props.signingIn && signedIn && !props.selected && props.onUse ? (
         <Button size="xs" variant="outline" onClick={props.onUse} aria-label={`Use ${name}`}>
           Use account
@@ -266,6 +278,27 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
     props.reauthInstanceId === undefined
       ? active
       : accounts.find((provider) => provider.instanceId === props.reauthInstanceId);
+  const [adding, setAdding] = useState(false);
+  const addInFlight = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const addAccount = async () => {
+    if (!props.onAddAccount || addInFlight.current) return;
+    addInFlight.current = true;
+    setAdding(true);
+    try {
+      const accepted = await props.onAddAccount();
+      if (accepted && mounted.current) props.close();
+    } finally {
+      addInFlight.current = false;
+      if (mounted.current) setAdding(false);
+    }
+  };
   const [removalId, setRemovalId] = useState<ProviderInstanceId | null>(null);
   const accountToRemove = accounts.find(
     (provider) =>
@@ -315,6 +348,14 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
                     }
                   : undefined
               }
+              onOpenSettings={
+                props.onOpenAccountSettings
+                  ? () => {
+                      props.close();
+                      props.onOpenAccountSettings?.(provider.instanceId);
+                    }
+                  : undefined
+              }
               onUse={
                 model !== undefined && props.onUseAccount
                   ? () => {
@@ -353,15 +394,17 @@ export function ClaudeAccountsPanel(props: ClaudeAccountsPanelProps) {
             size="sm"
             variant="outline"
             className="w-full justify-center"
-            disabled={signingInId !== null}
-            onClick={() => {
-              props.close();
-              props.onAddAccount?.();
-            }}
+            disabled={adding || signingInId !== null}
+            onClick={() => void addAccount()}
           >
             <PlusIcon className="size-4" aria-hidden="true" />
-            Add account
+            {adding ? "Adding account…" : "Add account"}
           </Button>
+        ) : null}
+        {adding ? (
+          <span role="status" className="text-center text-xs text-muted-foreground">
+            Creating a login on this host…
+          </span>
         ) : null}
         {reauthTarget && reauthTarget.auth.status !== "unauthenticated" ? (
           <button
@@ -416,7 +459,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
   if (!activeProvider) return null;
 
   const accountIdentity = providerAccountIdentity(activeProvider);
-  const triggerLabel = "Provider account and switch-user controls";
+  const triggerLabel = props.triggerLabel ?? "Provider account and switch-user controls";
   const isSwitching =
     props.activeSwitch?.instanceId === props.activeInstanceId &&
     activeSwitchStatuses.has(props.activeSwitch.status);
@@ -517,7 +560,7 @@ export const ProviderAccountSwitcher = memo(function ProviderAccountSwitcher(
             <p className="text-xs leading-relaxed text-muted-foreground">
               {activeProvider.driver === "deepcode"
                 ? "Choose a saved API key for new work. Running work keeps its current account."
-                : "Solla Code signs out of this provider, starts its secure login flow, and keeps the current conversation running."}
+                : "Review the provider instance and host before replacing this login."}
             </p>
           </div>
         )}

@@ -185,6 +185,29 @@ export const request = Effect.fn("EnvironmentRpc.request")(function* <
     "rpc.method": tag,
   });
   const session = yield* currentSession();
+  const needsAccountManagement =
+    tag === WS_METHODS.serverStartProviderAccountSwitch ||
+    tag === WS_METHODS.serverCreateClaudeAccount ||
+    (tag === WS_METHODS.serverUpdateSettings &&
+      (input as EnvironmentRpcInput<typeof WS_METHODS.serverUpdateSettings>).patch
+        .providerInstanceChanges !== undefined);
+  if (needsAccountManagement) {
+    const config = yield* session.initialConfig.pipe(
+      Effect.mapError(
+        () =>
+          new EnvironmentRpcUnavailableError({
+            environmentId: supervisor.target.environmentId,
+            message: `Could not verify provider account support on ${supervisor.target.label}. Reconnect and try again.`,
+          }),
+      ),
+    );
+    if (config.providerAccountManagement !== true) {
+      return yield* new EnvironmentRpcUnavailableError({
+        environmentId: supervisor.target.environmentId,
+        message: `Update Solla Code on ${supervisor.target.label} to manage provider accounts and instances.`,
+      });
+    }
+  }
   const observer = yield* EnvironmentRpcRequestObserver;
   const method = session.client[tag] as (
     input: EnvironmentRpcInput<TTag>,

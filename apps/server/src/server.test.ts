@@ -2809,6 +2809,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         slashCommands: [],
         skills: [],
       } satisfies ServerProvider;
+      let current: ServerProvider = snapshot;
       // Only what the account switch reads; the login command waits until cancelled.
       const instance = {
         instanceId,
@@ -2816,7 +2817,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         displayName: snapshot.displayName,
         enabled: true,
         snapshot: {
-          getSnapshot: Effect.succeed(snapshot),
+          getSnapshot: Effect.sync(() => current),
         } as unknown as ProviderInstance["snapshot"],
         accountAuth: {
           binaryPath: "/bin/sh",
@@ -2874,6 +2875,23 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           }),
         ),
       );
+      current = { ...snapshot, auth: { status: "authenticated", email: "fixture@example.com" } };
+      const config = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) => client[WS_METHODS.serverGetConfig]({})),
+      );
+      assert.isTrue(config.providerAccountManagement);
+      const oldClient = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client["server.startProviderAccountSwitch"]({ instanceId }).pipe(Effect.flip),
+        ),
+      );
+      assert.include(oldClient.message, "Update your Solla Code client");
+      const afterLegacy = yield* Effect.scoped(
+        withWsRpcClient(wsUrl, (client) =>
+          client[WS_METHODS.serverGetProviderAccountSwitch]({ instanceId }),
+        ),
+      );
+      assert.isNull(afterLegacy);
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 

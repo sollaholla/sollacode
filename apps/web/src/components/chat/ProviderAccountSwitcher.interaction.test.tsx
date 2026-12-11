@@ -99,7 +99,13 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
   };
   const onUseAccount = vi.fn();
   const onSignInAccount = vi.fn();
-  const onAddAccount = vi.fn();
+  let finishAdd!: (created: boolean) => void;
+  const onAddAccount = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        finishAdd = resolve;
+      }),
+  );
   const onRemoveAccount = vi.fn();
   const open = () => clickButton("Provider account and switch-user controls");
   try {
@@ -146,6 +152,19 @@ it("lists every Claude login with its state, and signs in, removes, and adds the
 
     await clickButton("Add account");
     expect(onAddAccount).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[role="status"]')?.textContent).toContain(
+      "Creating a login on this host",
+    );
+    expect(
+      [...document.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Adding account"),
+      )?.disabled,
+    ).toBe(true);
+    await act(async () => finishAdd(false));
+    expect(document.body.textContent).toContain("Add account");
+    await clickButton("Add account");
+    await act(async () => finishAdd(true));
+    expect(document.body.textContent).not.toContain("Add account");
   } finally {
     await act(async () => root.unmount());
     container.remove();

@@ -65,6 +65,7 @@ export interface ProviderAccountSwitchShape {
   readonly start: (input: {
     readonly instanceId: ProviderInstanceId;
     readonly intent: ProviderAccountAuthenticationIntent;
+    readonly legacyClient?: boolean;
   }) => Effect.Effect<ProviderAccountSwitchState, ProviderAccountSwitchError>;
   readonly get: (input: {
     readonly instanceId: ProviderInstanceId;
@@ -527,7 +528,7 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
   });
 
   const start: ProviderAccountSwitchShape["start"] = Effect.fn("ProviderAccountSwitch.start")(
-    function* ({ instanceId, intent }) {
+    function* ({ instanceId, intent, legacyClient }) {
       if (!instanceRegistry) {
         return yield* new ProviderAccountSwitchError({
           instanceId,
@@ -560,8 +561,9 @@ export const make = Effect.fn("ProviderAccountSwitch.make")(function* () {
       if (intent === "sign-in" && wasAuthenticated) {
         return yield* new ProviderAccountSwitchError({
           instanceId,
-          reason:
-            "This account is already signed in. To replace it, choose a different login from the account controls.",
+          reason: legacyClient
+            ? "Update your Solla Code client to replace a signed-in provider account safely."
+            : "This account is already signed in. To replace it, choose a different login from the account controls.",
         });
       }
       const willSignOut = intent === "reauthenticate" && wasAuthenticated;

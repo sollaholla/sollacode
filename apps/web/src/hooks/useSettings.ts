@@ -26,6 +26,8 @@ import {
   type UnifiedSettings,
 } from "@t3tools/contracts/settings";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { toastManager } from "../components/ui/toast";
 import { APP_STAGE_LABEL } from "~/branding";
 import { resolveSidebarV2Enabled } from "~/branding.logic";
 import { ensureLocalApi } from "~/localApi";
@@ -455,6 +457,16 @@ function useUpdateSettingsTarget(environmentId: EnvironmentId | null) {
           void persistServerSettings({
             environmentId,
             input: { patch: serverPatch },
+          }).then((result) => {
+            if (serverPatch.providerInstanceChanges === undefined || result._tag !== "Failure")
+              return;
+            const error = squashAtomCommandFailure(result);
+            toastManager.add({
+              type: "error",
+              title: "Could not save provider instance changes",
+              description:
+                error instanceof Error ? error.message : "Check the host connection and try again.",
+            });
           });
         }
       }
