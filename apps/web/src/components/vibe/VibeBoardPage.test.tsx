@@ -3201,4 +3201,217 @@ describe("VibeBoardPage", () => {
       container.remove();
     }
   });
+
+  defineTest.runIf(inBrowser)(
+    "renders a compact two-row mobile header across 375px-430px widths without inflated controls or overflow, while preserving desktop layout",
+    async () => {
+      const { page } = await import("vite-plus/test/browser");
+      await import("../../index.css");
+
+      const workingItem: VibeItem = {
+        ...makeItem("active-1", "working"),
+        itemType: "feature",
+        priority: "medium",
+        tags: ["ui" as VibeTag],
+      };
+      const baseSnapshot = makeSnapshot({
+        status: "running",
+        usesWorktrees: true,
+        items: [workingItem],
+      });
+      const failedRelease: VibeReleaseHistoryEntry = {
+        releaseId: "release-fail-1" as VibeReleaseHistoryEntry["releaseId"],
+        projectId: PROJECT_ID,
+        releaseVersion: "v1.2.0",
+        baseBranch: "main",
+        status: "shipped",
+        autoApproved: false,
+        itemIds: [],
+        itemTitles: [],
+        landedCommits: [],
+        createdAt: baseSnapshot.board.createdAt,
+        shippedAt: baseSnapshot.board.updatedAt,
+        deployStatus: "failed",
+        deployThreadId: null,
+        deploySummary: null,
+        deployError: "Fixture deploy failed",
+        deployStartedAt: null,
+        deployCompletedAt: null,
+        deployFailureAcknowledgedAt: null,
+      };
+      fixture.projects = [
+        {
+          environmentId: ENV_ID,
+          id: PROJECT_ID,
+          title: "Acme Monorepo Workspace With Long Name",
+          workspaceRoot: "/Users/me/acme",
+          defaultModelSelection: null,
+        },
+      ];
+      fixture.boardResult = AsyncResult.success({
+        ...baseSnapshot,
+        recentReleases: [failedRelease],
+      });
+
+      const container = document.createElement("div");
+      container.style.height = "100dvh";
+      document.body.append(container);
+      const { render, unmount } = renderBoard(container);
+
+      const visibleButtons = (root: Element) =>
+        [...root.querySelectorAll<HTMLButtonElement>("button")].filter((button) => {
+          const rect = button.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+
+      const distinctRowCenters = (elements: ReadonlyArray<Element>) => {
+        const centers: number[] = [];
+        for (const element of elements) {
+          const rect = element.getBoundingClientRect();
+          const centerY = rect.top + rect.height / 2;
+          if (!centers.some((existing) => Math.abs(existing - centerY) <= 4)) {
+            centers.push(centerY);
+          }
+        }
+        return centers.toSorted((a, b) => a - b);
+      };
+
+      try {
+        // 1. Narrow phone (375px) with Deploy failed + Filter + Models + long project name.
+        await page.viewport(375, 812);
+        await render();
+
+        const header = container.querySelector<HTMLElement>("header")!;
+        const headerRect = header.getBoundingClientRect();
+        expect(header.scrollWidth).toBeLessThanOrEqual(header.clientWidth);
+        expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(window.innerWidth);
+
+        const heading = header.querySelector<HTMLElement>("h1")!;
+        const status = header.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-badge"]',
+        )!;
+        const mobileButtons = visibleButtons(header);
+        const pauseBtn = mobileButtons.find(
+          (b) => b.getAttribute("aria-label") === "Pause Vibe board",
+        )!;
+        const newBtn = mobileButtons.find((b) => b.textContent?.trim() === "New")!;
+        const releaseBtn = mobileButtons.find((b) => b.textContent?.includes("Deploy failed"))!;
+        const filterBtn = mobileButtons.find((b) => b.textContent?.trim() === "Filter")!;
+        const modelsBtn = mobileButtons.find(
+          (b) => b.getAttribute("aria-label") === "Models and board settings",
+        )!;
+
+        // Every mobile header control stays compact (<= 30px tall, never bloated to 44px) and inside header bounds.
+        for (const el of [pauseBtn, newBtn, releaseBtn, filterBtn, modelsBtn, status]) {
+          const rect = el.getBoundingClientRect();
+          expect(rect.height).toBeLessThanOrEqual(30);
+          expect(rect.height).toBeGreaterThanOrEqual(24);
+          expect(rect.right).toBeLessThanOrEqual(headerRect.right + 0.5);
+          expect(rect.left).toBeGreaterThanOrEqual(headerRect.left - 0.5);
+        }
+
+        // Row 1 pairs identity with primary Pause + New controls on one line; long title truncates cleanly.
+        const row1Rows = distinctRowCenters([heading, pauseBtn, newBtn]);
+        expect(row1Rows).toHaveLength(1);
+        expect(heading.getBoundingClientRect().height).toBeLessThanOrEqual(24);
+
+        // Row 2 aligns status badge + Release [Deploy failed] + Filter + Models on a single second row with equal heights.
+        const row2Controls = [status, releaseBtn, filterBtn, modelsBtn];
+        const row2Rows = distinctRowCenters(row2Controls);
+        expect(row2Rows).toHaveLength(1);
+        for (const el of row2Controls) {
+          expect(
+            Math.abs(el.getBoundingClientRect().height - status.getBoundingClientRect().height),
+          ).toBeLessThanOrEqual(1);
+        }
+
+        // Total header stays strictly 2 rows and compact vertically (< 92px).
+        expect(distinctRowCenters([heading, pauseBtn, newBtn, ...row2Controls])).toHaveLength(2);
+        expect(headerRect.height).toBeLessThanOrEqual(92);
+
+        // 2. Large phone (430px) with active Deploying state + active Filter badge + untagged Auto-tag button.
+        await page.viewport(430, 932);
+        fixture.boardResult = AsyncResult.success({
+          ...baseSnapshot,
+          activeDeployCount: 1,
+          items: [workingItem, makeItem("untagged-1", "queued")],
+        });
+        await render();
+
+        await act(async () => {
+          visibleButtons(header)
+            .find((b) => b.textContent?.trim() === "Filter")!
+            .click();
+        });
+        const filterSheet = document.querySelector<HTMLElement>('[data-slot="dialog-popup"]')!;
+        await act(async () => {
+          Array.from(filterSheet.querySelectorAll<HTMLButtonElement>("button"))
+            .find((b) => b.textContent?.trim() === "ui1")!
+            .click();
+        });
+        await act(async () => {
+          Array.from(filterSheet.querySelectorAll<HTMLButtonElement>("button"))
+            .find((b) => b.textContent?.trim() === "Done")!
+            .click();
+        });
+
+        const header430 = container.querySelector<HTMLElement>("header")!;
+        expect(header430.scrollWidth).toBeLessThanOrEqual(header430.clientWidth);
+        const buttons430 = visibleButtons(header430);
+        const deployingRelease = buttons430.find((b) => b.textContent?.includes("Deploying"))!;
+        const activeFilter = buttons430.find((b) => b.textContent?.trim() === "Filter1")!;
+        const autoTagBtn = buttons430.find(
+          (b) => b.getAttribute("aria-label") === "Auto-apply tags to untagged items",
+        )!;
+        const models430 = buttons430.find(
+          (b) => b.getAttribute("aria-label") === "Models and board settings",
+        )!;
+        const status430 = header430.querySelector<HTMLElement>(
+          '[data-testid="vibe-board-status-badge"]',
+        )!;
+        expect(
+          distinctRowCenters([status430, deployingRelease, activeFilter, models430, autoTagBtn]),
+        ).toHaveLength(1);
+        expect(
+          Math.abs(
+            autoTagBtn.getBoundingClientRect().height - status430.getBoundingClientRect().height,
+          ),
+        ).toBeLessThanOrEqual(1);
+
+        // 3. Desktop (1280px with normal project title): single-row layout with status next to title and desktop controls on right.
+        fixture.projects = [
+          {
+            environmentId: ENV_ID,
+            id: PROJECT_ID,
+            title: "Acme App",
+            workspaceRoot: "/Users/me/acme",
+            defaultModelSelection: null,
+          },
+        ];
+        await page.viewport(1280, 800);
+        await render();
+        await vi.waitFor(() => {
+          const desktopButtons = visibleButtons(header430);
+          const desktopNew = desktopButtons.find((b) => b.textContent?.trim() === "New item");
+          const desktopPause = desktopButtons.find(
+            (b) => b.getAttribute("aria-label") === "Pause Vibe board",
+          );
+          expect(desktopNew).toBeDefined();
+          expect(desktopPause).toBeDefined();
+          expect(distinctRowCenters([heading, status430, desktopPause!, desktopNew!])).toHaveLength(
+            1,
+          );
+          expect(status430.getBoundingClientRect().left).toBeGreaterThan(
+            heading.getBoundingClientRect().right - 1,
+          );
+          expect(desktopNew!.getBoundingClientRect().left).toBeGreaterThan(
+            status430.getBoundingClientRect().right + 40,
+          );
+        });
+      } finally {
+        await unmount();
+        container.remove();
+      }
+    },
+  );
 });
