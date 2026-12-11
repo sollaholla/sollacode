@@ -64,12 +64,61 @@ export function normalizeVibeReleaseBranch(
   return normalizeOptionalTrimmed(baseBranch, fallbackBranch);
 }
 
+/**
+ * Canonicalizes Windows drive/UNC path separator and drive-letter casing differences
+ * (such as `D:/Repo` from Git vs `D:\Repo` from Node `realpath`) for equality and
+ * scope keys without altering POSIX paths.
+ */
+export function normalizeVibePathForCompare(value: string | null | undefined): string | null {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (trimmed.length === 0) return null;
+  if (/^[a-zA-Z]:[\\/]/u.test(trimmed)) {
+    const drive = trimmed.charAt(0).toLowerCase();
+    const rest = trimmed.slice(2).replace(/\\+/gu, "/").replace(/\/+/gu, "/");
+    const cleaned = rest.length > 1 ? rest.replace(/\/+$/u, "") : rest;
+    return `${drive}:${cleaned}`;
+  }
+  if (/^\\\\[^\\]/u.test(trimmed)) {
+    return `//${trimmed.slice(2).replace(/\\+/gu, "/").replace(/\/+/gu, "/").replace(/\/+$/u, "")}`.toLowerCase();
+  }
+  return trimmed.length > 1 ? trimmed.replace(/\/+$/u, "") : trimmed;
+}
+
+/** True when two Vibe workspace/repository paths refer to the same directory across Windows/POSIX forms. */
+export function sameVibeWorkspacePath(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  const normalizedLeft = normalizeVibePathForCompare(left);
+  const normalizedRight = normalizeVibePathForCompare(right);
+  return normalizedLeft !== null && normalizedRight !== null && normalizedLeft === normalizedRight;
+}
+
+/**
+ * True when a `merge-blocked` attention message indicates the checked-out target
+ * workspace has overlapping uncommitted local changes or untracked files that
+ * can be safely stashed via `git stash push --include-untracked`.
+ */
+export function isVibeMergeBlockedByLocalChanges(message: string | null | undefined): boolean {
+  const text = typeof message === "string" ? message : "";
+  if (text.length === 0) return false;
+  return (
+    /checked-out workspace has (?:uncommitted )?local changes/iu.test(text) ||
+    /untracked files in the checked-out workspace would be overwritten/iu.test(text) ||
+    /Entry '[^']+' not uptodate\.\s+Cannot merge\./iu.test(text) ||
+    /(?:Entry|Untracked working tree file) '[^']+' would be overwritten by merge\./iu.test(text) ||
+    /Updating '[^']+' would lose untracked files in it/iu.test(text)
+  );
+}
+
 /** Normalizes a release's workspace root, falling back to the board's deploy workspace when unset. */
 export function normalizeVibeReleaseWorkspaceRoot(
   workspaceRoot: string | null | undefined,
   fallbackWorkspaceRoot?: string | null,
 ): string | null {
-  return normalizeOptionalTrimmed(workspaceRoot, fallbackWorkspaceRoot);
+  return normalizeVibePathForCompare(
+    normalizeOptionalTrimmed(workspaceRoot, fallbackWorkspaceRoot),
+  );
 }
 
 /**

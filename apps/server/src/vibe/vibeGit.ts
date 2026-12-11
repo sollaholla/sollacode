@@ -1431,6 +1431,72 @@ export const fastForwardTargetToWorktree = Effect.fn("vibeGit.fastForwardTargetT
   },
 );
 
+export type VibeTargetStashResult =
+  | { readonly kind: "stashed"; readonly stashRef: string; readonly message: string }
+  | { readonly kind: "nothing-to-stash" }
+  | { readonly kind: "failed"; readonly detail: string };
+
+/**
+ * Safely stashes uncommitted tracked and untracked changes in the worktree that
+ * currently has `targetBranch` checked out, so a blocked Vibe merge can retry
+ * without losing local edits (`git stash list` / `git stash pop` restores them).
+ */
+export const stashCheckedOutTargetChanges = Effect.fn("vibeGit.stashCheckedOutTargetChanges")(
+  function* (
+    git: VibeGitRunner,
+    input: {
+      readonly root: string;
+      readonly targetBranch: string;
+      readonly title: string;
+    },
+  ): Effect.fn.Return<VibeTargetStashResult, VibeGitError> {
+    const list = yield* git.run(input.root, ["worktree", "list", "--porcelain"]);
+    if (list.exitCode !== 0) {
+      return {
+        kind: "failed",
+        detail: `Could not list repository worktrees: ${brief(list)}`,
+      };
+    }
+    const baseRef = `refs/heads/${input.targetBranch}`;
+    const checkout = parseWorktreeList(list.stdout).find((entry) => entry.branch === baseRef);
+    if (!checkout) {
+      return { kind: "nothing-to-stash" };
+    }
+    const status = yield* git.run(checkout.path, [
+      "status",
+      "--porcelain=v1",
+      "--untracked-files=normal",
+    ]);
+    if (status.exitCode !== 0) {
+      return {
+        kind: "failed",
+        detail: `Could not inspect target checkout status: ${brief(status)}`,
+      };
+    }
+    if (status.stdout.trim().length === 0) {
+      return { kind: "nothing-to-stash" };
+    }
+    const label = input.title.replace(/\s+/gu, " ").trim().slice(0, 96);
+    const message = `vibe: saved local changes before merging ${label || "item"}`;
+    const stashed = yield* git.run(checkout.path, [
+      "stash",
+      "push",
+      "--include-untracked",
+      "--message",
+      message,
+    ]);
+    if (stashed.exitCode !== 0) {
+      return {
+        kind: "failed",
+        detail: `Could not stash local changes in ${input.targetBranch}: ${brief(stashed)}`,
+      };
+    }
+    const refResult = yield* git.run(checkout.path, ["rev-parse", "--short", "stash@{0}"]);
+    const stashRef = refResult.exitCode === 0 ? firstLine(refResult.stdout) : "stash@{0}";
+    return { kind: "stashed", stashRef: stashRef || "stash@{0}", message };
+  },
+);
+
 /**
  * Lands a passed item on its target branch in one step (used when autoReleaseReview is off).
  */

@@ -641,6 +641,18 @@ export type VibeBoardRef = typeof VibeBoardRef.Type;
 export const VibeItemRef = Schema.Struct({ itemId: VibeItemId });
 export type VibeItemRef = typeof VibeItemRef.Type;
 
+export const VibeItemRetryInput = Schema.Struct({
+  itemId: VibeItemId,
+  /**
+   * When true on a `merge-blocked` item whose target checkout has overlapping
+   * uncommitted local changes or untracked files, safely runs
+   * `git stash push --include-untracked` on the target checkout before retrying
+   * the merge.
+   */
+  stashTargetChanges: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeItemRetryInput = typeof VibeItemRetryInput.Type;
+
 export const VibeReviewerEditRef = Schema.Struct({
   itemId: VibeItemId,
   pauseId: TrimmedNonEmptyString,
