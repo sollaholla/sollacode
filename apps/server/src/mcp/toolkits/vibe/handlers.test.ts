@@ -469,6 +469,28 @@ it.effect(
               deployError: null,
               deployStartedAt: null,
               deployCompletedAt: null,
+              deployFailureAcknowledgedAt: null,
+            }),
+          acknowledgeDeployFailure: (input) =>
+            Effect.succeed({
+              releaseId: input.releaseId,
+              projectId,
+              baseBranch: "main",
+              releaseVersion: "v1.0.0" as never,
+              status: "shipped" as const,
+              autoApproved: false,
+              itemIds: [],
+              itemTitles: [],
+              landedCommits: [],
+              createdAt: "2026-12-10T00:00:00.000Z",
+              shippedAt: "2026-12-10T00:05:00.000Z",
+              deployStatus: "failed" as const,
+              deployThreadId: input.deployThreadId,
+              deploySummary: null,
+              deployError: null,
+              deployStartedAt: null,
+              deployCompletedAt: input.deployCompletedAt,
+              deployFailureAcknowledgedAt: "2026-12-10T00:10:00.000Z",
             }),
         }),
       );
@@ -518,5 +540,19 @@ it.effect(
       }).pipe(Effect.provide(layer));
       assert.strictEqual(deployed.action, "deploy_release");
       assert.strictEqual(deployed.release?.deployStatus, "queued");
+
+      const acknowledged = yield* handleVibeBoard({
+        action: "acknowledge_deploy_failure",
+        releaseId: "rel-1" as never,
+        deployCompletedAt: "2026-12-10T00:09:00.000Z",
+        deployThreadId: ThreadId.make("vibe-deploy:rel-1:attempt"),
+      }).pipe(Effect.provide(layer));
+      assert.strictEqual(acknowledged.release?.deployStatus, "failed");
+      assert.strictEqual(acknowledged.release?.deployCompletedAt, "2026-12-10T00:09:00.000Z");
+      assert.strictEqual(acknowledged.release?.deployThreadId, "vibe-deploy:rel-1:attempt");
+      assert.strictEqual(
+        acknowledged.release?.deployFailureAcknowledgedAt,
+        "2026-12-10T00:10:00.000Z",
+      );
     }),
 );

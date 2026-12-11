@@ -52,7 +52,11 @@ import {
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
-import { lowestVibeGrade, vibeColumnForStatus } from "@t3tools/shared/vibe";
+import {
+  hasUnacknowledgedDeployFailure,
+  lowestVibeGrade,
+  vibeColumnForStatus,
+} from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -1961,7 +1965,7 @@ export function VibeBoardPage({
     [recentReleases],
   );
   const failedDeployCount = useMemo(
-    () => recentReleases.filter((entry) => entry.deployStatus === "failed").length,
+    () => recentReleases.filter(hasUnacknowledgedDeployFailure).length,
     [recentReleases],
   );
   const openReleaseDialog = (

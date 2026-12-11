@@ -7,3 +7,7 @@ Tap a column tab to see its items, or tap a card to open the full item. Long bra
 Tap **Filter** to narrow the board by type, priority, or custom tag. The pencil beside a label opens its editor. Saving a new name for an active custom tag keeps that filter selected. Close the editor to return to the filter sheet.
 
 The sliders button in the board toolbar opens **Models and board settings**. Its label shows the concurrent-agent limit and target grade, and its badge counts roles with unapplied changes.
+
+## Acknowledge a failed deploy
+
+Open **Release**, choose **Deploy** or **History**, and select **Acknowledge** on the failed release. This clears its alert for everyone viewing the board and keeps the error, summary, timestamps, and deploy chat in the release entry. Use **Retry Deploy** to run it again. If the retry fails, Vibe shows a new alert.

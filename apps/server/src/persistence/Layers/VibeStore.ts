@@ -115,6 +115,7 @@ const ReleaseDbRow = Schema.Struct({
   deployError: NullableString,
   deployStartedAt: Schema.NullOr(IsoDateTime),
   deployCompletedAt: Schema.NullOr(IsoDateTime),
+  deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime),
   deployPromptMessageId: Schema.NullOr(MessageId),
   deployPromptDispatchedAt: Schema.NullOr(IsoDateTime),
   deployPromptAttempts: NonNegativeInt,
@@ -140,6 +141,7 @@ const toReleaseRecord = (row: ReleaseDbRow): VibeReleaseRecord => ({
   deployError: nonEmptyOrNull(row.deployError),
   deployStartedAt: row.deployStartedAt,
   deployCompletedAt: row.deployCompletedAt,
+  deployFailureAcknowledgedAt: row.deployFailureAcknowledgedAt,
   deployPromptMessageId: row.deployPromptMessageId,
   deployPromptDispatchedAt: row.deployPromptDispatchedAt,
   deployPromptAttempts: row.deployPromptAttempts,
@@ -419,6 +421,7 @@ const RELEASE_COLUMNS = `
   deploy_error AS "deployError",
   deploy_started_at AS "deployStartedAt",
   deploy_completed_at AS "deployCompletedAt",
+  deploy_failure_acknowledged_at AS "deployFailureAcknowledgedAt",
   deploy_prompt_message_id AS "deployPromptMessageId",
   deploy_prompt_dispatched_at AS "deployPromptDispatchedAt",
   deploy_prompt_attempts AS "deployPromptAttempts",
@@ -965,7 +968,7 @@ const makeVibeStore = Effect.gen(function* () {
         deploy_completed_at AS "deployCompletedAt",
         created_at AS "createdAt"
       FROM vibe_releases
-      WHERE deploy_status = 'failed'
+      WHERE deploy_status = 'failed' AND deploy_failure_acknowledged_at IS NULL
       ORDER BY COALESCE(deploy_completed_at, created_at) DESC
     `,
   });
@@ -1341,7 +1344,8 @@ const makeVibeStore = Effect.gen(function* () {
           release_id, project_id, base_branch, release_version, status, auto_approved,
           item_ids_json, item_titles_json, landed_commits_json, created_at, shipped_at,
           deploy_status, deploy_thread_id, deploy_summary, deploy_error,
-          deploy_started_at, deploy_completed_at, deploy_prompt_message_id,
+          deploy_started_at, deploy_completed_at, deploy_failure_acknowledged_at,
+          deploy_prompt_message_id,
           deploy_prompt_dispatched_at, deploy_prompt_attempts, deploy_nudged_at
         ) VALUES (
           ${release.releaseId}, ${release.projectId}, ${release.baseBranch},
@@ -1351,6 +1355,7 @@ const makeVibeStore = Effect.gen(function* () {
           ${release.deployStatus ?? null}, ${release.deployThreadId ?? null},
           ${release.deploySummary ?? null}, ${release.deployError ?? null},
           ${release.deployStartedAt ?? null}, ${release.deployCompletedAt ?? null},
+          ${release.deployFailureAcknowledgedAt ?? null},
           ${release.deployPromptMessageId ?? null}, ${release.deployPromptDispatchedAt ?? null},
           ${release.deployPromptAttempts ?? 0}, ${release.deployNudgedAt ?? null}
         )
@@ -1372,6 +1377,7 @@ const makeVibeStore = Effect.gen(function* () {
           deploy_error = ${release.deployError ?? null},
           deploy_started_at = ${release.deployStartedAt ?? null},
           deploy_completed_at = ${release.deployCompletedAt ?? null},
+          deploy_failure_acknowledged_at = ${release.deployFailureAcknowledgedAt ?? null},
           deploy_prompt_message_id = ${release.deployPromptMessageId ?? null},
           deploy_prompt_dispatched_at = ${release.deployPromptDispatchedAt ?? null},
           deploy_prompt_attempts = ${release.deployPromptAttempts ?? 0},

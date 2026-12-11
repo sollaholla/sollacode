@@ -6,7 +6,14 @@ import {
   type VibeDisciplineGrade,
   type VibeGrade,
   type VibeItemStatus,
+  type VibeReleaseHistoryEntry,
 } from "@t3tools/contracts";
+
+export function hasUnacknowledgedDeployFailure(
+  entry: Pick<VibeReleaseHistoryEntry, "deployStatus" | "deployFailureAcknowledgedAt">,
+): boolean {
+  return entry.deployStatus === "failed" && entry.deployFailureAcknowledgedAt == null;
+}
 
 /** Rank of a grade: 0 is the best (`A+`). */
 export function vibeGradeRank(grade: VibeGrade): number {

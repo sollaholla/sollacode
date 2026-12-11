@@ -328,7 +328,7 @@ describe("VibeBoardPage", () => {
         makeItem("untagged", "queued"),
       ],
     });
-    fixture.boardResult = AsyncResult.success({
+    const failedSnapshot = {
       ...snapshot,
       usesWorktrees: true,
       board: {
@@ -354,9 +354,17 @@ describe("VibeBoardPage", () => {
           deployError: "Fixture deploy failed",
           deployStartedAt: null,
           deployCompletedAt: null,
+          deployFailureAcknowledgedAt: null,
         } satisfies VibeReleaseHistoryEntry,
       ],
-    } satisfies VibeBoardSnapshot);
+    } satisfies VibeBoardSnapshot;
+    const firstFailure = failedSnapshot.recentReleases[0]!;
+    const secondFailure = {
+      ...firstFailure,
+      releaseId: "release-2" as VibeReleaseHistoryEntry["releaseId"],
+    };
+    failedSnapshot.recentReleases.push(secondFailure);
+    fixture.boardResult = AsyncResult.success(failedSnapshot);
 
     const container = document.createElement("div");
     document.body.append(container);
@@ -409,6 +417,29 @@ describe("VibeBoardPage", () => {
 
       await act(async () => findButton("ReleaseDeploy failed").click());
       expect(container.querySelector('[data-testid="release-tab"]')?.textContent).toBe("deploy");
+      const releaseAlertButtons = () =>
+        [...container.querySelectorAll("button")].filter((button) =>
+          button.textContent?.includes("Deploy failed"),
+        );
+      expect(releaseAlertButtons()).toHaveLength(2);
+
+      const acknowledge = (entry: VibeReleaseHistoryEntry) => ({
+        ...entry,
+        deployFailureAcknowledgedAt: "2026-12-10T10:08:00.000Z",
+      });
+      fixture.boardResult = AsyncResult.success({
+        ...failedSnapshot,
+        recentReleases: [acknowledge(firstFailure), secondFailure],
+      });
+      await render();
+      expect(releaseAlertButtons()).toHaveLength(2);
+
+      fixture.boardResult = AsyncResult.success({
+        ...failedSnapshot,
+        recentReleases: [acknowledge(firstFailure), acknowledge(secondFailure)],
+      });
+      await render();
+      expect(releaseAlertButtons()).toHaveLength(0);
     } finally {
       await unmount();
       container.remove();

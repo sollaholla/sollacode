@@ -21,7 +21,11 @@ import {
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
-import { hasVibeDeployConfig, validateVibeDeployWorkflowPath } from "@t3tools/shared/vibe";
+import {
+  hasUnacknowledgedDeployFailure,
+  hasVibeDeployConfig,
+  validateVibeDeployWorkflowPath,
+} from "@t3tools/shared/vibe";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
 import {
@@ -592,6 +596,13 @@ function deployStatusBadge(
         icon: "check",
       };
     case "failed":
+      if (!hasUnacknowledgedDeployFailure(entry)) {
+        return {
+          label: "Failure acknowledged",
+          className: "bg-muted text-muted-foreground",
+          icon: "check",
+        };
+      }
       return {
         label: "Deploy failed",
         className: "bg-rose-500/15 text-rose-700 dark:text-rose-300",
@@ -616,12 +627,14 @@ function ReleaseHistoryRow({
   busy,
   onInspectItem,
   onDeployRelease,
+  onAcknowledgeDeployFailure,
   onOpenThread,
 }: {
   readonly entry: VibeReleaseHistoryEntry;
   readonly deployConfigured: boolean;
   readonly busy: boolean;
   readonly onInspectItem?: ((itemId: VibeItemId) => void) | undefined;
+  readonly onAcknowledgeDeployFailure: (entry: VibeReleaseHistoryEntry) => void;
   readonly onDeployRelease?: ((releaseId: VibeReleaseId) => void) | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
@@ -636,6 +649,7 @@ function ReleaseHistoryRow({
     [entry.deployCompletedAt],
   );
 
+  const unacknowledgedFailure = hasUnacknowledgedDeployFailure(entry);
   const deployBadge = deployStatusBadge(entry, deployConfigured);
   const canTriggerDeploy =
     entry.status === "shipped" &&
@@ -761,7 +775,14 @@ function ReleaseHistoryRow({
       ) : null}
 
       {entry.deployError ? (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-800 dark:text-rose-200">
+        <div
+          className={cn(
+            "rounded-lg border px-2.5 py-1.5 text-[11px] wrap-anywhere",
+            unacknowledgedFailure
+              ? "border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-200"
+              : "border-border/70 bg-muted/35 text-muted-foreground",
+          )}
+        >
           {entry.deployError}
         </div>
       ) : null}
@@ -779,7 +800,7 @@ function ReleaseHistoryRow({
         </div>
       ) : null}
 
-      {canTriggerDeploy || (entry.deployThreadId && onOpenThread) ? (
+      {unacknowledgedFailure || canTriggerDeploy || (entry.deployThreadId && onOpenThread) ? (
         <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-border/50 pt-2">
           {entry.deployThreadId && onOpenThread ? (
             <Button
@@ -790,6 +811,18 @@ function ReleaseHistoryRow({
             >
               <ExternalLinkIcon className="size-3" />
               Open Deploy chat
+            </Button>
+          ) : null}
+          {unacknowledgedFailure ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              className="max-md:min-h-11"
+              disabled={busy}
+              onClick={() => onAcknowledgeDeployFailure(entry)}
+            >
+              Acknowledge
             </Button>
           ) : null}
           {canTriggerDeploy ? (
@@ -883,6 +916,9 @@ export function VibeReleaseDialog({
   const rejectReleaseItem = useAtomCommand(vibeEnvironment.rejectReleaseItem, {
     reportFailure: false,
   });
+  const acknowledgeDeployFailure = useAtomCommand(vibeEnvironment.acknowledgeDeployFailure, {
+    reportFailure: false,
+  });
   const deployRelease = useAtomCommand(vibeEnvironment.deployRelease, { reportFailure: false });
 
   const [tab, setTab] = useState<"current" | "deploy" | "history">(initialTab ?? "current");
@@ -969,9 +1005,7 @@ export function VibeReleaseDialog({
   const activeDeployCount = recentReleases.filter(
     (entry) => entry.deployStatus === "queued" || entry.deployStatus === "running",
   ).length;
-  const failedDeployCount = recentReleases.filter(
-    (entry) => entry.deployStatus === "failed",
-  ).length;
+  const failedDeployCount = recentReleases.filter(hasUnacknowledgedDeployFailure).length;
   const shippedReleases = recentReleases.filter((entry) => entry.status === "shipped");
 
   const effectiveReleaseSelection = releaseModelSelection ?? fallbackReleaseSelection ?? null;
@@ -1391,6 +1425,31 @@ export function VibeReleaseDialog({
       event.preventDefault();
       setTab(nextTab);
       tabButtonRefs.current[nextTab]?.focus();
+    }
+  };
+
+  const handleAcknowledgeDeployFailure = async (entry: VibeReleaseHistoryEntry) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await acknowledgeDeployFailure({
+        environmentId,
+        input: {
+          releaseId: entry.releaseId,
+          deployCompletedAt: entry.deployCompletedAt,
+          deployThreadId: entry.deployThreadId,
+        },
+      });
+      if (result._tag === "Failure") {
+        const failure = squashAtomCommandFailure(result);
+        toastManager.add({
+          type: "error",
+          title: "Could not acknowledge deploy failure",
+          description: failure instanceof Error ? failure.message : String(failure),
+        });
+      }
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -1967,6 +2026,9 @@ export function VibeReleaseDialog({
                             : undefined
                         }
                         onDeployRelease={(releaseId) => void handleDeployRelease(releaseId)}
+                        onAcknowledgeDeployFailure={(entry) =>
+                          void handleAcknowledgeDeployFailure(entry)
+                        }
                         onOpenThread={
                           onOpenThread
                             ? (threadId) => {
@@ -2014,6 +2076,9 @@ export function VibeReleaseDialog({
                         : undefined
                     }
                     onDeployRelease={(releaseId) => void handleDeployRelease(releaseId)}
+                    onAcknowledgeDeployFailure={(entry) =>
+                      void handleAcknowledgeDeployFailure(entry)
+                    }
                     onOpenThread={
                       onOpenThread
                         ? (threadId) => {

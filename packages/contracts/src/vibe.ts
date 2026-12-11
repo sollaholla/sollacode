@@ -369,6 +369,10 @@ export const VibeReleaseHistoryEntry = Schema.Struct({
   deployCompletedAt: Schema.NullOr(IsoDateTime).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** When the current failed deploy was acknowledged, if it has been. */
+  deployFailureAcknowledgedAt: Schema.NullOr(IsoDateTime).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type VibeReleaseHistoryEntry = typeof VibeReleaseHistoryEntry.Type;
 
@@ -728,6 +732,15 @@ export const VibeReleaseDeployInput = Schema.Struct({
   releaseId: VibeReleaseId,
 });
 export type VibeReleaseDeployInput = typeof VibeReleaseDeployInput.Type;
+
+export const VibeReleaseAcknowledgeDeployFailureInput = Schema.Struct({
+  releaseId: VibeReleaseId,
+  /** Identify the failed attempt shown to the caller. */
+  deployCompletedAt: Schema.NullOr(IsoDateTime),
+  deployThreadId: Schema.NullOr(ThreadId),
+});
+export type VibeReleaseAcknowledgeDeployFailureInput =
+  typeof VibeReleaseAcknowledgeDeployFailureInput.Type;
 
 // ---------------------------------------------------------------------------
 // Errors

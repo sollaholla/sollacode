@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const fixture = vi.hoisted(() => ({
   previewAtom: { _tag: "vibe-release-preview" },
   previewResult: null as unknown,
+  acknowledgeCommand: vi.fn(async () => ({ _tag: "Success" })),
   noopCommand: vi.fn(async () => ({ _tag: "Success" })),
   lastChatMarkdownProps: null as Record<string, unknown> | null,
 }));
@@ -41,11 +42,13 @@ vi.mock("../../state/vibe", () => ({
     rejectReleaseItem: { _tag: "rejectReleaseItem" },
     updateBoard: { _tag: "updateBoard" },
     deployRelease: { _tag: "deployRelease" },
+    acknowledgeDeployFailure: { _tag: "acknowledgeDeployFailure" },
   },
 }));
 
 vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => fixture.noopCommand,
+  useAtomCommand: (command: { _tag?: string } | undefined) =>
+    command?._tag === "acknowledgeDeployFailure" ? fixture.acknowledgeCommand : fixture.noopCommand,
 }));
 
 vi.mock("../ChatMarkdown", async (importOriginal) => {
@@ -205,14 +208,15 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       deployError: "Timeout reaching staging",
       deployStartedAt: "2026-12-10T10:06:00.000Z",
       deployCompletedAt: "2026-12-10T10:07:00.000Z",
+      deployFailureAcknowledgedAt: null,
     };
     const onOpenThread = vi.fn();
 
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
-    try {
-      await act(async () => {
+    const render = (entry: VibeReleaseHistoryEntry) =>
+      act(async () => {
         root.render(
           <TooltipProvider>
             <VibeReleaseDialog
@@ -226,12 +230,15 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
               deployMode="manual"
               deployWorkflowFiles={[".github/workflows/deploy.yml" as VibeDeployWorkflowFile]}
               deployPrompt="Run production smoke check."
-              recentReleases={[shippedRelease]}
+              recentReleases={[entry]}
               onOpenThread={onOpenThread}
             />
           </TooltipProvider>,
         );
       });
+
+    try {
+      await render(shippedRelease);
 
       const deployTab = Array.from(
         document.body.querySelectorAll<HTMLButtonElement>("[role='tab']"),
@@ -342,6 +349,44 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
         },
       });
 
+      // Acknowledgment uses the displayed attempt. The live board update clears the alert.
+      const findAction = (label: string) =>
+        Array.from(document.body.querySelectorAll("button")).find(
+          (button) => button.textContent?.trim() === label,
+        );
+      expect(deployTab?.textContent).toBe("Deploy1");
+      expect(document.body.textContent).toContain("Deploy failed");
+      await act(async () => findAction("Acknowledge")!.click());
+      expect(fixture.acknowledgeCommand).toHaveBeenCalledExactlyOnceWith({
+        environmentId: ENV_ID,
+        input: {
+          releaseId: shippedRelease.releaseId,
+          deployCompletedAt: shippedRelease.deployCompletedAt,
+          deployThreadId: shippedRelease.deployThreadId,
+        },
+      });
+      await render({
+        ...shippedRelease,
+        deployFailureAcknowledgedAt: "2026-12-10T10:08:00.000Z",
+      });
+      expect(deployTab?.textContent).not.toBe("Deploy1");
+      expect(document.body.textContent).not.toContain("Deploy failed");
+      expect(document.body.textContent).toContain("Failure acknowledged");
+      expect(document.body.textContent).toContain("Smoke check failed");
+      const error = [...document.querySelectorAll("div")].find(
+        (node) => node.textContent === "Timeout reaching staging",
+      );
+      expect(error?.className).toContain("text-muted-foreground");
+      expect(findAction("Acknowledge")).toBeUndefined();
+
+      await act(async () =>
+        [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+          .find((button) => button.textContent?.includes("History"))!
+          .click(),
+      );
+      expect(document.body.textContent).toContain("Failure acknowledged");
+      expect(document.body.textContent).toContain("Deploy started");
+
       // Retry Deploy triggers deployRelease and Open Deploy chat invokes onOpenThread.
       fixture.noopCommand.mockClear();
       const retryButton = Array.from(
@@ -391,6 +436,7 @@ describe("VibeReleaseDialog Reviewer verdict Markdown", () => {
       deployError: null,
       deployStartedAt: null,
       deployCompletedAt: null,
+      deployFailureAcknowledgedAt: null,
     };
 
     const assertNoMobileZoomOrClipping = (

@@ -553,6 +553,26 @@ export const handleVibeBoard = Effect.fn("VibeBoardToolkit.manage")(function* (
         release,
       };
     }
+    case "acknowledge_deploy_failure": {
+      if (input.releaseId == null || input.deployCompletedAt === undefined) {
+        return yield* new VibeToolError({
+          threadId,
+          detail: "releaseId and deployCompletedAt are required for acknowledge_deploy_failure.",
+        });
+      }
+      const release = yield* boards
+        .acknowledgeDeployFailure({
+          releaseId: input.releaseId,
+          deployCompletedAt: input.deployCompletedAt,
+          deployThreadId: input.deployThreadId ?? null,
+        })
+        .pipe(Effect.mapError(mapErr));
+      return {
+        action: input.action,
+        detail: `Acknowledged the deploy failure for release ${release.releaseVersion ?? release.releaseId}.`,
+        release,
+      };
+    }
     case "auto_tag": {
       const projectId = yield* resolveBoardProjectId(threadId, input.projectId);
       const result = yield* boards

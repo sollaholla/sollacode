@@ -115,6 +115,11 @@ export function createVibeEnvironmentAtoms<R, E>(
       tag: WS_METHODS.vibeReleaseReject,
       scheduler: mutationScheduler,
     }),
+    acknowledgeDeployFailure: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:vibe:release-acknowledge-deploy-failure",
+      tag: WS_METHODS.vibeReleaseAcknowledgeDeployFailure,
+      scheduler: mutationScheduler,
+    }),
     deployRelease: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:vibe:release-deploy",
       tag: WS_METHODS.vibeReleaseDeploy,

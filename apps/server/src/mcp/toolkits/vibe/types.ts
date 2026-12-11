@@ -1,4 +1,5 @@
 import {
+  IsoDateTime,
   ProjectId,
   ThreadId,
   VIBE_DEPLOY_PROMPT_MAX_LENGTH,
@@ -156,6 +157,7 @@ export const VibeBoardToolAction = Schema.Literals([
   "ship_release",
   "reject_release",
   "deploy_release",
+  "acknowledge_deploy_failure",
   "auto_tag",
   "rename_tag",
 ]);
@@ -164,7 +166,7 @@ export type VibeBoardToolAction = typeof VibeBoardToolAction.Type;
 export const VibeBoardToolInput = Schema.Struct({
   action: VibeBoardToolAction.annotate({
     description:
-      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'manual'|'auto', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
+      "Operation on the Vibe board. Read: get_board, list_boards, provider_usage (live account headroom, reset times, and models/efforts), preview_release (inspect staged ready-to-release items, commits, and diffs). Items: create_item, update_item, move_item (reorder queued or pull active back to queue), delete_item, retry_item, requeue_item, start_item (manually start a queued item when autoDequeue is off), accept_item (accept a reviewed state as-is, resetting worktree to that reviewed commit), auto_tag, rename_tag. Board & releases (use only when asked to manage the board/releases externally): update_board (run/pause, concurrency, targetGrade, autoDequeue, releaseApproval 'manual'|'auto', builderModel/advisorModel/reviewerModel), ship_release (approve & land staged items), reject_release (send a staged item back with feedback), deploy_release (deploy or retry), acknowledge_deploy_failure (clear the alert for the current failed attempt). Vibe worker threads may only call list_boards, get_board, or create_item (for separate follow-up bugs).",
   }),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).annotate({
     description: "Target project id. Omit to use the calling chat's current project.",
@@ -182,7 +184,15 @@ export const VibeBoardToolInput = Schema.Struct({
       "For ship_release: optional subset of staged ready-to-release item ids to ship. Omit to ship all staged items.",
   }),
   releaseId: Schema.optional(Schema.NullOr(VibeReleaseId)).annotate({
-    description: "For deploy_release: target shipped release id to deploy or retry deploying.",
+    description: "Target release id for deploy_release or acknowledge_deploy_failure.",
+  }),
+  deployCompletedAt: Schema.optional(Schema.NullOr(IsoDateTime)).annotate({
+    description:
+      "For acknowledge_deploy_failure: deployCompletedAt from the failed release in get_board. Pass null if the release has no completion time.",
+  }),
+  deployThreadId: Schema.optional(Schema.NullOr(ThreadId)).annotate({
+    description:
+      "For acknowledge_deploy_failure: deployThreadId from the failed release in get_board, if any.",
   }),
   beforeItemId: Schema.optional(Schema.NullOr(VibeItemId)).annotate({
     description:
