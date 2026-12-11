@@ -244,6 +244,17 @@ export const VibeBoard = Schema.Struct({
 });
 export type VibeBoard = typeof VibeBoard.Type;
 
+export const VibeDeployRecovery = Schema.Struct({
+  releaseId: VibeReleaseId,
+  targetBranch: Schema.NullOr(Schema.String),
+  deployThreadId: Schema.NullOr(ThreadId),
+  failedAt: IsoDateTime,
+  /** A person must decide whether to retry the recovery or handle the deploy separately. */
+  manual: Schema.Boolean,
+  capacityHold: Schema.optionalKey(Schema.Boolean),
+});
+export type VibeDeployRecovery = typeof VibeDeployRecovery.Type;
+
 export const VibeItem = Schema.Struct({
   itemId: VibeItemId,
   projectId: ProjectId,
@@ -282,6 +293,7 @@ export const VibeItem = Schema.Struct({
   ),
   /** True when the Release Agent sent this item back as a priority merge fix. */
   mergePriority: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  deployRecovery: Schema.optionalKey(VibeDeployRecovery),
   itemType: Schema.optionalKey(Schema.NullOr(VibeItemType)),
   priority: Schema.optionalKey(Schema.NullOr(VibeItemPriority)),
   tags: Schema.optionalKey(Schema.Array(VibeTag)),
@@ -375,6 +387,7 @@ export type VibeReleaseHistoryEntry = typeof VibeReleaseHistoryEntry.Type;
 export const VibeBoardSnapshot = Schema.Struct({
   board: VibeBoard,
   items: Schema.Array(VibeItem),
+  pendingInterrupts: Schema.optionalKey(Schema.Boolean),
   /** The newest notes of each item, at most `VIBE_SNAPSHOT_NOTES_PER_ITEM` per item, oldest first. */
   notes: Schema.Array(VibeNote),
   reviews: Schema.Array(VibeReview),

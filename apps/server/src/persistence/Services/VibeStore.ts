@@ -1,5 +1,6 @@
 import {
   IsoDateTime,
+  type CommandId,
   type ModelSelection,
   MessageId,
   NonNegativeInt,
@@ -13,6 +14,7 @@ import {
   VibeReleaseHistoryEntry,
   VibeReview,
   type VibeItemId,
+  type VibeItemStatus,
   type VibeReleaseId,
   type VibeReviewId,
 } from "@t3tools/contracts";
@@ -134,6 +136,13 @@ export interface VibeImageRow {
   readonly createdAt: string;
 }
 
+export interface VibePendingInterrupt {
+  readonly projectId: ProjectId;
+  readonly threadId: ThreadId;
+  readonly commandId: CommandId;
+  readonly requestedAt: string | null;
+}
+
 export interface VibeStoreShape {
   readonly withTransaction: <A>(
     effect: Effect.Effect<A, ProjectionRepositoryError>,
@@ -165,6 +174,34 @@ export interface VibeStoreShape {
     ReadonlyArray<VibeItemRecord>,
     ProjectionRepositoryError
   >;
+  readonly countActiveItems: (
+    projectId: ProjectId,
+  ) => Effect.Effect<number, ProjectionRepositoryError>;
+  readonly activationBlocker: (
+    projectId: ProjectId,
+  ) => Effect.Effect<
+    { readonly itemId: VibeItemId; readonly status: VibeItemStatus } | null,
+    ProjectionRepositoryError
+  >;
+  readonly listProjectItemsByStatus: (
+    projectId: ProjectId,
+    statuses: ReadonlyArray<VibeItemStatus>,
+  ) => Effect.Effect<ReadonlyArray<VibeItemRecord>, ProjectionRepositoryError>;
+  readonly nextQueuedItemId: (
+    projectId: ProjectId,
+  ) => Effect.Effect<VibeItemId | null, ProjectionRepositoryError>;
+  readonly hasPendingInterrupts: (
+    projectId: ProjectId,
+  ) => Effect.Effect<boolean, ProjectionRepositoryError>;
+  readonly listPendingInterrupts: (
+    projectId?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<VibePendingInterrupt>, ProjectionRepositoryError>;
+  readonly savePendingInterrupt: (
+    entry: VibePendingInterrupt,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
+  readonly deletePendingInterrupt: (
+    entry: VibePendingInterrupt,
+  ) => Effect.Effect<void, ProjectionRepositoryError>;
   /** Items that reached done on any board, used to ensure their chats are settled. */
   readonly listDoneItems: () => Effect.Effect<
     ReadonlyArray<VibeItemRecord>,

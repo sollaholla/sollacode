@@ -52,7 +52,12 @@ import {
 } from "@t3tools/contracts";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
-import { lowestVibeGrade, vibeColumnForStatus } from "@t3tools/shared/vibe";
+import {
+  lowestVibeGrade,
+  vibeActivationBlocker,
+  vibeCanActivate,
+  vibeColumnForStatus,
+} from "@t3tools/shared/vibe";
 import { Link, useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -716,6 +721,7 @@ function VibeItemCard({
   selected,
   onSelect,
   onStart,
+  startDisabled,
   dragHandleProps,
   dragHandleLabel,
   mobileActions,
@@ -727,6 +733,7 @@ function VibeItemCard({
   readonly selected: boolean;
   readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly onStart?: (() => void) | undefined;
+  readonly startDisabled?: boolean | undefined;
   readonly dragHandleProps?: Record<string, unknown> | undefined;
   readonly dragHandleLabel?: string;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
@@ -929,6 +936,7 @@ function VibeItemCard({
           size="xs"
           variant="outline"
           aria-label={`Start ${item.title}`}
+          disabled={startDisabled}
           className="h-6 max-md:min-h-11 pointer-coarse:min-h-11 shrink-0 self-start border-sky-500/40 bg-sky-500/10 px-2 text-[11px] text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
           onClick={(event) => {
             event.stopPropagation();
@@ -951,6 +959,7 @@ function SortableQueuedCard({
   selected,
   onSelect,
   onStart,
+  startDisabled,
   mobileActions,
 }: {
   readonly item: VibeItem;
@@ -960,6 +969,7 @@ function SortableQueuedCard({
   readonly selected: boolean;
   readonly onSelect: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   readonly onStart?: (() => void) | undefined;
+  readonly startDisabled?: boolean | undefined;
   readonly mobileActions?: ReadonlyArray<MobileCardAction> | undefined;
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
@@ -980,6 +990,7 @@ function SortableQueuedCard({
         selected={selected}
         onSelect={onSelect}
         onStart={onStart}
+        startDisabled={startDisabled}
         dragHandleProps={{ ...attributes, ...listeners }}
         dragHandleLabel={`Reorder ${item.title}`}
         mobileActions={mobileActions}
@@ -1048,7 +1059,10 @@ function InProgressDropColumn({
   readonly header: ReactNode;
   readonly children: ReactNode;
 }) {
-  const { isOver, setNodeRef } = useDroppable({ id: IN_PROGRESS_DROPPABLE_ID });
+  const { isOver, setNodeRef } = useDroppable({
+    id: IN_PROGRESS_DROPPABLE_ID,
+    disabled: !draggingQueuedItem,
+  });
   return (
     <div
       ref={setNodeRef}
@@ -1883,7 +1897,19 @@ export function VibeBoardPage({
   );
   const isSchedulerEnabled = displayStatus.isSchedulerEnabled;
   const autoDequeue = board?.autoDequeue !== false;
+  const blocker = useMemo(() => vibeActivationBlocker(snapshot?.items ?? []), [snapshot?.items]);
+  const pendingInterrupts = snapshot?.pendingInterrupts === true;
+  const heldByBlocker = (item: VibeItem) =>
+    !vibeCanActivate({ blockerId: blocker?.itemId ?? null, pendingInterrupts }, item.itemId);
+  const queueHoldMessage = pendingInterrupts
+    ? "Waiting for the interrupted chats to stop."
+    : blocker?.status === "needs-you"
+      ? "The blocker needs your input."
+      : blocker?.status === "queued" && !autoDequeue
+        ? "Start the blocker manually to continue."
+        : "Other items will wait for the blocker to finish.";
   const handleStartQueuedItem = async (item: VibeItem) => {
+    if (heldByBlocker(item)) return;
     const result = await startItem({
       environmentId,
       input: { itemId: item.itemId },
@@ -2428,6 +2454,28 @@ export function VibeBoardPage({
             </div>
           ) : null}
         </header>
+
+        {blocker || pendingInterrupts ? (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs">
+            <div role="status" aria-label="Queue hold" className="min-w-0 space-y-0.5">
+              <div className="font-semibold">
+                {blocker ? `Queue held for ${blocker.title}` : "Queue held while chats stop"}
+              </div>
+              <div className="text-muted-foreground">{queueHoldMessage}</div>
+            </div>
+            {blocker ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="shrink-0 max-md:min-h-11 pointer-coarse:min-h-11"
+                onClick={(event) => openItem(blocker.itemId, event.currentTarget)}
+              >
+                Open blocker
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* Role model configuration bar + live provider usage strip */}
         {board ? (
@@ -3165,7 +3213,11 @@ export function VibeBoardPage({
                 >
                   {!autoDequeue ? (
                     <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200 md:hidden">
-                      <span>Manual dequeue — tap Start on an item</span>
+                      <span>
+                        {blocker || pendingInterrupts
+                          ? "Manual dequeue is on"
+                          : "Manual dequeue — tap Start on an item"}
+                      </span>
                       <button
                         type="button"
                         onClick={() =>
@@ -3252,6 +3304,7 @@ export function VibeBoardPage({
                           label: "Start now",
                           icon: <PlayIcon className="size-4" />,
                           separatorBefore: true,
+                          disabled: heldByBlocker(item),
                           onSelect: () => void handleStartQueuedItem(item),
                         },
                       ];
@@ -3267,6 +3320,7 @@ export function VibeBoardPage({
                           onStart={
                             !autoDequeue ? () => void handleStartQueuedItem(item) : undefined
                           }
+                          startDisabled={heldByBlocker(item)}
                           mobileActions={queuedMobileActions}
                         />
                       );
@@ -3340,7 +3394,7 @@ export function VibeBoardPage({
                 <InProgressDropColumn
                   hidden={effectiveMobileColumn !== "in-progress"}
                   panelProps={columnPanelProps("in-progress")}
-                  draggingQueuedItem={draggingQueuedItem}
+                  draggingQueuedItem={draggingQueuedItem && !heldByBlocker(draggingItem)}
                   header={
                     <div className="hidden items-center justify-between border-b border-border/70 px-3.5 py-2.5 md:flex">
                       <div className="flex items-center gap-2">
@@ -3390,11 +3444,13 @@ export function VibeBoardPage({
                       icon={<HammerIcon className="size-4" />}
                       title="No active builders"
                       description={
-                        !isSchedulerEnabled
-                          ? "Board is paused. Resume the board to start queued items automatically."
-                          : autoDequeue
-                            ? "Queued items start automatically while the board is enabled."
-                            : "Manual dequeue is on — click Start on a queued item or drag it here."
+                        blocker || pendingInterrupts
+                          ? queueHoldMessage
+                          : !isSchedulerEnabled
+                            ? "Board is paused. Resume the board to start queued items automatically."
+                            : autoDequeue
+                              ? "Queued items start automatically while the board is enabled."
+                              : "Manual dequeue is on — click Start on a queued item or drag it here."
                       }
                     />
                   ) : null}
@@ -3598,6 +3654,7 @@ export function VibeBoardPage({
           environmentId={environmentId}
           workspaceRoot={project?.workspaceRoot}
           item={selectedItem}
+          activationHold={heldByBlocker(selectedItem) ? queueHoldMessage : null}
           notes={notesByItem.get(selectedItem.itemId) ?? []}
           reviews={reviewsByItem.get(selectedItem.itemId) ?? []}
           tagStyles={board?.tagStyles}

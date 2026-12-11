@@ -11,6 +11,7 @@ import {
   type VibeBoard,
   VibeBoardStatus,
   VibeDeployMode,
+  VibeDeployRecovery,
   VibeDeployWorkflowFile,
   VibeDisciplineGrade,
   VibeGrade,
@@ -44,6 +45,7 @@ import {
   VibeStore,
   type VibeImageRow,
   type VibeItemRecord,
+  type VibePendingInterrupt,
   type VibeReleaseRecord,
   type VibeReviewRecord,
   type VibeStoreShape,
@@ -151,6 +153,7 @@ const ItemDbRow = Schema.Struct({
   projectId: ProjectId,
   title: Schema.String,
   description: Schema.String,
+  deployRecovery: Schema.NullOr(Schema.fromJsonString(VibeDeployRecovery)),
   status: VibeItemStatus,
   position: Schema.Number,
   workerThreadId: Schema.NullOr(ThreadId),
@@ -239,6 +242,7 @@ const toItemRecord = (row: ItemDbRow): VibeItemRecord => {
     projectId: row.projectId,
     title: row.title as VibeItemRecord["title"],
     description: row.description,
+    ...(row.deployRecovery === null ? {} : { deployRecovery: row.deployRecovery }),
     status: row.status,
     position: row.position,
     workerThreadId: row.workerThreadId,
@@ -309,6 +313,7 @@ const ITEM_COLUMNS = `
   project_id AS "projectId",
   title,
   description,
+  deploy_recovery_json AS "deployRecovery",
   status,
   position,
   worker_thread_id AS "workerThreadId",
@@ -577,7 +582,17 @@ const makeVibeStore = Effect.gen(function* () {
     execute: ({ projectId }) => sql`
       SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
       WHERE project_id = ${projectId}
-      ORDER BY position ASC, created_at ASC
+      ORDER BY position ASC, created_at ASC, item_id ASC
+    `,
+  });
+
+  const listProjectItemRowsByStatus = SqlSchema.findAll({
+    Request: Schema.Struct({ projectId: ProjectId, statuses: Schema.Array(VibeItemStatus) }),
+    Result: ItemDbRow,
+    execute: ({ projectId, statuses }) => sql`
+      SELECT ${sql.literal(ITEM_COLUMNS)} FROM vibe_items
+      WHERE project_id = ${projectId} AND ${sql.in("status", statuses)}
+      ORDER BY position, created_at, item_id
     `,
   });
 
@@ -646,6 +661,7 @@ const makeVibeStore = Effect.gen(function* () {
     const values = {
       title: item.title,
       description: item.description,
+      deployRecovery: item.deployRecovery ? JSON.stringify(item.deployRecovery) : null,
       status: item.status,
       position: item.position,
       workerThreadId: item.workerThreadId,
@@ -696,7 +712,7 @@ const makeVibeStore = Effect.gen(function* () {
     return mode === "insert"
       ? sql`
           INSERT INTO vibe_items (
-            item_id, project_id, title, description, status, position, worker_thread_id,
+            item_id, project_id, title, description, deploy_recovery_json, status, position, worker_thread_id,
             advisor_thread_id, workspace_kind, branch, base_branch, worktree_path, review_round,
             review_round_limit, active_review_id, prompt_seq, prompt_text, prompt_message_id,
             prompt_dispatched_at, prompt_attempts, resume_note, submitted_summary, submitted_at,
@@ -708,7 +724,7 @@ const makeVibeStore = Effect.gen(function* () {
             release_conflict_files_json, item_type, priority, tags_json, attachments_json,
             created_at, updated_at, started_at, completed_at
           ) VALUES (
-            ${item.itemId}, ${item.projectId}, ${values.title}, ${values.description},
+            ${item.itemId}, ${item.projectId}, ${values.title}, ${values.description}, ${values.deployRecovery},
             ${values.status}, ${values.position}, ${values.workerThreadId},
             ${values.advisorThreadId}, ${values.workspaceKind}, ${values.branch},
             ${values.baseBranch}, ${values.worktreePath}, ${values.reviewRound},
@@ -732,6 +748,7 @@ const makeVibeStore = Effect.gen(function* () {
           UPDATE vibe_items SET
             title = ${values.title},
             description = ${values.description},
+            deploy_recovery_json = ${values.deployRecovery},
             status = ${values.status},
             position = ${values.position},
             worker_thread_id = ${values.workerThreadId},
@@ -800,13 +817,13 @@ const makeVibeStore = Effect.gen(function* () {
           text,
           created_at,
           ROW_NUMBER() OVER (
-            PARTITION BY item_id ORDER BY created_at DESC, note_id DESC
+            PARTITION BY item_id ORDER BY created_at DESC, rowid DESC
           ) AS recency
         FROM vibe_item_notes
         WHERE item_id IN (SELECT item_id FROM vibe_items WHERE project_id = ${projectId})
       )
       WHERE recency <= ${perItem}
-      ORDER BY item_id ASC, created_at ASC, note_id ASC
+      ORDER BY item_id ASC, recency DESC
     `,
   });
 
@@ -1160,6 +1177,78 @@ const makeVibeStore = Effect.gen(function* () {
         Effect.map((rows) => rows.map(toItemRecord)),
         Effect.mapError(mapStoreError("VibeStore.listActiveItems")),
       ),
+    countActiveItems: (projectId) =>
+      sql<{ count: number }>`
+        SELECT COUNT(*) AS count FROM vibe_items
+        WHERE project_id = ${projectId} AND status IN ('working', 'reviewing', 'merging')
+      `.pipe(
+        Effect.map((rows) => Number(rows[0]?.count ?? 0)),
+        Effect.mapError(mapStoreError("VibeStore.countActiveItems")),
+      ),
+    activationBlocker: (projectId) =>
+      sql<{ itemId: VibeItemId; status: VibeItemStatus }>`
+        SELECT item_id AS "itemId", status FROM vibe_items
+        WHERE project_id = ${projectId} AND merge_priority = 1
+          AND status IN ('working', 'reviewing', 'merging', 'queued', 'needs-you')
+          AND (status IN ('working', 'reviewing', 'merging') OR deploy_recovery_json IS NOT NULL)
+        ORDER BY CASE status WHEN 'queued' THEN 1 WHEN 'needs-you' THEN 2 ELSE 0 END,
+          position, created_at, item_id
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows[0] ?? null),
+        Effect.mapError(mapStoreError("VibeStore.activationBlocker")),
+      ),
+    listProjectItemsByStatus: (projectId, statuses) =>
+      listProjectItemRowsByStatus({ projectId, statuses }).pipe(
+        Effect.map((rows) => rows.map(toItemRecord)),
+        Effect.mapError(mapStoreError("VibeStore.listProjectItemsByStatus")),
+      ),
+    nextQueuedItemId: (projectId) =>
+      sql<{ itemId: VibeItemId }>`
+        SELECT item_id AS "itemId"
+        FROM (
+          SELECT item_id, 0 AS rank FROM (
+            SELECT item_id FROM vibe_items
+            WHERE project_id = ${projectId} AND status = 'queued' AND merge_priority = 1
+            ORDER BY position, created_at, item_id LIMIT 1
+          )
+          UNION ALL
+          SELECT item_id, 1 AS rank FROM (
+            SELECT item_id FROM vibe_items
+            WHERE project_id = ${projectId} AND status = 'queued'
+            ORDER BY position, created_at, item_id LIMIT 1
+          )
+        )
+        ORDER BY rank LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows[0]?.itemId ?? null),
+        Effect.mapError(mapStoreError("VibeStore.nextQueuedItemId")),
+      ),
+    hasPendingInterrupts: (projectId) =>
+      sql`SELECT 1 FROM vibe_pending_interrupts WHERE project_id = ${projectId} LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.mapError(mapStoreError("VibeStore.hasPendingInterrupts")),
+      ),
+    listPendingInterrupts: (projectId) =>
+      sql<VibePendingInterrupt>`
+        SELECT project_id AS "projectId", thread_id AS "threadId",
+          command_id AS "commandId", requested_at AS "requestedAt"
+        FROM vibe_pending_interrupts
+        ${projectId === undefined ? sql`` : sql`WHERE project_id = ${projectId}`}
+      `.pipe(Effect.mapError(mapStoreError("VibeStore.listPendingInterrupts"))),
+    savePendingInterrupt: (entry) =>
+      sql`
+        INSERT INTO vibe_pending_interrupts (project_id, thread_id, command_id, requested_at)
+        VALUES (${entry.projectId}, ${entry.threadId}, ${entry.commandId}, ${entry.requestedAt})
+        ON CONFLICT(project_id, thread_id) DO UPDATE
+        SET command_id = excluded.command_id, requested_at = excluded.requested_at
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.savePendingInterrupt"))),
+    deletePendingInterrupt: (entry) =>
+      sql`
+        DELETE FROM vibe_pending_interrupts
+        WHERE project_id = ${entry.projectId} AND thread_id = ${entry.threadId}
+          AND command_id = ${entry.commandId}
+      `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.deletePendingInterrupt"))),
     listDoneItems: () =>
       listDoneItemRows(undefined).pipe(
         Effect.map((rows) => rows.map(toItemRecord)),
@@ -1208,7 +1297,7 @@ const makeVibeStore = Effect.gen(function* () {
           AND note_id NOT IN (
             SELECT note_id FROM vibe_item_notes
             WHERE item_id = ${itemId}
-            ORDER BY created_at DESC, note_id DESC
+            ORDER BY created_at DESC, rowid DESC
             LIMIT ${keep}
           )
       `.pipe(Effect.asVoid, Effect.mapError(mapStoreError("VibeStore.pruneNotes"))),

@@ -473,6 +473,7 @@ export function VibeItemDetailPanel({
   environmentId,
   workspaceRoot,
   item,
+  activationHold,
   notes,
   reviews,
   tagStyles,
@@ -485,6 +486,7 @@ export function VibeItemDetailPanel({
   readonly environmentId: EnvironmentId;
   readonly workspaceRoot?: string | undefined;
   readonly item: VibeItem;
+  readonly activationHold?: string | null;
   readonly notes: ReadonlyArray<VibeNote>;
   readonly reviews: ReadonlyArray<VibeReview>;
   readonly tagStyles?: VibeTagStylesMap | undefined;
@@ -586,7 +588,8 @@ export function VibeItemDetailPanel({
   const canStartNow = item.status === "queued";
   const canReturnToQueue = item.status === "working" || item.status === "reviewing";
   const canAcceptAsIs =
-    item.status === "working" || item.status === "reviewing" || item.status === "needs-you";
+    !item.deployRecovery?.manual &&
+    (item.status === "working" || item.status === "reviewing" || item.status === "needs-you");
   const canEditAttachments = item.status !== "done";
   const canDelete = !vibeItemHoldsAgentSlot(item.status);
   const latestGradedReview = useMemo(
@@ -598,6 +601,7 @@ export function VibeItemDetailPanel({
   );
 
   async function handleStartNow() {
+    if (activationHold) return;
     setSaving(true);
     setError(null);
     try {
@@ -1025,30 +1029,46 @@ export function VibeItemDetailPanel({
                 <span className="min-w-0 wrap-anywhere">{item.attention.message}</span>
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button
-                  touchTarget
-                  type="button"
-                  size="xs"
-                  disabled={saving}
-                  onClick={() => void handleRetry()}
-                >
-                  <RotateCcwIcon className="size-3" />
-                  {item.attention.kind === "merge-blocked" ? "Retry merge" : "Retry now"}
-                </Button>
-                {item.attention.kind !== "merge-blocked" ? (
-                  <Button
-                    touchTarget
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={saving}
-                    onClick={() => void handleRequeue()}
-                  >
-                    Move to end of queue
-                  </Button>
+                {!item.deployRecovery?.capacityHold &&
+                item.deployRecovery?.targetBranch !== null ? (
+                  <>
+                    <Button
+                      touchTarget
+                      type="button"
+                      size="xs"
+                      disabled={
+                        saving ||
+                        (item.attention.kind === "merge-blocked" && Boolean(activationHold))
+                      }
+                      onClick={() => void handleRetry()}
+                    >
+                      <RotateCcwIcon className="size-3" />
+                      {item.attention.kind === "merge-blocked"
+                        ? "Retry merge"
+                        : item.deployRecovery?.manual
+                          ? "Retry recovery"
+                          : "Retry now"}
+                    </Button>
+                    {item.attention.kind !== "merge-blocked" ? (
+                      <Button
+                        touchTarget
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        disabled={saving}
+                        onClick={() => void handleRequeue()}
+                      >
+                        Move to end of queue
+                      </Button>
+                    ) : null}
+                  </>
                 ) : null}
               </div>
             </div>
+          ) : null}
+
+          {activationHold && (canStartNow || item.attention?.kind === "merge-blocked") ? (
+            <p className="text-xs leading-relaxed text-muted-foreground">{activationHold}</p>
           ) : null}
 
           {/* Workspace / chat links & Start / Return to queue / Accept as-is */}
@@ -1066,7 +1086,7 @@ export function VibeItemDetailPanel({
                   type="button"
                   size="xs"
                   variant="outline"
-                  disabled={saving}
+                  disabled={saving || Boolean(activationHold)}
                   className="border-sky-500/40 bg-sky-500/10 text-sky-700 hover:bg-sky-500/20 dark:text-sky-300"
                   onClick={() => void handleStartNow()}
                 >
@@ -1142,6 +1162,21 @@ export function VibeItemDetailPanel({
                   Merged {item.mergedCommit.slice(0, 7)}
                 </span>
               ) : null}
+            </div>
+          ) : null}
+
+          {item.deployRecovery?.deployThreadId ? (
+            <div>
+              <Link
+                to="/$environmentId/$threadId"
+                params={buildThreadRouteParams(
+                  scopeThreadRef(environmentId, item.deployRecovery.deployThreadId),
+                )}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted md:pointer-fine:min-h-0"
+              >
+                <ExternalLinkIcon className="size-3" aria-hidden="true" />
+                Open Deploy chat
+              </Link>
             </div>
           ) : null}
 

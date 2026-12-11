@@ -10,6 +10,10 @@ The sliders button in the board toolbar opens **Models and board settings**. Its
 
 ## Failed deployments
 
-When a release deploy fails, Vibe moves work in progress and in review back to the front of **Queue**. A deploy resolution item goes ahead of them with **Blocker** priority. Open it to see the release, target branch, deploy chat when available, and the reported error. Paused cards explain what happened in **Activity**.
+When a deploy fails, Vibe interrupts Builders, Advisors, and Reviewers on the same board and moves their items back to **Queue**. Work already merging can finish. The board names the blocker and holds new starts and automatic resumptions while the interrupted chats stop and the blocker is resolved. Check **Activity** on a paused item for the reason.
 
-Vibe holds the queue while the blocker is being worked on, reviewed, or waiting for your input. After the fix lands, the paused items are eligible to resume. Release History keeps the deploy result and the option to retry. Failed retries for the same release and failed deploys that include recovery work are recorded in history without generating another blocker.
+The recovery item targets the branch used by the failed deploy. With automatic dequeue on, Vibe starts it when the board is running and a slot is free. With manual dequeue on, select **Open blocker**, then **Start now**. Once the repair lands, the held items can resume under the board's usual dequeue setting.
+
+The brief identifies the latest failed attempt handled by that item. Select **Open Deploy chat** for its chat, or open **Release History** for the reported failure and **Retry Deploy**. If a new attempt fails after a recovery item finishes, Vibe reopens that item. A deployment that includes unrelated changes gets its own recovery item.
+
+A release containing only recovery work escalates to **Needs you** after a failed deploy. Inspect the latest result and choose **Retry recovery** if you want another repair pass. If you handle the failure separately, delete the recovery item to clear its hold. At the 500-item limit, Vibe uses one shared manual hold for additional failures. Handle those failures in **Release History**, then delete the hold.

@@ -303,6 +303,45 @@ describe("VibeBoardPage", () => {
     vi.unstubAllGlobals();
   });
 
+  it("names the recovery blocker and disables manual starts for held queue items", async () => {
+    const blocker: VibeItem = {
+      ...makeItem("recovery", "queued"),
+      mergePriority: true,
+      deployRecovery: {
+        releaseId: "release-fixture" as VibeReleaseHistoryEntry["releaseId"],
+        targetBranch: "release/stable",
+        deployThreadId: "deploy-fixture" as ThreadId,
+        failedAt: "2026-12-10T11:00:00.000Z",
+        manual: false,
+      },
+    };
+    const held = makeItem("held", "queued");
+    const snapshot = makeSnapshot({ items: [blocker, held], autoDequeue: false });
+    fixture.boardResult = AsyncResult.success(snapshot);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const board = renderBoard(container);
+    const startButton = (item: VibeItem) =>
+      container.querySelector<HTMLButtonElement>(`button[aria-label="Start ${item.title}"]`);
+    try {
+      await board.render();
+      expect(container.querySelector('[aria-label="Queue hold"]')?.textContent).toContain(
+        "Queue held for Item recovery",
+      );
+      expect(container.textContent).toContain("Start the blocker manually to continue.");
+      expect(startButton(held)?.disabled).toBe(true);
+      expect(startButton(blocker)?.disabled).toBe(false);
+
+      fixture.boardResult = AsyncResult.success({ ...snapshot, pendingInterrupts: true });
+      await board.render();
+      expect(container.textContent).toContain("Waiting for the interrupted chats to stop.");
+      expect(startButton(blocker)?.disabled).toBe(true);
+    } finally {
+      await board.unmount();
+      container.remove();
+    }
+  });
+
   it("refreshes the board subscription after a failed load", async () => {
     fixture.boardResult = AsyncResult.fail(new Error("Connection lost"));
     const container = document.createElement("div");
